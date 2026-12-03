@@ -19,7 +19,6 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
-import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import {
   MAX_WARM_TTL_MS,
@@ -234,6 +233,7 @@ async function readPlan(
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
   }
+  const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
   const resolved = await resolveModelAsync(
     route.provider,
     route.model,
@@ -249,7 +249,7 @@ async function readPlan(
   if (api === "anthropic-messages") {
     ttlMs = readObservedPromptCacheTtlMs(branch, route);
   } else if (isOpenAIResponsesApi(api) && api !== "openai-chatgpt-responses") {
-    // ChatGPT sign-in documents no cache lifetime, so it gets no pings (#204219).
+    // ChatGPT sign-in documents no cache lifetime, so it gets no pings.
     const extraParams = resolveExtraParams({
       cfg,
       provider: route.provider,

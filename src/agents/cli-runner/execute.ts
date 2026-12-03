@@ -20,7 +20,7 @@ import {
 } from "../cli-auth-epoch.js";
 import { resolveCliExecutableIdentity } from "../cli-executable-identity.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
-import type { CliOutput } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts.js";
 import {
   detectImageReferences,
   hasHydratableMediaImages,
@@ -79,7 +79,7 @@ function exactToolAvailabilityError(params: {
   });
 }
 
-type ExecutePreparedCliRunOptions = {
+type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
@@ -129,11 +129,14 @@ export async function executePreparedCliRun(
   const attemptPrompt = cliSessionIdToUse
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
-  // Recovery reuses preparation. Only the same native resume receives this handoff.
+  // Recovery reuses preparation. A timeout fork must not receive a handoff for a plain resume.
   const resumeContext =
     useResume &&
     cliSessionIdToUse === resolveCliSessionId(context.reusableCliSession) &&
-    !params.forkCliSessionOnResume
+    (params.forkCliSessionOnResume
+      ? params.cliSessionBinding?.forkNextResume &&
+        params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
+      : !params.cliSessionBinding?.forkNextResume)
       ? context.resumeContext
       : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]

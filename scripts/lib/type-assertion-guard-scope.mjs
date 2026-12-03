@@ -32,7 +32,7 @@ const TYPE_ASSERTION_TEST_PATH_MARKERS = [
   "/mocks/",
 ];
 
-// Burn-down ledger for chained assertions — shrink only; see PR #124060/#124073/#124079/#124082.
+// Burn-down ledger for chained assertions — shrink only.
 export const CHAINED_ASSERTION_EXCLUDED_ROOTS = [
   "extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts", // duplicate SDK installs make the Anthropic client class nominal
   "extensions/anthropic-vertex/stream-runtime.ts", // Undici and DOM fetch return types use distinct body namespaces

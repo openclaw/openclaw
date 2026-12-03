@@ -155,6 +155,21 @@ function projectStable(
   return projected;
 }
 
+it.each([38, undefined, 0, -1, Infinity, "38"])(
+  "projects only a positive finite model generation rate (%s)",
+  (generationTokensPerSecond) => {
+    expectSanitized(
+      assistant("Done.", { usage: { output: 190, generationTokensPerSecond } }),
+      assistant("Done.", {
+        usage: {
+          output: 190,
+          ...(generationTokensPerSecond === 38 ? { generationTokensPerSecond } : {}),
+        },
+      }),
+    );
+  },
+);
+
 it("hides private yield inputs without changing canonical arguments", () => {
   const publicInput = { acknowledgment: "Waiting." };
   const args = Object.freeze({ ...publicInput, message: "PRIVATE_YIELD_CONTEXT" });
@@ -457,6 +472,13 @@ it("restores widgets from Claude CLI results coalesced into the tool-call messag
     content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_cli" } }],
   });
   expect(interrupted[3]).toBe(nextAnswer);
+});
+
+it("retains the browser download outcome without a local path", () => {
+  const browserResult = (details: object) => toolResult("browser", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(browserResult({ download: { path: "/tmp/report.pdf" } }))),
+  ).toEqual(toolRows(browserResult({ browserDownload: true })));
 });
 
 const hostTab = { targetId: "tab-1", target: "host", profile: "work" };
@@ -767,7 +789,7 @@ it.each([
   [{ errorCode: "misalignment_policy_violation" }, legacyGuidance],
   [
     { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
-    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
 ] as const)("preserves guidance with empty and partial replies (%j)", (error, expected) => {
   for (const content of [[], [text("Partial reply")]]) {

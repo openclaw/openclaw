@@ -362,7 +362,14 @@ The `openclaw agent` command uses the same turn deadline unless you pass `--time
 For channels that deliver one final reply per turn, a Claude Code Stop-hook
 rejection discards the rejected reply segment, including when Claude runs a tool
 before rewriting. A `NO_REPLY` rewrite stays silent. Ordinary tool-split replies
-still preserve substantive pre-tool text.
+still preserve substantive pre-tool text. For new turns, chat history keeps the
+accepted rewrite, not the rejected draft, even after the native CLI session rotates.
+If you stop the turn before Claude rewrites the answer, the rejected draft is not
+saved as an interrupted reply. A paused answer also stays in history unless a
+Stop hook rejects it. If the hook rejects prose after a tool call, the narration
+before the call and the tool activity stay in history. A warning alone keeps the
+answer intact, even if you stop before Claude returns the final result. This does
+not remove drafts that older versions already saved in OpenClaw history.
 
 Interrupted turns can retain ordinary partial prose. If an unfinished reply contains
 standalone tool-protocol markup outside a code example, OpenClaw discards that
@@ -579,7 +586,13 @@ bindings without a checkpoint start from their last ordinary backend reply. A mi
 anchor after reset or bounded history truncation withholds the handoff.
 
 This handoff applies only to an actual resume of the same native session, including
-opaque native logins. It never accompanies a fresh recovery attempt or a fork.
+opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
+conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
+is present in the copied chat history and the history account boundary permits replay,
+the fork also receives stopped replies after it and their matching chat prompts.
+After a manual compaction, OpenClaw uses the chat position saved with Claude's
+summary checkpoint. An older summary checkpoint without a saved position does not replay stopped turns.
+It does not receive the parent's later messages or the ordinary same-session handoff.
 The resumed session already holds this conversation; supplying its newly committed
 rows does not grant permission to seed another native session with older history.
 Fresh-session seeding, saved notes, and interrupted-input recovery retain the
@@ -630,6 +643,7 @@ A `claude-cli` attempt can fail over to a non-CLI candidate in [`agents.defaults
 - The prelude prefers the latest `/compact` summary or `compact_boundary` marker, then appends the most recent post-boundary turns up to a char budget. Pre-boundary turns are dropped because the summary already represents them.
 - Tool blocks are coalesced to compact `(tool call: name)` and `(tool result: …)` hints to keep the prompt budget honest. An oversized summary is truncated and labeled `(truncated)`.
 - Same-provider `claude-cli` to `claude-cli` fallbacks rely on Claude's own `--resume` and skip the prelude.
+- Until a fork has its own native session, chat history and the fallback prelude read the parent’s native transcript only through the saved fork checkpoint. If Claude no longer has that checkpoint, OpenClaw uses the fork’s copied chat history without importing from the parent.
 - The seed reuses the existing Claude session-file path validation, so arbitrary paths cannot be read.
 - A turn that called a tool and then exceeded the stream output limit (`CLI JSONL output exceeded …`) does not fall back. Another model would run the user message again and repeat the completed tool calls, so the run fails with that error instead.
 

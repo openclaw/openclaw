@@ -35,7 +35,7 @@ import type {
   TraceLevel,
   VerboseLevel,
 } from "../../thinking.shared.js";
-import type { GoalContinuation } from "../goal-continuation.types.js";
+import type { GoalContinuation, PlanFollowup } from "../goal-continuation.types.js";
 import type { ReplyCallbackCustodyBinding } from "../reply-callback-custody.js";
 import type {
   ScheduledSessionAutomation,
@@ -95,6 +95,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   queueAbortSignal?: AbortSignal;
   deliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
   prepareQueuedOriginReply?: GetReplyOptions["prepareQueuedOriginReply"];
+  queuedOriginReply?: GetReplyOptions["queuedOriginReply"];
   /** Canonical ownership lifecycle for durable ingress / reply-lane transfer. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   /** Records terminal queue-cap outcomes at the queue owner before lifecycle cleanup. */
@@ -124,6 +125,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   disableCollectBatching?: boolean;
   /** Internal Goal nudge; admission must still observe this exact active Goal. */
   goalContinuation?: GoalContinuation;
+  /** Internal follow-up after an answer whose run left a saved plan unfinished. */
+  planFollowup?: PlanFollowup;
   /** Internal marker for the one-shot stranded final recovery retry. */
   strandedReplyRetry?: boolean;
   /** This continuation owes last-resort feedback if it also stalls, including claimed input. */

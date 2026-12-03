@@ -1,13 +1,16 @@
+import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
+  getRpcSourceStartedAt,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -22,22 +25,6 @@ type ExactClientRunStopResult = {
   failure?: { error: unknown };
 };
 
-/** Retain the physical source across asynchronous Stop metadata preparation. */
-export function captureSourceAssertion(input: RpcSourceRef["input"], assertCurrent?: () => void) {
-  const selected = getSessionControllerSourceIdentity(input);
-  return () => {
-    assertCurrent?.();
-    const current = getSessionControllerSourceIdentity(input);
-    if (
-      current.sessionKey !== selected.sessionKey ||
-      current.sessionId !== selected.sessionId ||
-      current.agentId !== selected.agentId
-    ) {
-      throw new Error("Run changed before cancellation; retry Stop.");
-    }
-  };
-}
-
 /**
  * Stops one exact Gateway RPC run through Stop source `client-run`: its source
  * input, its chat presentation, and that turn's controlled subagents.
@@ -47,7 +34,7 @@ export async function stopExactClientRun(params: {
   cfg: OpenClawConfig;
   runId: string;
   active: RpcSourceRef;
-  userInitiated?: boolean;
+  diagnosticReason: ChatAbortDiagnosticReason;
   /** Stop label on the aborted run; an exact chat.abort is "rpc". */
   stopReason?: string;
   lifecycleRevision?: string;
@@ -69,11 +56,12 @@ export async function stopExactClientRun(params: {
   onAborted?: () => void;
 }): Promise<ExactClientRunStopResult> {
   const { ops, runId, active } = params;
+  const accessLoss =
+    params.stopReason === "access-removed" || params.stopReason === "access-reduced";
   // Capture the exact input before any await can select a successor.
   const capture = captureSessionControllerStop({ inputs: [active.input] });
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   const result: ExactClientRunStopResult = { aborted: false };
-  const assertSource = captureSourceAssertion(active.input, params.assertCurrent);
   const markAborted = () => {
     if (!result.aborted) {
       result.aborted = true;
@@ -81,7 +69,7 @@ export async function stopExactClientRun(params: {
     }
   };
   const assertCurrent = () => {
-    assertSource();
+    params.assertCurrent?.();
     const replacement = getRpcSourceForGateway(runId, getGatewayContextResolver(active.input));
     if (replacement && replacement !== active) {
       throw new Error("Run changed before cancellation; retry Stop.");
@@ -89,10 +77,10 @@ export async function stopExactClientRun(params: {
   };
   try {
     await stopSession({
-      source: "client-run",
+      source: accessLoss ? "access-loss" : "client-run",
       capture,
       assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.userInitiated),
+      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.diagnosticReason),
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
@@ -104,11 +92,11 @@ export async function stopExactClientRun(params: {
       cancelInput: (_input, cancel) =>
         abortChatRunById(ops, {
           runId,
-          sessionKey,
           expectedEntry: active,
           cancel,
           assertCurrent,
           stopReason: params.stopReason ?? "rpc",
+          diagnosticReason: params.diagnosticReason,
           // An exact chat.abort is a deliberate cancellation of the pending input,
           // independently of the caller's userInitiated presentation flag.
           pendingInputEndCause:
@@ -132,7 +120,14 @@ export async function stopExactClientRun(params: {
           onAbortCommitted: markAborted,
         }).aborted,
       stopChildren: async (applyParentStop) => {
-        result.descendants = await abortControlledSubagents({
+        const operation = active.input.claim?.operation;
+        const stopPreparing =
+          accessLoss &&
+          getRpcSourceStartedAt(active) === undefined &&
+          (!operation || !hasReplyOperationExecutionStarted(operation));
+        let parentStop: Promise<boolean> | undefined;
+        const stopParent = () => (parentStop ??= applyParentStop());
+        const descendants = abortControlledSubagents({
           cfg: params.cfg,
           sessionKey,
           agentId,
@@ -140,10 +135,17 @@ export async function stopExactClientRun(params: {
           sessionId,
           lifecycleRevision: params.lifecycleRevision,
           assertCurrent,
-          beforeKill: applyParentStop,
+          beforeKill: stopParent,
           parentStopAccepted: () => result.aborted,
           stopSource: params.notifyStoppedSubagents ? "client-run" : undefined,
         });
+        // Descendant selection has captured its owners. A preparing parent cannot wait
+        // for async reservations; both paths join the same parent cancellation.
+        const settled = await Promise.allSettled([descendants, stopPreparing && stopParent()]);
+        if (settled[0].status === "fulfilled") {
+          result.descendants = settled[0].value;
+        }
+        throwIfSettledRejected(settled, "Exact run cancellation failed");
         return {
           stopped: result.descendants?.killed ?? 0,
           failed: result.descendants?.status === "error" ? result.descendants.failed : 0,

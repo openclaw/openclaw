@@ -70,15 +70,23 @@ enum OpenClawBrand {
     static let uiAccentHot = uiAccentFill
     // periphery:ignore - Keep the legacy UIKit hot-accent foreground name for source compatibility.
     static let uiAccentHotForeground = uiAccent
-    static let uiVoid = adaptiveUIColor(light: (247, 246, 245), dark: (27, 27, 26))
-    static let uiObsidian = adaptiveUIColor(light: (251, 250, 250), dark: (43, 43, 41))
-    static let uiTextSecondary = adaptiveUIColor(light: (94, 94, 88), dark: (160, 159, 152))
+    static let uiVoid = OpenClawIOSBrand.canvas
+    static let uiObsidian = OpenClawIOSBrand.raisedSurface
+    static let uiTextSecondary = OpenClawIOSBrand.secondaryText
     static let uiOK = adaptiveUIColor(light: (22, 101, 52), dark: (95, 191, 127))
     static let uiWarn = adaptiveUIColor(light: (146, 64, 14), dark: (245, 158, 11))
     static let uiDanger = OpenClawIOSBrand.danger
     static let uiInfo = adaptiveUIColor(light: (29, 78, 216), dark: (96, 165, 250))
 
     static let accent = Color(uiColor: Self.uiAccent)
+    /// The app's default tint is primary ink, so a system button, toolbar item, alert action, link, list label or
+    /// selection mark that names no color stays neutral. Red is opt-in: Send, approved brand moments, switches
+    /// (`switchOn`), unread marks and destructive or failed states ask for it by name.
+    static let uiDefaultTint = UIColor.label
+    static let defaultTint = Color(uiColor: Self.uiDefaultTint)
+    /// Filled primary buttons (glass prominent, bordered prominent, the onboarding primary action) use ink.
+    static let prominentFill = Color(uiColor: OpenClawIOSBrand.prominentFill)
+    static let prominentForeground = Color(uiColor: OpenClawIOSBrand.prominentForeground)
     static let switchOn = Color(uiColor: OpenClawIOSBrand.switchOn)
     static let accentFill = Color(uiColor: Self.uiAccentFill)
     // periphery:ignore - Keep the legacy SwiftUI hot-accent fill name for source compatibility.
@@ -90,11 +98,11 @@ enum OpenClawBrand {
     static let surfaceMuted = Color(uiColor: adaptiveUIColor(light: (239, 238, 237), dark: (35, 35, 34)))
     static let sidebarSurface = Color(uiColor: adaptiveUIColor(light: (245, 244, 243), dark: (35, 35, 34)))
     static let selection = Color(uiColor: adaptiveUIColor(light: (227, 226, 225), dark: (50, 50, 49)))
-    static let border = Color(uiColor: adaptiveUIColor(light: (233, 232, 231), dark: (50, 50, 49)))
+    static let border = Color(uiColor: OpenClawIOSBrand.border)
     static let textStrong = Color(uiColor: adaptiveUIColor(light: (32, 32, 30), dark: (243, 243, 238)))
-    static let text = Color(uiColor: adaptiveUIColor(light: (53, 53, 49), dark: (221, 221, 215)))
+    static let text = Color(uiColor: OpenClawIOSBrand.text)
     static let textSecondary = Color(uiColor: Self.uiTextSecondary)
-    static let textTertiary = Color(uiColor: adaptiveUIColor(light: (139, 138, 132), dark: (133, 132, 126)))
+    static let textTertiary = Color(uiColor: OpenClawIOSBrand.tertiaryText)
     // periphery:ignore - Keep the legacy SwiftUI name for the canvas color for source compatibility.
     static let void = canvas
     // periphery:ignore - Keep the legacy SwiftUI name for the raised surface color for source compatibility.
@@ -271,7 +279,7 @@ private struct OpenClawButtonSurfaceModifier: ViewModifier {
     }
 
     private var glass: Glass {
-        self.isFilled ? .regular.tint(OpenClawBrand.accentFill).interactive() : .regular.interactive(self.isEnabled)
+        self.isFilled ? .regular.tint(OpenClawBrand.prominentFill).interactive() : .regular.interactive(self.isEnabled)
     }
 }
 
@@ -283,9 +291,11 @@ extension View {
         self.modifier(OpenClawButtonSurfaceModifier(kind: kind, isEnabled: isEnabled))
     }
 
-    /// System prominent button with the branded fill.
+    /// System prominent button with the ink fill.
     func openClawProminentButton() -> some View {
-        self.buttonStyle(.borderedProminent).tint(OpenClawBrand.accentFill)
+        self.buttonStyle(.borderedProminent)
+            .tint(OpenClawBrand.prominentFill)
+            .foregroundStyle(OpenClawBrand.prominentForeground)
     }
 }
 
@@ -296,9 +306,9 @@ struct OpenClawPrimaryActionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(OpenClawType.subheadSemiBold)
-            .foregroundStyle(self.isEnabled ? OpenClawBrand.activationPrimaryActionText : Color.secondary)
-            // Spinners inside the label must not inherit the red app tint over the red fill.
-            .tint(self.isEnabled ? OpenClawBrand.activationPrimaryActionText : Color.secondary)
+            .foregroundStyle(self.isEnabled ? OpenClawBrand.prominentForeground : Color.secondary)
+            // Spinners inside the label take the label color, not the tint, over the ink fill.
+            .tint(self.isEnabled ? OpenClawBrand.prominentForeground : Color.secondary)
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .minimumScaleFactor(0.8)

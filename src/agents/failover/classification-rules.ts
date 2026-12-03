@@ -308,7 +308,6 @@ export function classifyFailoverClassificationFromHttpStatus(
 // Only cross-provider structured codes classify in core; provider-native
 // mappings belong to provider hooks.
 const FAILOVER_CODE_REASONS = new Map<string, FailoverReason>([
-  ["DEGENERATE_OUTPUT", "server_error"],
   ["UNKNOWN_PARAMETER", "format"],
   ["RESOURCE_EXHAUSTED", "rate_limit"],
   ["RATE_LIMIT", "rate_limit"],
@@ -390,7 +389,7 @@ export function isReplayInvalidErrorMessage(raw: string): boolean {
 // (anthropic, google, vertex, openai-completions, mistral, bedrock, etc.) when a
 // stream ends with stopReason === "aborted" | "error" without specific info. Treat
 // it as a transient transport failure so the configured fallback chain rotates
-// instead of returning the bare string to the user (#71620).
+// instead of returning the bare string to the user.
 export function isGenericUnknownStreamErrorMessage(raw: string): boolean {
   return /^\s*an unknown error occurred\.?\s*$/i.test(raw);
 }

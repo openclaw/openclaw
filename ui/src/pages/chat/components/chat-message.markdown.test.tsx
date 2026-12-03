@@ -198,7 +198,7 @@ describe("grouped chat rendering", () => {
   });
 
   function renderAssistantDisclosureActionFixture(
-    options: Partial<RenderMessageGroupOptions> = {},
+    options: Partial<RenderMessageGroupOptions>,
     message: TestMessage = {},
     text = "Assistant preview\n...(truncated)...",
   ) {
@@ -219,7 +219,7 @@ describe("grouped chat rendering", () => {
         ...options,
       },
     );
-    return { container: harness.view, preview: text };
+    return { preview: text };
   }
 
   it("keeps loaded assistant thinking private while bounding reply context", async () => {

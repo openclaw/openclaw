@@ -17,6 +17,13 @@ source scripts/e2e/lib/upgrade-survivor/missing-load-path.sh
 source scripts/e2e/lib/upgrade-survivor/paths.sh
 
 SCENARIO="${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base}"
+BASELINE_MANAGER=npm
+if [ "$SCENARIO" = "pnpm-first-hop" ]; then
+  BASELINE_MANAGER=pnpm
+  SCENARIO=base
+  export OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=base
+fi
+resident_install=0
 WORKER_CELL=0
 if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
   WORKER_CELL=1
@@ -614,7 +621,15 @@ run_plugin_fixture_phase() {
 }
 
 package_root() {
-  printf '%s\n' "$BASELINE_PACKAGE_ROOT"
+  if [ "${resident_install:-0}" = 1 ]; then
+    realpath "$OPENCLAW_STATE_DIR/git-install/openclaw"
+    return "$?"
+  fi
+  if [ "${BASELINE_MANAGER:-npm}" = pnpm ]; then
+    corepack pnpm list --global --json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].dependencies.openclaw.path'
+  else
+    printf '%s\n' "$BASELINE_PACKAGE_ROOT"
+  fi
 }
 
 legacy_runtime_deps_symlink_plugin() {
@@ -970,6 +985,11 @@ assert_legacy_runtime_deps_symlink_repaired() {
 }
 
 read_installed_version() {
+  if [ "${resident_install:-0}" = 1 ]; then
+    node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs" --version |
+      sed -nE 's/^OpenClaw ([^ ]+).*/\1/p'
+    return "$?"
+  fi
   if [ "${1:-}" = "resident" ]; then
     openclaw --version | sed -nE 's/^OpenClaw ([^ ]+).*/\1/p'
     return "$?"
@@ -999,11 +1019,21 @@ reset_run_state() {
 
 install_baseline() {
   normalize_baseline
-  echo "Installing baseline package: $baseline_spec"
-  if ! openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install -g --prefix "$npm_config_prefix" "$baseline_spec" --no-fund --no-audit >"$BASELINE_INSTALL_LOG" 2>&1; then
-    echo "baseline npm install failed" >&2
+  echo "Installing baseline package with ${BASELINE_MANAGER:-npm}: $baseline_spec"
+  local install_args=(npm install -g --prefix "$npm_config_prefix" "$baseline_spec" --no-fund --no-audit)
+  if [ "${BASELINE_MANAGER:-npm}" = pnpm ]; then
+    export PNPM_HOME="$RUNTIME_ROOT/pnpm-home"
+    export PATH="$PNPM_HOME/bin:$PATH"
+    install_args=(corepack pnpm add --global "$baseline_spec")
+  fi
+  if ! openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" "${install_args[@]}" >"$BASELINE_INSTALL_LOG" 2>&1; then
+    echo "baseline ${BASELINE_MANAGER:-npm} install failed" >&2
     openclaw_e2e_print_log "$BASELINE_INSTALL_LOG" >&2
     return 1
+  fi
+  if [ "${BASELINE_MANAGER:-npm}" = pnpm ]; then
+    openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
+      corepack pnpm approve-builds --global "$baseline_spec" >>"$BASELINE_INSTALL_LOG" 2>&1 || return "$?"
   fi
   if ! command -v openclaw >/dev/null; then
     echo "baseline install did not expose openclaw on PATH" >&2
@@ -1629,47 +1659,26 @@ ensure_candidate_selector_registry() {
 }
 
 has_pending_update_activation() {
-  node --input-type=module - "$1" "$OPENCLAW_STATE_DIR" <<'NODE'
+  node --input-type=module - "$1" <<'NODE'
 import fs from "node:fs";
-import path from "node:path";
 const result = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-if (result.phase !== "activating" || result.status !== "running" || !result.runId) process.exit(1);
-let trial;
-try {
-  trial = JSON.parse(fs.readFileSync(path.join(process.argv[3], "git-install/releases/.trial"), "utf8"));
-} catch (error) {
-  if (error.code === "ENOENT") process.exit(1);
-  throw error;
-}
-process.exit(trial.phase === "pending" && trial.runId === result.runId ? 0 : 1);
+process.exit(result.phase === "activating" && result.status === "running" && result.runId ? 0 : 1);
 NODE
 }
 
 activate_pending_update() {
-  local receipt="$1" status_json="${1}.status" settled_json="${1}.settled"
+  local receipt="$1" expected_version="$2" before="$3"
+  local status_json="${1}.status" settled_json="${1}.settled" probe_json="${1}.probe"
+  local GATEWAY_LOG="$ARTIFACT_ROOT/pending-activation-launcher.log"
+  local fixture=scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs
+  if [ -n "$before" ]; then
+    node "$fixture" prepared "$before" "$receipt" "$expected_version" "$OPENCLAW_STATE_DIR" "${receipt}.trial" || return "$?"
+  fi
+  resident_install=1
   start_gateway || return "$?"
-  # The release-update lane grants this same twelve-minute settlement budget.
-  node --input-type=module - "$receipt" "$OPENCLAW_STATE_DIR" <<'NODE' || return "$?"
-import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { readDatabase } from "./scripts/e2e/lib/upgrade-survivor/observations.mjs";
-import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
-const { runId } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const database = path.join(process.argv[3], "state/openclaw.sqlite");
-const deadline = Date.now() + 12 * 60_000;
-let terminal;
-while (Date.now() < deadline) {
-  terminal = readDatabase(database, (db) =>
-    db.prepare("SELECT run_id, phase, status FROM update_runs WHERE run_id = ?").get(runId));
-  if (terminal && terminal.status !== "running") break;
-  await delay(250);
-}
-assert(terminal && terminal.status !== "running", "release update did not finish");
-assertTerminalUpdateReceipt({ ...terminal, runId: terminal.run_id }, "succeeded");
-NODE
-  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
+  node "$fixture" wait "$receipt" "$OPENCLAW_STATE_DIR" || return "$?"
+  local cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs")
+  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
     >"$status_json" || return "$?"
   node --input-type=module - "$receipt" "$status_json" "$settled_json" <<'NODE' || return "$?"
 import assert from "node:assert/strict";
@@ -1681,7 +1690,20 @@ assert.equal(lastRun?.runId, original.runId, "activation settled a different upd
 assertTerminalUpdateReceipt(lastRun, "succeeded");
 fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
 NODE
-  # Retain the lane's offline post-update checks before its normal serving probes.
+  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" gateway probe \
+    --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
+    >"$probe_json" 2>"${probe_json}.err" || return "$?"
+  node "$fixture" activated "$receipt" "$settled_json" "$probe_json" "$expected_version" \
+    "$ARTIFACT_ROOT/pending-activation.json" || return "$?"
+  if [ -f "$OPENCLAW_STATE_DIR/git-install/releases/.trial" ]; then
+    cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
+  fi
+  last_update_restart_route=resident
+  # Core readiness does not join the plugin install checked by the base fixture.
+  if [ "$SCENARIO" = base ] && [ -n "${OPENCLAW_CLAWHUB_URL:-}" ]; then
+    await_resident_plugin_maintenance first-hop "$receipt" "${cli[@]}" || return "$?"
+  fi
+  # Retain offline checks before the lane's normal serving probes.
   stop_gateway
 }
 
@@ -1788,6 +1810,15 @@ update_candidate() {
     "OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT=$observation_root"
     "NODE_OPTIONS=$update_node_options"
   )
+  local serving_before=""
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = 1 ] &&
+    [ "${SCENARIO:-}" = base ] && [ "$UPDATE_RESTART_MODE" = manual ]; then
+    local serving_root
+    serving_root="$(realpath "$(package_root)")" || return "$?"
+    serving_before="${update_json}.serving-before"
+    node scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs snapshot \
+      "$serving_root" "$OPENCLAW_STATE_DIR" "$serving_before" || return "$?"
+  fi
   local update_status=0
   local update_phase="${CURRENT_PHASE:-}"
   # Keep outer phase events unchanged; failed recovery exposes only fixed coordinates.
@@ -1812,8 +1843,8 @@ update_candidate() {
   # classifying the result; an unreadable package must not retain the baseline.
   installed_version="$(read_installed_version)" || installed_version=""
   update_exit_code="$update_status"
-  if [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then
-    activate_pending_update "$update_json" || return "$?"
+  if [ "$verify_restart" != 1 ] && [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then
+    activate_pending_update "$update_json" "$expected_version" "$serving_before" || return "$?"
     update_json="${update_json}.settled"
     installed_version="$(read_installed_version)" || return "$?"
   fi
@@ -2217,7 +2248,8 @@ repair_update_restart_auth() {
     if [ "${last_update_restart_route:-}" = resident ]; then
       # A resident Gateway finishes the core run before its watcher records plugin
       # maintenance; the plugin assertions below read that terminal result.
-      phase await-recovery-plugin-maintenance await_recovery_plugin_maintenance || return "$?"
+      phase await-recovery-plugin-maintenance await_resident_plugin_maintenance \
+        recovery "$ARTIFACT_ROOT/recovery-update.json" openclaw || return "$?"
     fi
     if [ "$membership_mode" = absent ] && [ "${last_update_restart_route:-}" != resident ]; then
       phase recovery-membership-warning assert_managed_membership_warning || return "$?"
@@ -2235,21 +2267,23 @@ repair_update_restart_auth() {
   fi
 }
 
-await_recovery_plugin_maintenance() {
-  local status_json="$ARTIFACT_ROOT/recovery-plugin-status.json" state
+await_resident_plugin_maintenance() {
+  local hop="$1" receipt="$2" state
+  shift 2
+  local status_json="$ARTIFACT_ROOT/$hop-plugin-status.json"
   local deadline=$((SECONDS + ${RECOVERY_PLUGIN_MAINTENANCE_TIMEOUT_SECONDS:-720}))
   while :; do
     state=pending
-    if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
-      >"$status_json" 2>"$ARTIFACT_ROOT/recovery-plugin-status.err"; then
-      state="$(node --input-type=module - "$ARTIFACT_ROOT/recovery-update.json" "$status_json" <<'NODE'
+    if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "$@" update status --json \
+      >"$status_json" 2>"$ARTIFACT_ROOT/$hop-plugin-status.err"; then
+      state="$(node --input-type=module - "$receipt" "$status_json" <<'NODE'
 import fs from "node:fs";
 const read = (file) => {
   const text = fs.readFileSync(file, "utf8");
   return JSON.parse(text.slice(text.indexOf("{")));
 };
 const { runId } = read(process.argv[2]);
-if (!runId) throw new Error("recovery update receipt has no runId");
+if (!runId) throw new Error("update receipt has no runId");
 let status;
 try {
   status = read(process.argv[3]);
@@ -2260,7 +2294,7 @@ try {
 const step = status.lastRun?.runId === runId
   ? status.lastRun.steps?.find((entry) => entry.step === "plugins")
   : undefined;
-if (step?.detail) console.error(`recovery plugin maintenance: ${step.detail}`);
+if (step?.detail) console.error(`resident plugin maintenance: ${step.detail}`);
 process.stdout.write(step?.status === "completed" || step?.status === "failed" ? step.status : "pending");
 NODE
 )" || return "$?"
@@ -2268,12 +2302,12 @@ NODE
     case "$state" in
       completed) return 0 ;;
       failed)
-        echo "Resident plugin maintenance failed for the recovery update" >&2
+        echo "Resident plugin maintenance failed for the $hop update" >&2
         return 1
         ;;
     esac
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "Resident plugin maintenance did not finish for the recovery update" >&2
+      echo "Resident plugin maintenance did not finish for the $hop update" >&2
       openclaw_e2e_print_log "$status_json" >&2
       return 1
     fi
@@ -2426,8 +2460,12 @@ start_gateway() {
   local start_epoch
   local ready_epoch
   start_epoch="$(node -e "process.stdout.write(String(Date.now()))")" || return "$?"
+  local cli=(openclaw)
+  if [ "${resident_install:-0}" = 1 ]; then
+    cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw-launcher.mjs")
+  fi
   env -u OPENCLAW_GATEWAY_TOKEN -u OPENCLAW_GATEWAY_PASSWORD OPENCLAW_GATEWAY_STARTUP_TRACE=1 \
-    openclaw gateway --port "$port" --bind loopback --allow-unconfigured >"$GATEWAY_LOG" 2>&1 &
+    "${cli[@]}" gateway --port "$port" --bind loopback --allow-unconfigured >"$GATEWAY_LOG" 2>&1 &
   gateway_pid="$!"
   local readiness_mode="strict"
   if [ "${SCENARIO:-}" = "watchos-direct-node" ]; then
@@ -2992,6 +3030,20 @@ fi
 phase validate-baseline-config validate_baseline_config
 run_missing_load_path_fixture baseline
 phase resolve-candidate resolve_candidate_version
+if [ "$SCENARIO" = base ] && [[ "$baseline_version" == *-beta.* ]] && [ "$CANDIDATE_KIND" = tarball ]; then
+  phase prepare-first-hop-candidate node scripts/e2e/lib/upgrade-survivor/first-hop-candidate.mjs \
+    package "$CANDIDATE_SPEC" "$baseline_version" "$RUNTIME_ROOT/first-hop" >"$ARTIFACT_ROOT/first-hop-fixture.json"
+  CANDIDATE_SPEC="$(node -p 'require(process.argv[1]).tarball' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+  candidate_tarball="$CANDIDATE_SPEC"
+  phase resolve-first-hop-candidate resolve_candidate_version
+  first_hop_registry="$(node -p 'require(process.argv[1]).registryDir || ""' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+  if [ -n "$first_hop_registry" ]; then
+    export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$first_hop_registry"
+    OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256="$(node -p 'require(process.argv[1]).manifestSha256' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+    export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256
+    export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION="$candidate_version"
+  fi
+fi
 phase resolve-candidate-install-mode resolve_candidate_install_mode
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$baseline_version" = "2026.9.4" ] &&
   [ "$UPDATE_RESTART_MODE" = "manual" ] && [ "$CANDIDATE_KIND" = "tarball" ]; then
@@ -3123,8 +3175,10 @@ if [ "$native_assignment_enabled" = "1" ]; then
 fi
 if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" ] &&
   { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
+  installed_identity_mode=installed
+  [ "${resident_install:-0}" != 1 ] || installed_identity_mode=installed-resident
   phase installed-package-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \
-    installed "$(package_root)" "$CANDIDATE_SPEC"
+    "$installed_identity_mode" "$(package_root)" "$CANDIDATE_SPEC"
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$UPDATE_RESTART_MODE" = "manual" ] && [ "$baseline_version" = "2026.9.4" ]; then
   # Inspect the first hop before any candidate CLI can repair a failed migration.

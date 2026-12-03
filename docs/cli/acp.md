@@ -32,7 +32,7 @@ Quick rule:
 | `listSessions`, slash commands                                        | Implemented | Session list works against Gateway session state with bounded cursor pagination and `cwd` filtering where Gateway session rows carry workspace metadata; commands are advertised via `available_commands_update`.                     |
 | Session lineage metadata                                              | Implemented | Session listings and session info snapshots include OpenClaw parent and child lineage in `_meta` so ACP clients can render subagent graphs without private Gateway side channels.                                                     |
 | `resumeSession`, `closeSession`                                       | Implemented | Resume rebinds an ACP session to an existing Gateway session without replaying history. Close cancels active bridge work, resolves pending prompts as cancelled, and releases bridge session state.                                   |
-| `loadSession`                                                         | Partial     | Rebinds the ACP session to a Gateway session key and replays ACP event-ledger history for bridge-created sessions. Older/no-ledger sessions fall back to stored user/assistant text.                                                  |
+| `loadSession`                                                         | Partial     | Rebinds the ACP session to its Gateway session key and replays the Gateway transcript, including turns from other clients and before or after the editor attached.                                                                    |
 | Prompt content (`text`, embedded `resource`, images)                  | Partial     | Text/resources flatten into chat input; images become Gateway attachments.                                                                                                                                                            |
 | Session modes                                                         | Partial     | `session/set_mode` is supported; the bridge exposes Gateway-backed session controls for thought level, tool verbosity, reasoning, usage detail, and elevated actions. Broader ACP-native mode/config surfaces are still out of scope. |
 | Thought streaming                                                     | Implemented | Model thinking content streams as `agent_thought_chunk` session updates. ACP-native session plans are not emitted.                                                                                                                    |
@@ -49,15 +49,15 @@ The bridge does not relay structured user questions. Its turns omit `ask_user`,
 so the assistant asks in ordinary text. A later turn from a supported client,
 such as the Control UI, restores structured questions in the same Gateway session.
 
-Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles and are included in session replay. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`. If you press Stop during a bridge disconnect, keep the bridge open: it sends the Stop for that specific run when it reconnects.
+Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`. If you press Stop during a bridge disconnect, keep the bridge open: it sends the Stop for that specific run when it reconnects.
 
-If a prompt also delivers its reply to a channel (`_meta.deliver: true`), a brief bridge reconnect resumes the pending editor prompt without resending the message to the channel.
+If a prompt also delivers its reply to a channel (`_meta.deliver: true`), a brief bridge reconnect resumes the pending editor prompt without resending the message to the channel. If the Gateway confirms a timed-out run had no reply, the editor shows the timeout. If its reply is still being published, the bridge rechecks the run and recovers the saved text. If live delivery resumes and the Gateway has not reported a final result yet, the prompt keeps waiting for its reply.
 
 ## Known limitations
 
 - ACP v1 cannot retract or replace text already displayed. Repeated snapshots of the same item append only a suffix that extends the displayed text; incompatible rewrites are ignored rather than replayed as duplicated narration.
-- `loadSession` replays complete ACP event-ledger history only for bridge-created sessions. Older/no-ledger sessions use transcript fallback and do not reconstruct historic tool calls or system notices. Replay history is bounded by session, event, and retained-content limits; the default byte budget is 16 MiB of UTF-8 text plus row overhead. Truncated history also uses transcript fallback. See [ACP replay accounting](/reference/database-schemas#acp-replay-accounting).
-- When replay events are truncated but the ledger session metadata survives, loading the session preserves its stored Gateway key and uses that session's transcript fallback.
+- `loadSession` reads the current Gateway conversation page by page, replays it once in order by ACP ID or Gateway key, then sends the current session controls. It shows user and assistant text and thinking, not historical tool calls, `[OpenClaw interruption]` notices, or earlier mode and option changes. Reloading reads the stored binding between the ACP ID and Gateway key, not ledger events. When you reopen by Gateway key, new prompts and replies continue in the bound ACP session’s ledger. If the Gateway history cannot be read, loading fails instead of showing an empty chat; reconnect to the Gateway and reload the session.
+- Loading by ACP ID uses the Gateway key recorded when the bridge created that session or first opened it with an explicit route, including after its events are trimmed or the bridge restarts. Reloading by the same ACP ID or Gateway key writes no ledger row.
 - If multiple ACP clients share the same Gateway session key, event and cancel routing are best-effort rather than strictly isolated per client. Prefer the default isolated `acp-bridge:<uuid>` sessions when you need clean editor-local turns.
 - Gateway stop states translate into ACP stop reasons, but that mapping is less expressive than a fully ACP-native runtime.
 - Session controls surface a focused subset of Gateway knobs: thought level, tool verbosity, reasoning, usage detail, and elevated actions. Model selection and exec-host controls are not exposed as ACP config options.
@@ -91,7 +91,11 @@ through Gateway session creation, so later prompts execute in that directory.
 The directory is on the Gateway host and follows its existing workspace and
 `operator.admin` policy. Sessions selected by key or label retain their existing
 Gateway-owned directory. `--no-prefix-cwd` only controls the prompt's directory
-hint.
+hint. Text-only commands registered on the Gateway, such as `/compact` or an
+active plugin’s `/pair qr`, go through without the hint. The Gateway also
+recognizes `/ pair qr` and `/pair: status`. With an explicit `--session` key,
+the first prompt can be a command; `--require-existing` still requires the
+session to exist. Ordinary text such as `/etc contains the defaults` keeps the hint.
 
 ## ACP client (debug)
 

@@ -329,9 +329,17 @@ describe("Signal active-run control lane", () => {
     await handler(signalText("queued work", 1, group ? "+15550001111" : undefined));
     await handler(signalText("stop", 2, group ? "+15550002222" : undefined));
     expectDispatch(0, "stop");
+    // The Stop reply counts the message the channel dropped from its batch.
+    expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBe(1);
 
     await vi.advanceTimersByTimeAsync(75);
     expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports no dropped messages for a Stop with nothing batched", async () => {
+    await createHandler(50)(signalText("stop", 1));
+    expectDispatch(0, "stop");
+    expect(dispatchMock.mock.calls[0]?.[0].ctx.CommandCancelledQueuedCount).toBeUndefined();
   });
 
   it("cancels ordinary text released from debounce but still waiting on active work", async () => {

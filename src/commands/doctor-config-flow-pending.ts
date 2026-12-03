@@ -195,16 +195,18 @@ function doctorConfigFlowPendingInputs(
         if (!snapshot.valid || snapshot.legacyIssues.length > 0) {
           return "work";
         }
-        const { canPlanAutomaticConfigRepair, planAutomaticConfigRepair } =
-          await import("./doctor/shared/automatic-config-repair.js");
-        if (
-          canPlanAutomaticConfigRepair(snapshot) &&
-          (await planAutomaticConfigRepair(snapshot)) !== null
-        ) {
-          return "work";
-        }
-        // A suspicious valid config is restored from its backup before any other repair.
-        return decideLive([], async () => decided(await hasDoctorConfigRecoveryWork(snapshot)));
+        return decideWithAgentStores(snapshot.config, [], async () => {
+          const { canPlanAutomaticConfigRepair, planAutomaticConfigRepair } =
+            await import("./doctor/shared/automatic-config-repair.js");
+          if (
+            canPlanAutomaticConfigRepair(snapshot) &&
+            (await planAutomaticConfigRepair(snapshot, undefined, env)) !== null
+          ) {
+            return "work";
+          }
+          // A suspicious valid config is restored from its backup before any other repair.
+          return decided(await hasDoctorConfigRecoveryWork(snapshot));
+        });
       },
     },
     {

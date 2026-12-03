@@ -36,6 +36,7 @@ type EnglishCatalog = TranslationMap & {
   mcpApp: TranslationMap;
   linkReader: TranslationMap;
   openclawId: TranslationMap;
+  accessPage: TranslationMap;
   agentTools: TranslationMap;
   githubPublication: TranslationMap & Record<"newAction" | "capacity", string>;
   githubConnections: TranslationMap & Record<"title" | "mine" | "system", string>;
@@ -92,11 +93,7 @@ type EnglishCatalog = TranslationMap & {
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
       systemNotice: TranslationMap &
         Record<
-          | "guardian"
-          | "automationRecovery"
-          | "gatewayRestarted"
-          | "cliHarnessContext"
-          | "claudeCliTaskNotification",
+          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
           TranslationMap
         >;
       mermaid: TranslationMap;
@@ -1019,6 +1016,7 @@ const startupEnglish = {
     portals: "Portals",
     approvals: "Approvals",
     roles: "Roles",
+    access: "Remote access",
     workboard: "Workboard",
     worktrees: "Worktrees",
     projects: "Projects",
@@ -1220,6 +1218,7 @@ const startupEnglish = {
       loadFailed: "Could not open details. Try again, or open this person’s Activity page.",
       ariaLabel: "Activity for {name}",
       person: "Person",
+      guest: "Guest",
       idleFor: "Idle for",
       localTime: "{time} local time",
       viewingNow: "Viewing now",
@@ -1702,7 +1701,6 @@ const startupEnglish = {
       guardian: {},
       automationRecovery: {},
       gatewayRestarted: {},
-      cliHarnessContext: {},
       claudeCliTaskNotification: {},
     },
     skillLearned: {},
@@ -1950,6 +1948,8 @@ const startupEnglish = {
   },
 
   openclawId: {},
+
+  accessPage: {},
 } satisfies TranslationMap;
 
 export const en: typeof startupEnglish & EnglishCatalog = startupEnglish;

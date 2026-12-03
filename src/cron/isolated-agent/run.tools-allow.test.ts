@@ -248,7 +248,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     expect(hasUsableWebSearchProviderMock).toHaveBeenCalledWith(
       expect.objectContaining({
         agentDir: "/tmp/agent-dir",
-        preferRuntimeProviders: true,
         runtimeWebSearch: expect.objectContaining({ selectedProvider: "brave" }),
       }),
     );

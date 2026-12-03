@@ -426,4 +426,8 @@ It does not relabel the publication bytes or inherit a prior aggregate verdict.
 Child-workload reuse is a separate decision: authenticate the producer tooling
 lineage, exact candidate and effective inputs, and live attempts, and apply the
 current admitted waiver policy. Set `reuse_evidence=false` to require fresh
-execution instead of selecting a historical publication source.
+execution instead of selecting a historical publication source. When reuse is
+enabled and the waiver policy has any grant for a child role, a reuse miss or
+lookup error fails that child instead of dispatching fresh work: the waiver
+exists to carry prior evidence forward, not to rerun it. To recover a
+failed FRV without rebuilding artifacts or rerunning any validation, use [receipt recovery with a later waiver ledger](/reference/full-release-validation/evidence#recover-with-a-later-waiver-ledger).

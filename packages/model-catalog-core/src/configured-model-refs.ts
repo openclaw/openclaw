@@ -9,8 +9,11 @@ export type ConfiguredModelRef = {
   path: string;
   value: string;
   kind: "selector" | "literal";
-  /** Capability-owned selectors do not select a conversational model runtime. */
-  capability?: "decision";
+  /**
+   * Capability-owned selectors do not select a conversational model runtime: `decision`
+   * models, and `media` models that generate images, video or music.
+   */
+  capability?: "decision" | "media";
 };
 
 /** Agent config keys that can contain direct model references. */
@@ -70,8 +73,15 @@ export function collectConfiguredModelRefs(
       refs.push({ path, value: value.trim(), kind, ...(capability ? { capability } : {}) });
     }
   };
-  const collectModelConfig = (path: string, value: unknown, kind: ConfiguredModelRef["kind"]) =>
-    visitModelSelectorRefs(value, path, (refPath, ref) => pushModelRef(refPath, ref, kind));
+  const collectModelConfig = (
+    path: string,
+    value: unknown,
+    kind: ConfiguredModelRef["kind"],
+    capability?: ConfiguredModelRef["capability"],
+  ) =>
+    visitModelSelectorRefs(value, path, (refPath, ref) =>
+      pushModelRef(refPath, ref, kind, capability),
+    );
   const collectReviewerModel = (path: string, tools: Record<string, unknown>) => {
     const exec = asNonArrayRecord(tools.exec);
     collectModelConfig(
@@ -94,7 +104,12 @@ export function collectConfiguredModelRefs(
     pushModelRef(`${path}.decisionModel`, agent.decisionModel, "selector", "decision");
     const mediaModels = asNonArrayRecord(agent.mediaModels);
     for (const capability of ["image", "video", "music"] as const) {
-      collectModelConfig(`${path}.mediaModels.${capability}`, mediaModels[capability], "literal");
+      collectModelConfig(
+        `${path}.mediaModels.${capability}`,
+        mediaModels[capability],
+        "literal",
+        "media",
+      );
     }
     pushModelRef(`${path}.heartbeat.model`, asOptionalRecord(agent.heartbeat)?.model, "selector");
     collectModelConfig(

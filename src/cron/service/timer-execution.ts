@@ -1,6 +1,6 @@
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { isCronWithinActiveHours } from "../active-hours.js";
+import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import {
@@ -141,7 +141,7 @@ export async function executeJobCore(
   ) {
     return {
       status: "skipped",
-      summary: "Outside this automation's active hours",
+      summary: OUTSIDE_CRON_ACTIVE_HOURS,
       admissionDeferred: job.schedule.kind === "at",
       admissionDeferredReason: "active-hours",
       executionStarted: false,
@@ -162,7 +162,7 @@ export async function executeJobCore(
       ) {
         return {
           status: "skipped",
-          summary: "Outside this automation's active hours",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
           admissionDeferred: job.schedule.kind === "at",
           admissionDeferredReason: "active-hours",
           executionStarted: false,
@@ -184,6 +184,7 @@ export async function executeJobCore(
   }
   let sessionPreparation: CronSessionRunPreparation | undefined;
   let occurrence: ScheduledOccurrence | undefined;
+  let settleSavedNotices: (() => Promise<void>) | undefined;
   try {
     if (preparesCronSessionEvents(job)) {
       const target = state.deps.resolveSessionEventTarget?.({
@@ -191,6 +192,7 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
+        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
@@ -354,7 +356,7 @@ export async function executeJobCore(
         // The condition already spent this occurrence; skip its payload without replaying it.
         return {
           status: "skipped",
-          summary: "Outside this automation's active hours",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
           executionStarted: false,
           delivered: false,
           deliveryAttempted: false,
@@ -427,6 +429,12 @@ export async function executeJobCore(
   } finally {
     occurrence?.release();
     sessionPreparation?.notices.release();
+    await settleSavedNotices?.().catch((error: unknown) => {
+      state.deps.log.warn(
+        { jobId: job.id, error: String(error) },
+        "cron: adopted notices await cleanup",
+      );
+    });
   }
 }
 
@@ -594,7 +602,7 @@ async function executeDetachedCronJob(
     interruptedByRestart: res.interruptedByRestart,
     // Forward the post-run delivery failure recorded on an otherwise
     // successful run so the service can persist it as `lastDeliveryError` and
-    // emit it on the finished event for CLI/UI/API run logs (#95419).
+    // emit it on the finished event for CLI/UI/API run logs.
     deliveryError: res.deliveryError,
     deliverySuppressionReason: res.deliverySuppressionReason,
     deliveryState: res.deliveryState,

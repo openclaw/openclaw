@@ -25,18 +25,19 @@ import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import type { MobileHostDestination } from "../chat-mobile-host.ts";
+import { hasOfflineChatDevice, showsChatMachineMenu } from "../chat-pane-placement.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { companionClearAction } from "../chat-panel-header-actions.tsx";
-import { chatPaneLayoutModel, ChatPaneLayoutHeaderActions } from "./chat-header-panel-actions.tsx";
-import type { HeaderSessionMenuPage } from "./chat-header-session-menu-mobile.tsx";
-import { ChatHeaderSessionMenu, type HeaderMenuVersions } from "./chat-header-session-menu.tsx";
+import type {
+  HeaderMenuPresentationActions,
+  HeaderSessionMenuMobileHost,
+} from "./chat-header-session-menu-mobile.tsx";
+import { ChatHeaderSessionMenu } from "./chat-header-session-menu.tsx";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
-import { ChatPaneMobileChrome } from "./chat-pane-mobile-chrome.runtime.tsx";
 import {
-  createChatMachinePresentation,
-  type ChatPanePlacementProps,
-} from "./chat-pane-placement.tsx";
-import type { HeaderMenuSessionAction } from "./chat-quick-action.tsx";
+  ChatPaneMobileChrome,
+  type MobileHeaderSlots,
+} from "./chat-pane-mobile-chrome.runtime.tsx";
+import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
 import { canManageChatSessionSharing } from "./chat-session-sharing-shared.tsx";
 // The route retains its sharing stylesheet while optional People content loads separately.
 import "../../../styles/chat/sharing-mobile.css";
@@ -46,12 +47,12 @@ registerEnglishCatalog(registerChatSessionEnglish);
 /** Composition only: destinations and resources remain owned by the pane's native host. */
 export function ChatPaneMobileComposition(props: {
   header: ChatPaneHeaderProps;
-  project?: Element;
   details: Component<{ placement?: ChatPanePlacementProps; onOpenMachine: () => void }>;
-  fallback: (
+  renderHeader: (
     sessionMenu: Element,
     machineName: () => string | undefined,
     details: Element,
+    slots: MobileHeaderSlots,
   ) => Element;
 }) {
   let disposed = false;
@@ -150,12 +151,11 @@ export function ChatPaneMobileComposition(props: {
         : props.header.placementControl?.onPlacementReclaim,
     }),
   );
-  const machine = createChatMachinePresentation(placement);
   const Details = dynamic(() => props.details);
   // The component identity and its DOM stay retained across mobile and desktop placement.
   const details = (
     <Details
-      placement={machine()?.showPlacementMenu ? placement : undefined}
+      placement={showsChatMachineMenu(placement.session) ? placement : undefined}
       onOpenMachine={() => host()?.navigate(machinePage)}
     />
   );
@@ -339,125 +339,30 @@ export function ChatPaneMobileComposition(props: {
     disposed = true;
     moveRequest()?.cancel();
   });
-  const layoutProps = merge(
-    () => props.header,
-    () => ({ mobile: props.header.mergedChrome }),
-  );
-  const layoutModel = createMemo(() => chatPaneLayoutModel(layoutProps));
-  const layoutActions = () => layoutModel().allActions;
-  // Desktop View keeps only session-pane closure; panel controls belong to their frames.
-  const desktopViewActions = () =>
-    layoutModel().actions.filter((action) => action.id === "close-pane");
-  const desktopSessionActions = (
-    native = props.header.sessionMenuAction?.sessionActions ?? [],
-  ): HeaderMenuSessionAction[] => [
-    ...native,
-    ...(!props.header.mergedChrome
-      ? layoutModel().actions.flatMap((action) =>
-          action.id === "open-split-view" && action.kind !== "status" ? [action] : [],
-        )
-      : []),
-  ];
-  const clearSideChat = createMemo(() => {
-    const model = layoutModel();
-    const source = model.sideHeaderActionView ?? model.mainHeaderActionView;
-    return source ? companionClearAction(source) : undefined;
-  });
-  const compactHeaderActions = createMemo((): HeaderMenuSessionAction[] =>
-    compactActions()
-      ? [
-          ...(props.header.onOpenDashboard
-            ? [
-                {
-                  id: "header-dashboard",
-                  label: t("pluginUi.dashboardTitle"),
-                  icon: "layoutDashboard" as const,
-                  onActivate: () => {
-                    const source = actionSource();
-                    if (source) {
-                      props.header.onOpenDashboard?.(source);
-                    }
-                  },
-                },
-              ]
-            : []),
-          {
-            id: "header-panels",
-            label: t("chat.sessionHeader.panels"),
-            icon: "sessionPanels" as const,
-            onActivate: () => {
-              host()?.reveal(actionSource());
-            },
-          },
-        ]
-      : [],
-  );
-  const nativeActions = (native: HeaderMenuSessionAction[]): HeaderMenuSessionAction[] => [
-    ...compactHeaderActions(),
-    ...(clearSideChat() ? [clearSideChat()!] : []),
-    ...(props.header.runAction
-      ? [
-          {
-            id: "stop-running-subagent",
-            label: t("chat.runControls.stopGenerating"),
-            icon: "stop" as const,
-            onActivate: () => props.header.runAction?.onAbort(),
-          },
-        ]
-      : []),
-    ...native,
-    ...(machine()?.showPlacementMenu
-      ? [
-          {
-            id: "header-machine",
-            label: t("sessionsView.placementFactMachine"),
-            icon: "monitor" as const,
-            onActivate: () => host()?.navigate(machinePage, actionSource()),
-          },
-        ]
-      : []),
-    ...(props.header.agent
-      ? [
-          {
-            id: "header-agent-settings",
-            label: t("agentChip.namedSettings", { name: props.header.agent.name }),
-            icon: "settings" as const,
-            onActivate: () => {
-              if (props.header.agent) {
-                props.header.onOpenAgentSettings?.(props.header.agent.id);
-              }
-            },
-          },
-        ]
-      : []),
-    ...(sharingAvailable() && (!props.header.mobilePeople?.header.length || incognito())
-      ? [
-          {
-            id: "header-sharing",
-            label: t("chat.sessionSharing.sharingOptions"),
-            icon: "users" as const,
-            onActivate: () => {
-              openSharing();
-            },
-          },
-        ]
-      : []),
-  ];
-  const adaptMenuPage = (page: HeaderSessionMenuPage): MobileHostDestination => ({
-    area: "details",
-    transient: true,
-    page,
-    backTo: page.backTo
-      ? adaptMenuPage(page.backTo)
-      : page.key === "session-advanced"
-        ? { area: "details" }
+  const readPresentationActions = (): HeaderMenuPresentationActions => {
+    if (!mobile()) {
+      return { kind: "desktop", header: props.header };
+    }
+    return {
+      kind: "mobile",
+      header: props.header,
+      compact: compactActions(),
+      commands: sessionCommandsAvailable(),
+      trigger: actionSource,
+      panels: () => host()?.reveal(actionSource()),
+      machine: showsChatMachineMenu(placement.session)
+        ? () => host()?.navigate(machinePage, actionSource())
         : undefined,
-  });
-  const menuHost = {
-    open: (page: HeaderSessionMenuPage, source: HTMLElement) =>
-      host()?.navigate(adaptMenuPage(page), source),
+      sharing:
+        sharingAvailable() && (!props.header.mobilePeople?.header.length || incognito())
+          ? openSharing
+          : undefined,
+    };
+  };
+  const menuHost: HeaderSessionMenuMobileHost = {
+    open: (destination, source) => host()?.navigate(destination, source),
     close: () => host()?.close(),
-    isCurrent: (page: HeaderSessionMenuPage) => {
+    isCurrent: (page) => {
       const current = host();
       return Boolean(
         presented() && current?.open && !current.suspended && current.destination.page === page,
@@ -476,25 +381,14 @@ export function ChatPaneMobileComposition(props: {
   // Keep the trigger mounted as metadata arrives or the connection changes so keyboard focus survives.
   const sessionMenuAction = () =>
     sessionCommandsAvailable() ? props.header.sessionMenuAction : undefined;
-  // Desktop versions live in the session menu; mobile lists them in Details.
-  const versions = createMemo((): HeaderMenuVersions | undefined =>
-    mobile() ||
-    props.header.catalog ||
-    !(props.header.hasVersions ?? props.header.branches.length > 1)
-      ? undefined
-      : {
-          branches: props.header.branches,
-          disabledReason: props.header.branchSwitchDisabledReason,
-          onSelect: props.header.onBranchSelect,
-        },
-  );
   const sessionMenu = (
     <Show
       when={
         mobile() ||
         props.header.sessionMenuAction ||
         (!props.header.actionsDisabled &&
-          (desktopSessionActions().length > 0 || desktopViewActions().length > 0))
+          (props.header.onClosePane ||
+            (!props.header.mergedChrome && props.header.onOpenSplitView)))
       }
     >
       <span>
@@ -502,24 +396,7 @@ export function ChatPaneMobileComposition(props: {
           ref={elementRef(registerActionsMenu)}
           {...sessionMenuAction()}
           paneTitle={sessionMenuAction() ? undefined : props.header.title}
-          composeSessionActions={(native) =>
-            mobile()
-              ? sessionCommandsAvailable()
-                ? nativeActions(native)
-                : compactHeaderActions()
-              : desktopSessionActions(native)
-          }
-          viewActions={mobile() ? layoutActions() : desktopViewActions()}
-          versions={versions()}
-          viewContent={
-            mobile() ? (
-              <ChatPaneLayoutHeaderActions
-                model={layoutModel()}
-                omitMain={props.header.panelActionDestinations?.main}
-                omitSide={props.header.panelActionDestinations?.side}
-              />
-            ) : undefined
-          }
+          readPresentationActions={readPresentationActions}
           onAction={(action) => {
             // Session keys can repeat across panes; retain the originating pane identity.
             if (mobile() && action.kind === "move-session") {
@@ -546,14 +423,12 @@ export function ChatPaneMobileComposition(props: {
   const chrome = (
     <ChatPaneMobileChrome
       header={props.header}
-      project={props.project}
-      details={details}
-      sessionMenu={sessionMenu}
+      render={(slots) => props.renderHeader(sessionMenu, machineName, details, slots)}
       mobile={mobile()}
       presented={presented()}
       incognito={incognito()}
       compactActions={compactActions()}
-      deviceOffline={machine()?.deviceOffline}
+      deviceOffline={hasOfflineChatDevice(placement.session)}
       machineName={machineName()}
       peopleControls={peopleId()}
       peopleLabel={t("chat.sessionHeader.people")}
@@ -582,9 +457,9 @@ export function ChatPaneMobileComposition(props: {
   );
   return (
     <>
-      <Show when={!presented()}>
-        {(_parked) => {
-          onSettled(() => {
+      <Show when={panePresented() ? (mobile() ? "phone" : "desktop") : "parked"} keyed>
+        {(_surface) => {
+          onSettled(() => () => {
             if (chromeRoot) {
               closeMenusWithin(chromeRoot);
             }
@@ -605,7 +480,6 @@ export function ChatPaneMobileComposition(props: {
         }}
       </Show>
       {chrome}
-      <Show when={!mobile()}>{props.fallback(sessionMenu, machineName, details)}</Show>
     </>
   );
 }

@@ -631,6 +631,9 @@ struct OpenClawChatModelSignInSheet: View {
                 Toggle(isOn: $model.confirmation) {
                     Text("Confirm").font(OpenClawChatTypography.body)
                 }
+                #if os(iOS)
+                .tint(OpenClawChatTheme.switchOn)
+                #endif
             case "select":
                 Picker(selection: $model.selection) {
                     ForEach(Array(parseWizardOptions(step.options).enumerated()), id: \.offset) { index, option in

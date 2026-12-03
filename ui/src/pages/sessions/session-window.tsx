@@ -14,7 +14,7 @@ import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
-import { type SessionRowGroup, UNGROUPED_ID } from "../../lib/sessions/grouping.ts";
+import { type SessionRowGroup, UNGROUPED_ID } from "../../lib/sessions/table-grouping.ts";
 import { getAgentIdentity, SessionRows, sessionsTableColumnCount } from "./session-row.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";
@@ -102,7 +102,9 @@ function renderGroupHeaderRow(group: SessionTableGroup, props: SessionsProps, in
 export type SessionEntry = { key: string; row?: GatewaySessionRow; group?: SessionTableGroup };
 
 // The page and its selection stay complete; only table row lifetimes are windowed.
-export function SessionWindow(props: SessionsProps & { entries: SessionEntry[] }) {
+export function SessionWindow(
+  props: SessionsProps & { entries: SessionEntry[]; categoryOptions: string[] },
+) {
   let start: HTMLTableSectionElement;
   let scroller: HTMLElement | null = null;
   let current: SessionEntry[] = [];

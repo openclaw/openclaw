@@ -86,8 +86,9 @@ timezone. The window uses local wall-clock time across daylight saving changes,
 independently of the cron expression's schedule timezone.
 
 A one-shot `at` job due outside its active hours stays pending until the window
-opens. If you edit its active hours while it is waiting, the scheduler checks the
-new window without waiting for the old retry time. Recurring `every` and `cron`
+opens. If you edit its active hours, or change `agents.defaults.userTimezone`
+while the job is waiting on a `user` window, the scheduler checks the new window
+without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
 
 ```bash
@@ -107,7 +108,9 @@ openclaw automations add \
 The same flags work with `automations edit`. Supply both window endpoints when
 adding a window; edits can change one field of an existing window. Use
 `--clear-active-hours` to remove the window, `--no-idle-only` to turn off the
-idle-only policy, or `--clear-idle-only` to remove that stored policy.
+idle-only policy, or `--clear-idle-only` to remove that stored policy. Turning
+off idle-only on a waiting one-shot makes the scheduler check it again without
+waiting for the busy retry. Its active hours still apply.
 
 Keep instructions explicit: name the sources or checklist, do not infer old
 tasks from past chats, and report changes that need attention. A human check-in
@@ -330,9 +333,12 @@ returns `fire: false`, so no model turn or visible update is produced. Observati
 errors throw and remain actionable scheduler failures; do not convert them to
 `fire: false`. A failed evaluation records the thrown message as the run's error
 and keeps no command output, so the message must carry what you need to diagnose
-it. A trigger's `exec` always waits for its command to finish within the
-trigger's time limit and returns `status: "completed"` or `"failed"`, never a
-running process; `yieldMs` and `background` have no effect there. A successful
+it. A trigger's `exec` waits for its command to finish within the trigger's time
+limit and returns `status: "completed"` or `"failed"`; `yieldMs` has no effect
+there. Only an explicit `background: true`, with the `process` tool allowed,
+returns `status: "running"` with a `sessionId` at once and leaves the command
+running after the trigger or script job ends. Without `process` it waits like
+any other command. A successful
 command's `aggregated` is exactly what the command wrote. When a command leaves a
 process running (`gh`, for example, can start a helper that outlives it),
 OpenClaw reports that in `response.warningText`, not in the output. Keep this example within the 16 KiB state limit by scoping large

@@ -29,8 +29,8 @@ export function sessionClient(connection: Connection, key: string) {
       }),
     sendChat: (runId: string, message = "Start") =>
       send("chat.send", { sessionKey: key, message, idempotencyKey: runId }),
-    resolve: async (method: string, response?: unknown) => {
-      controls.resolveDeferred(method, response);
+    resolve: async (method: string) => {
+      controls.resolveDeferred(method);
       await flushMockTimers();
     },
   };

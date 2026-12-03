@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import { lookupSessionGoalOperation } from "../../config/sessions/goals-operations-read.js";
 import type { SessionGoalOperationResult } from "../../config/sessions/goals-operations.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
@@ -54,7 +55,6 @@ import {
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
-import { captureChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
 import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
@@ -129,6 +129,7 @@ export async function handleChatSendWithStorage(
     interruptedActiveRun,
     lifecycleGeneration,
     messageInjectionTarget,
+    replaceQuestion,
   } = admission;
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
@@ -456,6 +457,10 @@ export async function handleChatSendWithStorage(
         if (!goalResult || !persistedUserTurn?.sessionEntry) {
           throw new Error("Goal and its input were not durably admitted.");
         }
+        if (goalOperation.action === "start") {
+          const starter = admission.sourceRef.adapter.initiatingPersonalOperator;
+          recordGoalStarter({ sessionKey, goalId: goalResult.goalId }, starter);
+        }
         if (admission.initialSessionEntry) {
           await recordSessionCreated(session.cfg, {
             sessionKey,
@@ -497,9 +502,12 @@ export async function handleChatSendWithStorage(
       authority: admission.operatorAuthority,
       log: context.logGateway,
     });
-    if (approvedInput) {
+    // Input the runtime commits later still resolves here, so its voice
+    // transcript reaches the prompt before dispatch builds it.
+    const agentInput = approvedInput ?? (await userTurnRecorder.resolveMessage());
+    if (agentInput) {
       preparedUserTurn.applyApprovedText(
-        extractTextFromChatContent(approvedInput.content, {
+        extractTextFromChatContent(agentInput.content, {
           joinWith: "\n",
           normalizeText: (value) => value,
         }) ?? "",
@@ -548,14 +556,7 @@ export async function handleChatSendWithStorage(
       imageOrder,
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
-      replaceQuestion: captureChatSendQuestionReplacement(
-        handlerOptions,
-        request,
-        sessionKey,
-        messageInjectionTarget?.runId,
-        isInternalTextSlashCommandTurn,
-        admission.operatorAuthority?.grant,
-      ),
+      replaceQuestion,
       logGateway: context.logGateway,
       assertCurrent:
         req.expectedProfileId === undefined &&
@@ -643,6 +644,7 @@ export async function handleChatSendWithStorage(
       client,
       context,
       toolsAllow: options?.toolsAllow,
+      readCompletionError: options?.readCompletionError,
       deferWorkspaceBootstrap: options?.deferWorkspaceBootstrap,
       prepareAssistantTranscriptMessage: options?.prepareAssistantTranscriptMessage,
       skillLibrary: {

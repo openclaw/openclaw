@@ -186,7 +186,8 @@ export async function handleEmbeddedAssistantFailure(input: {
     !continuationFallback &&
     (terminalAssistantError ||
       isEmbeddedRunTimeoutFinal(attempt) ||
-      !isCurrentAttemptReplaySafe(attempt))
+      !isCurrentAttemptReplaySafe(attempt) ||
+      (assistantFailoverReason === "rate_limit" && !attempt.replayMetadata.replaySafe))
   ) {
     return buildOutcome(input, {
       action: "proceed",
@@ -395,7 +396,9 @@ export async function handleEmbeddedAssistantFailure(input: {
   ): never => {
     const error = new FailoverError(message, {
       ...details,
-      userMessage: errorCopy?.providerAuthored ? errorCopy.text : undefined,
+      ...(errorCopy?.providerAuthored
+        ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
+        : {}),
     });
     if (decision.action === "surface_error" && error.reason === "format") {
       // A different model cannot repair a rejected request. Context overflow

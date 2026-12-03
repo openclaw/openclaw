@@ -3,6 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { detectMime } from "@openclaw/media-core/mime";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Minimatch, type MinimatchOptions } from "minimatch";
@@ -383,12 +384,19 @@ export async function listMemoryFiles(
   return deduped;
 }
 
-async function readIndexingFile(read: () => ReturnType<typeof readRegularFile>, label: string) {
+async function readIndexingFile(params: Parameters<typeof readRegularFile>[0], label: string) {
   try {
-    return await retryTransientMemoryRead(read, label);
+    return await retryTransientMemoryRead(() => readRegularFile(params), label);
   } catch (error) {
     if (isFileMissingError(error)) {
       return null;
+    }
+    if (error instanceof FsSafeError && error.code === "path-mismatch") {
+      // Deletion after open is also a path mismatch. Existing replacements must still fail.
+      const missing = await fs.lstat(params.filePath).then(() => false, isFileMissingError);
+      if (missing) {
+        return null;
+      }
     }
     throw error;
   }
@@ -410,11 +418,10 @@ export async function buildFileEntry(
     return null;
   }
   const read = await readIndexingFile(
-    () =>
-      readRegularFile({
-        filePath: absPath,
-        maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
-      }),
+    {
+      filePath: absPath,
+      maxBytes: modality ? multimodalSettings.maxFileBytes : undefined,
+    },
     modality ? `read multimodal memory file ${absPath}` : `read memory index file ${absPath}`,
   );
   if (!read) {
@@ -478,7 +485,7 @@ export async function buildMultimodalChunkForIndexing(
     return null;
   }
   const read = await readIndexingFile(
-    () => readRegularFile({ filePath: entry.absPath, maxBytes: entry.size }),
+    { filePath: entry.absPath, maxBytes: entry.size },
     `read multimodal indexing file ${entry.absPath}`,
   );
   if (!read) {

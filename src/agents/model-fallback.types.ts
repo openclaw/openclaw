@@ -1,5 +1,6 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { AgentTerminalSnapshot } from "./agent-terminal-snapshot.js";
+import type { RateLimitAccountResets } from "./auth-profiles/usage-state.js";
 import type { FailoverReason } from "./failover/signal.js";
 
 export const MODEL_FALLBACK_SKIPPED_CODE = "MODEL_FALLBACK_SKIPPED";
@@ -29,6 +30,7 @@ export type FallbackAttempt = ModelCandidate & {
   error: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitAccounts?: RateLimitAccountResets;
   reason?: FailoverReason;
   authMode?: string;
   status?: number;

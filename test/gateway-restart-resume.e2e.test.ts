@@ -27,7 +27,6 @@ import {
   connectProxiedRestartOperator,
   connectRestartClient,
   readRestartSession,
-  restartEnv,
   restartProviderServer,
   restartResumeEnv,
   restartToolNames,
@@ -442,7 +441,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
     },
     release: (cycle: number) => {
       const held = heldResumes.get(cycle);
-      assert(held, "The resumed stream was never admitted");
+      assert(held && !held.response.destroyed, "The resumed provider request must still be open");
       releasedResumes.add(cycle);
       writeOpenAiResponsesText(held.response, {
         text: `RESUMED_${cycle}_stream`,
@@ -471,7 +470,7 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(buildMockOpenAiResponsesProvider(provider.baseUrl)),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(instance.logs());
@@ -832,7 +831,7 @@ it.skipIf(process.platform === "win32")(
       name: "restart-automation-owner",
       signal,
       config: { ...restartResumeConfig(model), cron: { enabled: true } },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_SKIP_CRON: "0" },
+      env: { ...restartResumeEnv, OPENCLAW_SKIP_CRON: "0" },
     });
     let client: Awaited<ReturnType<typeof connectRestartClient>> | undefined;
     onTestFailed(() => {
@@ -881,6 +880,10 @@ it.skipIf(process.platform === "win32")(
         await closeOpenClawAgentDatabasesAsync();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
+        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+          pid: instance.child?.pid,
+          port: instance.port,
+        });
         await provider.wait("resume:1:stream");
         provider.release(1);
         await vi.waitFor(
@@ -958,7 +961,7 @@ it.skipIf(process.platform === "win32")(
           controlUi: { enabled: false, allowedOrigins: [origin] },
         },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     const connectAs = (user: string, requested = scopes) =>
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
@@ -1100,7 +1103,7 @@ it.skipIf(process.platform === "win32")(
           controlUi: { enabled: false, allowedOrigins: [origin] },
         },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     const connectAs = (user: string, requested: string[]) =>
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
@@ -1167,6 +1170,10 @@ it.skipIf(process.platform === "win32")(
         await closeOpenClawStateDatabaseAsync();
         await instance.startGateway();
         client = await connectAs(email, scopes);
+        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+          pid: instance.child?.pid,
+          port: instance.port,
+        });
         await provider.wait("resume:2:stream");
         provider.release(2);
         await vi.waitFor(
@@ -1228,7 +1235,7 @@ it.skipIf(process.platform === "win32").for([
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(model),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(`${instance.logs()}\n`);
@@ -1354,7 +1361,7 @@ it.skipIf(process.platform === "win32")(
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config,
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(instance.logs());
@@ -1619,7 +1626,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
       sessionKey: string,
       message: string,
       queueMode?: "followup" | "steer",
-      options?: { timeoutMs?: number; suppressCommandInterpretation?: boolean },
+      options?: { suppressCommandInterpretation?: boolean },
     ) =>
       client!.request<{ runId: string }>(
         "chat.send",
@@ -1630,7 +1637,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
           suppressCommandInterpretation: options?.suppressCommandInterpretation,
           ...(queueMode ? { queueMode } : {}),
         },
-        { expectFinal: false, timeoutMs: options?.timeoutMs },
+        { expectFinal: false },
       );
     await runQaGatewayFixture(
       async () => {
@@ -1910,12 +1917,10 @@ it.skipIf(process.platform === "win32").for([true, false])(
             )
             .toContain(RESUME);
           // Admission must finish while the resumed provider request is still held.
-          await expect
-            .soft(
-              race(send(key(cycle, "stream"), fresh(cycle), "steer", { timeoutMs: 2_000 })),
-              "a fresh message must not wait behind restart recovery admission",
-            )
-            .resolves.toMatchObject({ runId: expect.any(String) });
+          await expect(
+            race(send(key(cycle, "stream"), fresh(cycle), "steer")),
+            "a fresh message must not wait behind restart recovery admission",
+          ).resolves.toMatchObject({ runId: expect.any(String) });
           provider.release(cycle);
           const expectedReplies: Array<{ name: Case; text: string }> = [
             ...cases
