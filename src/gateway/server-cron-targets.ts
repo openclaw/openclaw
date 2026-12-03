@@ -228,7 +228,10 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, ...eventOpts } = opts ?? {};
+    if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
+      throw new Error("Cron notice's recorded conversation now resolves to a different session.");
+    }
     // A job notice is fixed runtime text: post it to the conversation directly, so it shows even
     // when the conversation's own model cannot run. Its turn stays as the agent's hidden repair
     // input. With no session to post into yet, the turn's visible input carries it.

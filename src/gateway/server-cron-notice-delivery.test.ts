@@ -84,3 +84,28 @@ it("shows a cron system notice once when the owner conversation's model cannot r
     handoff.mockRestore();
   }
 });
+it("declines a captured failure notice before posting when its session resolves to another key", () => {
+  const config: OpenClawConfig = { session: { scope: "global" } };
+  setRuntimeConfigSnapshot(config);
+  const { context } = createCronFixture(undefined, config);
+  const enqueue = createGatewayCronTargetResolver(
+    process.env,
+    { warn: vi.fn() },
+    () => context,
+  ).enqueueSessionEvent;
+  const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
+  try {
+    expect(() =>
+      enqueue("Automation failed", {
+        jobId: "watcher",
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        deliver: false,
+        requireExactSessionKey: true,
+      }),
+    ).toThrow("recorded conversation now resolves to a different session");
+    expect(handoff).not.toHaveBeenCalled();
+  } finally {
+    handoff.mockRestore();
+  }
+});

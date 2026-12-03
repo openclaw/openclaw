@@ -6,6 +6,7 @@ import { readSessionEntriesFromStoreInWorker } from "../../config/sessions/sessi
 import { foldedSessionKeyAliasCandidates } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { resolveCronAgentSessionKey } from "./session-key.js";
@@ -67,9 +68,23 @@ export async function readCronDeliveryTargetContexts(
     }
   });
   const recovered = await extractDeliveryInfoBatch(
-    planned.map((item) =>
-      item.ok ? { sessionKey: item.value.threadSessionKey, agentId: item.value.agentId } : {},
-    ),
+    planned.map((item, index) => {
+      if (!item.ok) {
+        return {};
+      }
+      const { agentId, threadSessionKey } = item.value;
+      // Alias recovery prefers a routable row. Only the captured row can route this notice
+      // if a configuration change has rebound its address to another conversation.
+      if (
+        requests[index]?.boundConversationKey &&
+        threadSessionKey &&
+        resolveSessionStoreKey({ cfg, sessionKey: threadSessionKey, storeAgentId: agentId }) !==
+          threadSessionKey
+      ) {
+        return {};
+      }
+      return { sessionKey: threadSessionKey, agentId };
+    }),
     { cfg },
   );
   const targets = new Set<CronDeliveryReadPlan>();
