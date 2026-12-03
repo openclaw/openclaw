@@ -45,8 +45,7 @@ import type {
   SessionListModelFactsLookup,
   SessionListTargetLookup,
 } from "./session-list-target.js";
-import type { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
-import type { EntryRow } from "./session-row-projection-record.js";
+import { identity as physicalRowIdentity, type EntryRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import type {
   SessionActorProfileIdentity,
@@ -687,9 +686,14 @@ export function filterSessionEntries(
 /** Open membership is metadata; running state is read from the current runtime owners. */
 export function projectSessionOwnerRunningCounts(
   selection: SessionEntrySelection,
-  projection: SessionRowProjection,
-  presentation: ReturnType<typeof prepareProjectedSessionPresentation>,
-  getTarget: (key: string) => Pick<EntryRow, "generation"> | undefined,
+  projection: Pick<SessionRowProjection, "selectEntries" | "readLinkedWorkParents">,
+  presentation: {
+    rowContext: SessionListRowContext;
+    executionCandidates(): ReadonlySet<string> | undefined;
+    active(row: EntryRow): ReturnType<SessionListActiveRunProjector> | undefined;
+    canReadLinkedEntry?: Parameters<SessionRowProjection["readLinkedWorkParents"]>[1];
+  },
+  getTarget: (key: string) => Parameters<typeof physicalRowIdentity>[0] | undefined,
   now: number,
   activeOnly?: boolean,
 ): SessionEntrySelection {
@@ -719,7 +723,11 @@ export function projectSessionOwnerRunningCounts(
         ? JSON.stringify([row.key, row.agentId])
         : row.key;
     const profile = profiles.get(key);
-    if (!profile || getTarget(key)?.generation !== row.generation) {
+    if (!profile) {
+      return;
+    }
+    const selected = getTarget(key);
+    if (!selected || physicalRowIdentity(selected) !== physicalRowIdentity(row)) {
       return;
     }
     expiresAt = Math.min(expiresAt, deadline);

@@ -21,7 +21,7 @@ import type {
   SessionEntrySelection,
   SessionListFilterParams,
 } from "../../src/gateway/session-list-filters.js";
-import type { SessionListTargetLookup } from "../../src/gateway/session-list-target.js";
+import type { EntryRow } from "../../src/gateway/session-row-projection-record.js";
 
 const { values } = parseArgs({
   options: {
@@ -72,13 +72,19 @@ if (!values.sample) {
   const depth = 100;
   const iterations = 500;
   const runs = new Map<string, SubagentRunReadRecord>();
-  const rows = new Map<string, NonNullable<ReturnType<SessionListTargetLookup>>>();
+  const rows = new Map<string, EntryRow>();
+  const storeTarget = { agentId: "synthetic", storePath: "/synthetic/owner-counts.sqlite" };
   const profiles = new Map<string, string>();
-  function addRow(key: string) {
+  function addRow(key: string, parent?: string) {
     rows.set(key, {
-      storeKey: key,
-      agentId: "synthetic",
-      entry: { sessionId: key, updatedAt: now },
+      key,
+      agentId: storeTarget.agentId,
+      storeTarget,
+      generation: key,
+      databaseFactsRevision: 0,
+      membership: new Set(),
+      parents: new Set(parent ? [parent] : []),
+      entry: { sessionId: key, updatedAt: now, spawnedBy: parent },
       selection: {
         agentId: "synthetic",
         isCronRun: false,
@@ -108,7 +114,7 @@ if (!values.sample) {
             : { status: "terminal", endedAt: now - 500 },
         delivery: { status: "not_required" },
       });
-      addRow(key);
+      addRow(key, parent);
       parent = key;
     }
   }
@@ -159,7 +165,7 @@ if (!values.sample) {
       priorProject: filters.projectSessionOwnerRunningCounts as unknown as (
         params: SessionListFilterParams,
         selection: SessionEntrySelection,
-        candidates: () => Iterable<string>,
+        candidates?: () => Iterable<string>,
       ) => SessionEntrySelection,
     };
   }
@@ -182,6 +188,7 @@ if (!values.sample) {
         throw new Error("Owner counts must not select models");
       },
     };
+    const getTarget = (key: string) => rows.get(key);
     const params: SessionListFilterParams = {
       cfg: {},
       opts: {},
@@ -189,7 +196,7 @@ if (!values.sample) {
       configuredAgentIds: new Set(["synthetic"]),
       now,
       getRowContext: () => context,
-      getTarget: (key) => rows.get(key),
+      getTarget,
       involvementKeys: () => new Set(),
     };
     const candidateKeys = () => {
@@ -208,12 +215,32 @@ if (!values.sample) {
           )
         : context.subagentRuns.activeRequesterSessionKeys();
     };
+    const projection: Parameters<typeof source.project>[1] = {
+      selectEntries(query) {
+        assert(query?.candidateSessionIdsOrKeys);
+        // The fixture uses each session key as its session ID.
+        return Array.from(query.candidateSessionIdsOrKeys, (key) => rows.get(key)!);
+      },
+      readLinkedWorkParents(row) {
+        return Array.from(row.parents, (key) => rows.get(key)!);
+      },
+    };
+    const presentation: Parameters<typeof source.project>[2] = {
+      rowContext: context,
+      executionCandidates: () => undefined,
+      active: () => undefined,
+    };
     return () => {
-      context.subagentRuns = index.atTime(clock++);
-      return (
-        "requesterSessionKeys" in context.subagentRuns
-          ? source.priorProject(params, selection, candidateKeys)
-          : source.project(params, selection)
+      const at = clock++;
+      context.subagentRuns = index.atTime(at);
+      if (typeof context.subagentRuns.activeChildSessionKeys === "function") {
+        return source.project(selection, projection, presentation, getTarget, at)
+          .ownerSessionCounts!;
+      }
+      return source.priorProject(
+        params,
+        selection,
+        "requesterSessionKeys" in context.subagentRuns ? candidateKeys : undefined,
       ).ownerSessionCounts!;
     };
   }
