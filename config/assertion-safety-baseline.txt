@@ -1086,7 +1086,7 @@ src/agents/embedded-agent-runner/run/attempt-client-tools.ts	1
 src/agents/embedded-agent-runner/run/attempt-context-summary.ts	2
 src/agents/embedded-agent-runner/run/attempt-execution-phase.ts	1
 src/agents/embedded-agent-runner/run/attempt-history.ts	8
-src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts	5
+src/agents/embedded-agent-runner/run/attempt-llm-boundary.ts	3
 src/agents/embedded-agent-runner/run/attempt-normalization.ts	1
 src/agents/embedded-agent-runner/run/attempt-prompt-build.ts	1
 src/agents/embedded-agent-runner/run/attempt-prompt-helpers.ts	4
@@ -1582,7 +1582,7 @@ src/config/sessions/session-accessor.sqlite-transcript-write.ts	2
 src/config/sessions/session-accessor.sqlite-visible-cursor.ts	1
 src/config/sessions/session-accessor.transcript-range.worker.ts	3
 src/config/sessions/session-accessor.transcript-turn.ts	1
-src/config/sessions/session-reset-boundary-event.ts	2
+src/config/sessions/session-reset-boundary-event.ts	1
 src/config/sessions/session-snapshot-merge.ts	8
 src/config/sessions/session-sqlite-target.ts	2
 src/config/sessions/session-store-config.ts	1

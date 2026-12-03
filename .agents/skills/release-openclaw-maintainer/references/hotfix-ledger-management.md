@@ -125,8 +125,9 @@ Review these fixes:
 - **Main intake:** every eligible main fix after the window start through K
   (by commit reachability, not ledger dates) that is not in B. Stable and
   extended-stable include `beta_and_stable` and `needs_review`; beta also includes `beta`.
-- **Shipped fixes:** every fix with a destination commit in `B..H`, including
-  release-only fixes.
+
+Fixes this release ships are not review items: their rows come from applying
+them (see Apply/verify), including release-only fixes.
 
 Ancestry, `-x` provenance, and patch equivalence establish baseline coverage.
 Do not create rows just to restate historical baseline coverage. Outside the
@@ -137,14 +138,9 @@ release destination; do not wait for them to ship before recording a decision.
 The [release-track thresholds](backport-discovery.md#select-by-release-track)
 choose which `needed` fixes are picked, not which in-scope fixes are assessed.
 
-The shortlist reviews for [2026.11.11](https://github.com/openclaw/openclaw/pull/208114)
-and [2026.11.12](https://github.com/openclaw/openclaw/pull/208158) left
-[1,267 eligible fixes undecided](https://github.com/openclaw/openclaw/pull/208144),
-including sibling release-only fixes. The subsequent whole-ledger rule produced
-[11,646 assessments for 2026.11.13](https://github.com/openclaw/openclaw/pull/211003),
-8,190 for fixes older than the 11.x branch point; 2026.12.1 and its beta.3 and
-beta.4 records each reached roughly 11,600–12,700. Review the full window, not a
-shortlist or the entire historical ledger.
+Review the full window, not a shortlist or the entire historical ledger: a
+shortlist leaves eligible fixes undecided, and a whole-ledger review creates
+thousands of rows for fixes the baseline already contains.
 
 Freeze and closeout require zero missing or `unknown` in-scope assessments.
 Only the release operator can waive specific named hotfixes; record each

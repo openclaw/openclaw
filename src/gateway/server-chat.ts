@@ -1246,4 +1246,3 @@ export function createAgentEventHandler({
     retireTranscript: transcriptPublication.retireTranscript,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

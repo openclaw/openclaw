@@ -478,7 +478,7 @@ export function createUserTurnTranscriptRecorder(
           : undefined;
       if (lateMediaMessage) {
         // Durable admission fixes the original bytes, including while projection
-        // capture is preparing dispatch. New media belongs to a separate turn (#99495).
+        // capture is preparing dispatch. New media belongs to a separate turn.
         if (!runtimePersisted && !persistedResult && message) {
           const admittedResult = await persistMessage(message, updateMode);
           if (admittedResult) {

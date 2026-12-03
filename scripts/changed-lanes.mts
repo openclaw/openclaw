@@ -97,10 +97,12 @@ export function hasConfigDocInput(changedPaths: string[]): boolean {
   );
 }
 
-/** Line-cap ratchet inputs: counted sources plus the Oxlint cap configuration. */
-export function hasLineCapRatchetInput(changedPaths: string[]): boolean {
-  return changedPaths.some(
-    (file) => /\.(?:ts|tsx|mts|mjs)$/u.test(file) || file === ".oxlintrc.json",
+/** Inputs for the repository-wide environment-name and blanket lint-disable checks. */
+export function hasSourcePolicyInput(changedPaths: string[]): boolean {
+  return changedPaths.some((file) =>
+    /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|config\/env-var-count-budget\.txt$|scripts\/(?:check-env-var-count|check-lint-disables|lib\/shrink-ratchet)\.mts$)/u.test(
+      file,
+    ),
   );
 }
 
