@@ -462,7 +462,7 @@ extension ConnectionSettingsView {
                     .fill(self.healthStore.state.tint)
                     .frame(width: 8, height: 8)
                 if showsHelp, !self.healthStore.isRefreshing {
-                    Text("Health check could not connect to the local Gateway.")
+                    Text("Gateway connection failed.")
                 } else {
                     Text(self.healthStore.summaryLine)
                 }
