@@ -91,6 +91,8 @@ export type SessionEntryPage = {
   lines: string[];
   /** 1-indexed JSONL source line per exported line. */
   lineMap: number[];
+  /** Original transcript entry ID for each line, when present on the record. */
+  entryIds?: Array<string | null>;
   /** Epoch ms per exported line; 0 means unknown timestamp. */
   messageTimestampsMs: number[];
   lineProvenance: MemoryEntryProvenance[];

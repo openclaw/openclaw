@@ -445,7 +445,7 @@ export async function convergeUpdatePlugins(params: {
             ...messages.map<UpdateStepResult>((message, index) => ({
               name: doctor
                 ? `post-plugin-doctor-warning-${index + 1}`
-                : `finalize:plugins:${index}`,
+                : `warning:finalize:plugins:${index}`,
               command: doctor ? "openclaw doctor --fix" : "openclaw plugins update",
               cwd: postUpdateRoot,
               durationMs: 0,

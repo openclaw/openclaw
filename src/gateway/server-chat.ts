@@ -892,9 +892,6 @@ export function createAgentEventHandler({
       evt.contextClaimId,
       evt.lifecycleGeneration,
     );
-    if (!isCurrent()) {
-      return;
-    }
     const lifecyclePhase =
       evt.stream === "lifecycle" && typeof evt.data?.phase === "string" ? evt.data.phase : null;
 
@@ -1249,4 +1246,3 @@ export function createAgentEventHandler({
     retireTranscript: transcriptPublication.retireTranscript,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

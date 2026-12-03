@@ -191,6 +191,15 @@ it("preserves filter-chip order, session-only title, labels, and clear callbacks
   expect(onClearSessions).toHaveBeenCalledOnce();
 });
 
+it("shows a count without exposing routing keys for a multiple-session filter", () => {
+  const props = usageFixture({}, { selectedSessions: ["agent:main:first", "agent:main:second"] });
+  const { container } = mountView(() => renderFilterChips([], props));
+
+  const chip = container.querySelector(".filter-chip");
+  expect(chip?.textContent).toContain("Session: 2 sessions");
+  expect(chip?.getAttribute("title")).toBeNull();
+});
+
 describe("SessionsCard", () => {
   const session = (key: string, tokens = 100): UsageSessionEntry => ({
     key,

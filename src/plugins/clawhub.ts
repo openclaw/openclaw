@@ -907,4 +907,3 @@ export async function installPluginFromClawHub(
     });
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

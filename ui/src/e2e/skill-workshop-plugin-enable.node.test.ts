@@ -6,10 +6,15 @@ import {
   GatewayClientRequestTimeoutError,
 } from "../../../packages/gateway-client/src/request-error.js";
 import type { GatewayClient } from "../../../src/gateway/client.ts";
+import { WorkshopPluginAvailabilityOwner } from "../pages/skill-workshop/plugin-availability.ts";
+import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { disableWorkshopWhenIdle } from "./skill-workshop-plugin-enable.test-support.ts";
 
 const { delay } = vi.hoisted(() => ({ delay: vi.fn<(ms: number) => Promise<void>>() }));
-vi.mock("node:timers/promises", () => ({ setTimeout: delay }));
+vi.mock("@openclaw/retry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/retry")>()),
+  sleepWithAbort: delay,
+}));
 
 async function refusal(overrides: ConstructorParameters<typeof GatewayClientRequestError>[0] = {}) {
   const pending = new GatewayPendingRequests({
@@ -46,7 +51,7 @@ async function refusal(overrides: ConstructorParameters<typeof GatewayClientRequ
   return await response.catch((error: unknown) => error);
 }
 
-describe("Skill Workshop cleanup admission", () => {
+describe("Skill Workshop mutation admission", () => {
   let now = 0;
   beforeEach(() => {
     now = 0;
@@ -57,11 +62,34 @@ describe("Skill Workshop cleanup admission", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it("finishes one enable action after a refused attempt", async () => {
+    const enable = vi
+      .fn()
+      .mockRejectedValueOnce(await refusal())
+      .mockResolvedValue({});
+    const owner = new WorkshopPluginAvailabilityOwner(() => {});
+    owner.sync(
+      createTestGatewayClient((method) =>
+        method === "plugins.list"
+          ? { plugins: [{ id: "skill-workshop", enabled: false }] }
+          : enable(),
+      ),
+    );
+    try {
+      await vi.waitFor(() => expect(owner.state?.status).toBe("off"));
+      await owner.enable();
+      expect(enable).toHaveBeenCalledTimes(2);
+      expect(owner.state).toMatchObject({ status: "off", enabling: true, error: null });
+    } finally {
+      owner.dispose();
+    }
+  });
+
   it("waits for a correlated refusal before repeating only the disable request", async () => {
     const request = vi.fn<GatewayClient["request"]>();
     request.mockRejectedValueOnce(await refusal()).mockResolvedValueOnce({});
     await disableWorkshopWhenIdle({ request });
-    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000);
+    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000, undefined);
     expect(request.mock.calls).toEqual([
       ["plugins.setEnabled", { pluginId: "skill-workshop", enabled: false }, { timeoutMs: 20_000 }],
       ["plugins.setEnabled", { pluginId: "skill-workshop", enabled: false }, { timeoutMs: 20_000 }],
@@ -125,6 +153,6 @@ describe("Skill Workshop cleanup admission", () => {
     });
     await expect(disableWorkshopWhenIdle({ request })).rejects.toBe(error);
     expect(request).toHaveBeenCalledOnce();
-    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000);
+    expect(delay).toHaveBeenCalledExactlyOnceWith(1_000, undefined);
   });
 });

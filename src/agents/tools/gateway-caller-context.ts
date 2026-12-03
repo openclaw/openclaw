@@ -41,6 +41,7 @@ import {
   type AdmittedRunContext,
   type OperationalRunInstanceRef,
 } from "../admitted-run-context.js";
+import { runOutsideSessionMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
 import type { WebchatMcpRequester } from "../agent-bundle-mcp-webchat-requester.types.js";
 import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
 import {
@@ -66,6 +67,8 @@ type GatewayToolCallerIdentity = {
   personalToolSelection?: GatewayToolOperatorSelection;
   agentId: string;
   sessionKey: string;
+  /** Exact transcript input for the caller's current turn, when already committed. */
+  userTurnEntryId?: string;
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
@@ -233,6 +236,17 @@ export function createAdmittedGatewayToolCallerIdentity(
 
 export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | undefined {
   return gatewayToolCallerStorage.getStore();
+}
+
+export function captureGatewayForkRequester(sessionKey: string, agentId: string) {
+  const caller = getGatewayToolCallerIdentity();
+  if (caller?.sessionKey !== sessionKey || !caller.userTurnEntryId) {
+    return undefined;
+  }
+  return {
+    userEntryId: caller.userTurnEntryId,
+    runId: caller.agentId === agentId ? caller.operationalRunInstance?.runId : undefined,
+  };
 }
 
 /** The requester a retained continuation re-entered, for its next agent admission. */
@@ -427,7 +441,7 @@ export async function prepareGatewayToolCallerAssertion(): Promise<{
 
 /** Process-owned work must not retain the turn that authorized its launch. */
 export function withoutGatewayToolCallerIdentity<T>(run: () => T): T {
-  return gatewayToolCallerStorage.exit(run);
+  return gatewayToolCallerStorage.exit(() => runOutsideSessionMcpToolCallAuthority(run));
 }
 
 export async function withGatewayToolCallerIdentity<T>(
@@ -495,6 +509,7 @@ export async function withGatewayToolCallerIdentity<T>(
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:

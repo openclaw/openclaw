@@ -33,6 +33,7 @@ export function createDeferredGatewayUpdateCheck(params: {
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
   getClientConnIds: (filter?: (client: GatewayClient) => boolean) => ReadonlySet<string>;
   waitForPostReadyWork?: () => Promise<void>;
+  waitForNoticeRecovery?: () => Promise<unknown>;
   isClosing?: () => boolean;
   activeWorkInspectors?: Partial<GatewayActiveWorkInspectors>;
 }): { start: () => void; stop: () => Promise<void> } {
@@ -109,6 +110,7 @@ export function createDeferredGatewayUpdateCheck(params: {
       broadcast: (event, payload) =>
         params.broadcastToConnIds(event, payload, params.getClientConnIds()),
       log: params.log,
+      waitForNoticeRecovery: params.waitForNoticeRecovery,
     });
     void (async () => {
       if (params.waitForPostReadyWork) {

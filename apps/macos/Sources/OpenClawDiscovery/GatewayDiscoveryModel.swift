@@ -82,7 +82,7 @@ public final class GatewayDiscoveryModel {
     private var localIdentity: LocalIdentity
     private let localDisplayName: @Sendable () -> String?
     @ObservationIgnored private var localIdentityTask: Task<Void, Never>?
-    private let filterLocalGateways: Bool
+    let filterLocalGateways: Bool
     private var resolvedServiceByID: [String: ResolvedGatewayService] = [:]
     private var pendingServiceResolvers: [String: BonjourServiceResolver<ResolvedGatewayService>] = [:]
     private var wideAreaFallbackTask: Task<Void, Never>?

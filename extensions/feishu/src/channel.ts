@@ -969,7 +969,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                   // cannot carry `propagateMediaUploadFailure`, so stamp the
                   // marker here and let `sendFeishuFallbackPayload` re-throw the
                   // upload failure instead of returning a fallback-text `ok:true`
-                  // receipt (issue #112244, ClawSweeper P1). Scoped to `send`
+                  // receipt. Scoped to `send`
                   // only — thread-reply keeps its existing fallback behavior.
                   ...(ctx.action === "send"
                     ? {
@@ -1515,4 +1515,3 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
     threading: feishuThreading,
     outbound: feishuOutboundAdapter,
   });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

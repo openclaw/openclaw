@@ -16,6 +16,7 @@ import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { MODEL_RUN_OUTPUT } from "../../gateway/events.js";
 import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
@@ -439,6 +440,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
               method: "agent",
               params,
               expectFinal: true,
+              caps: [MODEL_RUN_OUTPUT],
               signal,
               timeoutMs: 120_000,
               // Provider/model overrides require trusted-operator scope. Use the backend
@@ -452,7 +454,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           );
         }
         // A running Gateway owns the shared credentials, including OAuth refresh. A local
-        // run must not refresh them beside it, so it runs through that Gateway (#198108).
+        // run must not refresh them beside it, so it runs through that Gateway.
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
         return await runWithLocalStateOwner({
           method: "infer model run",
