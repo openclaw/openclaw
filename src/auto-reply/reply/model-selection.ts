@@ -706,7 +706,7 @@ export async function createModelSelectionState(params: {
     return {
       level,
       preparedModelProfile,
-      preparedThinkingCatalog: profileDefaultLevel !== undefined ? catalog : undefined,
+      preparedThinkingCatalog: preparedModelProfile ? catalog : undefined,
     };
   };
 

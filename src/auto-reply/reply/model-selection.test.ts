@@ -341,55 +341,66 @@ describe("catalog and thinking selection", () => {
     expect(resolve).toHaveBeenCalledTimes(3);
   });
 
-  it("prepares the inference default from the hydrated row and carries that exact scope", async () => {
-    const provider = "fixture-provider";
-    const model = "fixture-model";
-    const resolve: PreparedThinkingPolicy["resolve"] = (context) => ({
-      levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
-      defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
-    });
-    const allowed = {
-      provider,
-      id: model,
-      name: "Fixture",
-      reasoning: true,
-      params: { canonicalModelId: "allowed-A" },
-      [PREPARED_THINKING_POLICY]: { resolve },
-    };
-    const hydrated = { ...allowed, params: { canonicalModelId: "runtime-B" } };
-    vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([hydrated]);
-    const state = await createInitialState({}, provider, model, {
-      hasModelDirective: true,
-      preparedModelCatalog: preparedCatalog([allowed]),
-    });
-    vi.mocked(loadProviderScopedThinkingCatalog).mockClear();
-    const fixture = { provider, modelId: model, wireModelId: model };
-    const early = prepareThinkingProfileFixture({
-      ...fixture,
-      catalogCanonicalModelId: "allowed-A",
-      level: "low",
-    });
-    const final = prepareThinkingProfileFixture({
-      ...fixture,
-      catalogCanonicalModelId: "runtime-B",
-      level: "high",
-    });
-    using select = vi
-      .spyOn(builtInProfiles, "resolveBuiltInModelProfile")
-      .mockReturnValue(final.modelProfile);
-    const selection = { provider, model, agentRuntime: "openclaw" };
-    const admitted = await state.resolvePreparedThinkingDefault(selection, early);
-    expect(admitted.level).toBe("high");
-    expect(admitted.preparedModelProfile?.catalogCanonicalModelId).toBe("runtime-B");
-    expect(admitted.preparedModelProfile?.modelProfile).toBe(final.modelProfile);
-    expect(admitted.preparedThinkingCatalog?.[0]?.params).toEqual(hydrated.params);
-    expect(select).toHaveBeenCalledWith(
-      expect.objectContaining({ catalogCanonicalModelId: "runtime-B" }),
-      undefined,
-      undefined,
-    );
-    expect(loadProviderScopedThinkingCatalog).toHaveBeenCalledOnce();
-  });
+  it.each(["high", undefined] as const)(
+    "keeps the hydrated scope when its profile default is %s",
+    async (runtimeLevel) => {
+      const provider = "fixture-provider";
+      const model = "fixture-model";
+      const resolve: PreparedThinkingPolicy["resolve"] = (context) => ({
+        levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+        defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+      });
+      const allowed = {
+        provider,
+        id: model,
+        name: "Fixture",
+        reasoning: true,
+        params: { canonicalModelId: "allowed-A" },
+        [PREPARED_THINKING_POLICY]: { resolve },
+      };
+      const hydrated = { ...allowed, params: { canonicalModelId: "runtime-B" } };
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([hydrated]);
+      const state = await createInitialState({}, provider, model, {
+        hasModelDirective: true,
+        preparedModelCatalog: preparedCatalog([allowed]),
+      });
+      vi.mocked(loadProviderScopedThinkingCatalog).mockClear();
+      const fixture = { provider, modelId: model, wireModelId: model };
+      const early = prepareThinkingProfileFixture({
+        ...fixture,
+        catalogCanonicalModelId: "allowed-A",
+        level: "low",
+      });
+      const final = runtimeLevel
+        ? prepareThinkingProfileFixture({
+            ...fixture,
+            catalogCanonicalModelId: "runtime-B",
+            level: runtimeLevel,
+          }).modelProfile
+        : builtInProfiles.resolveBuiltInModelProfile({
+            providerId: provider,
+            canonicalModelId: model,
+            wireModelId: model,
+            runtime: "embedded",
+            task: "chat",
+          });
+      using select = vi
+        .spyOn(builtInProfiles, "resolveBuiltInModelProfile")
+        .mockReturnValue(final);
+      const selection = { provider, model, agentRuntime: "openclaw" };
+      const admitted = await state.resolvePreparedThinkingDefault(selection, early);
+      expect(admitted.level).toBe(runtimeLevel ?? "medium");
+      expect(admitted.preparedModelProfile?.catalogCanonicalModelId).toBe("runtime-B");
+      expect(admitted.preparedModelProfile?.modelProfile).toBe(final);
+      expect(admitted.preparedThinkingCatalog?.[0]?.params).toEqual(hydrated.params);
+      expect(select).toHaveBeenCalledWith(
+        expect.objectContaining({ catalogCanonicalModelId: "runtime-B" }),
+        undefined,
+        undefined,
+      );
+      expect(loadProviderScopedThinkingCatalog).toHaveBeenCalledOnce();
+    },
+  );
 });
 
 describe("session override precedence and persistence", () => {
