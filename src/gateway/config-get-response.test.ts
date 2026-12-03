@@ -155,8 +155,9 @@ it("redacts cold config reads without building the form schema", async () => {
   const buildSchema = vi.spyOn(schema, "buildConfigSchemaCore");
 
   const response = await readWatched();
-  expect(response.config.gateway?.auth?.token).toBe(REDACTED_SENTINEL);
-  expect(response.config.env?.vars?.REDACTION_TEST_INLINE).toBe(REDACTED_SENTINEL);
+  const redacted = response.config as OpenClawConfig;
+  expect(redacted.gateway?.auth?.token).toBe(REDACTED_SENTINEL);
+  expect(redacted.env?.vars?.REDACTION_TEST_INLINE).toBe(REDACTED_SENTINEL);
   expect(JSON.stringify(response)).not.toContain("synthetic-inline-credential");
   expect(JSON.stringify(response)).not.toContain("synthetic-cold-token-canary");
   expect(buildSchema).not.toHaveBeenCalled();
@@ -216,7 +217,8 @@ it("round-trips wildcard plugin SecretRefs through an unrelated form save", asyn
   mocks.snapshot.mockResolvedValue(makeSnapshot(config));
   const response = await readResponse({});
   const redactedSecret = { ...secretRef, id: REDACTED_SENTINEL };
-  expect(response.config.plugins?.entries?.webhooks?.config).toMatchObject({
+  const redacted = response.config as OpenClawConfig;
+  expect(redacted.plugins?.entries?.webhooks?.config).toMatchObject({
     routes: {
       publish: { secret: redactedSecret },
       deploy: { secret: redactedSecret },
@@ -227,7 +229,7 @@ it("round-trips wildcard plugin SecretRefs through an unrelated form save", asyn
   expect(JSON.stringify(response)).not.toContain(plaintext);
   expect(JSON.stringify(response)).not.toContain(secretRef.id);
 
-  const formValue = structuredClone(response.config);
+  const formValue = structuredClone(redacted);
   formValue.gateway = { ...formValue.gateway, port: 19_002 };
   expect(restoreRedactedValues(formValue, config, uiHints)).toEqual({
     ok: true,
