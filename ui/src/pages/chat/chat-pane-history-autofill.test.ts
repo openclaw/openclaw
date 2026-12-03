@@ -100,10 +100,10 @@ it.each(["failure", "exhaustion"] as const)("stops automatic fills after %s", as
 it("pages on a vertical pull but not a sideways swipe with downward drift", async () => {
   const { pane, thread, request, setHeight } = setup();
   setHeight(2000);
-  const start = { ...contact(1, thread), clientX: 200, clientY: 100 };
   const swipe = (clientX: number) => {
+    const start = contact(1, thread, 200, 100);
     pane.handleTranscriptHistoryIntent(new TouchEvent("touchstart", { touches: [start] }));
-    const end = { ...start, clientX, clientY: 112 };
+    const end = contact(1, thread, clientX, 112);
     pane.handleTranscriptHistoryIntent(new TouchEvent("touchmove", { touches: [end] }));
   };
   swipe(85);
