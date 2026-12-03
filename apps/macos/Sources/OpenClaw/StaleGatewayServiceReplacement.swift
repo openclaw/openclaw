@@ -56,14 +56,17 @@ struct StaleGatewayServiceReplacement {
             launchAgentWriteDisabled: launchAgentWriteDisabled)
     }
 
-    static func detect(bundle: Bundle = .main, profile: AppProfile = .current) async -> Self? {
+    static func detect(
+        previous: GatewayLaunchAgentManager.InstalledServiceCLI?,
+        bundle: Bundle = .main, profile: AppProfile = .current) async -> Self?
+    {
         let app = AppStateStore.shared
         let hostsLocalGateway = app.hostsLocalGatewayWithRemotePrimary
         let runtimes = profile.stateDirectoryURL().appendingPathComponent("runtime", isDirectory: true)
         guard let buildID = bundle.infoDictionary?["OpenClawRuntimeBuildID"] as? String,
-              let previous = GatewayLaunchAgentManager.installedServiceCLI()
+              let previous
         else { return nil }
-        let appManaged = CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: previous.prefix + ["gateway"])
+        let appManaged = previous.usesAppManagedCLI
         guard Self.admits(
             connectionMode: app.connectionMode,
             hostsLocalGateway: hostsLocalGateway,
