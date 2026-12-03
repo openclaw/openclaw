@@ -162,7 +162,11 @@ it("holds background usage scans during lean startup while foreground reports ca
         const gate = createDeferred();
         const turn = tryBeginGatewayRootWorkAdmission("test:first-turn");
         expect(turn).not.toBeNull();
-        const options = { getConfig: () => config, warn: vi.fn(), postReadyWork: gate.promise };
+        const options = {
+          getConfig: () => config,
+          warn: vi.fn(),
+          canStartBackfill: gate.promise.then(() => true),
+        };
         const roster = vi.spyOn(agentList, "listGatewayAgentsBasic");
         const requested = vi.spyOn(cacheRuntime, "requestCostUsageCacheRefresh");
         const fullScans = () => requested.mock.calls.filter(([request]) => !request.sessionFiles);
@@ -196,6 +200,24 @@ it("holds background usage scans during lean startup while foreground reports ca
       }),
     );
   });
+});
+
+it("leaves held usage backfill stopped when Gateway close releases the barrier", async () => {
+  const gate = createDeferred<boolean>();
+  const roster = vi.spyOn(agentList, "listGatewayAgentsBasic");
+  const lifetime = startSessionCostUsageProjectionLifetime({
+    getConfig: mainConfig,
+    warn: vi.fn(),
+    canStartBackfill: gate.promise,
+  });
+  try {
+    gate.resolve(false);
+    await gate.promise;
+    sessionChanges.emit({ all: true, scope: "stores" });
+    expect(roster).not.toHaveBeenCalled();
+  } finally {
+    await lifetime.stop();
+  }
 });
 
 it.for(["discovery", "pricing", "scan admission"])(
