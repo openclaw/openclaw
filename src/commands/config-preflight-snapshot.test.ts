@@ -45,6 +45,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createConfigPreflightSnapshotReader,
@@ -98,7 +99,7 @@ const admissionRefusal = (
     }),
   );
 
-it("reports completed plugin metadata work in startup admission traces", async () => {
+it("reports plugin metadata work and state upgrade timing in startup admission traces", async () => {
   await withDoctorConfigPreflightHome(async (home) => {
     writeConfig(home);
     await withEnvAsync({ OPENCLAW_GATEWAY_STARTUP_TRACE: "1" }, async () => {
@@ -119,6 +120,8 @@ it("reports completed plugin metadata work in startup admission traces", async (
         expect(trace).toMatch(
           /cli\.bootstrap\.admission\.plugin-config [^\n]+ registrySnapshotMs=[\d.]+[^\n]+ indexPluginCount=\d+ manifestPluginCount=\d+/,
         );
+        expect(trace).toContain("cli.bootstrap.state-upgrade starting total=");
+        expect(trace).toMatch(/cli\.bootstrap\.state-upgrade [\d.]+ms total=/);
       } finally {
         stderr.mockRestore();
       }
@@ -276,6 +279,7 @@ it("waits through temporary schema custody before reading startup configuration 
   await withDoctorConfigPreflightHome(async (home) => {
     const configPath = writeConfig(home);
     const databasePath = await retiredDatabase();
+    await upgradeStateOnGatewayStart(process.env, () => true);
     const before = fs.readFileSync(databasePath);
     const marker = resolveGatewayStateOwnerPath(databasePath);
     fs.mkdirSync(path.dirname(marker), { recursive: true });

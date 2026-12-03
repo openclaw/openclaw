@@ -36,7 +36,10 @@ import { clearAgentRunUsage, resetAgentRunUsageForTest } from "./agent-run-usage
 import { isOperatorAuthorityUnavailable } from "./operator-authority-error.js";
 
 export type { AgentRunDelegatedAuthority, ProjectedAgentRunIndex };
-export { listAgentRunsForSession } from "./agent-run-registry-state.js";
+export {
+  getAgentRunApprovalSessionId,
+  listAgentRunsForSession,
+} from "./agent-run-registry-state.js";
 export { getAgentRunContextOwnerStatus, getAgentRunLifecycleGeneration, readAgentRunIndexVersion };
 
 const delegatedAuthorityFailures = new WeakMap<AgentRunDelegatedAuthority, { cause: unknown }>();
@@ -259,9 +262,9 @@ export function getAgentRunContext(runId: string): AgentRunContext | undefined {
   return getAgentRunRegistryState().contexts.get(runId);
 }
 
-/** Cron retries its own occurrence unless the run accepted a user's reply obligation. */
+/** Cron retries its own occurrence; callers exclude an operation that accepted a person's reply. */
 export function isCronOwnedRestartRun(context: AgentRunContext | undefined): boolean {
-  return Boolean(context?.cronRunsByJobId?.size && !context.acceptedUserReply);
+  return Boolean(context?.cronRunsByJobId?.size);
 }
 
 /** Holds an existing run context only while its current execution awaits lane admission. */
@@ -378,7 +381,6 @@ export function claimAgentRunDelegatedAuthority(
     releaseAgentRunContext(runId, claimId);
     throw new Error("agent run delegated authority lost its lifecycle during admission");
   }
-  context.acceptedUserReply = undefined;
   context.delegatedAuthority = authority;
   context.assertSourceCurrent = assertSourceCurrent;
   return authority;

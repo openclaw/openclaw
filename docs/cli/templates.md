@@ -594,9 +594,20 @@ exception is a pending setup from an older Gateway that did not record the
 declared automation IDs: it reverifies the exact release once to recover them.
 The ordinary session retains the creation report until the turn completes; a retry
 cannot start a second setup while the first still owns the agent's setup lease.
-Retry explicitly targets the admitted agent. If setup completed while the client
-was disconnected, Retry reconciles that existing chat without adding another copy.
+After a disconnect, the Control UI checks the original Add request for the agent
+the Gateway admitted. It follows setup to completion in that chat without adding
+another copy or starting another turn. If the Gateway no longer has the result,
+**Check setup status** only checks again; it does not retry setup. **Retry setup**
+is for a confirmed failure and targets the same agent.
 The CLI Add flow and its no-tools opening are unchanged.
+
+For chat-mode API clients, `templates.add.status({ requestId, agentId })` is a
+read-only `operator.admin` method. Use the original apply frame ID and the
+agent ID from admission, not the requested name. The same Gateway and operator
+recovery scope can observe `running`, `settled` with the original Add result
+(including partial results), or `rejected` with the original RPC error. The
+receipt is temporary: a restart, expiry, or missing match returns `unknown`,
+not permission to repeat Add.
 
 If the Gateway cannot fetch the Template or write its workspace files, it removes
 the new agent and chat, and the catalog shows the error on that Template's card.

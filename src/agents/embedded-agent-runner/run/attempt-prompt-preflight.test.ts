@@ -289,15 +289,23 @@ describe("attempt prompt preflight", () => {
     },
   );
 
-  it("keeps client recovery when V2 pending input exceeds the hard budget", async () => {
-    const result = await preflight({
-      providerCompactionAtRequestBoundary: true,
-      contextTokenBudget: 100,
-      pendingInputTokens: 101,
-    });
-    expect(result.preflightRecovery).toEqual({ route: "compact_only", pressure: "overflow" });
-    expect(result.skipPromptSubmission).toBe(true);
-  });
+  it.each([
+    { pendingInputTokens: 101, blocked: false },
+    { pendingInputTokens: 121, blocked: true },
+  ])(
+    "checks buffered pending input $pendingInputTokens against the V2 hard window",
+    async ({ pendingInputTokens, blocked }) => {
+      const result = await preflight({
+        providerCompactionAtRequestBoundary: true,
+        contextTokenBudget: 100,
+        pendingInputTokens,
+      });
+      expect(result.skipPromptSubmission).toBe(blocked);
+      expect(result.preflightRecovery).toEqual(
+        blocked ? { route: "compact_only", pressure: "overflow" } : undefined,
+      );
+    },
+  );
 
   it("admits heuristic tool-result pressure without recovery or mutating history", async () => {
     const toolResult = makeToolResult("alpha beta gamma delta epsilon ".repeat(2_200));

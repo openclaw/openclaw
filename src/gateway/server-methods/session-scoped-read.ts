@@ -14,6 +14,7 @@ import {
   sharingIdentity,
 } from "../session-sharing-policy.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import { prepareSessionSharing } from "../session-sharing-read.js";
 import { prepareSessionSharingRead } from "../session-sharing-target-read.js";
 import {
   createSessionListEntryFilter,
@@ -114,7 +115,10 @@ export async function retainSessionScopedRead(
     }
   };
   try {
-    if (operatorSessionCap(options.client, cfg) === "invited") {
+    if (
+      operatorSessionCap(options.client, cfg) === "invited" ||
+      prepareSessionSharing({ cfg, client: options.client }).invitedAccessCeiling
+    ) {
       sharing = await prepareSessionSharingRead({ cfg, sessionKey, agentId });
     }
     const facts = sharing?.readCurrent(cfg);

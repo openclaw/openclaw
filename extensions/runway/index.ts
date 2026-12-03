@@ -1,7 +1,9 @@
+import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
+import { extensionForMime, getFileExtension } from "openclaw/plugin-sdk/media-mime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
@@ -10,10 +12,10 @@ import {
   createProviderOperationTimeoutResolver,
   pollProviderOperationJson,
   postJsonResponse,
-  resolveProviderOperationTimeoutMs,
   resolveProviderApiKeyHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
@@ -35,6 +37,7 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 120;
 const MAX_DURATION_SECONDS = 10;
+const MAX_DATA_URI_CHARS = 5 * 1024 * 1024;
 
 type RunwayTaskDetailResponse = {
   status?: unknown;
@@ -42,7 +45,11 @@ type RunwayTaskDetailResponse = {
   failure?: unknown;
 };
 
-type RunwaySourceAsset = Pick<VideoGenerationSourceAsset, "buffer" | "mimeType" | "url">;
+type RunwayUploadContext = {
+  http: Awaited<ReturnType<typeof resolveProviderApiKeyHttpRequestConfig>>;
+  timeoutMs: () => number;
+  fetchFn: typeof fetch;
+};
 
 const VEO_MODELS = new Set(["veo3.1", "veo3.1_fast", "veo3"]);
 const VEO_31_DURATION_SECONDS = new Set([4, 6, 8]);
@@ -104,10 +111,11 @@ function readRunwayFailureMessage(failure: unknown): string | undefined {
   return undefined;
 }
 
-function resolveSourceUri(
-  asset: RunwaySourceAsset | undefined,
+async function resolveSourceUri(
+  asset: VideoGenerationSourceAsset | undefined,
   fallbackMimeType: string,
-): string | undefined {
+  upload?: RunwayUploadContext,
+): Promise<string | undefined> {
   if (!asset) {
     return undefined;
   }
@@ -119,7 +127,64 @@ function resolveSourceUri(
     return undefined;
   }
   const mimeType = normalizeOptionalString(asset.mimeType) ?? fallbackMimeType;
-  return `data:${mimeType};base64,${asset.buffer.toString("base64")}`;
+  const prefix = `data:${mimeType};base64,`;
+  if (!upload || prefix.length + 4 * Math.ceil(asset.buffer.length / 3) <= MAX_DATA_URI_CHARS) {
+    return prefix + asset.buffer.toString("base64");
+  }
+  const filename = `input${extensionForMime(mimeType) ?? getFileExtension(asset.fileName) ?? ".mp4"}`;
+  const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } = upload.http;
+  const { uploadUrl, fields, runwayUri } = await postJsonResponse({
+    url: `${baseUrl}/v1/uploads`,
+    headers,
+    allowPrivateNetwork,
+    dispatcherPolicy,
+    body: { filename, type: "ephemeral" },
+    timeoutMs: upload.timeoutMs(),
+    fetchFn: upload.fetchFn,
+    objectResponse: true,
+    errorLabel: "Runway upload creation failed",
+  });
+  if (
+    typeof uploadUrl !== "string" ||
+    typeof runwayUri !== "string" ||
+    !runwayUri.startsWith("runway://") ||
+    !isRecord(fields)
+  ) {
+    throw new Error("Runway returned an invalid upload response");
+  }
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) {
+    if (typeof value !== "string") {
+      throw new Error("Runway returned an invalid upload field");
+    }
+    form.append(name, value);
+  }
+  form.append("file", new Blob([bufferToBlobPart(asset.buffer)], { type: mimeType }), filename);
+  const { response, release } = await fetchWithSsrFGuard({
+    url: uploadUrl,
+    init: { method: "POST", body: form },
+    fetchImpl: upload.fetchFn,
+    requireHttps: true,
+    maxRedirects: 0,
+    dispatcherPolicy:
+      dispatcherPolicy?.mode === "explicit-proxy"
+        ? { mode: "explicit-proxy", proxyUrl: dispatcherPolicy.proxyUrl }
+        : {
+            ...dispatcherPolicy,
+            mode: dispatcherPolicy?.mode ?? "env-proxy",
+            connect: undefined,
+            pinnedHostname: undefined,
+          },
+    timeoutMs: upload.timeoutMs(),
+  });
+  try {
+    if (!response.ok) {
+      throw new Error(`Runway file upload failed (HTTP ${response.status})`);
+    }
+    return runwayUri;
+  } finally {
+    await release();
+  }
 }
 
 const RUNWAY_RATIO_SIZES = new Map([
@@ -131,16 +196,17 @@ const RUNWAY_RATIO_SIZES = new Map([
   ["21:9", "1584:672"],
 ]);
 
-function buildCreateBody(
+async function buildCreateBody(
   req: VideoGenerationRequest,
   endpoint: "/v1/text_to_video" | "/v1/image_to_video" | "/v1/video_to_video",
-): Record<string, unknown> {
+  upload: RunwayUploadContext,
+): Promise<Record<string, unknown>> {
   const model = normalizeOptionalString(req.model) ?? DEFAULT_RUNWAY_MODEL;
   if (endpoint === "/v1/video_to_video") {
     if (model !== VIDEO_EDIT_MODEL) {
       throw new Error(`Runway video-to-video currently requires model ${VIDEO_EDIT_MODEL}.`);
     }
-    const videoUri = resolveSourceUri(req.inputVideos?.[0], "video/mp4");
+    const videoUri = await resolveSourceUri(req.inputVideos?.[0], "video/mp4", upload);
     if (!videoUri) {
       throw new Error("Runway video-to-video input is missing video data.");
     }
@@ -183,7 +249,7 @@ function buildCreateBody(
     throw new Error(`Runway ${model} image-to-video supports only 16:9 or 9:16 output ratios.`);
   }
   const promptImage = imageToVideo
-    ? resolveSourceUri(req.inputImages?.[0], "image/png")
+    ? await resolveSourceUri(req.inputImages?.[0], "image/png")
     : undefined;
   if (imageToVideo && !promptImage) {
     throw new Error("Runway image-to-video input is missing image data.");
@@ -269,34 +335,35 @@ export default definePluginEntry({
             : imageCount > 0
               ? "/v1/image_to_video"
               : "/v1/text_to_video";
-        const requestBody = buildCreateBody(req, endpoint);
-        const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-          await resolveProviderApiKeyHttpRequestConfig({
-            req,
-            missingApiKeyMessage: "Runway API key missing",
-            baseUrl: req.cfg?.models?.providers?.runway?.baseUrl,
-            defaultBaseUrl: DEFAULT_RUNWAY_BASE_URL,
-            request: sanitizeConfiguredModelProviderRequest(
-              req.cfg?.models?.providers?.runway?.request,
-            ),
-            defaultHeaders: {
-              "X-Runway-Version": RUNWAY_API_VERSION,
-            },
-            provider: "runway",
-            capability: "video",
-          });
+        const http = await resolveProviderApiKeyHttpRequestConfig({
+          req,
+          missingApiKeyMessage: "Runway API key missing",
+          baseUrl: req.cfg?.models?.providers?.runway?.baseUrl,
+          defaultBaseUrl: DEFAULT_RUNWAY_BASE_URL,
+          request: sanitizeConfiguredModelProviderRequest(
+            req.cfg?.models?.providers?.runway?.request,
+          ),
+          defaultHeaders: {
+            "X-Runway-Version": RUNWAY_API_VERSION,
+          },
+          provider: "runway",
+          capability: "video",
+        });
         const deadline = createProviderOperationDeadline({
           timeoutMs: req.timeoutMs,
           label: "Runway video generation",
         });
+        const timeoutMs = createProviderOperationTimeoutResolver({
+          deadline,
+          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        });
+        const requestBody = await buildCreateBody(req, endpoint, { http, timeoutMs, fetchFn });
+        const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } = http;
         const submitted = await postJsonResponse({
           url: `${baseUrl}${endpoint}`,
           headers,
           body: requestBody,
-          timeoutMs: resolveProviderOperationTimeoutMs({
-            deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-          }),
+          timeoutMs: timeoutMs(),
           fetchFn,
           allowPrivateNetwork,
           dispatcherPolicy,
@@ -335,10 +402,6 @@ export default definePluginEntry({
           throw new Error("Runway video generation completed without output URLs");
         }
 
-        const timeoutMs = createProviderOperationTimeoutResolver({
-          deadline,
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        });
         const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
         const videos: GeneratedVideoAsset[] = [];
         for (const [index, url] of outputUrls.entries()) {

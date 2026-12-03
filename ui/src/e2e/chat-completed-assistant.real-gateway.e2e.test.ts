@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { webkit } from "playwright";
 import { expect, it, onTestFinished } from "vitest";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
 import {
@@ -267,6 +268,148 @@ suite.define(() => {
         await pane.getByText(other, { exact: true }).waitFor();
       },
     );
+  });
+
+  it("reveals the second palette match in one entry while older history is loading", async () => {
+    const key = "agent:main:harbor-survey";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Harbor survey",
+    });
+    const first = "The amber buoy is anchored at the north pier.";
+    const second = "The cobalt beacon is visible from the harbor entrance.";
+    const latest = "The harbor log is ready for handover.";
+    const notes = Array.from({ length: 96 }, (_, i) => ({
+      message: {
+        role: i % 2 ? "assistant" : "user",
+        content: [
+          text(
+            i === 95
+              ? latest
+              : "Survey station " +
+                  (i + 1) +
+                  (i % 2 ? ": inspection complete." : ": check the water level."),
+          ),
+        ],
+      },
+    }));
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: [
+          { message: { role: "user", content: [text("Inspect the harbor navigation marks.")] } },
+          {
+            eventId: "markers",
+            message: {
+              role: "assistant",
+              stopReason: "stop",
+              content: [first, second, "Both marks are in service."].map((value, i) => ({
+                type: "text",
+                text: value,
+                textSignature: JSON.stringify({
+                  v: 1,
+                  id: "mark-" + i,
+                  phase: i === 2 ? "final_answer" : "commentary",
+                }),
+              })),
+            },
+          },
+          ...notes,
+        ],
+      },
+    );
+    const browser =
+      process.env.OPENCLAW_CONTROL_UI_E2E_BROWSER === "webkit"
+        ? await webkit.launch()
+        : suite.browser;
+    const context = await browser.newContext({
+      viewport,
+      colorScheme: "light",
+      reducedMotion: "reduce",
+      serviceWorkers: "block",
+    });
+    try {
+      const page = await context.newPage();
+      await pairFixture(page, instance);
+      let heldId: string | undefined;
+      const held = Promise.withResolvers<() => void>();
+      await page.routeWebSocket("**/*", (socket) => {
+        const server = socket.connectToServer();
+        socket.onMessage((data) => {
+          const frame = asOptionalRecord(JSON.parse(data.toString()));
+          const params = asOptionalRecord(frame?.params);
+          if (
+            !heldId &&
+            frame?.method === "chat.history" &&
+            typeof frame.id === "string" &&
+            params?.sessionKey === key &&
+            params.cursor
+          ) {
+            heldId = frame.id;
+          }
+          server.send(data);
+        });
+        server.onMessage((data) => {
+          const frame = asOptionalRecord(JSON.parse(data.toString()));
+          if (heldId && frame?.id === heldId && frame.type === "res" && frame.ok) {
+            held.resolve(() => socket.send(data));
+          } else {
+            socket.send(data);
+          }
+        });
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await waitForControlUiGatewayReady(page);
+      await assertServedUi(page, suite.server.baseUrl);
+      const { pane } = chatControls(page);
+      await pane.getByText(latest, { exact: true }).waitFor();
+      const select = async (query: string) => {
+        await page.keyboard.press("ControlOrMeta+k");
+        const palette = page.locator(".cmd-palette");
+        await palette.locator(".cmd-palette__input").fill(query);
+        const result = palette.getByRole("option").filter({ hasText: query });
+        await result.waitFor();
+        const href = new URL((await result.getAttribute("href"))!, page.url());
+        expect(href.searchParams.get("message")).toBe("markers");
+        expect(href.searchParams.get("transcript")).toBe(sessionId);
+        expect(href.hash).toMatch(/^#hit=entry&line=/u);
+        await result.click();
+        await page.waitForURL(href.href);
+        return href;
+      };
+      const firstHit = await select("amber buoy");
+      const release = await held.promise;
+      const secondHit = await select("cobalt beacon");
+      expect(secondHit.pathname + secondHit.search).toBe(firstHit.pathname + firstHit.search);
+      expect(secondHit.hash).not.toBe(firstHit.hash);
+      release();
+      const highlight = pane.locator(".chat-bubble--reply-target");
+      try {
+        const selected = highlight.getByText(second, { exact: true });
+        await selected.waitFor({ timeout: 5000 });
+        await expect
+          .poll(() =>
+            selected.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const thread = el.closest(".chat-thread")!.getBoundingClientRect();
+              return rect.top >= thread.top && rect.bottom <= thread.bottom;
+            }),
+          )
+          .toBe(true);
+        expect(await highlight.getByText(first, { exact: true }).count()).toBe(0);
+        expect(new URL(page.url()).searchParams.has("message")).toBe(false);
+      } finally {
+        if (captureMedia) {
+          await page.screenshot({ path: path.join(suite.artifactDir, "second-palette-hit.png") });
+        }
+      }
+    } finally {
+      await context.close();
+      if (browser !== suite.browser) {
+        await browser.close();
+      }
+    }
   });
 
   it("restores completed history on reload without empty replies or lost drafts", async () => {

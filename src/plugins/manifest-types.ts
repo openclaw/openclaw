@@ -58,6 +58,7 @@ export type PluginDiagnosticCode =
   | "configured-plugin-path-unavailable"
   | "dashboard-declaration-invalid"
   | "explicit-config-plugin-selection"
+  | "plugin-install-path-missing"
   | "plugin-state-migration"
   | "plugin-source-snapshot-invalid"
   | "plugin-verification"
@@ -656,6 +657,7 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   replaySafe?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
+  readOnlyActions?: string[];
 };
 
 export type PluginManifestToolProfile = "minimal" | "coding" | "messaging" | "full";

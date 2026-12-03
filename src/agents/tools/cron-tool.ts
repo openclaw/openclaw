@@ -14,13 +14,10 @@ import {
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import {
-  CRON_MANAGEMENT_METHODS,
-  isCronModelManagementAllowed,
-} from "../../gateway/cron-creator-authority-grant.js";
+import { CRON_MANAGEMENT_METHODS } from "../../gateway/cron-creator-authority-grant.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { isCronSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
@@ -69,6 +66,7 @@ import {
   assertCronPacingInput,
   createCronToolSchema,
   CRON_TOOL_LIST_MAX_LIMIT,
+  resolveCronToolListing,
 } from "./cron-tool-schema.js";
 import { listCronSelfJob } from "./cron-tool-self-list.js";
 import {
@@ -145,21 +143,22 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   // Trigger-gated surfaces default on, matching cron/service/jobs-validation.ts.
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
-  // Conversation continuations keep their catalog; the execution guard still scopes each call.
-  const selfRemoveOnly =
-    Boolean(readCronSelfRemoveOnlyJobId(opts)) &&
-    (!opts?.agentSessionKey?.trim() || isCronSessionKey(opts.agentSessionKey));
+  const { callerScoped, selfRemoveOnly, management } = resolveCronToolListing(
+    opts,
+    config,
+    managementAuthority,
+  );
   const tool: AnyAgentTool = {
     label: "Automations",
     name: AUTOMATIONS_TOOL_NAME,
     displaySummary: CRON_TOOL_DISPLAY_SUMMARY,
     description: buildCronToolDescription({
       triggersEnabled,
-      callerScoped: !isCronModelManagementAllowed(config),
+      callerScoped,
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
-      managementOnly: managementAuthority?.managementOnly,
+      managementOnly: management === "only",
       allowCommandJobs,
       defaultDestinationConfigured:
         resolveCronDefaultDeliveryDestination({
@@ -175,7 +174,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
-      management: managementAuthority && (managementAuthority.managementOnly ? "only" : "also"),
+      management,
     }),
     prepareArguments: prepareCronToolArguments,
     execute: async (_toolCallId, args, operationSignal) => {

@@ -151,7 +151,6 @@ it("runs the actual Gateway matrix CLI without a provider or import cycle", asyn
   expect(run.stdout).toContain("FAIL provider_auth");
   const resultPrefix = "[code-mode-matrix-result] ";
   const streamedResult = run.stdout.split("\n").find((line) => line.startsWith(resultPrefix));
-  expect(streamedResult).toBeDefined();
   expect(JSON.parse(streamedResult?.slice(resultPrefix.length) ?? "null")).toEqual(rows[0]);
   const summary = await readJson(path.join(root, "artifacts", "summary.json"));
   expect(summary.counts).toEqual({ total: 1, passed: 0, failed: 1 });

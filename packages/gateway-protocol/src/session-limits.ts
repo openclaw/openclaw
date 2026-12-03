@@ -12,3 +12,6 @@ export const CHAT_SEND_SESSION_KEY_MAX_LENGTH = 512;
 export const SESSION_VIEWER_PRESENCE_MAX_KEYS = 32;
 
 export const SESSIONS_FILES_ASSET_REF_MAX_CHARS = 4096;
+
+/** Storage and expanded-projection bound for one session's retained participant identities. */
+export const SESSION_EXPANDED_PARTICIPANT_LIMIT = 32;

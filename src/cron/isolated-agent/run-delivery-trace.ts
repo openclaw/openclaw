@@ -214,11 +214,7 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
       return undefined;
     }
     const { resolveWebToolRuntimeContext } = await webToolRuntimeContextLoader.load();
-    const {
-      config,
-      preferRuntimeProviders,
-      runtimeMetadata: runtimeWebSearch,
-    } = resolveWebToolRuntimeContext({
+    const { config, runtimeMetadata: runtimeWebSearch } = resolveWebToolRuntimeContext({
       kind: "search",
       config: params.cfg,
       lateBindRuntimeConfig: true,
@@ -228,7 +224,6 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
       config,
       agentDir: params.agentDir,
       runtimeWebSearch,
-      preferRuntimeProviders,
     });
     return createCronRunDiagnosticsFromMissingWebSearchProvider({
       toolsAllow,

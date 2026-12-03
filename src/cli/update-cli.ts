@@ -242,11 +242,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .command("check-release")
     .description("Check a staged release without changing configuration or state")
     .option("--json", "Output result as JSON", false)
-    .action(async () => {
+    .action(async (opts: { timeout?: string }, command: Command) => {
+      const { parseUpdateTimeoutMs } = await import("./update-cli/shared.js");
+      const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
       const deadline = setTimeout(() => {
         defaultRuntime.writeJson({ ok: false, reason: "check-release-timeout", surfaces: [] }, 0);
         defaultRuntime.exit(1);
-      }, 3 * 60_000);
+      }, timeoutMs);
       try {
         const { checkRelease } = await import("../update/check-release.js");
         const result = await checkRelease();
@@ -257,6 +259,18 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
       } finally {
         clearTimeout(deadline);
       }
+    });
+
+  update
+    .command("publish-app")
+    .description(
+      "Publish this app-seeded release for the Gateway's next start (run by OpenClaw.app)",
+    )
+    .option("--service-runtime <path>", "Stable Bun executable the converted service runs")
+    .option("--json", "Output result as JSON", false)
+    .action(async (opts: { serviceRuntime?: string }) => {
+      const { publishAppRelease } = await import("../update/publish-app.js");
+      defaultRuntime.writeJson(await publishAppRelease(process.env, opts.serviceRuntime), 0);
     });
 
   update

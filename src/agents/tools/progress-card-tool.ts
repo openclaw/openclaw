@@ -9,6 +9,7 @@ import {
   normalizeProgressCardInput,
   ProgressCardInputError,
 } from "../../session-cards/progress-card-input.js";
+import { recordProgressCardWrite } from "../tool-source-reply-completion.js";
 import type { AnyAgentTool } from "./common.js";
 import { jsonResult, ToolInputError } from "./common.js";
 import { callInProcessGatewayTool } from "./in-process-gateway.js";
@@ -61,6 +62,7 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
       const completed =
         result.card?.steps?.filter((step) => step.status === "completed").length ?? 0;
       const total = result.card?.steps?.length ?? 0;
+      recordProgressCardWrite(result.card !== null);
       options.onPlanSaved?.(completed < total);
       const payload = {
         revision: result.card?.revision ?? null,

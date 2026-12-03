@@ -18,13 +18,13 @@ import {
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
 import {
   activeSessionOperations,
-  getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
 } from "../sessions/session-controller.state.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -163,15 +163,9 @@ export async function selectLiveRestartResumeSessions(
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "restart"));
     // Cron owns interrupted occurrences, including those targeting an ordinary conversation.
-    let scheduledAutomation = claim?.sources.some((item) => item.run.scheduledAutomation);
-    if (scheduledAutomation) {
-      for (const runId of getOperationBackendRunIds(operation) ?? []) {
-        if (getAgentRunContext(runId)?.acceptedUserReply) {
-          scheduledAutomation = false;
-          break;
-        }
-      }
-    }
+    const scheduledAutomation =
+      claim?.sources.some((item) => item.run.scheduledAutomation) &&
+      !readReplyOperationAcceptedUserReply(operation);
     add({
       sessionKey: operation.key,
       agentId: operation.agentId,

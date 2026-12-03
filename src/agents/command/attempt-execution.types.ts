@@ -61,6 +61,8 @@ export type AgentAttemptParams = Pick<
     }) => void | Promise<void>;
     onAttemptStart?: RunEmbeddedAgentInternalParams["onAttemptStart"];
     onAttemptTerminalReplaced?: RunEmbeddedAgentInternalParams["onAttemptTerminalReplaced"];
+    /** Publishes the command lifecycle's start once a CLI run executes. */
+    emitLifecycleStart?: () => void;
     deferTerminalLifecycle?: boolean;
     deferredLifecycle?: DeferredEmbeddedRunLifecycleManager;
     authProfileProvider: string;

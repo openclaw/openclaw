@@ -1,7 +1,10 @@
 import { MIMEType } from "node:util";
+import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
 import { MAX_IMAGE_BYTES, type MediaKind } from "@openclaw/media-core/constants";
 import {
   extensionForMime,
+  getFileExtension,
+  mimeTypeFromFilePath,
   HEADERLESS_CSV_MIME_TYPE,
   kindFromMime,
   normalizeMimeType,
@@ -13,7 +16,7 @@ import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { ImageContent } from "../llm/types.js";
 import type { SubsystemLogger } from "../logging/subsystem.js";
-import { prepareMediaAttachment } from "../media/attachment-processor.js";
+import { AttachmentTooLargeError, prepareMediaAttachment } from "../media/attachment-processor.js";
 import {
   ATTACHMENT_OFFLOAD_THRESHOLD_BYTES,
   isGenericContainerMime,
@@ -247,7 +250,7 @@ type UnsupportedAttachmentReason =
   | "unsupported-non-image"
   | "non-image-too-large-for-sandbox";
 
-class UnsupportedAttachmentError extends Error {
+export class UnsupportedAttachmentError extends Error {
   readonly reason: UnsupportedAttachmentReason;
   constructor(reason: UnsupportedAttachmentReason, message: string) {
     super(message);
@@ -309,7 +312,7 @@ export async function parseMessageWithAttachments(
     log?: AttachmentLog;
     supportsImages?: boolean | (() => Promise<boolean>);
     supportsInlineImages?: boolean;
-    acceptNonImage?: boolean;
+    acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
     /** Ephemeral image-only callers keep bounded image bytes in their request, not the media store. */
     imageStorage?: "inline";
     signal?: AbortSignal;
@@ -325,7 +328,7 @@ export async function parseMessageWithAttachments(
   const maxBytes = opts?.maxBytes ?? DEFAULT_CHAT_ATTACHMENT_MAX_BYTES;
   const log = opts?.log;
   const supportsInlineImages = opts?.supportsInlineImages !== false;
-  const acceptNonImage = opts?.acceptNonImage !== false;
+  const acceptNonImage = opts?.acceptNonImage ?? true;
   const supportsImagesOption = opts?.supportsImages;
   let resolvedSupportsImages =
     typeof supportsImagesOption === "boolean" ? supportsImagesOption : undefined;
@@ -394,6 +397,43 @@ export async function parseMessageWithAttachments(
           "unsupported-non-image",
           `attachment ${label}: non-image attachments (${finalMime}) are not supported on this entrypoint`,
         );
+      }
+      if (!isImage && typeof acceptNonImage === "object") {
+        if (sizeBytes > acceptNonImage.maxBytes) {
+          throw new AttachmentTooLargeError(
+            `attachment ${label}: exceeds size limit (${sizeBytes} > ${acceptNonImage.maxBytes} bytes)`,
+          );
+        }
+        const documentType = normalizeMimeType(finalMime);
+        const namedType =
+          att.fileName && getFileExtension(att.fileName)
+            ? mimeTypeFromFilePath(att.fileName)
+            : documentType;
+        // The extension hands us untrusted names and MIME hints. Only allow readable
+        // documents, with a matching signature or text content independent of hints.
+        const bytes = prepared.buffer
+          ? Buffer.from(
+              prepared.buffer.buffer,
+              prepared.buffer.byteOffset,
+              prepared.buffer.byteLength,
+            )
+          : Buffer.from(b64, "base64");
+        const signature = await classifyAttachmentBytes({ buffer: bytes.subarray(0, 8192) });
+        if (
+          !documentType ||
+          !acceptNonImage.allowedMimes.has(documentType) ||
+          namedType !== documentType ||
+          !(documentType === "application/pdf"
+            ? signature.mime === documentType
+            : (documentType.startsWith("text/") || documentType === "application/json") &&
+              signature.class === "text" &&
+              !bytes.subarray(0, 2).equals(Buffer.from("#!")))
+        ) {
+          throw new UnsupportedAttachmentError(
+            "unsupported-non-image",
+            `attachment ${label}: unsupported document type`,
+          );
+        }
       }
       // Agent-side hydration (loadImageFromRef via optimizeAndClampImage / GIF
       // direct compare) caps at MAX_IMAGE_BYTES. Accepting images above that

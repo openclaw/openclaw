@@ -32,6 +32,7 @@ import {
 import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import { createWorkerExecApprovalRpc } from "./worker-exec-approval.js";
 import type { WorkerGatewayToolSink } from "./worker-gateway-tool-contract.js";
+import { createWorkerModelObservationRpc } from "./worker-model-observer.js";
 import { workerSessionToolErrorResult } from "./worker-session-tool-result.js";
 import { createWorkerComputerRpc } from "./worker-turn-computer-rpc.js";
 import { refreshWorkerGitHubBinding } from "./worker-turn-github-rpc.js";
@@ -389,8 +390,6 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
         ? current
         : { ok: false as const, closeReason: "placement-mismatch" as const };
   };
-  const getToolSurface = (identity: WorkerConnectionIdentity) =>
-    withToolSurface(identity, (runtime) => runtime.getSurface(identity));
   const invokeGatewayTool = (
     identity: WorkerConnectionIdentity,
     request: toolRpc.WorkerGatewayToolInvokeParams,
@@ -401,10 +400,6 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
       assertWorkerTurnInputAdmitted(identity);
       return runtime.invoke(identity, request, sink, signal).catch(workerSessionToolErrorResult);
     });
-  const cancelGatewayTool = (
-    identity: WorkerConnectionIdentity,
-    request: toolRpc.WorkerGatewayToolCancelParams,
-  ) => withToolSurface(identity, (runtime) => runtime.cancel(request));
 
   const refreshGitHubBinding = (identity: WorkerConnectionIdentity, generation?: number) =>
     refreshWorkerGitHubBinding({
@@ -720,14 +715,19 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
     },
     commitTranscript,
     pushLiveEvent,
-    getToolSurface,
+    getToolSurface: (identity: WorkerConnectionIdentity) =>
+      withToolSurface(identity, (runtime) => runtime.getSurface(identity)),
     execApproval: createWorkerExecApprovalRpc(options, validateAttachedWorkerRequest),
     refreshGitHubBinding,
     invokeGatewayTool,
-    cancelGatewayTool,
+    cancelGatewayTool: (
+      identity: WorkerConnectionIdentity,
+      request: toolRpc.WorkerGatewayToolCancelParams,
+    ) => withToolSurface(identity, (runtime) => runtime.cancel(request)),
     executeComputer,
     startInference,
     admitTurn,
+    observeModel: createWorkerModelObservationRpc(validateAttachedWorkerRequest),
     cancelInference,
     clear: () => {
       observedAckCursors.clear();

@@ -45,7 +45,7 @@ const outcomes: Record<string, { status: string; reason?: string }> = {
   "accepted-cohort-revocation": { status: "indeterminate" },
 };
 afterEach(() => {
-  clearFollowupQueue(sessionKey);
+  clearFollowupQueue(sessionKey, "reset");
   testing.resetSessionControllerForTest();
   clearRuntimeConfigSnapshot();
 });

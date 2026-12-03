@@ -21,10 +21,7 @@ import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { workerInferencePlacement } from "../gateway/worker-environments/inference-placement.js";
-import {
-  CRON_INFERENCE_ACCOUNT_RETIRED_CODE,
-  type CronInferenceBinding,
-} from "./inference-binding.js";
+import type { CronInferenceBinding } from "./inference-binding.js";
 import { resolveCronCandidateExecution } from "./isolated-agent/candidate-execution.js";
 import {
   resolveCronModelSelection,
@@ -295,18 +292,18 @@ export async function captureCronInferenceBinding(params: {
   }
 }
 
-/** Reacquire the same owner, including its live revocation and replacement checks. */
+/**
+ * Reacquire the recorded account's current owner, including its live revocation checks. A
+ * profile signed in again keeps the job: its new authorization serves the run. Returns nothing
+ * when the profile is gone (removed, signed out, or expired with nothing to refresh): the run
+ * then selects its account the way a chat turn does. Other refusals, such as a state database
+ * lifecycle change, can pass at the next occurrence and are thrown.
+ */
 export async function acquireCronInferenceAuthorization(params: {
   binding: CronInferenceBinding;
   cfg: OpenClawConfig;
   agentDir: string;
-  /** Names the automation and its real id in the recovery command. */
-  job?: { id: string; name?: string };
-}) {
-  const label = params.job
-    ? `Automation ${params.job.name?.trim() ? `"${params.job.name.trim()}" (${params.job.id})` : params.job.id}`
-    : "This automation";
-  const jobId = params.job?.id ?? "<jobId>";
+}): Promise<AuthProfileAuthorization | undefined> {
   let authority: AuthProfileAuthorization | undefined;
   try {
     authority = await captureAuthProfileAuthorization({
@@ -315,35 +312,22 @@ export async function acquireCronInferenceAuthorization(params: {
       cfg: params.cfg,
       assertCurrent() {},
     });
-    if (authority.authorizationId !== params.binding.authorizationId) {
-      // Only an edit can record the new authorization, so no later occurrence can run either.
-      throw Object.assign(
-        new Error(
-          `${label} runs on account ${params.binding.profileId}, which was signed in again or replaced since the job recorded it. To keep using it: openclaw automations edit ${jobId} --model <provider/model>@${params.binding.profileId}.`,
-        ),
-        { code: CRON_INFERENCE_ACCOUNT_RETIRED_CODE },
-      );
-    }
     authority.assertCurrent();
     return authority;
   } catch (error) {
     authority?.dispose();
-    // The shared authorization owner names its retired error for MCP callers; say what an
-    // automation lost instead.
+    if (error instanceof AuthProfileAuthorizationError && error.accountGone) {
+      return undefined;
+    }
+    // The shared owner names its retired error for MCP callers; say what an automation lost.
     if (
       error instanceof AuthProfileAuthorizationError &&
       error.code === "MCP_AUTHORIZATION_RETIRED"
     ) {
-      // The code survives fallback summaries, which keep each attempt's code but only the
-      // last attempt's error. A retirement that only ended this capture's owner (for example
-      // a state database lifecycle change) can pass at the next occurrence, so it carries none.
-      const refusal = new Error(
-        `${label} runs on account ${params.binding.profileId}, which was removed or signed out. Sign in again, or choose another account: openclaw automations edit ${jobId} --model <provider/model>@<profileId> (list accounts: openclaw gateway call models.authStatus). To use a key in the environment or provider config instead: openclaw automations edit ${jobId} --model <provider/model>.`,
+      throw new Error(
+        `Automation could not confirm account ${params.binding.profileId}. The next run checks it again.`,
         { cause: error },
       );
-      throw error.accountGone
-        ? Object.assign(refusal, { code: CRON_INFERENCE_ACCOUNT_RETIRED_CODE })
-        : refusal;
     }
     throw error;
   }

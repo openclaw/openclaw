@@ -115,6 +115,9 @@ even when the old and new text would compare equal after fuzzy normalization.
 Identical replacement requests and edits that produce unchanged content still
 report no changes.
 
+When a local file is missing, `read` can suggest up to three nearby filenames.
+It skips suggestions when the parent directory contains more than 1,024 entries.
+
 <Note>
 Code Mode and Tool Search are experimental OpenClaw agent surfaces. Codex
 harness runs use Codex-native code mode, native tool search, deferred dynamic
@@ -173,8 +176,11 @@ the current conversation. `replyTo` may name the current message or thread, but
 cannot select another reply target. Inline reply and `audio_as_voice` directives
 remain unavailable on this restricted grant.
 
-In Control UI/Webchat, publish a local HTML report to the current conversation
-with `message(action=send, media=<path>)`, omitting the target. OpenClaw checks the
+In Control UI/WebChat, reply to the current conversation with
+`message(action=send, media=<path>)`. Omit `channel` and `target` when possible.
+If supplied, `channel="webchat"` and the exact current session key as `target`
+still refer to this conversation; they cannot send to another WebChat session.
+To publish a local HTML report this way, OpenClaw checks the
 current file-read and delivery permissions, validates the HTML, and saves an
 attachment snapshot. A parent agent can publish its final revision of a child
 agent's report using its own read permission. Use self-contained HTML; relative

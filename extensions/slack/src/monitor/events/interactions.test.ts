@@ -242,7 +242,7 @@ describe("registerSlackInteractionEvents", () => {
       installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
     });
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     await getShortcutHandler()({ ack, context: { teamId: "T9" }, body: shortcutBody() });
     expect(ack).toHaveBeenCalledOnce();
     expect(trackEvent).toHaveBeenCalledOnce();
@@ -344,7 +344,7 @@ describe("registerSlackInteractionEvents", () => {
       installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
     });
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     const untouched = () => [{ type: "divider" }, actions("deploy_row", [control("deploy")])];
     await act(
       actionBody(
@@ -690,9 +690,9 @@ describe("registerSlackInteractionEvents", () => {
   it.each([
     { name: "message update fails", updateFails: true, text: "Approval resolved: Allowed once." },
     {
-      name: "approval is no longer pending",
+      name: "the Gateway does not resolve the clicked approval",
       updateFails: false,
-      text: "This approval is no longer pending.",
+      text: "OpenClaw couldn't apply this decision. Open the Control UI to see pending approvals.",
     },
   ])("reports canonical approval truth when $name", async ({ updateFails, text }) => {
     const { app, approve } = setupInteractions();
@@ -1064,7 +1064,7 @@ describe("registerSlackInteractionEvents", () => {
       installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
     });
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     await getViewHandler()({
       ack,
       context: { teamId: "T1" },
@@ -1276,7 +1276,7 @@ describe("registerSlackInteractionEvents", () => {
   it("captures modal close events and enqueues view closed event", async () => {
     const { ctx, close, resolveSessionKey } = interactionContext();
     const trackEvent = vi.fn();
-    registerSlackInteractionEvents({ ctx: ctx as never, trackEvent });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn(), trackEvent });
     await close(
       modalView(
         {
@@ -1313,7 +1313,7 @@ describe("registerSlackInteractionEvents", () => {
       },
     });
     Object.assign(ctx, { teamId: "T11111111" });
-    registerSlackInteractionEvents({ ctx: ctx as never });
+    registerSlackInteractionEvents({ ctx: ctx as never, handleSlackMessage: vi.fn() });
     await act(
       {
         user: { id: "U123OWNER" },
@@ -1366,4 +1366,3 @@ describe("registerSlackInteractionEvents", () => {
     expect(dispatchPlugin).toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

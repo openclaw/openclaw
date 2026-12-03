@@ -1147,7 +1147,7 @@ extension AppState {
         AppDefaults.standard.set(value, forKey: key)
     }
 
-    /// "Set up later" never edits `openclaw.json` (#187841): a Gateway started outside the app runs
+    /// "Set up later" never edits `openclaw.json`: a Gateway started outside the app runs
     /// from that file and refuses to start without `gateway.mode`. The choice lives here instead,
     /// bound to the file's current gateway section so any other writer's edit retires it.
     private func updatePrimaryGatewayDeferral() {
@@ -1193,7 +1193,7 @@ extension AppState {
         -> (root: [String: Any], changed: Bool)
     {
         // "Set up later" (an unconfigured primary) is kept in the app's defaults, not in the file:
-        // `gateway.mode` belongs to whichever Gateway runs from it (#187841).
+        // `gateway.mode` belongs to whichever Gateway runs from it.
         if draft.clearsPrimaryGateway { return (currentRoot, false) }
 
         var root = currentRoot

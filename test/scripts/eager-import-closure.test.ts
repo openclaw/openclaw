@@ -646,6 +646,22 @@ it("resolves runtime aliases and import/require conditions without following dec
   );
 });
 
+it("keeps fixed cron validation and participant limits off the TypeBox runtime", () => {
+  const roots = [
+    "src/cron/automation-result.ts",
+    "src/cron/persisted-shape.ts",
+    "src/config/sessions/session-entry-provenance.ts",
+  ];
+  using graph = createRuntimeImportGraph(process.cwd(), roots);
+  const heavyImports = graph.collect(roots).flatMap((file) =>
+    graph
+      .dependencies(file)
+      .filter(({ specifier }) => specifier === "typebox" || specifier === "typebox/value")
+      .map(({ specifier }) => `${file} -> ${specifier}`),
+  );
+  expect(heavyImports).toEqual([]);
+});
+
 const sessionMemoryOwners: string[] = [
   "src/config/sessions/session-actor-memory.ts",
   "src/config/sessions/session-actor-memory-owner.ts",
