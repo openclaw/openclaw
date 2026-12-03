@@ -11,16 +11,26 @@ import {
   type createModelCatalogDecisions,
 } from "../../agents/model-catalog-decisions.js";
 import {
-  createModelCatalogView,
-  selectModelCatalogRuntimeEntry,
-} from "../../agents/model-catalog-view.js";
+  createConfiguredModelCatalogOverridesResolver,
+  projectModelCatalogEntryForRoute,
+} from "../../agents/model-catalog-route.js";
+import { selectModelCatalogRuntimeEntry } from "../../agents/model-catalog-view.js";
 import { resolveLogicalModelCatalogEntryState } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
-import type { AgentRuntimePolicyScope } from "../../agents/model-runtime-policy.js";
+import {
+  getModelCatalogConfigCache,
+  type AgentRuntimePolicyScope,
+  type ModelCatalogConfigCache,
+} from "../../agents/model-runtime-policy.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 type CatalogDecisions = ReturnType<typeof createModelCatalogDecisions>;
+
+const overridesResolvers = new WeakMap<
+  ModelCatalogConfigCache,
+  ReturnType<typeof createConfiguredModelCatalogOverridesResolver>
+>();
 
 type PickerRuntimeProjectionInput = {
   cfg: OpenClawConfig;
@@ -78,11 +88,15 @@ function prepareModelPickerRuntimeChoices(
         routeVariants: variants,
         runtimeId,
       });
-      const runtimeView = createModelCatalogView({
-        cfg,
-        catalog: [runtimeEntry],
-        routeVariants: runtimeVariants,
-      });
+      const cache = getModelCatalogConfigCache(cfg);
+      const resolveOverrides =
+        (cache && overridesResolvers.get(cache)) ??
+        createConfiguredModelCatalogOverridesResolver({ cfg });
+      if (cache) {
+        overridesResolvers.set(cache, resolveOverrides);
+      }
+      const projectedByRoute = new Map<string | object, ModelCatalogEntry>();
+      let configured: { overrides: ReturnType<typeof resolveOverrides> } | undefined;
       // Authorization keeps every observed route; metadata donors stay runtime-specific.
       const runtimeHost = decisions.evaluateEntry(runtimeEntry, variants, runtimeId);
       const runtimeRegistered =
@@ -95,12 +109,19 @@ function prepareModelPickerRuntimeChoices(
         );
       return (availableRuntimes: readonly string[] | undefined) => {
         const evaluation = evaluateNative(runtimeEntry, runtimeHost, runtimeId);
-        const projected = runtimeView.readProjection(
-          runtimeEntry,
-          resolveLogicalModelCatalogEntryState({
-            evaluation,
-          }).routeProjection,
-        ).runtimeEntry;
+        const projection = resolveLogicalModelCatalogEntryState({ evaluation }).routeProjection;
+        const key = projection.kind === "selected" ? projection.route : projection.kind;
+        let projected = projectedByRoute.get(key);
+        if (!projected) {
+          configured ??= { overrides: resolveOverrides(runtimeEntry) };
+          projected = projectModelCatalogEntryForRoute({
+            entry: runtimeEntry,
+            projection,
+            catalog: runtimeVariants.length ? runtimeVariants : undefined,
+            overrides: configured.overrides,
+          }).runtimeEntry;
+          projectedByRoute.set(key, projected);
+        }
         const {
           id: _id,
           name: _name,
