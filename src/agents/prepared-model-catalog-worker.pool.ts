@@ -15,6 +15,7 @@ import { WorkerTaskPool, WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { WorkerTaskInput, WorkerTaskOptions } from "../infra/worker-task-pool.types.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
 import type { PluginCaptureResourceRoot } from "../plugins/plugin-capture-native-resource.types.js";
+import { createPluginSourceAdmissionPublisher } from "../plugins/plugin-source-admission-store.js";
 import type {
   PreparedModelCatalogWorkerTask,
   PreparedModelWorkerResult,
@@ -40,6 +41,7 @@ const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenera
  * while no task is waiting. It reports its first close so the owner can tell that from its own.
  */
 export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogResult> {
+  readonly publishSourceAdmission: ReturnType<typeof createPluginSourceAdmissionPublisher>;
   private retiringReason?: Error;
   private retirement?: Promise<void>;
   private captures?: Awaited<ReturnType<typeof createPluginCaptureOwner>>;
@@ -95,6 +97,8 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
         }
       },
     });
+    // Cached artifacts can publish on later tasks, but never under a replacement store owner.
+    this.publishSourceAdmission = createPluginSourceAdmissionPublisher({ env });
   }
 
   override async run(
