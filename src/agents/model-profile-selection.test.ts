@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { ProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
+
+const selected = {
+  provider: "openai",
+  modelId: "gpt-5.4",
+  wireModelId: "gpt-5.4",
+  runtime: "openclaw",
+};
+
+describe("candidate model profile preparation", () => {
+  it("reuses one immutable profile for unchanged selected facts and policy", () => {
+    const policy: ProviderModelProfilePolicy = {
+      resolveModelProfileClasses: ({ classes }) => classes,
+    };
+    const first = prepareCandidateModelProfile({ ...selected, policy });
+    const next = prepareCandidateModelProfile({
+      ...selected,
+      runtime: "embedded",
+      policy: { ...policy },
+      previous: first,
+    });
+    expect(next).toBe(first);
+    expect(next.modelProfile).toBe(first.modelProfile);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first.modelProfile)).toBe(true);
+    expect(Object.isFrozen(first.modelProfile.resolved.context)).toBe(true);
+    expect(Object.isFrozen(first.policy)).toBe(true);
+    expect(first.modelProfile.resolved.context).toEqual({
+      providerId: "openai",
+      canonicalModelId: "gpt-5.4",
+      wireModelId: "gpt-5.4",
+      runtime: "embedded",
+      task: "chat",
+      classes: ["openclaw:gpt-5-prompt"],
+    });
+  });
+
+  it.each([
+    { provider: "openrouter" },
+    { modelId: "gpt-5.5" },
+    { wireModelId: "gpt-5.4-revision" },
+    { runtime: "codex" },
+  ])("replaces the profile when selected facts change: %o", (replacement) => {
+    const first = prepareCandidateModelProfile(selected);
+    const next = prepareCandidateModelProfile({ ...selected, ...replacement, previous: first });
+    expect(next).not.toBe(first);
+    expect(next.modelProfile).not.toBe(first.modelProfile);
+    expect(first.modelProfile.resolved.context.canonicalModelId).toBe("gpt-5.4");
+    expect(first.modelProfile.resolved.context.runtime).toBe("embedded");
+  });
+
+  it("replaces a profile when the selected owner policy changes", () => {
+    const first = prepareCandidateModelProfile(selected);
+    const next = prepareCandidateModelProfile({
+      ...selected,
+      previous: first,
+      policy: { resolveModelProfileClasses: () => [] },
+    });
+    expect(next).not.toBe(first);
+    expect(next.modelProfile.resolved.profileId).toBe("openclaw/base");
+    expect(first.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+  });
+
+  it("keeps the prepared policy identity when its input object is later changed", () => {
+    const policy: ProviderModelProfilePolicy = {
+      resolveModelProfileClasses: ({ classes }) => classes,
+    };
+    const first = prepareCandidateModelProfile({ ...selected, policy });
+    policy.resolveModelProfileClasses = () => [];
+    const next = prepareCandidateModelProfile({ ...selected, policy, previous: first });
+    expect(next).not.toBe(first);
+    expect(first.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    expect(next.modelProfile.resolved.profileId).toBe("openclaw/base");
+  });
+});
