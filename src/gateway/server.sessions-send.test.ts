@@ -15,6 +15,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { captureEnv } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
@@ -386,4 +387,43 @@ it.each<[string, OpenClawConfig["tools"], string[] | undefined, string | undefin
     expect(stored?.sessionId).toBe(orionCall?.sessionId);
   },
   SESSION_SEND_E2E_TIMEOUT_MS,
+);
+
+it(
+  "rolls an expired destination under a configured reset and still runs the triggering message",
+  { timeout: SESSION_SEND_E2E_TIMEOUT_MS },
+  async () => {
+    const config: OpenClawConfig = {
+      ...allSessions,
+      session: { reset: { mode: "idle", idleMinutes: 60 } },
+    };
+    await writeConfig(config);
+    const stale = Date.now() - 3 * 60 * 60_000;
+    await writeSessionStore({
+      entries: {
+        main: {
+          sessionId: "expired-main",
+          updatedAt: stale,
+          sessionStartedAt: stale,
+          lastInteractionAt: stale,
+          lifecycleRevision: "expired-revision",
+        },
+      },
+    });
+    const spy = mockLifecycleReply("expired-main", "fresh pong", true);
+    spy.mockClear();
+
+    // In-process, like a peer agent turn on a running Gateway.
+    const result = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+      send({ sessionKey: "main" }, "ping after idle", { config }),
+    );
+
+    expectReply(result, "fresh pong", "main");
+    expect(spy).toHaveBeenCalledOnce();
+    expect(spy.mock.calls[0]?.[0]?.message).toContain("ping after idle");
+    const stored = loadSession("agent:main:main");
+    expect(stored?.sessionId).toBe("expired-main");
+    expect(stored?.lifecycleRevision).not.toBe("expired-revision");
+    expect(stored?.sessionStartedAt).toBeGreaterThan(stale);
+  },
 );
