@@ -49,7 +49,7 @@ type Reads = {
   };
   preview: {
     input: { maxItems: number; maxChars: number };
-    output: { kind: "session-preview"; items: SessionPreviewItem[] };
+    output: { kind: "session-preview"; items: SessionPreviewItem[]; truncated?: true };
   };
   branches: { input: object; output: SessionBranchSummaryReadResult };
   "current-turn-entry": {

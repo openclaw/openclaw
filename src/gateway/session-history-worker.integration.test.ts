@@ -321,7 +321,7 @@ it("validates worker admission for normalized logical inputs in a shared store",
     for (const sessionKey of [input.sessionKey, "fenced-history"]) {
       const readPreview = () =>
         readSessionPreviewItemsFromTranscriptAsync({ ...target, ...input, sessionKey }, 10, 160);
-      expect(await runWithSessionTranscriptReadFence(admission, readPreview)).toEqual([
+      expect((await runWithSessionTranscriptReadFence(admission, readPreview)).items).toEqual([
         { role: "user", text: "Visible requested history" },
         { role: "user", text: "Current turn" },
         { role: "assistant", text: "After the admitted boundary" },

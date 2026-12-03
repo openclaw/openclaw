@@ -486,7 +486,11 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "sqlite-target": { target: ResolvedSqliteStoreTarget };
     "branch-summaries": { kind: "branch-summaries"; result: SessionBranchSummaryReadResult };
     "history-page": SessionHistoryWorkerResult;
-    "session-preview": { kind: "session-preview"; items: SessionPreviewItem[] };
+    "session-preview": {
+      kind: "session-preview";
+      items: SessionPreviewItem[];
+      truncated?: true;
+    };
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };
     "session-search-titles": { kind: "session-search-titles"; titles: (string | undefined)[] };
     "transcript-watermark": { kind: "transcript-watermark"; watermark: SessionTranscriptWatermark };
@@ -653,7 +657,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       prepare: () => Omit<SessionTranscriptHistoryWorkerInput, "database">,
       inputBytes: number,
     ) => Promise<SessionHistoryWorkerResult>;
-    readPreview: SessionHistoryReader<"session-preview", "items">;
+    readPreview: SessionHistoryReader<"session-preview">;
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;
     readSearchTitles: CancellableSessionHistoryReader<"session-search-titles", "titles">;
     readWatermark: SessionHistoryReader<"transcript-watermark", "watermark">;

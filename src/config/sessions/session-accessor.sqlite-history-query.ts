@@ -400,6 +400,7 @@ function readRecentHistoryInSnapshot(
           SOURCE_PAGE_MAX_BYTES,
         ),
         maxMessages,
+        options.allowOversizedFirst ?? true,
       );
   // Recent reads clamp their budget to the ceiling, so that is their stand-in bound.
   const events = empty
@@ -453,6 +454,7 @@ export function readRecentSessionTranscriptHistoryEventsFromProjection(
     options.maxMessages,
     options.maxLines,
     options.maxBytes,
+    options.allowOversizedFirst ?? true,
     Boolean(options.captureReadWindow),
   ]);
   const cached = recentHistory.windows.get(key);

@@ -130,6 +130,8 @@ export type SessionsPreviewEntry = {
   key: string;
   status: "ok" | "empty" | "missing" | "cold" | "error";
   items: SessionPreviewItem[];
+  /** Visible preview items remain beyond the bounded scan; not proof of an empty history. */
+  truncated?: true;
 };
 
 export type SessionsPreviewResult = {
