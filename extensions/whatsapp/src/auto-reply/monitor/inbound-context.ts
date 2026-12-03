@@ -24,6 +24,19 @@ export type GroupHistoryEntry = {
   media?: HistoryMediaEntry[];
 };
 
+export function consumeWhatsAppGroupHistory(params: {
+  historyMap: Map<string, GroupHistoryEntry[]>;
+  historyKey: string;
+  entries: GroupHistoryEntry[];
+}) {
+  // Recording can evict the captured prefix while a reply runs, so match entries by identity.
+  const consumed = new Set(params.entries);
+  params.historyMap.set(
+    params.historyKey,
+    (params.historyMap.get(params.historyKey) ?? []).filter((entry) => !consumed.has(entry)),
+  );
+}
+
 type ContextVisibilityMode = "all" | "allowlist" | "allowlist_quote";
 
 type ContextVisibilityOptions = {

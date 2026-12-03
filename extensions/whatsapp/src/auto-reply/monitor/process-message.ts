@@ -32,6 +32,7 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  consumeWhatsAppGroupHistory,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
   type GroupHistoryEntry,
@@ -203,16 +204,19 @@ export async function processMessage(params: {
     envelope: envelopeOptions,
     fromMe: msgForAgent.platform.fromMe,
   });
-  const visibleGroupHistory =
+  const groupHistorySnapshot =
     conversationKind === "group"
-      ? resolveVisibleWhatsAppGroupHistory({
-          history: params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey) ?? [],
-          mode: contextVisibilityMode,
-          groupPolicy: inboundPolicy.groupPolicy,
-          groupAllowFrom: inboundPolicy.groupAllowFrom,
-          authDir: account.authDir,
-        })
+      ? (params.groupHistory ?? [...(params.groupHistories.get(params.groupHistoryKey) ?? [])])
       : undefined;
+  const visibleGroupHistory = groupHistorySnapshot
+    ? resolveVisibleWhatsAppGroupHistory({
+        history: groupHistorySnapshot,
+        mode: contextVisibilityMode,
+        groupPolicy: inboundPolicy.groupPolicy,
+        groupAllowFrom: inboundPolicy.groupAllowFrom,
+        authDir: account.authDir,
+      })
+    : undefined;
 
   if (conversationKind === "group") {
     const history = visibleGroupHistory ?? [];
@@ -355,8 +359,6 @@ export async function processMessage(params: {
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
-  const shouldClearGroupHistory =
-    conversationKind === "group" && params.suppressGroupHistoryClear !== true;
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
@@ -430,8 +432,17 @@ export async function processMessage(params: {
       onFinalize: (result) => {
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
-        if (result.dispatched && turnAdmission.kind === "dispatch" && shouldClearGroupHistory) {
-          params.groupHistories.set(params.groupHistoryKey, []);
+        if (
+          result.dispatched &&
+          turnAdmission.kind === "dispatch" &&
+          groupHistorySnapshot &&
+          params.suppressGroupHistoryClear !== true
+        ) {
+          consumeWhatsAppGroupHistory({
+            historyMap: params.groupHistories,
+            historyKey: params.groupHistoryKey,
+            entries: groupHistorySnapshot,
+          });
         }
       },
       resolveTurn: () => {

@@ -49,7 +49,7 @@ import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import { resolveGroupActivationFor } from "./group-activation.js";
 import { noteGroupMember } from "./group-members.js";
-import type { GroupHistoryEntry } from "./inbound-context.js";
+import { consumeWhatsAppGroupHistory, type GroupHistoryEntry } from "./inbound-context.js";
 import { updateLastRouteInBackground } from "./last-route.js";
 import { processMessage } from "./process-message.js";
 import {
@@ -597,8 +597,12 @@ export function createWebOnMessageHandler(params: {
         },
       });
 
-      if (isGroupConversation) {
-        params.groupHistories.set(groupHistoryKey, []);
+      if (groupHistorySnapshot) {
+        consumeWhatsAppGroupHistory({
+          historyMap: params.groupHistories,
+          historyKey: groupHistoryKey,
+          entries: groupHistorySnapshot,
+        });
       }
 
       return;

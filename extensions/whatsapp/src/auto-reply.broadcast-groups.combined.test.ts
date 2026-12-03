@@ -209,4 +209,81 @@ describe("broadcast groups", () => {
       }
     },
   );
+
+  it.each(["single", "broadcast"] as const)(
+    "keeps group messages arriving during a %s reply for the next mention",
+    async (mode) => {
+      const cfg = broadcastConfig(
+        mode === "broadcast"
+          ? { strategy: "sequential", "123@g.us": ["alfred", "baerbel"] }
+          : undefined,
+        "default",
+      );
+      setLoadConfigMock({
+        ...cfg,
+        channels: { whatsapp: { ...cfg.channels?.whatsapp, historyLimit: 2 } },
+      });
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      const resolver = vi.fn(async (ctx: { Body: string }) => {
+        if (ctx.Body.includes("@bot first")) {
+          started.resolve();
+          await release.promise;
+        }
+        return { text: "ok" };
+      });
+      const { spies, onMessage } = await monitorWebChannelWithCapture(resolver);
+      const sendGroup = (id: string, body: string, mention = false) =>
+        sendWebGroupInboundMessage({
+          spies,
+          onMessage,
+          id,
+          body,
+          senderName: "Alice",
+          senderE164: "+111",
+          selfE164: "+999",
+          ...(mention
+            ? { mentionedJids: ["999@s.whatsapp.net"], selfJid: "999@s.whatsapp.net" }
+            : {}),
+        });
+
+      await sendGroup("before", "already consumed control");
+      const first = sendGroup("first", "@bot first", true);
+      try {
+        await Promise.race([
+          started.promise,
+          first.then(() => {
+            throw new Error("Reply finished before the controlled resolver started");
+          }),
+        ]);
+        await sendGroup("overflow", "older pending message");
+        await sendGroup("during-1", "meeting code is TULIP-4729");
+        await sendGroup("during-2", "meeting room is WILLOW-83");
+      } finally {
+        release.resolve();
+        await first;
+      }
+
+      const recipients = mode === "broadcast" ? 2 : 1;
+      expect(resolver).toHaveBeenCalledTimes(recipients);
+      for (const [ctx] of resolver.mock.calls) {
+        expect(ctx.Body).toContain("already consumed control");
+        expect(ctx.Body).not.toContain("TULIP-4729");
+      }
+      await sendGroup("next", "@bot next", true);
+      for (const [ctx] of resolver.mock.calls.slice(recipients)) {
+        expect(ctx.Body).toContain("TULIP-4729");
+        expect(ctx.Body).toContain("WILLOW-83");
+        expect(ctx.Body).not.toContain("already consumed control");
+        expect(ctx.Body).not.toContain("older pending message");
+      }
+      expect(resolver).toHaveBeenCalledTimes(recipients * 2);
+      await sendGroup("last", "@bot last", true);
+      for (const [ctx] of resolver.mock.calls.slice(recipients * 2)) {
+        expect(ctx.Body).not.toContain("TULIP-4729");
+        expect(ctx.Body).not.toContain("WILLOW-83");
+      }
+      expect(resolver).toHaveBeenCalledTimes(recipients * 3);
+    },
+  );
 });

@@ -350,6 +350,22 @@ describe("processMessage inbound context", () => {
     expect(groupHistories.get(historyKey)).toEqual([]);
   });
 
+  it("keeps pending group history when reply dispatch fails", async () => {
+    const historyKey = "whatsapp:default:group:123@g.us";
+    const entries = [{ sender: "Alice", body: "pending context", id: "pending-1" }];
+    const groupHistories = new Map([[historyKey, entries]]);
+
+    await expect(
+      callProcessMessage({
+        groupHistories,
+        replyResolver: async () => {
+          throw new Error("reply dispatch failed");
+        },
+      }),
+    ).rejects.toThrow("reply dispatch failed");
+    expect(groupHistories.get(historyKey)).toEqual(entries);
+  });
+
   it.each([true, false])(
     "emits canonical WhatsApp hooks only with explicit opt-in: %s",
     async (enabled) => {
