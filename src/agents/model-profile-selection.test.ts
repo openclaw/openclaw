@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import type { ProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 
@@ -73,5 +74,37 @@ describe("candidate model profile preparation", () => {
     expect(next).not.toBe(first);
     expect(first.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
     expect(next.modelProfile.resolved.profileId).toBe("openclaw/base");
+  });
+
+  it("replaces a managed artifact binding and reuses the captured runtime binding", () => {
+    const instance = createOwnedTestInstance("profile-policy", "bundled");
+    let selections = 0;
+    const resolveModelProfileClasses: NonNullable<
+      ProviderModelProfilePolicy["resolveModelProfileClasses"]
+    > = ({ classes }) => {
+      expect(instance.hasActiveCall).toBe(true);
+      selections += 1;
+      return classes;
+    };
+    const artifact = instance.wrap({ resolveModelProfileClasses });
+    const runtime = instance.wrap({ id: "profile-policy", resolveModelProfileClasses });
+    expect(runtime.resolveModelProfileClasses).not.toBe(artifact.resolveModelProfileClasses);
+    const early = prepareCandidateModelProfile({ ...selected, policy: artifact });
+    const capturedPolicy = { resolveModelProfileClasses: runtime.resolveModelProfileClasses };
+    const materialized = prepareCandidateModelProfile({
+      ...selected,
+      policy: capturedPolicy,
+      previous: early,
+    });
+    expect(materialized).not.toBe(early);
+    expect(selections).toBe(2);
+    expect(
+      prepareCandidateModelProfile({
+        ...selected,
+        policy: capturedPolicy,
+        previous: materialized,
+      }),
+    ).toBe(materialized);
+    expect(selections).toBe(2);
   });
 });

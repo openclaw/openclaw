@@ -98,6 +98,40 @@ describe("AgentRuntimePlan", () => {
     }
   });
 
+  it.each([false, true])(
+    "keeps the captured profile policy authoritative (present: %s)",
+    (present) => {
+      const retainedLowerer = vi.fn(() => ({ owner: "retained" }));
+      const capturedLowerer = vi.fn(() => ({ owner: "captured" }));
+      const retainedPrompt = vi.fn(() => ({ stablePrefix: "Retained prompt owner." }));
+      const prepared = prepareCandidateModelProfile({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        runtime: "openclaw",
+        policy: present ? { prepareModelProfileExtraParams: capturedLowerer } : undefined,
+      });
+      const plan = buildPlan({
+        preparedModelProfile: prepared,
+        providerRuntimeHandle: preparedHandle({
+          id: "openai",
+          label: "Retained provider",
+          auth: [],
+          prepareModelProfileExtraParams: retainedLowerer,
+          resolveSystemPromptContribution: retainedPrompt,
+        }),
+      });
+      expect(plan.transport.extraParams).toEqual(present ? { owner: "captured" } : {});
+      expect(retainedLowerer).not.toHaveBeenCalled();
+      expect(capturedLowerer).toHaveBeenCalledTimes(present ? 1 : 0);
+      plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      });
+      expect(retainedPrompt).toHaveBeenCalledOnce();
+    },
+  );
+
   it("prepares one immutable model profile per selected attempt", () => {
     const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
     try {
