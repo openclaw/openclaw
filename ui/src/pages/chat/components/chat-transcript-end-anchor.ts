@@ -187,12 +187,11 @@ export class TranscriptEndAnchor {
     this.composerResizePending = null;
   }
 
-  get atEnd(): boolean {
-    return this.lastOffset !== null && this.isRecordedEnd(this.lastOffset);
-  }
-
   isRecordedEnd(offset: number): boolean {
-    return this.maxOffset !== null && Math.abs(this.maxOffset - offset) <= 1;
+    return (
+      this.maxOffset !== null &&
+      Math.abs(this.maxOffset - offset) <= CHAT_TRANSCRIPT_END_THRESHOLD_PX
+    );
   }
 
   recordViewport(element: HTMLDivElement | null): boolean {
@@ -200,7 +199,7 @@ export class TranscriptEndAnchor {
     // Composer resize uses the prior offset to distinguish a return from a clamp.
     this.maxOffset = maxTranscriptScrollOffset(element);
     this.lastOffset = element?.scrollTop ?? null;
-    return this.atEnd;
+    return this.lastOffset !== null && this.isRecordedEnd(this.lastOffset);
   }
 
   clear(): void {
@@ -209,7 +208,7 @@ export class TranscriptEndAnchor {
   }
 
   capture(element: HTMLDivElement | null): boolean {
-    this.offset = this.recordViewport(element) ? this.maxOffset : null;
+    this.offset = this.recordViewport(element) ? this.lastOffset : null;
     return this.offset !== null;
   }
 
@@ -231,7 +230,7 @@ export class TranscriptEndAnchor {
       return;
     }
     if (atEnd) {
-      this.offset = this.maxOffset;
+      this.offset = this.lastOffset;
       return;
     }
     if (Math.abs(element.scrollTop - this.offset) > 1) {
