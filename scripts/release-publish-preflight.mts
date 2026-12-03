@@ -54,6 +54,7 @@ import { validateRetiredLineReason } from "./lib/release-version.mjs";
 import { verifyReleasePreflightToolingIdentity } from "./npm-preflight-tooling-identity.mjs";
 import { validateNpmPublishBoundary } from "./openclaw-npm-extended-stable-release.mjs";
 import { verifyOpenClawNpmResumeRun } from "./openclaw-npm-resume-run.mts";
+import { findPickFollowUps, formatPickFollowUps } from "./release-backport-companions.mjs";
 import { authenticateFullReleaseValidationEvidence } from "./validate-full-release-validation-evidence.mjs";
 
 type PreflightContext = {
@@ -272,6 +273,30 @@ export async function runReleasePublishPreflight(
     );
   }
   if (sourceSha) {
+    try {
+      const main = requirePreflightRecord(api("git/ref/heads/main"), "main");
+      const tip = requirePreflightRecord(main.object, "main commit").sha;
+      if (typeof tip !== "string" || !SHA.test(tip)) {
+        throw new Error("Could not pin main for the release pick check.");
+      }
+      const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: report.blocked ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
+        message: formatPickFollowUps(report),
+        remediation: report.blocked
+          ? "Carry the correction or reassess it against the candidate and record the decision on the release line."
+          : "",
+      });
+    } catch (error) {
+      rows.push({
+        id: "release.pick-follow-ups",
+        status: "FAIL",
+        message: error instanceof Error ? error.message : String(error),
+        remediation:
+          "Fetch the candidate and current main with their history, then repeat preflight.",
+      });
+    }
     if (options.publishOpenclawNpm !== false) {
       await check(
         "release.notes-range",
