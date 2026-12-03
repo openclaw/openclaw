@@ -2439,11 +2439,14 @@ jobs:
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
 
-      - name: Check Control UI performance against base
+      - name: Check Control UI performance
         shell: bash
         run: |
           set -euo pipefail
-          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm ui:build
+            pnpm ui:check-performance
+          elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
             pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
             echo "Skipping separate Control UI performance check: unavailable on the selected compatibility target; its artifact build retains its historical policy." >> "$GITHUB_STEP_SUMMARY"
