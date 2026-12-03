@@ -15,9 +15,9 @@ extension EnvironmentValues {
     @Entry var gatewayPageRecovery = GatewayPageRecovery()
 }
 
-/// The one look for a page that can't show its content: the system's empty state with a symbol, a title
-/// that names the cause, and at most one prominent action plus one lighter one. Empty, offline, error and
-/// connecting states all use it, so they read the same everywhere in the app.
+/// The one look for a page that can't show its content: the system's empty state with the page's symbol on a
+/// quiet disc, a title that names the cause, and at most one prominent action plus one lighter one. Empty,
+/// offline, error and connecting states all use it, so they read the same everywhere in the app.
 struct OpenClawUnavailableView: View {
     struct Action {
         let title: String
@@ -32,61 +32,94 @@ struct OpenClawUnavailableView: View {
     var message: String?
     var primary: Action?
     var secondary: Action?
-    /// Waiting on the Gateway: a spinner takes the symbol's place and the title stays quiet.
+    /// Waiting on the Gateway: a spinner takes the symbol's place in the same disc and the title stays quiet.
     var isWorking = false
 
     var body: some View {
         ContentUnavailableView {
-            Label {
+            VStack(spacing: 14) {
+                UnavailableSymbolDisc(systemImage: self.systemImage, isWorking: self.isWorking)
                 Text(verbatim: self.title)
                     .font(self.isWorking ? OpenClawType.headline : OpenClawType.title3SemiBold)
-                    .foregroundStyle(self.isWorking ? .secondary : .primary)
-            } icon: {
-                if self.isWorking {
-                    ProgressView()
-                        .controlSize(.large)
-                } else {
-                    Image(systemName: self.systemImage)
-                }
+                    .foregroundStyle(self.isWorking ? OpenClawBrand.textSecondary : OpenClawBrand.textStrong)
+                    .multilineTextAlignment(.center)
             }
         } description: {
             if let message {
                 Text(verbatim: message)
                     .font(OpenClawType.callout)
+                    .foregroundStyle(OpenClawBrand.textSecondary)
             }
         } actions: {
-            if let primary {
-                Button(action: primary.perform) {
-                    Text(verbatim: primary.title)
-                        .font(OpenClawType.headline)
-                        // The prominent fill is the label color, so the title takes the page's own color.
-                        .foregroundStyle(Color(uiColor: .systemBackground))
-                        .padding(.horizontal, 6)
-                        .opacity(primary.isBusy ? 0 : 1)
-                        .overlay {
-                            if primary.isBusy {
-                                ProgressView()
-                                    .tint(Color(uiColor: .systemBackground))
-                            }
+            if self.primary != nil || self.secondary != nil {
+                VStack(spacing: 0) {
+                    if let primary {
+                        self.primaryButton(primary)
+                    }
+                    if let secondary {
+                        Button(action: secondary.perform) {
+                            Text(verbatim: secondary.title)
+                                .font(OpenClawType.subheadSemiBold)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.borderless)
+                        .tint(OpenClawBrand.text)
+                        .accessibilityIdentifier(secondary.accessibilityIdentifier ?? "")
+                    }
                 }
-                .disabled(primary.isBusy)
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
-                .tint(.primary)
-                .accessibilityIdentifier(primary.accessibilityIdentifier ?? "")
-            }
-            if let secondary {
-                Button(action: secondary.perform) {
-                    Text(verbatim: secondary.title)
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .buttonStyle(.borderless)
-                .tint(.primary)
-                .accessibilityIdentifier(secondary.accessibilityIdentifier ?? "")
+                // The system puts a message's last line well above the actions; a bare title gets the same air.
+                .padding(.top, self.message == nil ? 24 : 2)
             }
         }
+    }
+
+    private func primaryButton(_ primary: Action) -> some View {
+        Button {
+            // A retry in flight ignores taps, VoiceOver's included, but keeps its ink fill: a grayed button
+            // would read as unavailable.
+            guard !primary.isBusy else { return }
+            primary.perform()
+        } label: {
+            Text(verbatim: primary.title)
+                .font(OpenClawType.headline)
+                .opacity(primary.isBusy ? 0 : 1)
+                .overlay {
+                    if primary.isBusy {
+                        ProgressView()
+                            .tint(OpenClawBrand.prominentForeground)
+                    }
+                }
+        }
+        .openClawProminentButton()
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .accessibilityIdentifier(primary.accessibilityIdentifier ?? "")
+    }
+}
+
+/// The page's symbol set into the page on a muted disc, or the connecting spinner in the same place.
+private struct UnavailableSymbolDisc: View {
+    @ScaledMetric(relativeTo: .title) private var disc: CGFloat = 76
+    let systemImage: String
+    let isWorking: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(OpenClawBrand.surfaceMuted)
+            if self.isWorking {
+                ProgressView()
+                    .tint(OpenClawBrand.textSecondary)
+            } else {
+                Image(systemName: self.systemImage)
+                    .font(OpenClawType.title1)
+                    .foregroundStyle(OpenClawBrand.textSecondary)
+            }
+        }
+        // Accessibility text sizes grow the disc with the title, up to a size that still leaves room for it.
+        .frame(width: min(self.disc, 96), height: min(self.disc, 96))
+        .accessibilityHidden(true)
     }
 }
 
