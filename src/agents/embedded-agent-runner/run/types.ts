@@ -123,6 +123,14 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   replayCurrentTranscript?: true;
   /** Set only by prompt admission after validating an already-delivered input. */
   inputAlreadyDelivered?: true;
+  /**
+   * Prompt-admission fact (#204076 revision-7 P1): this attempt continues the same
+   * accepted user input via an internal continuation (unsettled-tail recovery after a
+   * provider output-limit/partial failure). Session construction uses it to mark the
+   * runtime user message `synthetic`, so the agent loop does not refill completed
+   * side-effect budgets that have no new user input behind them.
+   */
+  internalContinuationPrompt?: true;
   /** Transport hooks follow the current endpoint without changing admitted request policy. */
   transportConfig?: RunEmbeddedAgentParams["config"];
   modelCallSequence?: { value: number };

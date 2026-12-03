@@ -105,6 +105,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
   persistToolResultProjections: () => Promise<void>;
   prependContext?: string;
   promptActiveSession: PromptActiveSession;
+  /** #204076 revision-7 P1 — active attempt continues an accepted input, not new user input. */
+  internalContinuationPrompt?: boolean;
   runtimeContextMessage?: RuntimeContextCustomMessage;
   runtimeOnly: boolean;
   setNextUserMessagePersistence?: (mode: NextUserMessagePersistence) => void;
@@ -347,6 +349,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
     captureCurrentPromptForModel ||= submitted;
   };
   const promptOptions = {
+    // #204076 revision-7 P1: carry the internal-continuation admission fact into the
+    // session so the runtime user message is marked synthetic and cannot re-earn budgets.
+    ...(input.internalContinuationPrompt ? { internalContinuation: true as const } : {}),
     ...(!input.runtimeOnly && input.images.length > 0 ? { images: input.images } : {}),
     ...(persistedUserIdempotencyKey ? { persistedUserIdempotencyKey } : {}),
     preflightResult: armModelPromptTransform,

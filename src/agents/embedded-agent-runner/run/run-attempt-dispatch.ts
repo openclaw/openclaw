@@ -192,6 +192,11 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   });
   const { sessionId, sessionFile, suppressNextUserMessagePersistence } = sessionPromptState;
   const skipPreparedUserTurnMessage = sessionPromptState.activePrompt.internal;
+  // #204076 revision-7 P1: the same admission fact must reach the accepted-input
+  // accounting. An internal continuation re-sends model-only text for an input whose
+  // side effects were already paid for; it is not new user input.
+  const internalContinuationPrompt: true | undefined =
+    sessionPromptState.activePrompt.internal === true ? true : undefined;
   const { sessionManager } = params;
   const { nativeSessionRuntime } = preparedRuntime;
   const authProfileStore = resolveRunAttemptAuthProfileStore();
@@ -483,6 +488,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     // the accepted candidate boundary to that owner.
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     skipPreparedUserTurnMessage,
+    internalContinuationPrompt,
     replayCurrentTranscript: sessionPromptState.activePrompt.replayCurrentTranscript,
     currentInboundEventKind: params.currentInboundEventKind,
     currentInboundContext: params.currentInboundContext,
