@@ -49,6 +49,8 @@ import {
   type TestDispatchSequenceEntry,
 } from "./dispatch.compact-progress.test-support.js";
 import {
+  createSlackPlatformError,
+  createSlackPreparedMessageFactory,
   expectMockCallArgFields,
   requireRecord,
   type DeliveryParams,
@@ -248,86 +250,10 @@ function previewWithId(messageId: () => string | undefined) {
   return draft;
 }
 
-function createPreparedSlackMessage(params?: {
-  cfg?: Record<string, unknown>;
-  accountConfig?: Record<string, unknown>;
-  ctxPayload?: Record<string, unknown>;
-  message?: Partial<PreparedSlackMessage["message"]>;
-  replyToMode?: "off" | "first" | "all" | "batched";
-  isDirectMessage?: boolean;
-  route?: Partial<PreparedSlackMessage["route"]>;
-  typingReaction?: string;
-  ackReactionMessageTs?: string;
-  ackReactionPromise?: Promise<boolean> | null;
-  relayIdentity?: { username?: string; iconUrl?: string; iconEmoji?: string };
-  turnAdoptionLifecycle?: object;
-  dispatchReplyFromConfig?: unknown;
-  eventScope?: {
-    teamId: string;
-    client: Record<string, unknown>;
-  };
-}) {
-  const routeSessionKey = params?.route?.sessionKey ?? "agent:agent-1:slack:C123";
-  const mainSessionKey = params?.route?.mainSessionKey ?? "main";
-  const lastRoutePolicy =
-    params?.route?.lastRoutePolicy ?? (routeSessionKey === mainSessionKey ? "main" : "session");
-  const message = {
-    channel: "C123",
-    ts: "171234.111",
-    thread_ts: THREAD_TS,
-    user: "U123",
-    ...params?.message,
-  };
-
-  return {
-    ctx: {
-      cfg: params?.cfg ?? {},
-      runtime: {},
-      botToken: "xoxb-test",
-      app: { client: { chat: { postMessage: postMessageMock, update: chatUpdateMock } } },
-      teamId: "T1",
-      botUserId: "U_OPENCLAW",
-      botId: "B_OPENCLAW",
-      textLimit: 4000,
-      typingReaction: params?.typingReaction ?? "",
-      historyLimit: 0,
-      allowFrom: [],
-      dispatchReplyFromConfig: params?.dispatchReplyFromConfig,
-      setSlackSessionStatus: async () => true,
-    },
-    account: {
-      accountId: "default",
-      config: params?.accountConfig ?? {},
-    },
-    relayIdentity: params?.relayIdentity,
-    turnAdoptionLifecycle: params?.turnAdoptionLifecycle,
-    eventScope: params?.eventScope,
-    message,
-    route: {
-      agentId: "agent-1",
-      accountId: "default",
-      mainSessionKey,
-      sessionKey: routeSessionKey,
-      lastRoutePolicy,
-      ...params?.route,
-    },
-    channelConfig: null,
-    replyTarget: `channel:${message.channel}`,
-    ctxPayload: {
-      MessageThreadId: THREAD_TS,
-      ...params?.ctxPayload,
-    },
-    turn: {
-      record: {},
-    },
-    replyToMode: params?.replyToMode ?? "all",
-    isDirectMessage: params?.isDirectMessage ?? false,
-    isRoomish: false,
-    ackReactionValue: "eyes",
-    ackReactionMessageTs: params?.ackReactionMessageTs,
-    ackReactionPromise: params?.ackReactionPromise ?? null,
-  } as never;
-}
+const createPreparedSlackMessage = createSlackPreparedMessageFactory(THREAD_TS, {
+  postMessage: postMessageMock,
+  update: chatUpdateMock,
+});
 
 async function dispatch(params?: Parameters<typeof createPreparedSlackMessage>[0]) {
   await dispatchPreparedSlackMessage(createPreparedSlackMessage(params));
@@ -516,6 +442,7 @@ vi.mock("../../limits.js", () => ({ SLACK_TEXT_LIMIT: 4000, SLACK_EDIT_TEXT_MAX_
 vi.mock("../../sent-thread-cache.js", () => ({
   clearSlackThreadFailureNotice: () => {},
   hasSlackThreadParticipation: () => false,
+  hasSlackThreadParticipationWithPersistence: async () => false,
   recordSlackThreadFailureNotice: () => true,
   recordSlackThreadParticipation: recordSlackThreadParticipationMock,
 }));
@@ -1158,6 +1085,45 @@ it.each([false, true])(
     expect(getSlackSessionRuns(restarted.ctx, address)).toEqual([]);
     endQueuedRun?.();
     expect(getSlackSessionRuns(prepared.ctx, address)).toEqual([]);
+  },
+);
+
+it.each(["explicit_bot", "none"])(
+  "only admits plain replies while an addressed Slack turn runs (%s)",
+  async (MentionSource) => {
+    const { resolveSlackThreadMentionPolicy } = await import("./prepare-thread-mentions.js");
+    const prepared: PreparedSlackMessage = createPreparedSlackMessage({
+      cfg: { channels: { slack: { implicitMentions: { threadParticipation: true } } } },
+      ctxPayload: { ChatType: "channel", MentionSource },
+    });
+    const followUp = { ...prepared.message, ts: "171234.222", text: "one more detail" };
+    const mentionPolicy = (strict = false) =>
+      resolveSlackThreadMentionPolicy({
+        ctx: prepared.ctx,
+        account: strict
+          ? { ...prepared.account, config: { requireMentionInBotThreads: true } }
+          : prepared.account,
+        message: strict ? { ...followUp, parent_user_id: prepared.ctx.botUserId } : followUp,
+        conversation: { isRoom: true, isDirectMessage: false, channelConfig: null },
+        thread: { isThreadReply: true, threadTs: THREAD_TS },
+        wasMentioned: false,
+        getThreadStarter: async () => null,
+      });
+    mockedReplyOptionEvents = [
+      checkpoint(async () => {
+        expect((await mentionPolicy()).implicitMentionKinds).toEqual(
+          MentionSource === "explicit_bot" ? ["bot_thread_participant"] : [],
+        );
+        expect(await mentionPolicy(true)).toMatchObject({
+          requireMention: true,
+          implicitMentionKinds: [],
+        });
+      }),
+    ];
+    mockedDispatchError = new Error("agent dispatch failed");
+    await expect(dispatchPreparedSlackMessage(prepared)).rejects.toThrow("agent dispatch failed");
+    expect((await mentionPolicy()).implicitMentionKinds).toEqual([]);
+    expect(recordSlackThreadParticipationMock).not.toHaveBeenCalled();
   },
 );
 
