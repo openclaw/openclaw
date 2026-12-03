@@ -46,7 +46,7 @@ it.each([
       },
     };
     const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
-      expect(JSON.parse(String(init?.body))).toMatchObject({ model, voice });
+      expect(await new Response(init?.body).json()).toMatchObject({ model, voice });
       return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "audio/mpeg" } });
     });
     vi.stubGlobal("fetch", fetch);
