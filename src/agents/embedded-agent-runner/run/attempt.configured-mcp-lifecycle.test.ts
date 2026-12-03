@@ -127,7 +127,7 @@ it.each([false, true])(
         }),
       attemptOverrides: {
         runId,
-        // The session lists its full tool set, which overflows the harness's 8k window.
+        // The session lists its full tool set, which overflows the harness's 2k prompt budget.
         model: makeProviderModelFixture({
           id: "gpt-test",
           api: "openai-completions",
@@ -135,6 +135,7 @@ it.each([false, true])(
           baseUrl: "https://api.openai.com/v1",
           contextWindow: 200_000,
         }),
+        contextTokenBudget: 200_000,
         disableTools: false,
         sessionManager: SessionManager.inMemory(),
         toolsAllow: ["silent__*", "tool_search", "dispatch_action", "tool_describe"],
