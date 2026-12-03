@@ -265,9 +265,9 @@ export default definePluginEntry({
           }
           return;
         }
-        if (!run.armed) {
-          // Arm on the run's first admitted event: CLI runtimes publish lifecycle start before
-          // before_agent_reply admits the run, or not to plugins at all.
+        if (!run.armed || (event.stream === "lifecycle" && phase === "start")) {
+          // Arm at lifecycle start or the run's first admitted event: CLI runtimes publish
+          // lifecycle start before before_agent_reply admits the run, or not to plugins at all.
           const session = sessions.get(run.sessionKey);
           // A new user turn makes advice about the previous one stale.
           cancelReview(session, "new_user_turn");
