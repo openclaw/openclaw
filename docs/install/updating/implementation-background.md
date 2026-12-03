@@ -301,9 +301,8 @@ retain statement identity, method, SQL source, and integrity/coverage facts, not
 database objects, catalog snapshots, or queried row values.
 
 - **Platforms:** a Linux systemd user service, a Linux container without a user
-  bus, a macOS LaunchAgent and a Windows Scheduled Task. (#203497 merged with
-  macOS-only package proof; #203735 and #203769 fixed Linux container failures
-  afterwards.)
+  bus, a macOS LaunchAgent and a Windows Scheduled Task. A macOS-only package
+  check previously missed Linux container failures.
 - **Route:** each run records the update run's `trigger` (`control-ui` or `api`),
   the Gateway log line for `update.run`, and the environment of the Gateway and the
   CLI. A run with `OPENCLAW_UPDATE_PACKAGE_SPEC`, `--tag` or `--no-restart` does
@@ -939,6 +938,14 @@ that belongs to another update. Update history records rollback, success with
 recovery, or an actionable failure. Lost ownership, named data risk, and
 unverifiable runtime identity still keep the Gateway stopped. The helper that starts the update must contain this
 change; staging a newer candidate cannot repair an older helper.
+
+If an explicit update timeout stops the migrated finalizer, the managed helper
+uses the same interrupted recovery path as it does when the waiting updater or
+worker exits unexpectedly. It waits within the recovery budget for the worker
+to release its lease, then restores and verifies the appropriate installation.
+When authenticated health is required, HTTP readiness alone cannot establish
+recovery: the health RPC must verify the expected version and recorded build.
+A named risk to data still prevents automatic recovery.
 
 During overlapping Gateway restarts, config recovery reads health facts through
 the same isolated read-only transaction used for startup plugin metadata while

@@ -36,6 +36,7 @@ import { prepareReplyRunToolAuthority } from "./reply-tool-authority.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { resolveReplySourceTurnId, setChannelSourceTurnId } from "./source-turn-id.js";
+import { isAutomaticTranscriptFollowup } from "./transcript-followup-run.js";
 import { createTypingSignaler, type TypingSignaler } from "./typing-mode.js";
 
 export type FollowupExecutionResult = {
@@ -61,6 +62,7 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
     OriginatingChannel: queued.originatingChannel,
     OriginatingTo: queued.originatingTo,
     To: queued.originatingTo,
+    ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
     ChatType: queued.originatingChatType ?? run.chatType,
     SessionKey: sessionKey,
@@ -92,7 +94,7 @@ export async function executeFollowupTurn(params: {
 }): Promise<FollowupExecutionResult> {
   const { turn, defaults } = params;
   const sourceOpts = defaults.opts;
-  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn.queued, turn.config);
+  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn);
   turn.queued.run.terminalReplyExpectation = terminalReplyExpectation;
   const roomEvent = turn.queued.currentInboundEventKind === "room_event";
   const deliveryAllowed = () => turn.sendPolicy === "allow" && !roomEvent;
@@ -189,10 +191,19 @@ export async function executeFollowupTurn(params: {
             return (await settleProgressVisibilityCallbackResult(callback(...args))).visible;
           })
       : undefined;
+  // An automatic turn may end silent, so it never starts typing before visible text.
+  const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
   const baseTypingSignals = createTypingSignaler({
     typing: defaults.typing,
-    mode: progressAllowed() ? defaults.typingMode : "never",
+    mode:
+      !progressAllowed() || defaults.typingMode === "never"
+        ? "never"
+        : quietUntilText
+          ? "message"
+          : defaults.typingMode,
   });
+  const signalExecutionActivity =
+    baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart;
   const typingSignals: TypingSignaler = {
     ...baseTypingSignals,
     signalRunStart: () => enqueueProgress(baseTypingSignals.signalRunStart),
@@ -201,8 +212,10 @@ export async function executeFollowupTurn(params: {
     signalReasoningDelta: () => enqueueProgress(baseTypingSignals.signalReasoningDelta),
     signalToolStart: () => enqueueProgress(baseTypingSignals.signalToolStart),
     signalExecutionActivity: () =>
-      enqueueProgress(
-        baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart,
+      enqueueProgress(() =>
+        // Each queued follow-up gets a fresh controller (followup-runner createFollowupTyping),
+        // so "active" here means this run's own visible text started typing.
+        quietUntilText && !defaults.typing.isActive() ? undefined : signalExecutionActivity(),
       ),
   };
   const progressOpts: InternalGetReplyOptions = {
@@ -420,6 +433,7 @@ export async function executeFollowupTurn(params: {
       const execute = () =>
         executeAgentTurn({
           recoveryMemoryFlushAttempted: turn.memoryFlushAttempted,
+          implicitChildSettlement: "turn-end",
           completionSource: gatewayOwnsCompletion ? "reply-dispatch" : undefined,
           commandBody: turn.queued.prompt,
           transcriptCommandBody: turn.queued.transcriptPrompt,

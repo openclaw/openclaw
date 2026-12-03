@@ -215,7 +215,11 @@ struct GatewayModelsCompatibilityTests {
     @Test
     func `response frames round trip current payloads`() throws {
         let frame = try self.roundTripGatewayFrame(
-            #"{"type":"res","id":"req-1","ok":true,"payload":{"sessions":[]}}"#)
+            """
+            {"type":"res","id":"req-1","ok":true,"payload":{"values":[
+              true,1,false,0,"1",null,-42,0.25,9007199254740993,18446744073709551615
+            ],"nextOffset":null}}
+            """)
 
         guard case let .res(response) = frame else {
             Issue.record("Expected a response frame")
@@ -225,7 +229,13 @@ struct GatewayModelsCompatibilityTests {
 
         #expect(response.id == "req-1")
         #expect(response.ok)
-        #expect(payload["sessions"] == AnyCodable([Any]()))
+        let values = try #require(payload["values"]?.value as? [AnyCodable])
+        #expect(values == [
+            AnyCodable(true), AnyCodable(1), AnyCodable(false), AnyCodable(0), AnyCodable("1"), AnyCodable(NSNull()),
+            AnyCodable(-42), AnyCodable(0.25), AnyCodable(Int64(9_007_199_254_740_993)), AnyCodable(UInt64.max),
+        ])
+        #expect(payload["nextOffset"]?.value is NSNull)
+        #expect(payload["offset"] == nil)
     }
 
     @Test

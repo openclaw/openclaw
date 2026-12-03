@@ -433,10 +433,9 @@ describe("Discord model picker rendering", () => {
   });
 
   it("model select customId stays under Discord's 100-char limit for long providers + 20-digit user ids", () => {
-    // Regression for reviewloop pass 3 finding #1: combining a long
-    // provider id, full Discord snowflake user id, and bucket fields was
-    // pushing the model select customId past 100 chars and crashing the
-    // render. With pb/mb dropped, the cap holds.
+    // Combining a long provider id, full Discord snowflake user id, and bucket
+    // fields pushed the model select customId past 100 chars and crashed the
+    // render. Dropping pb/mb keeps it within the limit.
     const models = Array.from({ length: 30 }, (_, i) => `qwen3-${String(i + 1).padStart(2, "0")}`);
     const data = createModelsProviderData({ "azure-openai-responses": models });
 
@@ -1159,7 +1158,6 @@ describe("Discord model picker recents view", () => {
     expect(recentBtn.label).toContain("anthropic/claude-sonnet-4-5");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("model-specific runtime view", () => {
   const builtin = { id: "openclaw", label: "OpenClaw", description: "Built-in runtime" };

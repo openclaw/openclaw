@@ -17,6 +17,7 @@ import {
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  renderAssistantRequestFailureCopy,
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
 } from "./assistant-request-failure-copy.js";
@@ -54,7 +55,7 @@ export const OAUTH_REFRESH_CONTENTION_USER_TEXT =
   "Another sign-in is still in progress. Wait a moment, then try again.";
 const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
   "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
-export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
+export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
   code === "model_chat_unsupported"
     ? MODEL_CHAT_UNSUPPORTED_TEXT
     : code === MODEL_CHAT_REJECTED_CODE
@@ -62,7 +63,8 @@ export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
       : code === "selected_auth_profile_unavailable"
         ? SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT
         : code === AUTH_PROFILE_COOLDOWN_ERROR_CODE
-          ? RATE_LIMIT_ERROR_USER_MESSAGE
+          ? (reason && renderAssistantRequestFailureCopy({ reason })) ||
+            RATE_LIMIT_ERROR_USER_MESSAGE
           : code === "refresh_contention"
             ? OAUTH_REFRESH_CONTENTION_USER_TEXT
             : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
@@ -144,46 +146,49 @@ export function renderRateLimitRecoveryStopped(retries: number): string {
 
 type RateLimitResetContext = {
   rateLimitResetAt?: number;
+  rateLimitAccounts?: FallbackAttemptRecord["rateLimitAccounts"];
   provider?: string;
   model?: string;
   locale?: string;
   timeZone?: string;
   nowMs?: number;
+  /** Overload wording; the provider-stated wait renders the same way. */
+  overloaded?: boolean;
 };
 
 /** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
 export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
+  const { nowMs = Date.now(), rateLimitAccounts: accounts } = params;
   const resetAt = params.rateLimitResetAt ?? 0;
-  const remainingMs = resetAt - (params.nowMs ?? Date.now());
-  if (remainingMs <= 60_000 || !Number.isFinite(remainingMs)) {
+  if (resetAt - nowMs <= 60_000 || !Number.isFinite(resetAt - nowMs)) {
     return undefined;
   }
-  const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
-  const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
-  const options: Intl.DateTimeFormatOptions = {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-    timeZone: params.timeZone,
+  const format = (at: number) => {
+    const remainingMs = at - nowMs;
+    const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
+    const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
+    const options: Intl.DateTimeFormatOptions = {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+      timeZone: params.timeZone,
+    };
+    try {
+      return `${new Intl.RelativeTimeFormat(params.locale).format(Math.ceil(remainingMs / divisor), unit)} (${new Intl.DateTimeFormat(params.locale, options).format(at)})`;
+    } catch {
+      // Invalid saved display preferences must not hide the provider's reset.
+      return `${new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit)} (${new Date(at).toISOString()})`;
+    }
   };
-  let absolute: string;
-  let relative: string;
-  try {
-    absolute = new Intl.DateTimeFormat(params.locale, options).format(resetAt);
-    relative = new Intl.RelativeTimeFormat(params.locale).format(
-      Math.ceil(remainingMs / divisor),
-      unit,
-    );
-  } catch {
-    // Invalid saved display preferences must not hide the provider's reset.
-    absolute = new Date(resetAt).toISOString();
-    relative = new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit);
-  }
   const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
-  return `⚠️ ${route} is rate-limited. The provider says to retry ${relative} (${absolute}). Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
+  // The enforced reset stays the latest; account facts only add which account resets first.
+  if (accounts && accounts.earliest.at > nowMs) {
+    return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
+  }
+  return `⚠️ ${route} is ${params.overloaded ? "overloaded" : "rate-limited"}. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
 
 /** Render rate-limit versus overload copy from the canonical classified reason. */
@@ -194,16 +199,14 @@ export function renderRateLimitOrOverloadedCopy(
     rateLimitRetriesExhausted?: number;
   },
 ): string {
-  const resetCopy = params.reason === "rate_limit" ? renderRateLimitResetCopy(params) : undefined;
-  if (resetCopy) {
-    return resetCopy;
-  }
-  const exhaustion =
-    params.reason === "rate_limit"
+  // A provider-stated wait outranks generic "in a moment" advice for both reasons.
+  const deadlineCopy =
+    renderRateLimitResetCopy({ ...params, overloaded: params.reason === "overloaded" }) ??
+    (params.reason === "rate_limit"
       ? renderRateLimitRetryExhaustion(params.rateLimitRetriesExhausted)
-      : undefined;
-  if (exhaustion) {
-    return exhaustion;
+      : undefined);
+  if (deadlineCopy) {
+    return deadlineCopy;
   }
   const raw = params.raw ?? "";
   if (MODEL_CAPACITY_ERROR_RE.test(raw)) {
@@ -307,6 +310,7 @@ export function renderSanitizedUserFacingText(
     return trimmed;
   }
   for (const format of [
+    renderCodexCredentialPlaceholderCopy,
     formatCommandErrorForUser,
     formatExecDeniedUserMessage,
     formatDiskSpaceErrorCopy,
@@ -616,6 +620,16 @@ const CODEX_SESSION_GENERATION_NOT_CURRENT_RE =
 const CODEX_EXECUTION_NODE_DISCONNECTED_RE =
   /^Codex execution node disconnected; start a fresh attempt\. \((?:execution node (?:failed|disconnected)|execution socket (?:closed|failed))(?:: [^\r\n]{1,240})?\)(?:\r?\n|$)/u;
 
+// Codex forwards the provider's message without its structured refusal code.
+const CODEX_CREDENTIAL_PLACEHOLDER_REFUSAL_RE =
+  /^unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded\. Remove the reference from conversation history or restore provider access; body credential rewriting is disabled\.(?:, (?:url|cf-ray|request id|auth error|auth error code): [^\r\n]+)?$/u;
+
+function renderCodexCredentialPlaceholderCopy(message: string): string | null {
+  return CODEX_CREDENTIAL_PLACEHOLDER_REFUSAL_RE.test(message)
+    ? "A credential placeholder blocked the request. Check what ran. If the placeholder is in history, start a new chat without that output."
+    : null;
+}
+
 export function renderCodexAppServerFailureCopy(message: string): string | null {
   const normalizedMessage = message.trim();
   if (CODEX_SESSION_GENERATION_NOT_CURRENT_RE.test(normalizedMessage)) {
@@ -630,7 +644,7 @@ export function renderCodexAppServerFailureCopy(message: string): string | null 
   if (CODEX_APP_SERVER_TURN_COMPLETION_IDLE_TIMEOUT_RE.test(normalizedMessage)) {
     return "⚠️ Codex hasn't confirmed whether the task finished. It may still be running. Check the conversation in the OpenClaw app before trying again.";
   }
-  return null;
+  return renderCodexCredentialPlaceholderCopy(normalizedMessage);
 }
 
 const CLI_BACKEND_NO_OUTPUT_STALL_RE =

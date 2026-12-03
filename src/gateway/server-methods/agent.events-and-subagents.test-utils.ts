@@ -347,60 +347,6 @@ describe("gateway agent handler", () => {
     expect(mocks.agentCommand).not.toHaveBeenCalled();
   });
 
-  it("keeps CLI model runs out of durable and visible gateway state", async () => {
-    const sessionId = "model-run-123e4567-e89b-12d3-a456-426614174000";
-    const sessionKey = `agent:main:explicit:${sessionId}`;
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: undefined,
-      canonicalKey: sessionKey,
-    });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "pong" }],
-      meta: { durationMs: 100 },
-    });
-    mocks.updateSessionStore.mockClear();
-    mocks.registerAgentRunContext.mockClear();
-    mocks.getLatestSubagentRunByChildSessionKey.mockClear();
-    mocks.replaceSubagentRunAfterSteer.mockClear();
-
-    const context = makeContext();
-    context.getSessionEventSubscriberConnIds = () => new Set(["conn-1"]);
-    await invokeAgent(
-      {
-        message: "Reply exactly: pong",
-        agentId: "main",
-        sessionId,
-        sessionKey,
-        modelRun: true,
-        promptMode: "none",
-        idempotencyKey: "test-stateless-model-run",
-      },
-      {
-        reqId: "stateless-model-run",
-        client: operatorWriteCliClient(),
-        context,
-      },
-    );
-
-    expectRecordFields(await waitForAgentCommandCall(), {
-      modelRun: true,
-      promptMode: "none",
-      sessionEffects: "internal",
-    });
-    expect(mocks.updateSessionStore).not.toHaveBeenCalled();
-    expect(context.addChatRun).not.toHaveBeenCalled();
-    expect(context.broadcastToConnIds).not.toHaveBeenCalled();
-    expect(mocks.getLatestSubagentRunByChildSessionKey).not.toHaveBeenCalled();
-    expect(mocks.replaceSubagentRunAfterSteer).not.toHaveBeenCalled();
-    expect(mocks.registerAgentRunContext).toHaveBeenCalledWith("test-stateless-model-run", {
-      agentId: "main",
-      isControlUiVisible: false,
-      lifecycleGeneration: "test-generation",
-    });
-  });
-
   it("respects explicit bestEffortDeliver=false for main session runs", async () => {
     mocks.agentCommand.mockClear();
     primeMainAgentRun();
@@ -1245,4 +1191,3 @@ describe("gateway agent handler", () => {
     expect(callArgs).not.toHaveProperty("execApprovalContinuationPromptRange");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

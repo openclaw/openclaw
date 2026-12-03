@@ -6,6 +6,7 @@ import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -22,17 +23,12 @@ import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
 import { observeReplyDelivery } from "../../reply-completion.js";
 import type { normalizeUsage } from "../../usage.js";
-import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
 import { log } from "../logger.js";
 import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
-import {
-  hasAsyncActivity,
-  hasAttemptTerminalState,
-  isCurrentAttemptReplaySafe,
-} from "./attempt-terminal-evidence.js";
+import { hasAsyncActivity, isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import { buildEmbeddedRunBlockedResult } from "./blocked-run-result.js";
 import { resolveCodexAppServerRecoveryRetry } from "./codex-app-server-recovery.js";
 import { resolveCompactionLiveModelSelection } from "./compaction-live-model-selection.js";
@@ -41,15 +37,20 @@ import type { createEmbeddedRunContextRecoveryState } from "./context-recovery-s
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
 import type { createEmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
 import { buildErrorAgentMeta } from "./helpers.js";
-import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-classification.js";
-import { resolveSettledToolBatchEvidence } from "./incomplete-turn-recovery.js";
+import {
+  needsReplyAfterFailedModelStep,
+  resolveSettledToolBatchEvidence,
+} from "./incomplete-turn-recovery.js";
 import { recoverEmbeddedRunOverflow } from "./overflow-context-recovery.js";
 import { handleEmbeddedPromptFailure } from "./prompt-failure.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
-import { recoverEmbeddedRunTimeout } from "./timeout-context-recovery.js";
+import {
+  MAX_TIMEOUT_COMPACTION_ATTEMPTS,
+  recoverEmbeddedRunTimeout,
+} from "./timeout-context-recovery.js";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
@@ -148,6 +149,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       | "live_model_switch"
       | "timeout_recovery"
       | "transient_retry"
+      | "degenerate_output"
       | "item_conflict"
       | "replay_unsafe"
       | "settled_tools_fallback"
@@ -192,22 +194,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     !isCompactionReplayCheckpoint(recoveryAssistant.providerReplay) &&
     recoveryAssistant.content.length === 0 &&
     !isContextOverflow(recoveryAssistant, runtime.contextTokenBudget) &&
-    !attempt.lastToolError &&
-    !hasAttemptTerminalState(attempt) &&
-    !hasComposedVisibleAnswerAfterSettledTools(attempt);
+    !attempt.lastToolError;
   const emptyLengthNeedsContinuation =
-    emptyLengthStop &&
-    resolveSourceReplyDelivery(
-      attempt,
-      await observeReplyDelivery(
-        params.resolveReplyDelivery,
-        (attempt.answerSegments?.at(-1)?.messageEnd ?? -1) + 1,
-        (error) =>
-          log.warn(
-            `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
-          ),
-      ),
-    ) === "missing";
+    emptyLengthStop && (await needsReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery));
   if (emptyLengthStop) {
     runInput.laneController.throwIfAborted();
   }
@@ -240,14 +229,15 @@ export async function recoverEmbeddedRunAttempt(input: {
     midTurnPrecheck && midTurnBatchSettled && !asyncActivity;
   // A provider can reject the next prompt after writes have settled. Compact
   // their recorded results under this owner without replaying the original task.
-  const canRecoverSettledToolResults =
+  const canContinueToolResults =
     !runtime.pluginHarnessOwnsTransport &&
     !terminalInterrupted &&
     (!promptError || promptErrorSource === "prompt") &&
-    settledEvidence.allToolsProvenSettled &&
     toolsAllowContinuation &&
     !attempt.yieldDetected &&
     !attempt.clientToolCalls;
+  const canRecoverSettledToolResults =
+    canContinueToolResults && settledEvidence.allToolsProvenSettled;
   const { signalOwnedInterruption } = terminalState;
   const assistantOverflowCandidate =
     recoveryAssistant?.stopReason === "error" || recoveryAssistant?.stopReason === "length"
@@ -309,6 +299,13 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("rejected", "hook_block");
     return completeBlocked("hook_block", formatErrorMessage(promptError));
   }
+  // A tool-free retry has no new settlement evidence. It neither erases a
+  // proven batch nor makes an earlier unproven effect safe to hand off.
+  const settledRunTools = input.contextRecoveryState.observeToolSettlement(
+    currentAttemptReplaySafe && attempt.itemLifecycle.startedCount === 0
+      ? undefined
+      : settledEvidence.allToolsProvenSettled && toolsAllowContinuation,
+  );
   const requestedSelection = await shouldSwitchToLiveModel({
     cfg: params.config,
     sessionPersistence: params.sessionPersistence,
@@ -434,22 +431,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
     usageAccumulator: input.usageAccumulator,
   };
-  if (
-    (currentAttemptReplaySafe || canContinueSettledMidTurnOverflow) &&
-    (await recoverEmbeddedRunTimeout({
-      ...commonRecoveryInput,
-      timedOut,
-      signalOwnedInterruption,
-      timedOutDuringCompaction,
-      timedOutDuringToolExecution,
-      timedOutByRunBudget,
-      lastRunPromptUsage: input.lastRunPromptUsage,
-    }))
-  ) {
-    recordRecoveryDecision("accepted", "timeout_recovery");
-    return retry();
-  }
-  const emitTransientRetryStatus = async ({
+  const emitRetryStatus = async ({
     attempt: retryAttempt,
     maxRetries,
     delayMs,
@@ -458,7 +440,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     attempt: number;
     maxRetries: number;
     delayMs: number;
-    reason: FailoverReason | "output_limit";
+    reason: FailoverReason | "output_limit" | typeof DEGENERATE_OUTPUT_ERROR_CODE;
   }) => {
     const event = {
       stream: "run_status",
@@ -467,7 +449,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         message:
           reason === "rate_limit"
             ? `Waiting for rate limit… ${Math.ceil(delayMs / 1_000)}s (attempt ${retryAttempt + 1}/${maxRetries + 1}).`
-            : reason === "output_limit"
+            : reason === "output_limit" || reason === DEGENERATE_OUTPUT_ERROR_CODE
               ? `Retrying… ${retryAttempt + 1}/${maxRetries + 1}`
               : `Provider temporarily unavailable. Retrying in ${Math.ceil(delayMs / 1_000)}s (${retryAttempt}/${maxRetries}).`,
         retryAttempt,
@@ -482,6 +464,58 @@ export async function recoverEmbeddedRunAttempt(input: {
     emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
     await params.onAgentEvent?.(event);
   };
+  if (
+    (currentAttemptReplaySafe || canContinueSettledMidTurnOverflow) &&
+    (await recoverEmbeddedRunTimeout({
+      ...commonRecoveryInput,
+      timedOut,
+      signalOwnedInterruption,
+      timedOutDuringCompaction,
+      timedOutDuringToolExecution,
+      timedOutByRunBudget,
+      lastRunPromptUsage: input.lastRunPromptUsage,
+    }))
+  ) {
+    recordRecoveryDecision("accepted", "timeout_recovery");
+    await emitRetryStatus({
+      attempt: input.contextRecoveryState.timeoutCompactionAttempts,
+      maxRetries: MAX_TIMEOUT_COMPACTION_ATTEMPTS,
+      delayMs: 0,
+      reason: "timeout",
+    });
+    return retry();
+  }
+  // The failed call never ran. Resume from the settled batch, not the original
+  // prompt, so a new model response can finish the task without repeating tools.
+  if (
+    recoveryAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE &&
+    !input.contextRecoveryState.degenerateOutputRetryAttempted &&
+    params.retryTransientErrors !== false &&
+    attempt.providerRetryMaxRetries !== 0 &&
+    params.modelRun !== true &&
+    params.promptMode !== "none" &&
+    !promptError &&
+    !externalAbort &&
+    !signalOwnedInterruption &&
+    canRecoverSettledToolResults &&
+    (await needsReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery))
+  ) {
+    runInput.laneController.throwIfAborted();
+    input.contextRecoveryState.degenerateOutputRetryAttempted = true;
+    sessionPromptState.markOwnedTranscriptRetry();
+    sessionPromptState.continueFromCurrentTranscript({
+      unsettledTail: true,
+      includeToolFailureInstruction: Boolean(attempt.lastToolError),
+    });
+    await emitRetryStatus({
+      attempt: 1,
+      maxRetries: 1,
+      delayMs: 0,
+      reason: DEGENERATE_OUTPUT_ERROR_CODE,
+    });
+    recordRecoveryDecision("accepted", "degenerate_output");
+    return retry();
+  }
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
@@ -528,7 +562,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       // This attempt cannot be replayed unless its tools are replay-safe.
       failoverEligible: currentAttemptReplaySafe,
-      onRetry: emitTransientRetryStatus,
+      onRetry: emitRetryStatus,
     }))
   ) {
     runInput.laneController.throwIfAborted();
@@ -602,7 +636,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         ...failure,
         maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
         failoverEligible: currentAttemptReplaySafe,
-        onRetry: emitTransientRetryStatus,
+        onRetry: emitRetryStatus,
       }),
   });
   if (overflowRecovery.action === "retry") {
@@ -622,7 +656,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   // Profile rotation and original-prompt replay still require replay-safe evidence.
-  if (!currentAttemptReplaySafe) {
+  if (
+    !currentAttemptReplaySafe ||
+    (failureReason === "rate_limit" && !attempt.replayMetadata.replaySafe)
+  ) {
     // A rate limit the same model cannot wait out may still move a settled turn to
     // the next configured model. That candidate continues this transcript with the
     // recorded tool results; it never resends the request or reruns the tools.
@@ -630,7 +667,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       failureReason === "rate_limit" &&
       !promptError &&
       !outputLimitFailure &&
-      canRecoverSettledToolResults &&
+      settledRunTools &&
+      canContinueToolResults &&
       !signalOwnedInterruption &&
       !externalAbort &&
       attempt.itemLifecycle.activeCount === 0 &&

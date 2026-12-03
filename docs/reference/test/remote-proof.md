@@ -24,13 +24,20 @@ Routine Linux proof defaults to Boat. The OpenClaw wrapper selects `class: fast`
 (8 vCPU / 16 GB) for new Boat leases unless sizing is explicit. The repository
 keeps `class: standard`, so direct native Crabbox uses 4 vCPU / 8 GB and other
 providers retain their existing sizing. An alternate `CRABBOX_CONFIG` also keeps
-its own sizing. `asciiBox.noEnv: true` excludes Boat account environment secrets at
-creation. `asciiBox.noSnapshots: true` disables snapshots and
+its own sizing. New AWS Linux `run` and `warmup` builds, meaning CI or release workloads or the
+repository's `openclaw-check` profile, also get `--min-memory-mib 16384`, so class fallback
+cannot select an undersized instance. Lease reuse, ready pools, exact types, `tiny` and
+`small` classes, explicit or higher configured minimums, and interactive or
+desktop workloads keep Crabbox's own sizing.
+
+`asciiBox.noEnv: true` excludes Boat account environment secrets at creation. `asciiBox.noSnapshots: true` disables snapshots and
 `asciiBox.visibility: private` keeps new VMs private. These settings do not scrub
 the VM disk or change Crabbox's configured environment allowlist. The CI and
 release workload policy tries Boat, Daytona, Azure, then AWS;
 Windows, macOS, interactive, desktop, and untrusted routes keep their own policy.
-Explicit Azure `prewarm` and `changed` jobs remain available.
+The `prewarm` and `changed` jobs use Boat `fast` (8 vCPU / 16 GB), matching
+the wrapper's normal proof size and retaining the former Azure presets' memory
+capacity. `prewarm` retains its lease; `changed` stops its lease after the check.
 
 Use the source wrapper for changed proof, rather than the retired
 `testbox-changed` job:

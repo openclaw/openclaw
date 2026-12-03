@@ -528,10 +528,11 @@ export async function waitForFallbackTakeoverRuntime(
   return runtime;
 }
 
-async function resolveControllableFallbackRuntime(
+export async function resolveControllableFallbackRuntime(
   env: GatewayServiceEnv,
+  installedCommand?: GatewayServiceCommandConfig | null,
 ): Promise<GatewayServiceRuntime> {
-  const runtime = await resolveFallbackRuntime(env, undefined, "terminate");
+  const runtime = await resolveFallbackRuntime(env, installedCommand, "terminate");
   if (runtime.status === "unknown") {
     throw new Error(runtime.detail ?? "Could not verify Windows login item ownership.");
   }
@@ -684,7 +685,12 @@ export async function readScheduledTaskRuntime(
   const probe = probeScheduledTaskState(resolveTaskName(env), opts?.timeoutMs);
   if (probe.status === "missing") {
     return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
-      ? resolveFallbackRuntime(env, undefined, "observe", deadlineMs)
+      ? resolveFallbackRuntime(
+          env,
+          opts?.commandInspection?.kind === "present" ? opts.commandInspection.command : undefined,
+          opts?.requireEffective ? "control" : "observe",
+          deadlineMs,
+        )
       : { status: "stopped", missingUnit: true };
   }
   if (probe.status === "unknown") {

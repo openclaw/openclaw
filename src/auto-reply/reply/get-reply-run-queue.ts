@@ -11,7 +11,7 @@ export function prepareQueuedOriginDelivery(opts: GetReplyOptions | undefined) {
   return {
     deliveryCorrelations: opts?.queuedDeliveryCorrelations,
     prepareQueuedOriginReply: opts?.prepareQueuedOriginReply,
-    queuedOriginFirstReplyToId: opts?.queuedOriginFirstReplyToId,
+    queuedOriginReply: opts?.queuedOriginReply,
     ...(opts && "onQueuedFollowupReplyBatch" in opts
       ? {
           queuedFollowupReplyDisposition: opts.onQueuedFollowupReplyBatch

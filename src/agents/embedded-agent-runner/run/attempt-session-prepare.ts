@@ -8,6 +8,7 @@ import { toolRepeatDiagnostics } from "../../../logging/diagnostic-tool-loop.js"
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
+  isProgressCardRefreshInputProvenance,
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
@@ -45,7 +46,7 @@ import {
   createAttemptDeferredToolResolver,
   installAttemptOnDemandToolLoader,
 } from "./attempt-deferred-tool-resolver.js";
-import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
+import { createLlmBoundaryMessageNormalizer } from "./attempt-llm-boundary.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
 import {
   replayTrailingEntriesForOrphanRepair,
@@ -211,6 +212,9 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   };
   installMessageToolTerminalHook({
     agent: activeSession.agent,
+    progressCardRefreshOperation: isProgressCardRefreshInputProvenance(attempt.inputProvenance)
+      ? attempt.replyOperation
+      : undefined,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     messageToolFinalByDefault: attempt.messageToolFinalByDefault,
     onDeliveredSourceReply: markSourceReplyDelivered,
@@ -399,13 +403,16 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const boundaryTimezone = preserveExactPrompt
     ? undefined
     : resolveUserTimezone(attempt.config?.agents?.defaults?.userTimezone);
+  const normalizeMessages = createLlmBoundaryMessageNormalizer({
+    timezone: boundaryTimezone,
+    projectPersistedSenderContext: !preserveExactPrompt,
+  });
   let currentUserTimestampOverride: CurrentUserTimestampOverride | undefined;
   const buildBoundaryOptions = (): LlmBoundaryOptions => {
     if (preserveExactPrompt) {
       return {
         appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
         inHistorySystemUpdates: input.inHistorySystemUpdates,
-        projectPersistedSenderContext: false,
       };
     }
     const userTranscriptContexts = input.getUserTranscriptContexts();
@@ -414,7 +421,6 @@ export async function prepareEmbeddedAttemptSessionBoundary(
       appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
       inHistorySystemUpdates: input.inHistorySystemUpdates,
       currentUserIdempotencyKey: input.preparedUserTurnMessage?.idempotencyKey,
-      ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(userTranscriptContexts?.length ? { userTranscriptContexts } : {}),
       ...(currentUserTimestampOverride ? { currentUserTimestampOverride } : {}),
     };
@@ -428,15 +434,12 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     isLocalBaseUrl(attempt.model.baseUrl);
   activeSession.agent.convertToLlm = async (messages) => {
     let removedRuntimeContext: AgentMessage[] | undefined;
-    const normalized = normalizeMessagesForLlmBoundary(
-      foreignInputs?.omitInput(messages) ?? messages,
-      {
-        ...buildBoundaryOptions(),
-        onRuntimeContextCarrierRemoved: (removed) => {
-          removedRuntimeContext = removed;
-        },
+    const normalized = normalizeMessages(foreignInputs?.omitInput(messages) ?? messages, {
+      ...buildBoundaryOptions(),
+      onRuntimeContextCarrierRemoved: (removed) => {
+        removedRuntimeContext = removed;
       },
-    );
+    });
     // Persisted carriers stay after their user turn, including during tool loops;
     // moving one would change the prefix bound to later thinking signatures.
     const history = input.appendOnlyRuntimeContext

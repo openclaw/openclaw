@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from "vitest";
+import { page } from "vitest/browser";
 import "../../styles.css";
 import "../../styles/chat.ts";
 // The composer view owns this sheet; it is not part of the chat bundle.
@@ -6,6 +7,7 @@ import "../../styles/chat/composer-surface.css";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { renderChatComposerNotices } from "./chat-view-notices.tsx";
 import componentStyles from "../../styles/components.css?inline";
+import mobileLayoutStyles from "../../styles/layout.mobile.css?inline";
 
 const summary =
   "Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop.";
@@ -13,6 +15,9 @@ const summary =
 // The composer's footer context scrolls, so any lifted toast shadow is clipped
 // at its edges. The error card must use the composer's own frame instead.
 it.each([768, 390])("frames a Stop error like the composer at %ipx", async (width) => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  onTestFinished(() => page.viewport(viewport.width, viewport.height));
+  await page.viewport(width, viewport.height);
   const root = document.body.appendChild(document.createElement("div"));
   root.className = "chat";
   root.style.width = `${width + 36}px`;
@@ -48,9 +53,9 @@ it.each([768, 390])("frames a Stop error like the composer at %ipx", async (widt
   const cardStyle = getComputedStyle(card);
   const frameProperties = ["backgroundColor", "color", "columnGap"] as const;
   const originalFrame = frameProperties.map((property) => cardStyle[property]);
-  // Other files in the shared browser project can load the toast sheet later.
+  // Other files in the shared browser project can load these global sheets after the composer.
   const styles = document.head.appendChild(document.createElement("style"));
-  styles.textContent = componentStyles;
+  styles.textContent = [mobileLayoutStyles, componentStyles].join("\n");
   onTestFinished(() => styles.remove());
   expect(frameProperties.map((property) => getComputedStyle(card)[property])).toEqual(
     originalFrame,

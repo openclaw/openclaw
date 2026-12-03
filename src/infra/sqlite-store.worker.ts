@@ -335,7 +335,10 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 }
               }
             };
-            const loading = backend[SQLITE_WORKER_PREPARE_COMMAND]?.(typedCommand.type);
+            const loading = backend[SQLITE_WORKER_PREPARE_COMMAND]?.(
+              typedCommand.type,
+              typedCommand,
+            );
             if (loading) {
               await loading;
               loadedModules = true;

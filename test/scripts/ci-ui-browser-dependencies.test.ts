@@ -14,19 +14,20 @@ import * as workflow from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it.each([
-  "ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts",
-  "ui/src/e2e/tooltip-first-activation.e2e.test.ts",
-  "ui/src/e2e/overlay-menu-swap-webkit.e2e.test.ts",
-  "ui/src/e2e/logs-scroll.e2e.test.ts",
-  "ui/src/e2e/chat-composer-picker-layout.e2e.test.ts",
-  "ui/src/e2e/chat-history-reading-stability.e2e.test.ts",
-  "ui/src/e2e/chat-loading-animation-retention.e2e.test.ts",
-])("installs WebKit only for the shard owning %s", (suite) => {
+it("installs WebKit once when its suites fit together and splits a WebKit-only selection", () => {
+  const suites = [
+    "ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts",
+    "ui/src/e2e/tooltip-first-activation.e2e.test.ts",
+    "ui/src/e2e/overlay-menu-swap-webkit.e2e.test.ts",
+    "ui/src/e2e/logs-scroll.e2e.test.ts",
+    "ui/src/e2e/chat-composer-picker-layout.e2e.test.ts",
+    "ui/src/e2e/chat-history-reading-stability.e2e.test.ts",
+    "ui/src/e2e/chat-loading-animation-retention.e2e.test.ts",
+  ];
   const root = tempDirs.make("openclaw-ui-browser-dependencies-");
   const local = (file: string) => path.join(root, file);
   const read = (file: string) => readFileSync(local(file), "utf8");
-  const sibling = "ui/src/e2e/sibling.e2e.test.ts";
+  const siblings = suites.map((_, index) => `ui/src/e2e/sibling-${index}.e2e.test.ts`);
   const fixture = (file: string, content: string) => {
     mkdirSync(path.dirname(local(file)), { recursive: true });
     writeFileSync(local(file), content);
@@ -41,7 +42,7 @@ it.each([
   );
   fixture("apt/sources.list.d/ubuntu.sources", "Types: deb\n");
   symlinkSync(path.resolve("node_modules"), local("node_modules"), "junction");
-  for (const file of [suite, sibling]) {
+  for (const file of [...suites, ...siblings]) {
     fixture(file, 'throw new Error("Discovery must not execute test bodies");\n');
   }
   const source = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
@@ -50,6 +51,7 @@ it.each([
     `import { UiE2eSequencer } from ${source("test/vitest/vitest.ui-e2e.sequencer.ts")};
 import { loadPatternListFromEnv } from ${source("test/vitest/vitest.pattern-file.ts")};
 export default { test: {
+  fsModuleCache: false,
   include: loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE") ?? ["ui/src/**/*.e2e.test.ts"],
   maxWorkers: 2, sequence: { sequencer: UiE2eSequencer },
 } };\n`,
@@ -108,8 +110,23 @@ export default { test: {
       "",
     ].join("\n"),
   );
+  const browserInstalls = () =>
+    read("installs")
+      .split("\n")
+      .filter((line) => line === "--dir ui exec playwright install webkit");
+  for (const suite of suites) {
+    writeFileSync(local("installs"), "");
+    run(1, [suite]);
+    expect(browserInstalls(), suite).toHaveLength(1);
+  }
+
   writeFileSync(local("installs"), "");
-  run(1, [sibling]);
+  run(1, suites);
+  run(2, suites);
+  expect(browserInstalls()).toHaveLength(2);
+
+  writeFileSync(local("installs"), "");
+  run(1, siblings);
   expect(read("installs")).toBe("");
 });
 

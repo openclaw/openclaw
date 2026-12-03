@@ -187,7 +187,8 @@ export function readRecentUserAssistantTextForSession(
 
 /** Internal channel reconciliation projection; the SDK reader above stays text-only. */
 export async function readRecentUserAssistantTurnsForSession(
-  params: ReadRecentSessionConversationTextParams,
+  params: ReadRecentSessionConversationTextParams &
+    Pick<ReadRecentSessionConversationTurnOptions, "candidateMessageIds">,
   includeTurnIdentity = true,
 ): Promise<SessionRecentConversationTurn[]> {
   const sessionKey = params.sessionKey.trim();
@@ -432,7 +433,9 @@ async function appendExactAssistantMessageWithSource(
     return {
       ok: false,
       code: "session-rebound",
-      reason: `session rebound for sessionKey: ${sessionKey}`,
+      reason: entry
+        ? `session rebound for sessionKey: ${sessionKey}`
+        : `session-entry-missing for sessionKey: ${sessionKey}`,
     };
   }
   if (!entry && params.command) {

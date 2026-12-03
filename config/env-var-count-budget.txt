@@ -1,5 +1,5 @@
 # Distinct OPENCLAW_* names in production source under src, packages, and extensions.
-# Ratchet: lower this number when cleanup removes names; never raise it without owner approval.
+# Ratchet: lower this number when cleanup removes names; raise it only with approval from a repository maintainer.
 # Worker bundle installation no longer injects OPENCLAW_STATE_DIR into a remote npm process.
 # The internal Node-version check no longer contributes a false OPENCLAW_* name.
 # The next-turn runtime-context preface constant no longer exists as an OPENCLAW_* name.
@@ -32,4 +32,6 @@
 # OPENCLAW_WORKER_TOOL_DATA supplies node-selected public data to local tools.
 # OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF lets a supervisor require verified Linux namespace recovery.
 # OPENCLAW_NODE_OPTIONS_READY was removed with the warning-only CLI respawn.
-469
+# OPENCLAW_EXEC_SCRIPT (owner-approved 2026-11-29) carries agent exec scripts outside shell argv so pgrep -f cannot match them.
+# Managed Git builds now set the existing script-side OPENCLAW_UPDATE_RESTART_CMD handoff in production source.
+471

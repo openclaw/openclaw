@@ -21,6 +21,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import {
   type ClaudeCliFallbackSeed,
   readClaudeCliFallbackSeed,
+  resolveClaudeCliHistoryBinding,
 } from "../../gateway/cli-session-history.claude.js";
 import { sleep } from "../../utils/sleep.js";
 import {
@@ -265,7 +266,7 @@ export function resolveFallbackRetryPrompt(params: {
   if (!params.sessionHasHistory && !prelude) {
     return params.body;
   }
-  // Retain the original task: failed history may not contain enough context to reconstruct it. (#65760)
+  // Retain the original task: failed history may not contain enough context to reconstruct it.
   const retryMarked = `[Retry after the previous model attempt failed or timed out]\n\n${params.body}`;
   return prelude ? `${prelude}\n\n${retryMarked}` : retryMarked;
 }
@@ -348,14 +349,14 @@ function formatFallbackTurns(
 }
 
 /** Prefer the harvested summary, then retain recent turns within the fallback prompt budget. */
-export async function buildClaudeCliFallbackContextPrelude(params: {
-  cliSessionId: string | undefined;
-}): Promise<string> {
-  const sessionId = params.cliSessionId?.trim();
-  if (!sessionId) {
+export async function buildClaudeCliFallbackContextPrelude(
+  entry: Parameters<typeof resolveClaudeCliHistoryBinding>[0],
+): Promise<string> {
+  const binding = resolveClaudeCliHistoryBinding(entry);
+  if (!binding) {
     return "";
   }
-  const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId });
+  const seed = await readClaudeCliFallbackSeed(binding);
   if (!seed) {
     return "";
   }

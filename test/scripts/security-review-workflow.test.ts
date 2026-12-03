@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { pnpmLockfileDocuments } from "../../scripts/lib/pnpm-lockfile-documents.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { evaluateWorkflow } from "./ci-workflow.test-support.js";
 
 type WorkflowStep = {
   name?: string;
@@ -29,6 +30,7 @@ type Workflow = {
   jobs: Record<
     string,
     {
+      name?: string;
       if?: string;
       needs?: string | string[];
       outputs?: Record<string, string>;
@@ -153,6 +155,17 @@ describe("security review workflow trust boundaries", () => {
     }
   });
 
+  it("keeps the review job names consumed by prior-CI admission", () => {
+    const name = readWorkflow("security-review").jobs.review!.name;
+    const matrix = { pr: 7, head: "a".repeat(40) };
+    expect(evaluateWorkflow(name, { matrix })).toBe(`review (7, ${matrix.head})`);
+    expect(
+      evaluateWorkflow(name, {
+        matrix: { ...matrix, ciRunId: 50, ciRunNumber: 9, ciRunAttempt: 2 },
+      }),
+    ).toBe(`review (7, ${matrix.head}, 50, 2)`);
+  });
+
   it("executes trusted scripts and limits comment writes to the serialized review job", () => {
     const workflow = readWorkflow("security-review");
     expect(workflow.permissions).toEqual({
@@ -175,6 +188,7 @@ describe("security review workflow trust boundaries", () => {
       OPENCLAW_SECURITY_REVIEW_PR_NUMBER: "${{ matrix.pr }}",
       OPENCLAW_SECURITY_REVIEW_HEAD_SHA: "${{ matrix.head }}",
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ID: "${{ matrix.ciRunId }}",
+      OPENCLAW_SECURITY_REVIEW_CI_RUN_NUMBER: "${{ matrix.ciRunNumber }}",
       OPENCLAW_SECURITY_REVIEW_CI_RUN_ATTEMPT: "${{ matrix.ciRunAttempt }}",
     });
     for (const name of ["resolve", "review"]) {

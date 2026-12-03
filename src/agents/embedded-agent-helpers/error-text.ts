@@ -95,7 +95,7 @@ type AssistantErrorTextOptions = {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode; OAuth/token billing copy omits API-key language (#80877). */
+  /** Credential auth mode; OAuth/token billing copy omits API-key language. */
   authMode?: string;
   sandboxRuntime?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
@@ -272,7 +272,7 @@ export function formatAssistantErrorText(
   }
 
   // Provider finished the stream with finish_reason/stop-reason `error` — not a hang.
-  // Keep the raw reason in the message so operators still see the provider signal (#109218).
+  // Keep the raw reason in the message so operators still see the provider signal.
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
     return formatRawAssistantErrorForUi(raw);
   }
@@ -396,10 +396,14 @@ export function formatUserFacingAssistantError(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
+  const text = safeFriendlyError
+    ? safeFriendlyError.trim()
+    : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
+  // The provider rejected an item from earlier history: the same history fails every turn.
   return {
-    text: safeFriendlyError
-      ? safeFriendlyError.trim()
-      : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT),
+    text: msg.rejectedEarlierItem
+      ? `${text}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`
+      : text,
   };
 }
 

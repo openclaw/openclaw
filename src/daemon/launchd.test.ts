@@ -30,13 +30,14 @@ import * as currentService from "./launchd-current-service.js";
 import * as launchdExec from "./launchd-exec.js";
 import { stageLaunchAgent } from "./launchd-install.js";
 import {
-  capturePassThroughOutput,
+  captureOutput,
   createDefaultLaunchdEnv,
   createLaunchdEnvWithGatewayPort,
   defaultLaunchAgentFixture,
   launchAgentControlFixture,
   defaultProgramArguments,
 } from "./launchd-install.test-support.js";
+import { isLaunchAgentOperatorDisabled } from "./launchd-operator-disable.js";
 import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import * as launchdRuntime from "./launchd-runtime.js";
 import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
@@ -90,14 +91,6 @@ function readPlistProgramArgumentStrings(plist: string): string[] {
   return Array.from((match?.[1] ?? "").matchAll(/<string>([\s\S]*?)<\/string>/gi)).map(
     (item) => item[1] ?? "",
   );
-}
-
-function captureOutput(encoding?: BufferEncoding) {
-  let output = "";
-  return {
-    stdout: capturePassThroughOutput((text) => (output += text), encoding),
-    text: () => output,
-  };
 }
 
 function mockPort(port: number, status: "free" | "busy", listeners: PortListener[] = []) {
@@ -697,8 +690,11 @@ describe("launchd install", () => {
     state.serviceLoaded = false;
     state.serviceRunning = false;
     await stopLaunchAgent(control({ disable: true }));
+    expect(await isLaunchAgentOperatorDisabled(ENV)).toBe(true);
     expect(state.serviceLoaded).toBe(false);
     expect(state.printDisabledOutput).toContain('"ai.openclaw.gateway" => disabled');
+    await startLaunchAgent(control());
+    expect(await isLaunchAgentOperatorDisabled(ENV)).toBe(false);
   });
 
   it("audits persisted disable when bootout fails", async () => {

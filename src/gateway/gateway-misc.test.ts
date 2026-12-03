@@ -578,14 +578,8 @@ describe("gateway broadcaster", () => {
     });
     broadcast("unknown.future.event", { hidden: true });
 
-    expectSentEvents(pairingSocket, [
-      "heartbeat",
-      "health",
-      "tick",
-      "shutdown",
-      "update.available",
-    ]);
-    expectSentEvents(nodeSocket, ["heartbeat", "health", "tick", "shutdown", "update.available"]);
+    expectSentEvents(pairingSocket, ["health", "tick", "shutdown", "update.available"]);
+    expectSentEvents(nodeSocket, ["health", "tick", "shutdown", "update.available"]);
     expectSentEvents(readSocket, [
       "cron",
       "voicewake.changed",
@@ -597,14 +591,7 @@ describe("gateway broadcaster", () => {
       "shutdown",
       "update.available",
     ]);
-    expectSentEvents(talkSocket, [
-      "talk.mode",
-      "heartbeat",
-      "health",
-      "tick",
-      "shutdown",
-      "update.available",
-    ]);
+    expectSentEvents(talkSocket, ["talk.mode", "health", "tick", "shutdown", "update.available"]);
     const writeVisibleEvents = [
       "cron",
       "talk.mode",
@@ -641,10 +628,11 @@ describe("gateway broadcaster", () => {
     broadcast("heartbeat", { ts: 1 });
     broadcast("chat.side_result", chatSideResultPayload());
     broadcast("tick", { ts: 2 });
+    broadcast("shutdown", { reason: "restart" });
 
     expect(sentEventSeq(pairingSocket)).toEqual([
-      ["heartbeat", 1],
-      ["tick", 2],
+      ["tick", 1],
+      ["shutdown", 2],
     ]);
     expect(sentEventSeq(readSocket)).toEqual([
       ["chat", 1],
@@ -653,6 +641,7 @@ describe("gateway broadcaster", () => {
       ["heartbeat", 4],
       ["chat.side_result", 5],
       ["tick", 6],
+      ["shutdown", 7],
     ]);
   });
 

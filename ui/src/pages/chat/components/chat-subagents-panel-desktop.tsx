@@ -18,6 +18,7 @@ import "./chat-subagents-working.css";
 import "./chat-subagents-panel-desktop.css";
 import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
+import { SubagentModel } from "./chat-subagent-model.tsx";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
 import type { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
@@ -174,9 +175,11 @@ function DesktopRow(props: {
               {props.row.modelLabel && (
                 <>
                   {group() !== "done" && <span aria-hidden="true">·</span>}
-                  <span class="chat-subagents__model" title={props.row.modelLabel}>
-                    {props.row.modelLabel}
-                  </span>
+                  <SubagentModel
+                    label={props.row.modelLabel}
+                    compactLabel={props.row.modelCompactLabel}
+                    provider={props.row.modelProvider}
+                  />
                 </>
               )}
             </span>

@@ -139,10 +139,12 @@ describe("descendant cascade ownership", () => {
       });
       const parent = mainRun({ connId: "request-owner" });
       const respond = await stop({
-        // The session Stop arrives while the parent itself is idle.
+        // The session Stop arrives while only an unowned scheduled turn runs; the session's
+        // creator still stops the whole session, including the earlier turn's child.
         handler: scope === "session" ? cascade : handleChatAbortRequestWithLifecycle,
         context: createChatAbortContext({
-          sources: scope === "session" ? [] : [["parent-turn", parent]],
+          sources:
+            scope === "session" ? [["scheduled-turn", mainRun()]] : [["parent-turn", parent]],
         }),
         request:
           scope === "session"
@@ -549,7 +551,7 @@ describe("descendant cascade ownership", () => {
           });
           expect(requireLastRespondCall(response)).toMatchObject([
             true,
-            { ok: true, aborted: true, runIds: [] },
+            { ok: true, aborted: true, runIds: ["continued-command"] },
           ]);
           expect(owner.signal.aborted).toBe(true);
         },
@@ -782,7 +784,7 @@ describe("descendant cascade ownership", () => {
         } else {
           expect(requireLastRespondCall(respond).slice(0, 2)).toEqual([
             true,
-            { ok: true, aborted: true, runIds: [] },
+            { ok: true, aborted: true, runIds: ["original-command-request"] },
           ]);
         }
         expect(

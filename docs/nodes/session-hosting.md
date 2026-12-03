@@ -377,6 +377,8 @@ While a device runner is unavailable, including after session hosting is disable
 the Gateway pauses advisory disk-space checks and retains the last sample for
 that placement. Checks resume on the next scheduled sweep after the current
 runner reconnects. Disabling hosting does not discard the session's workspace.
+The same pause applies to managed workers that reach their workspace through a
+node runner. Workers that use SSH continue their regular disk-space checks.
 
 The Gateway samples the volume containing the placement's remote workspace.
 New placements, placement activity, and runner availability changes refresh the

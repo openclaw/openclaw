@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import {
+  combineAgentRunTerminalOutcomes,
+  type AgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { withBeforeAgentReplyObserver } from "../../plugins/before-agent-reply.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -143,12 +147,12 @@ export async function executePreparedReplyAgentRun(
   context: ExecutePreparedReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const onAgentRunTerminalOutcome = context.opts?.onAgentRunTerminalOutcome;
-  let terminalOutcome: "completed" | "failed" | undefined;
+  let terminalOutcome: AgentRunTerminalOutcome | undefined;
   const executionOpts = onAgentRunTerminalOutcome
     ? {
         ...context.opts,
-        onAgentRunTerminalOutcome: (outcome: "completed" | "failed") => {
-          terminalOutcome = outcome === "failed" ? outcome : (terminalOutcome ?? outcome);
+        onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
+          terminalOutcome = combineAgentRunTerminalOutcomes(terminalOutcome, outcome);
         },
       }
     : context.opts;
@@ -171,7 +175,8 @@ export async function executePreparedReplyAgentRun(
       executionOpts,
     );
   } catch (error) {
-    if (terminalOutcome !== undefined) {
+    // A stopped run that unwinds with an error still reads as stopped.
+    if (terminalOutcome === "completed") {
       terminalOutcome = "failed";
     }
     throw error;
