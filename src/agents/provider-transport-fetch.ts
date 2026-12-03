@@ -474,7 +474,8 @@ export function buildGuardedModelFetch(
       result.release,
       result.refreshTimeout,
       localServiceLease,
-      localServiceSignal,
+      // Streaming refreshes this deadline; the acquisition deadline is fixed.
+      result.signal,
     );
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),

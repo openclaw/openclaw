@@ -29,12 +29,13 @@ afterEach(async () => {
 });
 
 it.each([
-  ["exit", "exited before readiness with code 1", "EXIT-PROOF"],
-  ["idle", "did not become ready", "IDLE-PROOF"],
-  ["kill", "exited with signal SIGKILL", ""],
+  ["exit", "exited before readiness with code 1", "EXIT-PROOF", undefined],
+  ["idle", "did not become ready", "IDLE-PROOF", undefined],
+  ["kill", "exited with signal SIGKILL", "", undefined],
+  ["progress-then-kill", "exited with signal SIGKILL", "", 500],
 ] as const)(
   "surfaces %s local-service failure without restarting it",
-  async (mode, detail, marker) => {
+  async (mode, detail, marker, timeoutMs) => {
     const port = await fixture.claimPort();
     const dir = dirs.make("local-service-error-");
     const starts = path.join(dir, "starts");
@@ -46,7 +47,7 @@ it.each([
     const http = require("node:http");
     fs.appendFileSync(${JSON.stringify(starts)}, "start\\n");
     const mode = ${JSON.stringify(mode)};
-    if (mode !== "kill") {
+    if (mode === "exit" || mode === "idle") {
       console.error(mode === "exit" ? "EXIT-PROOF: connection error loading model" : "IDLE-PROOF: timeout loading model");
       console.error(process.env.SERVICE_SECRET);
       if (mode === "exit") process.exit(1);
@@ -55,10 +56,21 @@ it.each([
       http.createServer((req, res) => {
         if (req.url === "/health") return res.end("ok");
         res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write('data: ' + JSON.stringify({
+        const chunk = 'data: ' + JSON.stringify({
           id: "proof", object: "chat.completion.chunk", created: 1, model: "proof-model",
           choices: [{ index: 0, delta: { role: "assistant", content: "hello" }, finish_reason: null }]
-        }) + '\\n\\n', () => setTimeout(() => process.kill(process.pid, "SIGKILL"), 25));
+        }) + '\\n\\n';
+        res.write(chunk);
+        if (mode === "progress-then-kill") {
+          // Keep the real request active past the fixed 500ms acquisition deadline.
+          let chunks = 1;
+          setInterval(() => {
+            res.write(chunk);
+            if (++chunks === 7) process.kill(process.pid, "SIGKILL");
+          }, 100);
+        } else {
+          setTimeout(() => process.kill(process.pid, "SIGKILL"), 25);
+        }
       }).listen(${port}, "127.0.0.1");
     }
   `,
@@ -69,6 +81,7 @@ it.each([
         provider: "proofsrv",
         api: "openai-completions",
         baseUrl: `http://127.0.0.1:${port}/v1`,
+        requestTimeoutMs: timeoutMs,
       }),
       {
         command: process.execPath,
@@ -81,14 +94,22 @@ it.each([
     const controller = createRetryController();
     let result;
     let retry;
+    let progressChunks: number;
     do {
-      result = await streamOpenAICompletions(
+      progressChunks = 0;
+      const stream = streamOpenAICompletions(
         model,
         {
           messages: [{ role: "user", content: "say hi", timestamp: 1 }],
         },
         { apiKey: "synthetic-key" },
-      ).result();
+      );
+      for await (const event of stream) {
+        if (event.type === "text_delta") {
+          progressChunks += 1;
+        }
+      }
+      result = await stream.result();
       const signal = buildAssistantFailoverSignal(result);
       const classification = classifyFailoverSignal(signal, { providerPlugin: null });
       retry =
@@ -107,6 +128,9 @@ it.each([
     }
     expect.soft(text).not.toContain("synthetic-local-service-secret");
     expect.soft(isRetryableAssistantError(result)).toBe(false);
+    if (timeoutMs !== undefined) {
+      expect.soft(progressChunks).toBeGreaterThanOrEqual(6);
+    }
     expect(count).toBe(1);
   },
 );
