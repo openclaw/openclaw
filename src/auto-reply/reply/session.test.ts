@@ -1110,7 +1110,8 @@ describe("initSessionState RawBody", () => {
         initSessionState({ ctx: { ...ctx, SessionKey: existingKey }, cfg, operatorAuthority }),
       ).rejects.toThrow("requires a sandboxed session");
       expect(
-        loadSessionEntry({ storePath, sessionKey: existingKey, readConsistency: "latest" })?.sandbox,
+        loadSessionEntry({ storePath, sessionKey: existingKey, readConsistency: "latest" })
+          ?.sandbox,
       ).toBeUndefined();
     });
   });
