@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
+import { defaultPrepareModel } from "./session-observer-model.js";
 import {
   advanceAndFlush as advance,
   broadcastDigest as lastDigest,
@@ -31,6 +35,77 @@ async function addToolNotes(harness: Harness, runId = "run-1") {
     await emitEvent(harness, "tool", { phase: "start", name: "read", args: { index } }, { runId });
   }
 }
+
+it("runs the watched session's utility model, profile and CLI route when the agent has no utility route", async () => {
+  vi.spyOn(pluginMetadata, "getCurrentPluginMetadataSnapshot").mockReturnValue(
+    createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "anthropic",
+          modelCatalog: {
+            providers: { anthropic: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
+          },
+        },
+      ],
+    }),
+  );
+  const entry = {
+    sessionId: "session-id",
+    updatedAt: 0,
+    providerOverride: "other",
+    modelOverride: "large",
+    authProfileOverride: "anthropic:team",
+  };
+  const harness = createHarness({
+    config: {
+      agents: {
+        defaults: {
+          model: "other/large",
+          models: { "anthropic/large": { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    },
+    readSession: vi.fn(() => entry),
+    prepareModel: vi.fn(defaultPrepareModel),
+  });
+  await startAndAddToolNotes(harness.observer);
+  expect(harness.readSession).toHaveBeenCalledOnce();
+  entry.providerOverride = "anthropic";
+  sessionChanges.emit({
+    sessionKey: "agent:main:session-1",
+    agentId: "main",
+    scope: "session-entry",
+  });
+  await addToolNotes(harness);
+  expect(harness.readSession).toHaveBeenCalledTimes(2); // Once on re-pin, not per tool event.
+  await advance(12_000);
+  await vi.dynamicImportSettled();
+  expect(harness.completeModel).toHaveBeenCalledWith(
+    expect.objectContaining({
+      provider: "anthropic",
+      model: "small",
+      authProfileId: "anthropic:team",
+      agentHarnessRuntimeOverride: "claude-cli",
+    }),
+  );
+});
+
+it("does not retain notes for a watched run with no offered utility model", async () => {
+  const defaults: { model: string; utilityModel?: string } = { model: "unoffered/large" };
+  const harness = createHarness({ config: { agents: { defaults } } });
+  await startAndAddToolNotes(harness.observer);
+  expect(harness.readSession).toHaveBeenCalledOnce();
+  expect(await harness.observer.getCompanionSnapshotAsync("agent:main:session-1", "main")).toEqual({
+    agentId: "main",
+    notes: [],
+  });
+  // Re-establish a miss after the snapshot, then make the utility route eligible.
+  await addToolNotes(harness);
+  defaults.utilityModel = "restored/small";
+  await addToolNotes(harness);
+  await advance(12_000);
+  expect(harness.completeModel).toHaveBeenCalledOnce();
+});
 
 it("keeps global observer streams scoped to their owning agents", async () => {
   vi.setSystemTime(1_000);

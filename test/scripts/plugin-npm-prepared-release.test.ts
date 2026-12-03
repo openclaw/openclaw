@@ -22,6 +22,7 @@ import { writePublishablePluginFixture } from "../helpers/publishable-plugin-fix
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 import {
+  createNpmPublicationReadbackFixture,
   packNpmFixture,
   npmRegistryPackument,
   npmWorkflowRun,
@@ -620,8 +621,13 @@ it("consumes the original qualified package in another run without a source inst
   expect(result.producerRunAttempt).toBe(producer.runAttempt);
   const registry = npmRegistryPackument(entry.packageName, version, readFileSync(tarballPath));
   let verificationAttempt = 0;
+  let firstPackumentRead: (() => void) | undefined;
   const deferral = { packageName: entry.packageName, version, sourceSha };
-  const verify = (requirePublished: boolean, corePluginDeferrals: (typeof deferral)[] = []) =>
+  const verify = (
+    requirePublished: boolean,
+    corePluginDeferrals: (typeof deferral)[] = [],
+    childPublication?: Awaited<ReturnType<typeof createNpmPublicationReadbackFixture>>["options"],
+  ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
       outputDir: join(root, `registry-verification-${++verificationAttempt}`),
@@ -629,21 +635,54 @@ it("consumes the original qualified package in another run without a source inst
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
-      fetchImpl: (url: string) =>
-        url.startsWith("https://registry.npmjs.org/")
-          ? Promise.resolve(
-              url.endsWith(".tgz")
-                ? new Response(new Uint8Array(readFileSync(tarballPath)))
-                : Response.json(registry),
-            )
-          : consumeParams.fetchImpl(url),
+      childPublication: childPublication && { ...childPublication, npmDistTag: "beta" },
+      fetchImpl: async (url: string) => {
+        if (childPublication && /\/artifacts\/(43|44)(?:\/zip)?$/u.test(url)) {
+          return childPublication.fetchImpl(url);
+        }
+        if (!url.startsWith("https://registry.npmjs.org/")) {
+          return consumeParams.fetchImpl(url);
+        }
+        if (url.endsWith(".tgz")) {
+          return new Response(new Uint8Array(readFileSync(tarballPath)));
+        }
+        if (firstPackumentRead) {
+          firstPackumentRead();
+          firstPackumentRead = undefined;
+          return Response.json({ ...registry, versions: {} });
+        }
+        return Response.json(registry);
+      },
     });
-  expect(await verify(true)).toEqual([]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const firstRead = Promise.withResolvers<void>();
+  firstPackumentRead = firstRead.resolve;
+  const finalRoster = verify(true).catch((error: unknown) => error);
+  // Let real artifact I/O finish before advancing the registry polling timer.
+  await firstRead.promise;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await finalRoster).toEqual([]);
+  vi.useRealTimers();
   const published = registry.versions[version]!;
   delete registry.versions[version];
   expect(await verify(false)).toEqual([consumeParams.package]);
-  await expect(verify(true)).rejects.toThrow("complete original plugin roster");
+  vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "25");
+  await expect(verify(true)).rejects.toThrow(
+    `Plugin npm child completed; final roster readback for @openclaw/demo@${version}: ` +
+      `@openclaw/demo@${version}: exact version is not visible at https://registry.npmjs.org/%40openclaw%2Fdemo; verification pending. Retry readback, not publication.`,
+  );
   expect(await verify(true, [deferral])).toEqual([]);
+  const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
+  expect(await verify(true, [], child.options)).toEqual([]);
+  const childWithoutCheckpoint = await createNpmPublicationReadbackFixture(
+    join(root, "no-checkpoint"),
+  );
+  await expect(verify(true, [], childWithoutCheckpoint.options)).rejects.toThrow(
+    "exact version is not visible",
+  );
+  await expect(
+    verify(true, [], { ...child.options, parentRunAttempt: child.options.parentRunAttempt + 1 }),
+  ).rejects.toThrow("checkpoint differs from the approved parent");
   await expect(
     verify(true, [{ ...deferral, packageName: "@openclaw/unselected" }]),
   ).rejects.toThrow("outside the original qualified roster");
@@ -651,6 +690,7 @@ it("consumes the original qualified package in another run without a source inst
   published.dist.integrity = "sha512-conflicting";
   await expect(verify(false)).rejects.toThrow("registry bytes conflict");
   await expect(verify(true, [deferral])).rejects.toThrow("registry bytes conflict");
+  await expect(verify(true, [], child.options)).rejects.toThrow("registry bytes conflict");
 });
 function registryFixture() {
   const bytes = Buffer.from("exact qualified bytes");

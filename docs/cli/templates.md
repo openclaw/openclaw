@@ -89,6 +89,8 @@ does not install it. The exact archive bytes bind the review to installation
 through the existing live Add owner; no publication or restart is needed. The
 origin and ClawHub scan status of a local file are unverified. Current operator-admin authority is required. Canceling,
 leaving the page, or changing the connection drops the browser's pending archive.
+After a successful import, the Control UI opens the new agent's chat. If the UI
+can't open it, choose **Retry opening chat** to try again without reinstalling.
 After an uncertain installation result, inspect the agent before uploading again.
 
 For API clients, the same `templates.add.plan` and `templates.add.apply` methods
@@ -163,9 +165,15 @@ instead of falling back to the generic artwork. To publish without an avatar,
 ask the agent to remove it from the proposal. Changing the image after review
 requires a fresh review before **Publish**.
 
-Sign in with `clawhub login` on the Gateway host. Select **Publish** on the card
-or in the preview dialog to upload the exact reviewed artifact using that
-account. Opening the preview is optional. An agent turn cannot authorize publication.
+If you are signed out of ClawHub, select **Sign in** on the private draft card.
+When the code appears, select **Copy & open ClawHub**, paste the code, and
+approve. The same conversation shows the unpublished draft when it is ready.
+Cancelling or letting sign-in expire leaves the draft private.
+
+**Preview** lets you inspect the reviewed artifact without uploading it. Select
+**Publish** on the card or in the preview dialog to upload that exact artifact.
+Neither signing in nor an agent turn authorizes publication.
+
 The card stays in the conversation and shows **Pending** while ClawHub checks
 the submission. Select **View submission** to follow its progress on ClawHub.
 While pending, the open card checks again 30 seconds after each response. Checks stop after
@@ -385,7 +393,8 @@ Check their scratch and enabled state before retrying; Add does not overwrite
 concurrent edits to make the import succeed.
 
 Native settings under `agent` include `groupChat`, `sandbox`, `tools`,
-`memory`, `heartbeat`, and `humanDelay`. The native `tools.profile` field
+`memory`, `heartbeat`, and `humanDelay`. Omit `agent.tools` to inherit the
+host's tool settings. The native `tools.profile` field
 selects a built-in tool policy; its grants are bounded and frozen when Add
 creates the agent. Host policy still constrains every grant. A Template cannot
 configure a provider, credentials, or named delegate agents.
@@ -409,10 +418,6 @@ Template-managed model selection; users can change the agent's model normally.
 ```yaml
 agent:
   id: incident-triage
-  tools:
-    profile: coding
-    allow: [read, write]
-    fs: { workspaceOnly: true }
   sandbox: { mode: all, workspaceAccess: ro }
   memory: { search: { enabled: false } }
 ```
@@ -589,9 +594,20 @@ exception is a pending setup from an older Gateway that did not record the
 declared automation IDs: it reverifies the exact release once to recover them.
 The ordinary session retains the creation report until the turn completes; a retry
 cannot start a second setup while the first still owns the agent's setup lease.
-Retry explicitly targets the admitted agent. If setup completed while the client
-was disconnected, Retry reconciles that existing chat without adding another copy.
+After a disconnect, the Control UI checks the original Add request for the agent
+the Gateway admitted. It follows setup to completion in that chat without adding
+another copy or starting another turn. If the Gateway no longer has the result,
+**Check setup status** only checks again; it does not retry setup. **Retry setup**
+is for a confirmed failure and targets the same agent.
 The CLI Add flow and its no-tools opening are unchanged.
+
+For chat-mode API clients, `templates.add.status({ requestId, agentId })` is a
+read-only `operator.admin` method. Use the original apply frame ID and the
+agent ID from admission, not the requested name. The same Gateway and operator
+recovery scope can observe `running`, `settled` with the original Add result
+(including partial results), or `rejected` with the original RPC error. The
+receipt is temporary: a restart, expiry, or missing match returns `unknown`,
+not permission to repeat Add.
 
 If the Gateway cannot fetch the Template or write its workspace files, it removes
 the new agent and chat, and the catalog shows the error on that Template's card.

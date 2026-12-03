@@ -17,20 +17,28 @@ host; expensive checks and busy or unqualified local hosts can use remote proof.
 Never execute untrusted repository tooling locally; use
 secretless fork CI or sanitized direct AWS, never credential-hydrated Testbox.
 
-Acquire only when the command is ready; reuse task-owned leases and stop them
-before handoff. Finish commands and cleanup before syncing or reusing a lease.
+Prefer a task-owned warm lease that meets the build’s memory and source-isolation
+requirements. Acquire only when the command is ready; stop the lease before
+handoff. Finish commands and cleanup before syncing or reusing a lease.
 
 Routine Linux proof defaults to Boat. The OpenClaw wrapper selects `class: fast`
 (8 vCPU / 16 GB) for new Boat leases unless sizing is explicit. The repository
 keeps `class: standard`, so direct native Crabbox uses 4 vCPU / 8 GB and other
 providers retain their existing sizing. An alternate `CRABBOX_CONFIG` also keeps
-its own sizing. `asciiBox.noEnv: true` excludes Boat account environment secrets at
-creation. `asciiBox.noSnapshots: true` disables snapshots and
+its own sizing. New AWS Linux `run` and `warmup` builds, meaning CI or release workloads or the
+repository's `openclaw-check` profile, also get `--min-memory-mib 16384`, so class fallback
+cannot select an undersized instance. Lease reuse, ready pools, exact types, `tiny` and
+`small` classes, explicit or higher configured minimums, and interactive or
+desktop workloads keep Crabbox's own sizing.
+
+`asciiBox.noEnv: true` excludes Boat account environment secrets at creation. `asciiBox.noSnapshots: true` disables snapshots and
 `asciiBox.visibility: private` keeps new VMs private. These settings do not scrub
 the VM disk or change Crabbox's configured environment allowlist. The CI and
 release workload policy tries Boat, Daytona, Azure, then AWS;
 Windows, macOS, interactive, desktop, and untrusted routes keep their own policy.
-Explicit Azure `prewarm` and `changed` jobs remain available.
+The `prewarm` and `changed` jobs use Boat `fast` (8 vCPU / 16 GB), matching
+the wrapper's normal proof size and retaining the former Azure presets' memory
+capacity. `prewarm` retains its lease; `changed` stops its lease after the check.
 
 Use the source wrapper for changed proof, rather than the retired
 `testbox-changed` job:
@@ -92,7 +100,7 @@ Older or missing receipts require stopping the owned lease and allocating a
 fresh one through the wrapper. `OPENCLAW_TESTBOX_ALLOW_STALE` cannot bypass
 these checks. All providers require Crabbox 0.83.2 or newer.
 
-For direct and coordinator-managed leases, TTL is total lifetime from creation, including hydration; idle timeout is the inactivity window, and the earlier deadline wins. Crabbox defaults both to 30 minutes and the maximum to four hours; coordinator owner or organization overrides and trusted direct-provider configuration can allow up to 24 hours. Read effective policy and clamp notices rather than assuming the requested duration was granted. `--keep` skips normal command cleanup but does not prevent expiry. Plain heartbeats and manual desktop use do not extend total TTL; `run` requests bounded auto-extension only while the command executes. Creation-fixed providers need enough TTL at allocation. Extension refusals and budget exhaustion do not authorize another provider or an unlimited chain of leases.
+For ordinary provisioned/direct leases, TTL is total lifetime from creation, including hydration; idle timeout is the inactivity window once ready, and the earlier deadline wins. Registered broker leases and delegated/native routes retain their own lifetime contract. Crabbox defaults both to 30 minutes and the maximum to four hours; coordinator owner or organization overrides and trusted direct-provider configuration can allow up to 24 hours. Read effective policy and clamp notices rather than assuming the requested duration was granted. `--keep` skips normal command cleanup but does not prevent expiry. Plain heartbeats and manual desktop use do not extend total TTL; `run` requests bounded auto-extension only while the command executes. Creation-fixed providers need enough TTL at allocation. Extension refusals and budget exhaustion do not authorize another provider or an unlimited chain of leases.
 
 Crabbox trusted configuration owns `directLeases: deny` and its `directLeaseAllow` exceptions; use its configured coordinator route instead of direct credentials when denied. Coordinator-backed `crabbox list` shows live leases by default; `--retained` adds kept terminal resources whose cleanup is unconfirmed. Retain the exact lease ID and local recovery state until blocking `crabbox stop --provider <provider> --id <lease> --wait` confirms cleanup. A successful workload or a missing live-list row is not cleanup proof.
 
@@ -150,7 +158,15 @@ check.
 
 See [local commands](/reference/test/local) for focused development proof.
 
-For untrusted proof, lazily warm with `--provider aws`. Every run must set
+## Untrusted AWS builds
+
+For untrusted OpenClaw builds and tests, acquire the dedicated lease from clean,
+trusted `main` with `node scripts/crabbox-wrapper.mjs warmup --provider aws`
+and the public-network isolation flags below. The wrapper requests at least
+16 GiB at creation, including for Pond-tagged leases. If using the installed
+native client directly, pass `--min-memory-mib 16384` (or the higher required
+minimum) on `warmup`, **not** on the subsequent `run --id`. A Pond tag is not
+a size request. Every run must set
 `CRABBOX_ENV_ALLOW=CI`, pass `--provider aws --no-hydrate`, and use
 a fresh temporary remote `HOME` before installing dependencies or running
 tests. Use a newly warmed lease dedicated to that untrusted source; never reuse
@@ -228,7 +244,7 @@ See [runner limits](/ci/runners#testbox-spending-limits) for queue behavior.
 
 ## Crabbox repository setup
 
-The [Crabbox skill](https://github.com/openclaw/openclaw/blob/main/.agents/skills/crabbox/SKILL.md)
+The [Crabbox skill](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md)
 owns portable lease, trust, sync, and cleanup procedures. This section owns the
 OpenClaw wrapper and workflow inputs. Routine task-needed Crabbox/Testbox use
 and task-owned worktrees do not require another confirmation; preserve unrelated

@@ -5,12 +5,22 @@ public struct OpenClawChatReplyTarget: Equatable, Sendable {
     public let messageID: UUID
     public let text: String
     public let senderLabel: String
+    /// The original's transcript ID. With it the reply is sent linked to the original
+    /// (`chat.send` `replyToId`); without it the reply quotes the original's text.
+    public let sourceMessageID: String?
 
-    public init(selectionID: UUID = UUID(), messageID: UUID, text: String, senderLabel: String) {
+    public init(
+        selectionID: UUID = UUID(),
+        messageID: UUID,
+        text: String,
+        senderLabel: String,
+        sourceMessageID: String? = nil)
+    {
         self.selectionID = selectionID
         self.messageID = messageID
         self.text = text
         self.senderLabel = senderLabel
+        self.sourceMessageID = ChatPayloadDecoding.trimmedNonEmptyString(sourceMessageID)
     }
 }
 
@@ -72,13 +82,22 @@ extension OpenClawChatViewModel {
         self.replyTarget = nil
     }
 
-    func setReplyTarget(messageID: UUID, text: String, senderLabel: String) {
+    func setReplyTarget(_ message: OpenClawChatMessage, text: String, fallbackLabel: String) {
+        self.setReplyTarget(
+            messageID: message.id,
+            text: text,
+            senderLabel: message.chatSender?.name ?? fallbackLabel,
+            sourceMessageID: message.transcriptMessageID)
+    }
+
+    func setReplyTarget(messageID: UUID, text: String, senderLabel: String, sourceMessageID: String? = nil) {
         let text = ChatReplyQuote.targetText(text)
         guard !text.isEmpty else { return }
         self.replyTarget = OpenClawChatReplyTarget(
             messageID: messageID,
             text: text,
-            senderLabel: senderLabel.trimmingCharacters(in: .whitespacesAndNewlines))
+            senderLabel: senderLabel.trimmingCharacters(in: .whitespacesAndNewlines),
+            sourceMessageID: sourceMessageID)
     }
 
     /// Accepted sends consume the chip even if newer text was typed meanwhile:

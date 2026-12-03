@@ -10,6 +10,10 @@ import type { AnyAgentTool } from "./common.js";
 import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
 import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
 
+/** Tool-description clause shared by image, video and music generation. */
+export const MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE =
+  "action=list shows example models, not the full catalog: any model id the provider serves works as provider/model. Use the provider and model the user named; if that fails, report the provider's error and ask before switching model or provider.";
+
 export type MediaGenerateActionResult = {
   content: Array<{ type: "text"; text: string }>;
   details: Record<string, unknown>;
@@ -77,6 +81,7 @@ type MediaGenerateProvider = {
   defaultModel?: string;
   models?: readonly string[];
   capabilities: unknown;
+  capabilitiesByModel?: Readonly<Record<string, unknown>>;
   catalogByModel?: Readonly<Record<string, { capabilities?: unknown; modes?: readonly string[] }>>;
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
@@ -158,6 +163,9 @@ export async function createMediaGenerateProviderListActionResult<
         }),
         authEnvVars: getProviderEnvVarsCore(provider.id),
         capabilities: provider.capabilities,
+        ...(provider.capabilitiesByModel
+          ? { capabilitiesByModel: provider.capabilitiesByModel }
+          : {}),
         // Catalog entries are generated for model browser/search without invoking provider code.
         catalog: synthesizeMediaGenerationCatalogEntries({
           kind: params.kind,
@@ -172,17 +180,23 @@ export async function createMediaGenerateProviderListActionResult<
     const provider = params.providers[index]!;
     const authHints = details.authEnvVars;
     const capabilities = params.summarizeCapabilities(provider);
-    const modelLine = details.models.length > 0 ? details.models.join(", ") : "unknown";
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
-      if (!provider.catalogByModel?.[entry.model]) {
+      const hasCatalogOverride = Boolean(
+        provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
+      );
+      const hasCapabilitiesOverride = Boolean(
+        provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
+      );
+      if (!hasCatalogOverride && !hasCapabilitiesOverride) {
         return [];
       }
       const modelProvider = {
         ...provider,
         capabilities: entry.capabilities ?? provider.capabilities,
+        capabilitiesByModel: undefined,
       };
       const modelCapabilities = params.summarizeCapabilities(modelProvider, {
         modes: entry.modes,
@@ -194,10 +208,10 @@ export async function createMediaGenerateProviderListActionResult<
     });
     return [
       `${details.id}${details.defaultModel ? ` (default ${details.defaultModel})` : ""}`,
-      `  models: ${modelLine}`,
+      ...(details.models.length > 0 ? [`  examples: ${details.models.join(", ")}`] : []),
+      `  not a full list: any model id ${details.id} serves is accepted as ${details.id}/<model id>`,
       `  configured: ${details.configured ? "yes" : "no"}`,
       ...(authHint ? [`  auth: ${authHint}`] : []),
-      "  source: static",
       ...(capabilities ? [`  capabilities: ${capabilities}`] : []),
       ...modelCapabilityLines,
     ];

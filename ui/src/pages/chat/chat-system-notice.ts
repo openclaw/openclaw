@@ -99,6 +99,7 @@ export function projectChatSystemNotice(
   normalized?: NormalizedMessage | null,
   pending?: {
     status: PendingInputStatus;
+    canResend?: boolean;
     key: string;
     timestamp: number;
     endCause?: ChatPendingInputsPage["items"][number]["endCause"];
@@ -152,25 +153,26 @@ export function projectChatSystemNotice(
   }
   const provenance = asRecord(raw?.provenance);
   const agentUpdate = provenance?.kind === "inter_session";
-  const cancelled = pending?.status === "cancelled";
-  const causeKey =
-    cancelled &&
-    pending.endCause &&
-    Object.hasOwn(
-      registerChatSystemNoticeEnglish.catalog.chat.pendingInputs.endCause,
-      pending.endCause,
-    )
-      ? `chat.pendingInputs.endCause.${pending.endCause}`
-      : undefined;
-  const pendingText =
-    pending && pending.status !== "queued" && !(cancelled && pending.endCause === "user-stop")
-      ? t(
-          causeKey ??
-            (agentUpdate && cancelled
-              ? "chat.pendingInputs.agentUpdate.cancelled"
-              : `chat.pendingInputs.${pending.status}`),
-        )
-      : undefined;
+  let pendingText: string | undefined;
+  if (pending?.status === "cancelled") {
+    const { endCause, canResend } = pending;
+    if (
+      endCause &&
+      Object.hasOwn(registerChatSystemNoticeEnglish.catalog.chat.pendingInputs.reason, endCause)
+    ) {
+      pendingText = t(`chat.pendingInputs.${canResend ? "endCause" : "reason"}.${endCause}`);
+    } else if (endCause !== "user-stop") {
+      pendingText = t(
+        agentUpdate
+          ? "chat.pendingInputs.agentUpdate.cancelled"
+          : canResend
+            ? "chat.pendingInputs.cancelled"
+            : "common.cancelled",
+      );
+    }
+  } else if (pending && pending.status !== "queued") {
+    pendingText = t(`chat.pendingInputs.${pending.status}`);
+  }
   const pendingItems: ChatItem[] =
     pending && pendingText
       ? [
@@ -232,6 +234,19 @@ export function projectChatSystemNotice(
   const sourceTool = typeof provenance.sourceTool === "string" ? provenance.sourceTool : undefined;
   if (sourceTool === "restart") {
     return [];
+  }
+  if (sourceTool === "cli_harness_context") {
+    // Keep the surrounding activity separate without showing model-only context.
+    return [
+      {
+        kind: "notice",
+        key: item.key,
+        timestamp: message.timestamp,
+        text: "",
+        activityBoundary: true,
+      },
+      ...pendingItems,
+    ];
   }
   const noticeKind = resolveSystemNoticeKind(sourceTool);
   const pluginSteering = sourceTool?.startsWith("plugin:")

@@ -186,6 +186,7 @@ async function resolveMobilePairingGatewayUrl(api: OpenClawPluginApi) {
   const result = await resolvePairingGatewayUrl(api.config, {
     env: process.env,
     publicUrl: pluginCfg.publicUrl,
+    publicOriginPreference: "mobile",
     urlPathMode: "origin-only",
     networkInterfaces: os.networkInterfaces,
     runCommandWithTimeout: (argv, opts) =>

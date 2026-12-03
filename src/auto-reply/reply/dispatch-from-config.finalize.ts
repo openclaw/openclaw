@@ -325,7 +325,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       await clearPendingFinalDeliveryAfterSuccess(pendingFinalDeliveryIdentity);
     }
     // Register any remaining cleanup before honoring a late abort. The outer
-    // settle owner still runs it from finally (#89115).
+    // settle owner still runs it from finally.
     throwIfDispatchOperationAborted();
   }
   if (
@@ -443,6 +443,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const missingReplyNoticeAllowed =
     queueCapRejected ||
     shouldDeliverMissingReplyNotice({
+      replyOperation: state.getDispatchReplyOperation(),
       terminalReplyExpectation: state.replyOperationRunState.replyCompletion?.expectation,
       config: cfg,
       sessionKey,

@@ -1,17 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ModelChoice } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import { resolveEffectiveToolPolicy } from "../../agents/agent-tools.policy.js";
 import { isToolAllowedByPolicies } from "../../agents/tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "../../agents/tool-policy.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { listConfiguredMcpServers } from "../../config/mcp-config.js";
-import {
-  registerRuntimeConfigWriteListener,
-  setRuntimeConfigSnapshot,
-} from "../../config/runtime-snapshot.js";
-import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -20,14 +15,9 @@ import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plug
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source-artifact.js";
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
-import { buildTemplateOpeningMessage } from "../../templates/setup-prompt.js";
-import {
-  withOpenClawTestState,
-  type OpenClawTestState,
-} from "../../test-utils/openclaw-test-state.js";
-import { createDeletionCron } from "./agents-delete.fixture.test-support.js";
 import { cronAddHandler } from "./cron-add.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
+import { withGateway } from "./templates-add-chat.gateway.test-support.js";
 import {
   coordinate,
   trust,
@@ -37,7 +27,6 @@ import {
   writeTemplate,
   exists,
 } from "./templates-add-chat.package.test-support.js";
-import { templatesAddHandlers } from "./templates-add.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 const { resolveSource, greeting, dependencyReport, skills, registry, probe, workspaceWrite } =
@@ -140,117 +129,22 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
 });
 
-/** One isolated Gateway request owner: real config, state, sessions and installers. */
-async function withGateway(
-  run: (gateway: {
-    state: OpenClawTestState;
-    config: () => OpenClawConfig;
-    root: string;
-    cron: ReturnType<typeof createDeletionCron>["cron"];
-    cronAddCount: () => number;
-    events: Array<{ stage: string; agentId: string }>;
-    add: (params: Record<string, unknown>, timeZone?: string) => Promise<Parameters<RespondFn>>;
-    workspace: (agentId: string) => string;
-  }) => Promise<void>,
-  entries: NonNullable<OpenClawConfig["agents"]>["entries"] = {},
-  tools?: OpenClawConfig["tools"],
-  hostModels: ModelChoice[] | Error = [],
-) {
-  await withOpenClawTestState(
-    {
-      label: "template-chat-add",
-      env: {
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        OPENCLAW_DISABLE_BUNDLED_SOURCE_OVERLAYS: "1",
-        OPENCLAW_CLAWHUB_URL: undefined,
-        CLAWHUB_URL: undefined,
-      },
-    },
-    async (state) => {
-      let config: OpenClawConfig = {
-        ...(tools ? { tools } : {}),
-        gateway: { controlUi: { experimental: { templates: true } } },
-        agents: {
-          entries: { main: { workspace: state.path("existing-workspace") }, ...entries },
-          ...(Object.keys(entries).length > 0 ? { ownership: "explicit" as const } : {}),
-          defaults: { model: "ollama/test-model" },
-        },
-        // Installed but disabled: the condition that used to stop Add after admission.
-        plugins: { entries: { "expedia-openclaw": { enabled: false } } },
-      };
-      await state.writeConfig(config);
-      setRuntimeConfigSnapshot(config);
-      const unsubscribe = registerRuntimeConfigWriteListener((event) => {
-        config = event.sourceConfig;
-        setRuntimeConfigSnapshot(config);
-        getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
-      });
-      greeting.mockImplementation(async (...args) => args[5]?.());
-      skills.preflight.mockResolvedValue({
-        ok: true,
-        action: "install",
-        integrity: skillIntegrity,
-      });
-      skills.install.mockImplementation(
-        async (params: { workspaceDir: string; slug: string; version: string }) => {
-          const targetDir = path.join(params.workspaceDir, "skills", "goplaces");
-          await fs.mkdir(targetDir, { recursive: true });
-          await fs.writeFile(path.join(targetDir, "SKILL.md"), "---\nname: goplaces\n---\n");
-          return { ok: true, slug: params.slug, version: params.version, targetDir };
-        },
-      );
-      const { cron, stop } = createDeletionCron(state);
-      const cronAdd = vi.spyOn(cron, "add");
-      const events: Array<{ stage: string; agentId: string }> = [];
-      let request = 0;
-      try {
-        await run({
-          state,
-          config: () => config,
-          root: state.path("registry-artifact"),
-          cron,
-          cronAddCount: () => cronAdd.mock.calls.length,
-          events,
-          workspace: (agentId) => config.agents!.entries![agentId]!.workspace!,
-          add: async (params, timeZone) => {
-            const respond = vi.fn<RespondFn>();
-            await templatesAddHandlers["templates.add.apply"]!({
-              req: { type: "req", id: `add-${++request}`, method: "templates.add.apply" },
-              params,
-              respond,
-              client: {
-                connId: "administrator",
-                connect: {
-                  role: "operator",
-                  scopes: ["operator.admin"],
-                  client: { mode: "ui", timeZone },
-                },
-              },
-              context: {
-                getRuntimeConfig: () => config,
-                readPreparedModelsList: async () => {
-                  if (hostModels instanceof Error) {
-                    throw hostModels;
-                  }
-                  return { models: hostModels };
-                },
-                broadcastToConnIds: (_event: string, payload: { stage: string; agentId: string }) =>
-                  events.push({ stage: payload.stage, agentId: payload.agentId }),
-                cron,
-              },
-              isWebchatConnect: () => false,
-            } as unknown as GatewayRequestHandlerOptions);
-            expect(respond).toHaveBeenCalledOnce();
-            return respond.mock.calls[0]!;
-          },
-        });
-      } finally {
-        unsubscribe();
-        await stop();
-      }
+beforeEach(() => {
+  greeting.mockImplementation(async (...args) => args[5]?.());
+  skills.preflight.mockResolvedValue({
+    ok: true,
+    action: "install",
+    integrity: skillIntegrity,
+  });
+  skills.install.mockImplementation(
+    async (params: { workspaceDir: string; slug: string; version: string }) => {
+      const targetDir = path.join(params.workspaceDir, "skills", "goplaces");
+      await fs.mkdir(targetDir, { recursive: true });
+      await fs.writeFile(path.join(targetDir, "SKILL.md"), "---\nname: goplaces\n---\n");
+      return { ok: true, slug: params.slug, version: params.version, targetDir };
     },
   );
-}
+});
 
 function deliver(source: Awaited<ReturnType<typeof writeTemplate>>) {
   resolveSource.mockImplementation(
@@ -308,7 +202,7 @@ it("keeps chat setup retryable when the opening lists zero jobs and replies succ
     // Recover its requirements from the pinned source, not the editable workspace manifest.
     const scope = { agentId: chatAdd.agentId, sessionKey };
     await patchSessionEntryCore(scope, (entry) => {
-      const { requiredAutomationIds: _ids, ...legacy } = entry!.templateSetup!;
+      const { requiredAutomationIds: _i, declared: _d, ...legacy } = entry!.templateSetup!;
       return { templateSetup: { ...legacy, openingComplete: true } };
     });
     await fs.writeFile(
@@ -322,6 +216,14 @@ it("keeps chat setup retryable when the opening lists zero jobs and replies succ
       initializationPending: true,
       error: { code: "template_automations_incomplete" },
     });
+    const prompts = greeting.mock.calls.map((call) => call[4] as string);
+    const zoned = '"schedule":{"kind":"cron","expr":"0 17 * * 5","tz":"America/New_York"}';
+    expect(prompts[0]).toContain(zoned);
+    // A receipt saved before declarations were recorded still loads; its opening reads the manifest.
+    expect(prompts.at(-1)).toContain("Read `CLAW.md` once for its `automations` entries");
+    expect(prompts.at(-1)).toContain('"tz":"America/New_York"');
+    expect(prompts.join("\n")).not.toContain("Asia/Tokyo");
+    expect(prompts.join("\n")).not.toContain('"action":"list","includeDisabled":true');
     expect((await readSessionEntryReadOnlyInWorker(scope))?.templateSetup).toMatchObject({
       requiredAutomationIds: ["weekly-digest"],
       deviceTimeZone: "America/New_York",
@@ -617,13 +519,15 @@ it("creates the Template's agent without a plan and reports dependencies after i
       "travel-copilot",
       sessionKey,
       "template",
-      buildTemplateOpeningMessage(
-        { report: { failures: [], mcpServers: [] }, dependenciesPending: true },
-        { agentId: "travel-copilot", sessionKey },
-      ),
+      expect.any(String),
       expect.any(Function),
       expect.any(Function),
     ]);
+    // The opening carries what the manifest declares, so the turn needs no manifest read.
+    const opening = greeting.mock.calls[0]![4] as string;
+    expect(opening).toContain("The Gateway is still installing declared skills");
+    expect(opening).toContain("@expediagroup/expedia-openclaw");
+    expect(opening).not.toContain('"action":"list","includeDisabled":true');
     expect(atGreeting.pending).toBeUndefined();
     // Dependencies wait for the opening turn's first model request, so the greeting
     // is not prepared while installers hold the Gateway's main thread.
@@ -705,6 +609,10 @@ it.each([false, true])(
         url: "https://internal.example.com/docs",
       });
       expect(result).not.toHaveProperty("initializationPending");
+      expect(await gateway.status(retry ? "add-2" : "add-1", chatAdd.agentId)).toEqual({
+        status: "settled",
+        result,
+      });
       // A retried failed opening gets the settled report; a successful opening
       // gets a separate dependency-results turn instead.
       const prompt = retry
@@ -712,7 +620,8 @@ it.each([false, true])(
         : JSON.stringify(dependencyReport.mock.calls.at(-1)![2]);
       expect(prompt).toContain("search");
       if (retry) {
-        expect(prompt).toContain('"tz":"<schedule.timezone>"');
+        // This release declares no automations, so the opening has nothing to schedule.
+        expect(prompt).not.toContain('"action":"add"');
         expect(prompt).not.toContain("Asia/Tokyo");
       }
       const report = (
@@ -836,6 +745,7 @@ it.each(["fetch", "workspace", "manifest collision"] as const)(
 
       deliver(await writeTemplate(gateway.root));
       workspaceWrite.fail = undefined;
+      expect(await gateway.status("add-1", chatAdd.agentId)).toEqual({ status: "rejected", error });
       const [retried, result] = await gateway.add(chatAdd);
       expect(retried, JSON.stringify(result)).toBe(true);
       expect(result).toMatchObject({ agentId: "travel-copilot", status: "complete" });
@@ -860,6 +770,22 @@ it("gives the new agent an unused id when the Template's id is taken", async () 
         sessionKey: "agent:travel-copilot-2:main",
       });
       const entries = (await readConfigFileSnapshot()).config.agents!.entries!;
+      expect(await gateway.status("add-1", "travel-copilot")).toEqual({ status: "unknown" });
+      expect(await gateway.status("add-1", "travel-copilot-2", "other-browser")).toEqual({
+        status: "unknown",
+      });
+      expect(await gateway.status("add-1", "travel-copilot-2")).toEqual({
+        status: "settled",
+        result,
+      });
+      // A later observation cannot keep a completed request alive.
+      using clock = vi.spyOn(Date, "now");
+      await clock.withImplementation(
+        () => Number.MAX_SAFE_INTEGER,
+        async () => {
+          expect(await gateway.status("add-1", "travel-copilot-2")).toEqual({ status: "unknown" });
+        },
+      );
       expect(entries["travel-copilot"]).toEqual(taken);
       expect(entries["travel-copilot-2"]).toMatchObject({ name: "Travel Copilot 2" });
       expect(gateway.events.map((event) => event.agentId)).toEqual([
@@ -892,6 +818,17 @@ it("retries only the hidden setup after a failed first turn, preserving files an
     greeting.mockImplementationOnce(() => release.promise);
     const retry = gateway.add({ ...chatAdd, resume: true }, "Asia/Tokyo");
     await vi.waitFor(() => expect(greeting).toHaveBeenCalledTimes(2));
+    try {
+      expect(await gateway.status("add-1", chatAdd.agentId)).toEqual({
+        status: "settled",
+        result: first,
+      });
+      expect(await gateway.status("add-2", chatAdd.agentId)).toEqual({ status: "running" });
+    } catch (error) {
+      release.resolve();
+      await retry;
+      throw error;
+    }
     const concurrent = gateway.add({ ...chatAdd, resume: true });
     release.resolve();
     const [retryOk, result] = await retry;
@@ -904,6 +841,7 @@ it("retries only the hidden setup after a failed first turn, preserving files an
       error: { code: "template_setup_outcome_unavailable" },
     });
     expect(retryOk, JSON.stringify(result)).toBe(true);
+    expect(await gateway.status("add-2", chatAdd.agentId)).toEqual({ status: "settled", result });
     expect(result).toMatchObject({ agentId: "travel-copilot", status: "complete", sessionKey });
     expect(Object.keys(gateway.config().agents!.entries!)).toEqual(["main", "travel-copilot"]);
     expect(await fs.readFile(path.join(workspace, "SOUL.md"), "utf8")).toBe(
@@ -914,11 +852,11 @@ it("retries only the hidden setup after a failed first turn, preserving files an
     expect(greeting).toHaveBeenCalledTimes(2);
     expect(firstPrompt).toContain("still installing declared");
     for (const prompt of [firstPrompt, greeting.mock.calls[1]![4]]) {
-      expect(prompt).toContain(
-        '"schedule":{"kind":"cron","expr":"<schedule.cron>","tz":"America/New_York"}',
-      );
+      // This release declares no automations: nothing to schedule, list, or skip.
+      expect(prompt).not.toContain('"action":"add"');
+      expect(prompt).not.toContain('"action":"list","includeDisabled":true');
       expect(prompt).not.toContain("Asia/Tokyo");
-      expect(prompt).toContain("do not add or update that one, including user-enabled jobs");
+      expect(prompt).toContain('"packageName":"@expediagroup/expedia-openclaw"');
     }
     expect(await fs.readFile(path.join(workspace, "CLAW.md"))).toEqual(
       await fs.readFile(path.join(gateway.root, "CLAW.md")),

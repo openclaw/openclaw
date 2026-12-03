@@ -13,11 +13,43 @@ describe("sanitizeForPlainText", () => {
     "Usage: /btw [side question]",
     "Run git checkout <branch-name> then npm install <package>. Generic List<String> and Map<K, V>.",
     `${"\u0000".repeat(40_000)}e\u0000p\n\`\`\`text\nline one\n\n\n<Button>\n\`\`\``,
-    "𝒜<limit and wait>5s",
     "Set latency<budget. Then check:\n\n```\nif (a<b) { return c>d; }\n```\n\nand confirm concurrency>4 is safe.",
   ])("preserves literal syntax (%#)", (input) => {
     expect(sanitizeForPlainText(input)).toBe(input);
   });
+
+  it("strips deeply nested non-convertible tags in linear time", () => {
+    const depth = 32_000;
+    const input = `${"<a>".repeat(depth)}x${"</a>".repeat(depth)}`;
+    const started = performance.now();
+    expect(sanitizeForPlainText(input)).toBe("x");
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  const comparisonCases = ["attempts", "𝒜"].flatMap((left) =>
+    (
+      [
+        ["max", true],
+        ["limit", true],
+        ["budget.", true],
+        ["span", false],
+      ] as const
+    ).flatMap(([name, preserve]) =>
+      ["and wait", "or retry", "且等待"].flatMap((clause) =>
+        [5, 42].map((right) => ({ left, name, preserve, clause, right })),
+      ),
+    ),
+  );
+
+  it.each(comparisonCases)(
+    "distinguishes $left<$name $clause>$right from paired HTML",
+    ({ left, name, preserve, clause, right }) => {
+      const input = `${left}<${name} ${clause}>${right}s`;
+      const stripped = `${left}${right}s`;
+      expect(sanitizeForPlainText(input)).toBe(preserve ? input : stripped);
+      expect(sanitizeForPlainText(`${input}</${name}>`)).toBe(stripped);
+    },
+  );
 
   it("converts attributed inline tags without matching tag-name prefixes", () => {
     const attributed = `<strong title="b>"><em title='i>'><del data-note="s>"><code class='c>'>x</code></del></em></strong>`;

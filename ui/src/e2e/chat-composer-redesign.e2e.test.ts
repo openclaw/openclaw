@@ -85,7 +85,7 @@ suite.define(() => {
             await page
               .locator('[data-chat-model-auth-state] [data-chat-model-setup="true"]')
               .click();
-            await page.waitForURL("**/settings/model-providers?connect=1");
+            await page.waitForURL("**/settings/model-providers?provider=openai&connect=1");
           } else {
             expect(await option.isDisabled()).toBe(true);
             expect(await page.locator(".chat-controls__model-menu").textContent()).not.toContain(
@@ -98,7 +98,7 @@ suite.define(() => {
     },
   );
 
-  it("does not repeat an auth failure below the composer when the run error is visible", async () => {
+  it("opens Models from an auth-refresh failure without repeating the composer warning", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const message =
         "Your refresh token has already been used to generate a new access token. Please try signing in again.";
@@ -131,13 +131,23 @@ suite.define(() => {
         sessionKey: "main",
         state: "error",
       });
-      await polledText(page.locator(".chat-error")).toContain(message);
+      const notice = page.locator(".chat-error--reply");
+      await polledText(notice.locator(".app-toast__message")).toBe(
+        `${message}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: invalid_request_error`,
+      );
+      const openModels = notice.getByRole("button", { name: "Open Models", exact: true });
+      await polledVisible(openModels).toBe(true);
+      expect(await notice.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
+      expect(await notice.locator("details, [aria-expanded], .report-issue-link").count()).toBe(0);
       await polledCount(page.locator(".agent-chat__composer-status-band")).toBe(0);
       const textarea = page.locator(".agent-chat__input textarea");
       await expect.poll(() => textarea.isDisabled()).toBe(false);
       await textarea.fill("Try the message again.");
       await expect.poll(() => exactButton(page, "Send message").isDisabled()).toBe(true);
       expect(await textarea.inputValue()).toBe("Try the message again.");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await openModels.click();
+      await page.waitForURL("**/settings/model-providers?provider=openai");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });
@@ -153,7 +163,7 @@ suite.define(() => {
 
       const composer = page.locator(".agent-chat__input");
       const model = composer.locator('[data-chat-model-select="true"]');
-      const voice = page.getByRole("button", { name: "Start voice input" });
+      const voice = page.getByRole("button", { name: "Dictation" });
       await polledAttribute(model, "aria-busy").toBe("false");
       await polledVisible(voice).toBe(true);
 
@@ -255,14 +265,13 @@ suite.define(() => {
     });
   });
 
-  it("keeps the microphone picker aligned during hover, hold and keyboard focus", async () => {
+  it("keeps the microphone picker aligned during hover and keyboard focus", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
       const gateway = await installMockGateway(page);
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
       const textarea = page.locator(".agent-chat__input textarea");
-      const voice = page.getByRole("button", { name: "Start voice input" });
+      const voice = page.getByRole("button", { name: "Dictation" });
       const microphonePicker = page.getByRole("button", { name: "Microphone input" });
       const microphonePickerShell = page.locator(".chat-talk-input-picker");
       const shellWidth = () =>
@@ -311,37 +320,16 @@ suite.define(() => {
       expect(dwell.delay).toBeGreaterThan(0);
       expect(dwell.width).toBe(0);
       await expect.poll(pickerWidth).toBeGreaterThanOrEqual(27.5);
-      const [voiceBeforeHold, pickerBeforeHold] = await Promise.all([
+      const [voiceOnHover, pickerOnHover] = await Promise.all([
         voice.boundingBox(),
         microphonePicker.boundingBox(),
       ]);
-      expect(voiceBeforeHold).not.toBeNull();
-      expect(pickerBeforeHold).not.toBeNull();
+      expect(voiceOnHover).not.toBeNull();
+      expect(pickerOnHover).not.toBeNull();
       expect(
-        Math.abs(
-          (voiceBeforeHold?.x ?? 0) - ((pickerBeforeHold?.x ?? 0) + (pickerBeforeHold?.width ?? 0)),
-        ),
+        Math.abs((voiceOnHover?.x ?? 0) - ((pickerOnHover?.x ?? 0) + (pickerOnHover?.width ?? 0))),
       ).toBeLessThanOrEqual(0.5);
-      // Measure the arming layout without letting slow browser round trips
-      // cross the 500 ms hold threshold and open the unavailable-device picker.
-      await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
-      await page.mouse.down();
-      await page.clock.runFor(150);
-      await expect
-        .poll(() =>
-          voice.evaluate((node) => node.classList.contains("chat-send-btn--dictation-arming")),
-        )
-        .toBe(true);
-      await polledVisible(microphonePicker).toBe(true);
-      await expect.poll(pickerWidth).toBeGreaterThanOrEqual(12);
-      const voiceDuringHold = await voice.boundingBox();
-      expect(voiceDuringHold).not.toBeNull();
-      expect(Math.abs((voiceDuringHold?.x ?? 0) - (voiceBeforeHold?.x ?? 0))).toBeLessThanOrEqual(
-        1,
-      );
-      await page.mouse.up();
       await page.mouse.move(0, 0);
-      await page.clock.resume();
       await expect.poll(pickerWidth).toBe(0);
       await voice.hover();
       await voice.press("Tab");

@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { recordSessionRowSelectionReset } from "../infra/gateway-work-metrics.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
@@ -141,10 +140,9 @@ export function createSessionRowProjectionRevisions(
         Pick<Row, "materializedSequence" | "profileRevision" | "subagentRevision">,
     ) {
       const boardChanged = row.hasBoard !== prepared.hasBoard;
-      const sharingChanged = row.membership !== prepared.membership;
       const changed =
         boardChanged ||
-        sharingChanged ||
+        row.membership !== prepared.membership ||
         row.materialized !== prepared.materialized ||
         row.facts !== prepared.facts ||
         row.fallbackModel !== prepared.fallbackModel;
@@ -152,8 +150,8 @@ export function createSessionRowProjectionRevisions(
       if (!changed) {
         return;
       }
-      if (boardChanged || sharingChanged) {
-        invalidate(boardChanged);
+      if (boardChanged) {
+        invalidate(true);
       }
       publishFacts(row);
       if (boardChanged && !isIncognitoSessionKey(row.key)) {
@@ -167,7 +165,7 @@ export function createSessionRowProjectionRevisions(
         previous.generation !== row.generation ||
         previous.entry?.sessionId !== row.entry?.sessionId ||
         previous.entry?.lifecycleRevision !== row.entry?.lifecycleRevision ||
-        !isDeepStrictEqual(previous.parents, row.parents)
+        previous.parents !== row.parents
       ) {
         taskPublication = undefined;
       }

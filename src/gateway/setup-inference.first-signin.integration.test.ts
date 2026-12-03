@@ -233,7 +233,7 @@ it(
           }
           const otherSelf = await client.request<UsersSelfResult>("users.self", {});
           expect(otherSelf.profile.id).not.toBe(GATEWAY_OWNER_PROFILE_ID);
-          const start = (sessionId: string, actor = owner) =>
+          const start = (sessionId: string, actor: typeof owner) =>
             actor.request("openclaw.setup.auth.start", { ...auth, sessionId });
           const startSignIn = async (sessionId: string, actor = owner) => {
             await start(sessionId, actor);

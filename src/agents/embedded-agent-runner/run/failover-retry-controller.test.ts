@@ -17,6 +17,7 @@ vi.mock("../../../infra/backoff.js", async () => {
   return { ...actual, sleepWithAbort: mocks.sleepWithAbort };
 });
 
+import { log } from "../logger.js";
 import {
   createRetryController,
   type RetryRunParams,
@@ -388,3 +389,36 @@ it("hands the watchdog rate-limit copy for the retries already completed", async
     undefined,
   ]);
 });
+
+it("leaves no outage window behind when a provider-stated wait refuses the first retry", async () => {
+  const advanceTime = clock();
+  await checkRetry({ reason: "overloaded", retryAfterMs: 120_000 }, false);
+  advanceTime(95_000);
+  await checkRetry({ reason: "overloaded" });
+  expect(sleep).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["no fallback and no configured cap: stops", false, undefined, false],
+  ["no fallback, wait within the configured cap: waits once", false, 180_000, true],
+  ["a fallback can take over: moves on", true, 180_000, false],
+] as const)(
+  "handles an overload whose provider-stated wait exceeds the retry window (%s)",
+  async (_label, fallbackConfigured, maxRetryDelayMs, retried) => {
+    clock();
+    controller = createRetryController({ fallbackConfigured });
+    const warn = vi.mocked(log.warn);
+    warn.mockClear();
+    await checkRetry({ reason: "overloaded", retryAfterMs: 120_000, maxRetryDelayMs }, retried);
+    if (retried) {
+      expect(sleep).toHaveBeenCalledWith(120_000, undefined);
+      // One stated wait per outage: the next failure is back inside the 90 s window.
+      await checkRetry({ reason: "overloaded", retryAfterMs: 120_000, maxRetryDelayMs }, false);
+    } else {
+      expect(sleep).not.toHaveBeenCalled();
+    }
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("provider-stated wait of 120s exceeds the retry window"),
+    );
+  },
+);

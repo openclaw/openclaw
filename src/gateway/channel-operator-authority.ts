@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { parseUserChannelAuthorizationReference } from "../state/user-channel-authorization-reference.js";
 import {
@@ -21,6 +21,7 @@ import {
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
+import type { OperatorRefusalCause } from "./operator-refusal.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -96,25 +97,31 @@ function resolveChannelOperatorIdentityFacts(
   };
 }
 
-function resolveLinkedOperatorScopes(
+/** As on a socket: the verified login's identity scopes, capped by role; else the role's scopes. */
+function resolveLinkedOperatorPolicy(
   cfg: OpenClawConfig,
   linked: UserChannelIdentityAuthorityFacts,
 ) {
-  return (
-    resolveOperatorRolePolicyForAssignment(
-      linked.profileId,
-      linked.role,
-      cfg,
-      linked.githubLogin ?? null,
-      operatorRoleSubject(linked),
-    )?.scopes ?? [
-      ...new Set(
-        linked.loginIdentities.flatMap((login) =>
-          resolveIdentityOperatorScopes(login, cfg.gateway?.auth?.identityScopes),
-        ),
-      ),
-    ]
+  const role = resolveOperatorRolePolicyForAssignment(
+    linked.profileId,
+    linked.role,
+    cfg,
+    linked.githubLogin ?? null,
+    operatorRoleSubject(linked),
   );
+  const identity = [
+    ...new Set(
+      linked.loginIdentities.flatMap((login) =>
+        resolveIdentityOperatorScopes(login, cfg.gateway?.auth?.identityScopes),
+      ),
+    ),
+  ];
+  return {
+    role,
+    scopes: identity.length
+      ? intersectOperatorScopes(identity, role?.scopes ?? identity)
+      : (role?.scopes ?? []),
+  };
 }
 
 function captureLinkedOperatorAdminIdentity(
@@ -123,17 +130,11 @@ function captureLinkedOperatorAdminIdentity(
   isIdentityCurrent: (cfg?: OpenClawConfig) => boolean,
   requireAdmin = true,
 ) {
-  const scopes = resolveLinkedOperatorScopes(cfg, linked);
+  const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
   if (!scopes.length || (requireAdmin && !scopes.includes("operator.admin"))) {
     return undefined;
   }
-  const requiredPlugin = resolveOperatorRolePolicyForAssignment(
-    linked.profileId,
-    linked.role,
-    cfg,
-    linked.githubLogin ?? null,
-    operatorRoleSubject(linked),
-  )?.accessPolicyPlugin;
+  const requiredPlugin = role?.accessPolicyPlugin;
   let current = true;
   const isCurrent = (currentCfg: OpenClawConfig) => {
     current &&=
@@ -141,7 +142,7 @@ function captureLinkedOperatorAdminIdentity(
       roleScopesAllow({
         role: "operator",
         requestedScopes: scopes,
-        allowedScopes: resolveLinkedOperatorScopes(currentCfg, linked),
+        allowedScopes: resolveLinkedOperatorPolicy(currentCfg, linked).scopes,
       }) &&
       resolveOperatorRolePolicyForAssignment(
         linked.profileId,
@@ -202,6 +203,15 @@ export type ResolvedChannelOperatorIdentity = {
   prepared: Awaited<ReturnType<typeof prepareUserChannelIdentityAuthority>>;
 };
 
+/** A linked sender whose role or access refuses them; their turn never starts. */
+export type ChannelOperatorDenial = Readonly<{
+  state: "denied";
+  refusal: Extract<OperatorRefusalCause, "access-ended" | "role-denies">;
+}>;
+
+/** No operator profile binds this sender: roles are off, or the sender has no link. */
+const UNLINKED = Object.freeze({ state: "unlinked" as const });
+
 async function prepareChannelOperatorIdentity(
   cfg: OpenClawConfig,
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
@@ -213,14 +223,14 @@ async function prepareChannelOperatorIdentity(
     !(cfg.gateway?.openclawId?.enabled && cfg.gateway.roles) &&
     !cfg.gateway?.auth?.identityScopes
   ) {
-    return undefined;
+    return UNLINKED;
   }
   const identity = "identity" in input ? input.identity : input;
   const policy = resolveUserChannelAuthorizationPolicy(cfg.gateway);
   const reference =
     "version" in identity ? parseUserChannelAuthorizationReference(identity) : undefined;
   if ("version" in identity && !reference) {
-    return undefined;
+    return UNLINKED;
   }
   // An admitted ingress carries even an absent result; never reread an unlinked sender.
   const prepared =
@@ -231,16 +241,26 @@ async function prepareChannelOperatorIdentity(
           stateOptions,
         );
   if (!prepared) {
-    return undefined;
+    return UNLINKED;
   }
-  const captured = captureLinkedOperatorAdmin(
-    cfg,
-    prepared.linked,
-    prepared.isCurrent,
-    requireAdmin,
-  );
-  if (!captured) {
-    return undefined;
+  const linked = prepared.linked;
+  const { role, scopes } = resolveLinkedOperatorPolicy(cfg, linked);
+  const captured = captureLinkedOperatorAdmin(cfg, linked, prepared.isCurrent, requireAdmin);
+  // An admin query answers only "admin or not". For the turn's ceiling, a role that applies to
+  // this link and refuses it is a decision, never the absence of a link.
+  if (requireAdmin) {
+    if (!captured) {
+      return UNLINKED;
+    }
+  } else if (!captured || role?.modelPolicy?.allow?.length === 0) {
+    // No role applies and no identity grant: the link carries no ceiling, as before.
+    if (!role && !scopes.length) {
+      return UNLINKED;
+    }
+    return {
+      state: "denied",
+      refusal: captured || !scopes.length ? "role-denies" : "access-ended",
+    } satisfies ChannelOperatorDenial;
   }
   const original = prepared.linked.authorization;
   const assertCurrent = () => {
@@ -264,6 +284,7 @@ async function prepareChannelOperatorIdentity(
       : undefined);
   assertCurrent();
   return {
+    state: "linked" as const,
     ...captured.authority,
     recoveryReference,
     operatorProfile: {
@@ -272,7 +293,7 @@ async function prepareChannelOperatorIdentity(
       assignedRole: prepared.linked.role,
       openclawIdAccountIds: prepared.linked.openclawIdAccountIds,
       githubLogin: prepared.linked.githubLogin ?? null,
-      scopes: resolveLinkedOperatorScopes(cfg, prepared.linked),
+      scopes,
       gatewayAccessGrant: captured.grant,
     },
   };
@@ -287,10 +308,12 @@ export function prepareChannelOperatorAuthority(
   return prepareChannelOperatorIdentity(cfg, input, stateOptions, false);
 }
 
-export function prepareChannelOperatorAdmin(
+/** Only a linked admin; any other sender is not an admin. */
+export async function prepareChannelOperatorAdmin(
   cfg: OpenClawConfig,
   input: UserChannelIdentity | UserChannelAuthorizationReference | ResolvedChannelOperatorIdentity,
   stateOptions: OpenClawStateDatabaseOptions = {},
 ) {
-  return prepareChannelOperatorIdentity(cfg, input, stateOptions, true);
+  const link = await prepareChannelOperatorIdentity(cfg, input, stateOptions, true);
+  return link.state === "linked" ? link : undefined;
 }

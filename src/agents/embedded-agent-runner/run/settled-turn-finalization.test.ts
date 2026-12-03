@@ -128,6 +128,11 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
       usage: { input: 100, cost: { total: 0, totalOrigin: "provider-billed" } },
       expected: 0,
     },
+    {
+      name: "recorded paid",
+      usage: { input: 100, cost: { total: 0.007, totalOrigin: "provider-billed" } },
+      expected: 0.007,
+    },
     { name: "final unknown", usage: { input: 100, costStatus: "unavailable" } },
   ])("settles $name before optional pricing", async ({ usage, expected }) => {
     using source = vi.spyOn(modelsConfig, "captureModelsJsonCostSource");
@@ -137,6 +142,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     mergeUsageIntoAccumulator(input.terminalBase.usageAccumulator, usage);
     const result = await finalize(input);
     expect(result.prepared.agentMeta.costUsd).toBe(expected);
+    expect(result.prepared.agentMeta.usage?.cost).toEqual(usage.cost);
     expect(source).not.toHaveBeenCalled();
     expect(backendMocks.finalize).not.toHaveBeenCalled();
   });
@@ -189,7 +195,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["length", "stop"] as const)(
     "labels a recovered summary only when the settled turn was cut off (%s)",
     async (stopReason) => {
-      // #178300: a tool-free summary of a cut-off turn must not read as a clean finish.
+      // A tool-free summary of a cut-off turn must not read as a clean finish.
       backendMocks.finalize.mockResolvedValueOnce(
         finalizationReply("answered", "All steps are complete."),
       );
@@ -225,10 +231,15 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["answered", "empty"] as const)(
     "carries only a real finalizer answer across message-tool-only suppression (%s)",
     async (outcome) => {
-      // #181226: the stranded-reply retry finalizes in message_tool_only mode with the
+      // The stranded-reply retry finalizes in message_tool_only mode with the
       // harness-captured context. A real answer must reach the source channel; a failed
       // recovery must leave no visible text for the retry's diagnostic to misread.
       const attempt = settledAttempt(false);
+      attempt.messagingToolSentTargets = [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ];
+      attempt.messagingToolSentTexts = ["Started the run, I will report back."];
+      attempt.sourceReplyDeliveryState = "missing";
       attempt.settledTurnFinalizationContext = { source: "harness", data: [] } as never;
       const input = finalizationInput(attempt, { sourceReplyDeliveryMode: "message_tool_only" });
       backendMocks.finalize.mockResolvedValueOnce(

@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { AnsiSequenceStripper } from "../../packages/terminal-core/src/ansi-sequences.js";
 import { stripAnsiForStreamChunk } from "../../packages/terminal-core/src/ansi.js";
+import type { ExecTarget } from "../infra/exec-approvals-core.js";
 import {
   isExecutableFile,
   isExecutableFileAsync,
@@ -72,7 +73,6 @@ async function resolvePowerShellPath(): Promise<string> {
 // Non-interactive placeholder shells that reject "-c"-style invocations.
 // macOS LaunchDaemon service users commonly use /usr/bin/false so login sessions
 // cannot be opened; honoring SHELL in that case causes every exec to exit 1.
-// See https://github.com/openclaw/openclaw/issues/69077.
 const NON_INTERACTIVE_SHELLS = new Set(["false", "nologin"]);
 
 function isNonInteractiveShell(shellPath: string): boolean {
@@ -338,6 +338,21 @@ export function detectRuntimeShell(): string | undefined {
   }
 
   return undefined;
+}
+
+/** Headless sessions may have no shell hints even though exec selects a shell. */
+export async function resolveRuntimeShell(
+  params: {
+    execHost?: ExecTarget;
+    sandboxed?: boolean;
+  } = {},
+): Promise<string | undefined> {
+  const detected = detectRuntimeShell();
+  // The Gateway's fallback says nothing about a container or paired node's shell.
+  if (detected || params.sandboxed || params.execHost === "sandbox" || params.execHost === "node") {
+    return detected;
+  }
+  return normalizeShellName((await getShellConfig()).shell);
 }
 
 export function sanitizeBinaryOutput(
