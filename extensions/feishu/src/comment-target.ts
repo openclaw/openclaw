@@ -1,4 +1,4 @@
-const FEISHU_COMMENT_FILE_TYPES = ["doc", "docx", "file", "sheet", "slides"] as const;
+const FEISHU_COMMENT_FILE_TYPES = ["doc", "docx", "file", "sheet", "slides", "bitable"] as const;
 
 export type CommentFileType = (typeof FEISHU_COMMENT_FILE_TYPES)[number];
 
