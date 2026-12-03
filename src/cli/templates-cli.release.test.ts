@@ -62,6 +62,42 @@ describe("templates release", () => {
     await expect(resolveConsentAfterRestart()).resolves.toEqual({ frozen: false });
   });
 
+  it("releases a legacy record whose agent was deleted from the roster", async () => {
+    const root = path.dirname(process.env.OPENCLAW_STATE_DIR!);
+    const { plan } = await makeProvenancePlan(root, {
+      schemaVersion: 1,
+      agent: { id: "orphan", tools: { profile: "full", allow: ["read"] } },
+    });
+    seedLegacyTemplateInstall(plan, { env: process.env });
+    // The agent was deleted while still Template-managed; only its install record
+    // survives in the state database and config has no entry for it.
+    const config = { ...fixture.config };
+    await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
+    await setAppliedRuntimeConfigSnapshot(config, config);
+
+    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+
+    await runTemplatesReleaseCommand("orphan", { yes: true });
+
+    expect(exit).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("still refuses an agent id that has neither a configured agent nor a record", async () => {
+    const config = { ...fixture.config };
+    await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
+    await setAppliedRuntimeConfigSnapshot(config, config);
+
+    const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+
+    await runTemplatesReleaseCommand("ghost", { yes: true });
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("is not configured"));
+  });
+
   it("keeps the Template consent when release is not confirmed", async () => {
     const { resolveConsentAfterRestart } = await editedManagedAgent();
     const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);

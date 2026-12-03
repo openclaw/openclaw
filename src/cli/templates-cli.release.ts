@@ -36,10 +36,6 @@ export async function runTemplatesReleaseCommand(
     runLocal: async ({ env, assertCurrent }) => {
       const config = getRuntimeConfig();
       const agent = listAgentEntries(config).find((entry) => entry.id === agentId);
-      if (!agent) {
-        fail(`Agent ${JSON.stringify(agentId)} is not configured. Run \`openclaw agents list\`.`);
-        return;
-      }
       const context = captureOpenClawStateWorkerContext({ env });
       const rows = await runOpenClawStateWorkerOperation(
         context,
@@ -51,6 +47,14 @@ export async function runTemplatesReleaseCommand(
         { existingOnly: true },
       );
       const record = rows?.find((row) => row.agentId === agentId);
+      // A legacy install record can outlive its agent: an agent deleted while still
+      // Template-managed keeps its record, and the agent is gone from config. Release
+      // drops that record only, so it must not require a configured agent. A bad id
+      // with neither an agent nor a record is still refused.
+      if (!agent && !record) {
+        fail(`Agent ${JSON.stringify(agentId)} is not configured. Run \`openclaw agents list\`.`);
+        return;
+      }
       if (!record) {
         runtime.log(`Agent ${agentId} is not Template-managed. Nothing to release.`);
         return;
@@ -77,9 +81,15 @@ export async function runTemplatesReleaseCommand(
           );
         }
       }
-      runtime.log(
-        `Tool settings it keeps: ${sanitizeTerminalText(JSON.stringify(agent.tools ?? {}))}`,
-      );
+      if (agent) {
+        runtime.log(
+          `Tool settings it keeps: ${sanitizeTerminalText(JSON.stringify(agent.tools ?? {}))}`,
+        );
+      } else {
+        runtime.log(
+          "The agent is no longer configured; only its Template records remain to be removed.",
+        );
+      }
       runtime.log(
         "Release removes the Template consent record. The agent, workspace, sessions, plugins, " +
           "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
@@ -120,7 +130,11 @@ export async function runTemplatesReleaseCommand(
         );
         return;
       }
-      runtime.log(`Released ${agentId}. It is now an ordinary agent; start the Gateway to use it.`);
+      runtime.log(
+        agent
+          ? `Released ${agentId}. It is now an ordinary agent; start the Gateway to use it.`
+          : `Removed the remaining Template records for ${agentId}.`,
+      );
     },
   });
 }

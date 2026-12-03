@@ -699,6 +699,12 @@ from then on it is an ordinary agent whose settings you manage with
 `openclaw config` and the agent commands. Release refuses to run while the
 Gateway is running.
 
+An agent deleted while it was still Template-managed leaves its consent record
+behind with no `agents.entries` entry. `templates release <agent-id>` accepts
+that orphan record: it removes the remaining Template records and reports that
+the agent is no longer configured. An id with neither an agent nor a record is
+still refused.
+
 ## Command reference
 
 | Command                              | Purpose                                           |
