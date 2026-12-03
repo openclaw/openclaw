@@ -97,6 +97,7 @@ describe("Codex app-server adopted thread lifecycle", () => {
     "prepares the preserved native identity without changing adopted prompt ownership (%s)",
     async (provider) => {
       const params = createThreadLifecycleParams(path.join(tempDir, "session.jsonl"), tempDir);
+      params.disableTools = false;
       const { identity, threadId } = await seedAdoptedThreadBinding(params, tempDir);
       const native = threadStartResult(threadId);
       await testCodexAppServerBindingStore.mutate(identity, {
