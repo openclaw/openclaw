@@ -66,6 +66,16 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
       OPENCLAW_VERSION: "2026.4.25",
       VITEST: "true",
     };
+    fs.renameSync(path.join(packageDir, "one.cjs"), path.join(packageDir, "one-bundle.cjs"));
+    writeJson(packageDir, "package.json", {
+      name: "pack",
+      version: "1.0.0",
+      openclaw: {
+        extensions: ["./one.cjs", "./two.cjs"],
+        runtimeExtensions: ["./one-bundle.cjs", "./two.cjs"],
+      },
+    });
+    clearPluginMetadataLifecycleCaches();
     const installRecords = { pack: pathInstall(packageDir) };
     const index = loadInstalledPluginIndex({ config, env, installRecords, stateDir });
 
@@ -92,12 +102,27 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     expect(
       allEntries.plugins.map((p) => [p.id, path.basename(p.source), manifestOwner(p)]),
     ).toEqual([
-      ["pack/one", "one.cjs", "pack"],
+      ["pack/one", "one-bundle.cjs", "pack"],
       ["pack/two", "two.cjs", "pack"],
     ]);
 
     const enabledEntries = loadRegistry(registryParams);
     expect(enabledEntries.plugins.map(({ id }) => id)).toEqual(["pack/one"]);
+
+    for (const plugins of [
+      { entries: { "pack/one-bundle": { enabled: true, config: { label: "saved" } } } },
+      { slots: { memory: "pack/one-bundle" } },
+    ]) {
+      const released = loadInstalledPluginIndex({
+        config: { plugins },
+        env,
+        installRecords,
+        stateDir,
+      });
+      expect(released.plugins.find((row) => row.pluginId === "pack/one-bundle")?.enabled).toBe(
+        true,
+      );
+    }
 
     const ownerless = {
       ...persisted,
