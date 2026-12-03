@@ -36,6 +36,7 @@ import {
   observeIsolatedCompletionUsage,
   type IsolatedCompletionDiagnostics,
 } from "./isolated-completion-diagnostics.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { prepareIsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
 import {
   createIsolatedCompletionModelAuthority,
@@ -44,7 +45,6 @@ import {
   type AgentHarnessIsolatedCompletionParams,
 } from "./isolated-completion-model-authority.js";
 import {
-  IsolatedCompletionError,
   isRetryableIsolatedQuotaFailure,
   requireIsolatedAssistantText,
   type IsolatedCompletionResult,

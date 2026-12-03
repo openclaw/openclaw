@@ -20,6 +20,15 @@ import { loadNewSessionPreference, replaceBrowserPreference } from "./preference
 
 const luna = { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" };
 const sol = { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true };
+
+// The trigger shows the OpenAI mark, so its visible name drops "GPT"; its accessible name stays full.
+function expectCompactTrigger(trigger: Element | null | undefined, full: string, visible: string) {
+  expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
+  expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
+    visible,
+  );
+  expect(trigger?.getAttribute("aria-label")).toContain(full);
+}
 const effortAgent = {
   id: "main",
   model: { primary: "openai/gpt-5.6-sol" },
@@ -129,7 +138,7 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
   expect(controlElement(loading, "thinking-select")?.dataset.chatThinkingDisabled).toBe("true");
   const ready = draw(effortAgent);
   expect(controlElement(ready, "model-default", "true")?.textContent).toContain(sol.name);
-  expect(controlElement(ready, "model-select")?.textContent).toContain(sol.name);
+  expectCompactTrigger(controlElement(ready, "model-select"), sol.name, "5.6 Sol");
   expect(controlElement(ready, "thinking-select")?.textContent).toContain("High");
   // The effort panel is lazy; its first chunk load can land after the synchronous draw.
   await vi.waitFor(() =>
@@ -163,7 +172,7 @@ it("keeps an all-cold catalog disabled with provider setup", async () => {
     expect(draw().querySelector("[data-chat-model-auth-state]")).not.toBeNull(),
   );
   const container = draw();
-  expect(container.querySelector("[data-chat-model-select]")?.textContent).toContain(luna.name);
+  expectCompactTrigger(container.querySelector("[data-chat-model-select]"), luna.name, "5.6 Luna");
   const options = [...container.querySelectorAll<HTMLElement>("[data-chat-model-option]")];
   expect(options).toHaveLength(2);
   expect(options[0]?.getAttribute("aria-label")).toContain("Sign-in needed");
@@ -199,7 +208,7 @@ it("does not restore a stale preference when picker-open recovery succeeds", asy
   refresh.reject(new Error("refresh failed"));
   await vi.waitFor(() => expect(find("model-catalog-state", "error")).not.toBeNull());
   expect(draw().querySelectorAll("[data-chat-model-option]")).toHaveLength(2);
-  expect(find("model-select")?.textContent).toContain(sol.name);
+  expectCompactTrigger(find("model-select"), sol.name, "5.6 Sol");
   const picker = draw().querySelector<HTMLDetailsElement>(".chat-controls__model-picker")!;
   picker.open = true;
   picker.dispatchEvent(new Event("toggle"));

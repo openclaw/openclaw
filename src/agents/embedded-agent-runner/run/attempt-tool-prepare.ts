@@ -147,6 +147,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
+      runtimePlan: attempt.runtimePlan,
       config: attempt.config,
       trigger: attempt.trigger,
       agentId: params.setup.sessionAgentId,
@@ -183,6 +184,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
@@ -463,11 +465,13 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         githubPublicationConfigurationAware:
           !isRawModelRun && attempt.operation !== "settled-tool-finalization" ? true : undefined,
         abortSignal,
+        deferToolAbortWrapping: true,
         skillLibraryAuthoring: attempt.skillLibraryAuthoring,
         modelCompat: extractModelCompat(attempt.model),
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
         includeToolSearchControls: toolSearchControlsEnabledForRun,
+        toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,
@@ -632,6 +636,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,
       nestedToolActivityState,

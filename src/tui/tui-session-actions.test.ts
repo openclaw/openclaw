@@ -916,7 +916,7 @@ describe("tui session actions", () => {
     const describeSession = vi.fn().mockResolvedValue({ session: null });
     const loadHistory = mockHistory([], {
       sessionId: "session-fresh",
-      // The Gateway strips fresh 0 but keeps this flag (#93798).
+      // The Gateway strips fresh 0 but keeps this flag.
       sessionInfo: session("session-fresh", {
         key: "agent:main:fresh",
         model: "session-model",
@@ -1714,9 +1714,27 @@ describe("tui session actions", () => {
     { persistedRunId: "local-run", pendingRunId: null, pendingUsers: 0, copies: 1 },
     { persistedRunId: "remote-client-run", pendingRunId: "local-run", pendingUsers: 1, copies: 2 },
     { persistedRunId: undefined, pendingRunId: "local-run", pendingUsers: 1, copies: 1 },
+    {
+      input: { runId: "local-run", state: "pending", cancelled: true },
+      pendingRunId: null,
+      pendingUsers: 0,
+      copies: 0,
+    },
+    {
+      input: { runId: "local-run", state: "pending", queued: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
+    {
+      input: { runId: "other-run", state: "pending", cancelled: true },
+      pendingRunId: "local-run",
+      pendingUsers: 1,
+      copies: 1,
+    },
   ])(
-    "reconciles a pending submit against $persistedRunId history",
-    async ({ persistedRunId, pendingRunId, pendingUsers, copies }) => {
+    "reconciles a pending submit against $persistedRunId history and $input",
+    async ({ persistedRunId, input, pendingRunId, pendingUsers, copies }) => {
       const { state, chatLog, loadHistory } = createHarness({
         chatLog: new ChatLog(40),
         state: {
@@ -1725,9 +1743,10 @@ describe("tui session actions", () => {
         },
         backend: {
           describeSession: vi.fn(),
-          loadHistory: vi.fn().mockResolvedValue({
+          loadHistory: vi.fn<TuiBackend["loadHistory"]>(async ({ inputRunIds }) => ({
             sessionId: "session-main",
             ...(persistedRunId ? { sessionInfo: mainSession } : {}),
+            inputReceipts: input && inputRunIds?.includes(input.runId) ? [input] : [],
             messages: persistedRunId
               ? [
                   {
@@ -1743,7 +1762,7 @@ describe("tui session actions", () => {
                   },
                 ]
               : [],
-          }),
+          })),
         },
       });
       sendPendingUser(state, "local-run", "continue");
@@ -1758,8 +1777,7 @@ describe("tui session actions", () => {
         pendingRunId ? { runId: pendingRunId, text: "continue" } : null,
       );
       expect(chatLog.countPendingUsers()).toBe(pendingUsers);
-      expect(renderChat(chatLog).match(/continue/g)).toHaveLength(copies);
+      expect(Array.from(renderChat(chatLog).matchAll(/continue/g))).toHaveLength(copies);
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

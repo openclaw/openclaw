@@ -1,4 +1,3 @@
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitFailoverEvent } from "../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -6,7 +5,6 @@ import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import {
   assertAdmittedRunOperatorAuthority,
   assertOperatorModelAllowed,
-  type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { resolveSubscriptionAuthModeForProfiles } from "./auth-profiles/profile-list.js";
@@ -38,13 +36,9 @@ import {
   isTranscriptNotContinuableError,
   type ModelFallbackAuthRuntime,
   type ModelFallbackClassifiedResult,
-  type ModelFallbackErrorHandler,
   type ModelFallbackExhaustionResult,
-  type ModelFallbackResultClassifier,
-  type ModelFallbackRunFn,
   type ModelFallbackRunOptions,
   type ModelFallbackRunResult,
-  type ModelFallbackRuntimeContext,
   type ModelFallbackStepHandler,
   recordFailedCandidateAttempt,
   resolveFallbackAuthScope,
@@ -73,14 +67,14 @@ import {
   type ModelFallbackDecisionParams,
 } from "./model-fallback-observation.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
+import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
 import { takeStickyRateLimitFallback } from "./model-fallback-sticky.js";
+import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
-  type ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
-import type { ModelManifestNormalizationContext } from "./model-ref-shared.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
@@ -92,36 +86,6 @@ const log = createSubsystemLogger("model-fallback");
 const modelFallbackAuthRuntimeLoader = createLazyImportLoader<ModelFallbackAuthRuntime>(
   () => import("./auth-profiles.runtime.js"),
 );
-
-type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
-  cfg: OpenClawConfig | undefined;
-  provider: string;
-  model: string;
-  runId?: string;
-  sessionId?: string;
-  /** Keeps a rate-limit fallback first for this session's next turns so the provider prompt cache stays warm. */
-  stickyRateLimitFallback?: boolean;
-  userLockedAuthProfileId?: string;
-  prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
-  lane?: string;
-  agentDir?: string;
-  /** Optional explicit fallbacks list; when provided (even empty), replaces agents.defaults.model.fallbacks. */
-  fallbacksOverride?: string[];
-  requestedRouteResolution?: ModelFallbackRouteResolution;
-  run: ModelFallbackRunFn<T>;
-  onError?: ModelFallbackErrorHandler;
-  onFallbackStep?: ModelFallbackStepHandler;
-  classifyResult?: ModelFallbackResultClassifier<T>;
-  /** Return false when a thrown attempt committed work that must not be replayed. */
-  canFallbackAfterError?: (
-    attempt: Parameters<ModelFallbackErrorHandler>[0],
-  ) => boolean | Promise<boolean>;
-  mergeExhaustedResult?: (params: { latestResult: T; preferredResult: T }) => T;
-  /** The attempt owner admits its runtime and selects credentials. */
-  skipAuthProfileRuntime?: boolean;
-  abortSignal?: AbortSignal;
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-} & ModelManifestNormalizationContext;
 
 type DeferredSessionSuspensionState = {
   pending?: SessionSuspensionParams;
@@ -204,6 +168,9 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
+  let transcriptRejection:
+    | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
+    | undefined;
   let selectionChanged = false;
   let latestClassifiedResult: ModelFallbackClassifiedResult<T> | undefined;
   let exhaustionResult: ModelFallbackExhaustionResult<T> | undefined;
@@ -591,8 +558,19 @@ async function runWithModelFallbackInternal<T>(
     ) {
       exhaustionResult = attemptRun.exhaustionResult;
     }
-    // Local coordination failures must not consume provider fallbacks (#83510).
+    // Local coordination failures must not consume provider fallbacks.
     const failoverContext = { ...candidateRef, ...runAttribution };
+    if (err instanceof TranscriptContinuationUnsupportedError) {
+      // This runtime declined before replay. Other runtimes can still resume the turn.
+      transcriptRejection ??= { ...candidateRef, error: err };
+      pushSkippedAttempt("route_unavailable", { error: err.message });
+      await observeCandidateDecision("skip_candidate", {
+        reason: "route_unavailable",
+        code: err.code,
+        error: err.message,
+      });
+      continue;
+    }
     const transcriptStop = isTranscriptNotContinuableError(err);
     if (isNonProviderRuntimeCoordinationError(err) || transcriptStop) {
       logModelFallbackChainStopped({
@@ -698,6 +676,15 @@ async function runWithModelFallbackInternal<T>(
     if (failedNextCandidateIndex > i + 1) {
       i = failedNextCandidateIndex - 1;
     }
+  }
+
+  if (transcriptRejection) {
+    logModelFallbackChainStopped({
+      reason: "transcript_not_continuable",
+      ...runAttribution,
+      ...transcriptRejection,
+    });
+    throw transcriptRejection.error;
   }
 
   if (exhaustionResult) {

@@ -198,9 +198,16 @@ function resolveLineTaskIdentity(
   return `${id}_${occurrence}`;
 }
 
+/**
+ * How a finished turn closes its card. `stopped` (a user stop) closes open
+ * rows like `complete`, since Slack has no stopped row state, but never marks
+ * failed rows recovered and titles the card "Stopped".
+ */
+export type SlackProgressFinalStatus = "complete" | "error" | "stopped";
+
 function formatProgressAttentionTitle(
   line: ChannelProgressDraftLine,
-  finalStatus: "complete" | "error" | undefined,
+  finalStatus: SlackProgressFinalStatus | undefined,
 ): string | undefined {
   if (line.kind === "approval") {
     return line.status === "requested" && finalStatus === undefined
@@ -214,6 +221,44 @@ function formatProgressAttentionTitle(
   return compactTitle(finalStatus === "complete" ? `Recovered: ${title}` : title);
 }
 
+/** What the quiet card is doing now and since when: a running tool's line, else thinking. */
+export type SlackSummaryActivity = { line?: ChannelProgressDraftLine; elapsedMs: number };
+
+// Elapsed shows once an activity runs this long, in steps the liveness tick
+// crosses, so a tick only sends when the visible text changes.
+const SLACK_ACTIVITY_ELAPSED_MIN_MS = 30_000;
+const SLACK_ACTIVITY_ELAPSED_STEP_SECONDS = 15;
+
+function formatSlackActivityElapsed(elapsedMs: number): string {
+  const seconds =
+    Math.floor(elapsedMs / 1000 / SLACK_ACTIVITY_ELAPSED_STEP_SECONDS) *
+    SLACK_ACTIVITY_ELAPSED_STEP_SECONDS;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes === 0) {
+    return `${seconds}s`;
+  }
+  if (minutes < 60) {
+    return seconds % 60 ? `${minutes}m ${seconds % 60}s` : `${minutes}m`;
+  }
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** Summary row title: the current activity, plus its own elapsed time once it runs long. */
+function formatSlackSummaryActivity(activity: SlackSummaryActivity, maxLineChars: number): string {
+  const { line } = activity;
+  const detail = line?.detail ? compactDetail(line.detail, maxLineChars) : undefined;
+  const label = line
+    ? detail
+      ? `${lineTaskTitle(line)} — ${detail}`
+      : lineTaskTitle(line)
+    : SLACK_PROGRESS_PLAN_FALLBACK_TITLE;
+  if (activity.elapsedMs < SLACK_ACTIVITY_ELAPSED_MIN_MS) {
+    return compactTitle(label);
+  }
+  const suffix = ` · ${formatSlackActivityElapsed(activity.elapsedMs)}`;
+  return `${compactTitle(label, SLACK_PROGRESS_TASK_TITLE_MAX - suffix.length)}${suffix}`;
+}
+
 export function buildSlackProgressStreamChunks(params: {
   title?: string;
   lines: readonly ChannelProgressDraftLine[];
@@ -221,8 +266,10 @@ export function buildSlackProgressStreamChunks(params: {
   maxLineChars?: number;
   /** Quiet cards keep one stable work row instead of a task per tool call. */
   summaryRow?: boolean;
+  /** Running quiet card: the summary row shows this instead of the headline. */
+  summaryActivity?: SlackSummaryActivity;
   /** Terminal status applied to rows still in progress when the turn finishes. */
-  finalInProgressStatus?: "complete" | "error";
+  finalInProgressStatus?: SlackProgressFinalStatus;
   diffStat?: SlackProgressDiffStat;
   sessionLinks?: readonly SlackProgressSessionLink[];
   /** Plan title when neither a headline nor a work row supplies one. */
@@ -289,9 +336,13 @@ export function buildSlackProgressStreamChunks(params: {
   const summaryTitle =
     params.finalInProgressStatus === "error"
       ? "Failed"
-      : params.finalInProgressStatus === "complete" || !params.summaryRow
-        ? "Completed"
-        : "Working";
+      : params.finalInProgressStatus === "stopped"
+        ? "Stopped"
+        : params.finalInProgressStatus === "complete" || !params.summaryRow
+          ? "Completed"
+          : "Working";
+  const closedTaskStatus =
+    params.finalInProgressStatus === "stopped" ? "complete" : params.finalInProgressStatus;
   const newest = tasks.findLast((task) => !reasoningTaskIds.has(task.id));
   const title = compactTitle(
     headline ||
@@ -314,8 +365,12 @@ export function buildSlackProgressStreamChunks(params: {
     // add it only as a receipt.
     tasks.unshift({
       id: "openclaw_summary",
-      title: params.summaryRow ? compactTitle(title) : summaryTitle,
-      status: params.finalInProgressStatus ?? (params.summaryRow ? "in_progress" : "complete"),
+      title: params.summaryRow
+        ? params.summaryActivity && !params.finalInProgressStatus
+          ? formatSlackSummaryActivity(params.summaryActivity, maxLineChars)
+          : compactTitle(title)
+        : summaryTitle,
+      status: closedTaskStatus ?? (params.summaryRow ? "in_progress" : "complete"),
     });
   }
   tasks.push(...attention);
@@ -336,7 +391,7 @@ export function buildSlackProgressStreamChunks(params: {
     chunk.status = recovered
       ? "complete"
       : task.status === "in_progress"
-        ? (params.finalInProgressStatus ?? task.status)
+        ? (closedTaskStatus ?? task.status)
         : task.status;
     if (index === finalTaskIndex && diffOutput) {
       chunk.output = [task.output, diffOutput].filter(Boolean).join(" · ");
@@ -533,7 +588,7 @@ function resolveTaskFieldDelta(
 export function reconcileSlackNativeTaskChunks(params: {
   previous: SlackNativeStreamSnapshot;
   chunks: AnyChunk[] | undefined;
-  finalStatus?: "complete" | "error";
+  finalStatus?: SlackProgressFinalStatus;
 }): { chunks: AnyChunk[] | undefined; snapshot: SlackNativeStreamSnapshot } {
   const nextTasks = new Map<string, SlackNativeTaskRow>();
   let planTitle = params.previous.planTitle;

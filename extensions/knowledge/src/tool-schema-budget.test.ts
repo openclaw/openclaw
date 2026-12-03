@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 
 // Every Knowledge tool definition is sent with each model request that loads the plugin's
-// tools. Measured at 85.3k characters after the conversation tools added in #208098
+// tools. Measured at 85.3k characters after the conversation tools
 // joined the deduplicated write schemas; raise these only with a reason in the PR.
 const TOTAL_MAX_CHARS = 86_000;
 const TOOL_MAX_CHARS = 7_000;

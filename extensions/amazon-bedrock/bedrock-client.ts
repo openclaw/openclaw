@@ -62,7 +62,7 @@ export async function createBedrockStreamClient(
     const useExplicitEndpoint = !endpointRegion || (!requestRegion && !hasConfiguredProfile);
 
     // Only pin standard AWS Bedrock runtime endpoints when no region/profile is configured.
-    // This preserves custom endpoints (VPC/proxy) from #3402 without forcing built-in
+    // This preserves custom endpoints (VPC/proxy) without forcing built-in
     // catalog defaults such as us-east-1 to override AWS_REGION/AWS_PROFILE.
     if (useExplicitEndpoint) {
       config.endpoint = model.baseUrl;

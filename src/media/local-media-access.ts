@@ -54,7 +54,7 @@ type LocalMediaBoundaryOptions = {
 
 // Roots, inbound anchors, and requested media paths share one canonical spelling owner
 // (src/infra/path-containment.ts), so a missing descendant of a symlinked state dir compares in
-// the same spelling as its root (#194406).
+// the same spelling as its root.
 const resolveCanonicalBoundaryPath = canonicalizeContainmentRoot;
 
 /** Reports absence only for paths that already passed containment, so it reveals nothing outside. */

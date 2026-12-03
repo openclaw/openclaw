@@ -623,6 +623,11 @@ export type ProviderPlugin = {
    * effective config; prefer it over reading global runtime config.
    */
   refreshOAuth?: (cred: OAuthCredential, config?: OpenClawConfig) => Promise<OAuthCredential>;
+  /** Optional local prerequisite check for status and Doctor. Never refresh or probe here. */
+  isOAuthRefreshConfigured?: (
+    profile: Pick<OAuthCredential, "tokenEndpoint">,
+    config?: OpenClawConfig,
+  ) => boolean;
   /**
    * Provider-owned auth-doctor hint.
    *

@@ -148,6 +148,37 @@ it.each(["preflight", "listPendingSessions", "sweep"] as const)(
   },
 );
 
+it("settles search on newly confirmed work and rechecks a pending row cleared by a peer", async () => {
+  const { filename, db, other } = pairedDatabases("index-readiness-");
+  seedSessions(db, "s-");
+  db.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id IN ('s-000', 's-299')",
+  );
+  const backend = bindSqliteWorkerBackend(undefined, {
+    database: db,
+    databasePath: filename,
+    admit() {},
+  });
+  const preflight = vi.fn(async () => {
+    const status = backend.execute({ type: "preflight", input: undefined });
+    if (!status || typeof status !== "object" || !("hasPending" in status)) {
+      throw new Error("Expected a preflight receipt");
+    }
+    return status;
+  });
+
+  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({ hasPending: true });
+  expect(preflight).toHaveBeenCalledTimes(1);
+  expectStatus(settle(db), ["s-000", "s-299"]);
+
+  other.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
+  expect(await drainTranscriptIndexStatus(preflight)).toMatchObject({
+    hasPending: false,
+    hasMore: false,
+  });
+  backend.assertSettled();
+});
+
 it("yields contended maintenance without a transaction and reacquires admission on retry", () => {
   const { filename, db, other } = pairedDatabases("index-contention-");
   const admit = vi.fn();

@@ -68,6 +68,7 @@ const enChatMessageMetadata = {
       unknownDate: "Unknown date",
       usageUnavailable: "Token usage and cost unavailable",
       turnDuration: "Worked for {duration}",
+      generationRate: "{rate} tok/s",
       unattributedSender: en.chat.messages.unattributedSender,
       toolSender: en.chat.messages.toolSender,
       errorSender: en.chat.messages.errorSender,
