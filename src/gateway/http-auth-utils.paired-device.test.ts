@@ -142,7 +142,7 @@ it("keeps a paired device token self-scoped for device.pair.list on plugin route
           req: { type: "req", id: "list", method: "device.pair.list", params: {} },
           params: {},
           client: getPluginRuntimeGatewayRequestScope()?.client ?? null,
-          respond: (_ok, payload) => {
+          respond: (_ok: boolean, payload: unknown) => {
             listed = payload;
           },
           context: {},
