@@ -220,6 +220,8 @@ it.each(["ready", "stopped"])("defers history until plugin attachment (%s)", asy
     expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
   } else {
     attached.resolve();
+    // Both notice chains can start a lazy import when the attachment gate opens.
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledTimes(2));
     expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
       expect.objectContaining({ runId: previous.runId }),
