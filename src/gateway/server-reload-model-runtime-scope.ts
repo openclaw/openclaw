@@ -184,15 +184,12 @@ export function createGatewayModelRuntimeReload() {
           collectConfiguredModelRefs(nextConfig),
         );
       const agentIds =
-        activeAgentIds === undefined
+        activeAgentIds === undefined || defaultAgentChanged
           ? undefined
           : removalOnly
             ? activeAgentIds
             : removedAgentIds.size > 0 &&
-                (defaultAgentChanged ||
-                  addedImplicitAgent ||
-                  inheritedAuthAgentRemoved ||
-                  activeAgentIds.size === 0)
+                (addedImplicitAgent || inheritedAuthAgentRemoved || activeAgentIds.size === 0)
               ? undefined
               : activeAgentIds;
       const agentId = agentIds?.size === 1 ? agentIds.values().next().value : undefined;
@@ -218,7 +215,9 @@ export function createGatewayModelRuntimeReload() {
             haveSamePluginInputs(changedPaths, baseline.config, nextConfig)));
       const required =
         !removalOnly &&
-        (pending !== undefined || doesReloadAffectProviderAuth(plan, previousConfig, nextConfig));
+        (pending !== undefined ||
+          defaultAgentChanged ||
+          doesReloadAffectProviderAuth(plan, previousConfig, nextConfig));
       const refreshContextWindows =
         pending !== undefined ||
         (!removalOnly &&

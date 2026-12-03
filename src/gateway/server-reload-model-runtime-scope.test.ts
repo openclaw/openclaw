@@ -897,6 +897,40 @@ it.each([
     },
   },
   {
+    name: "inherited auth owner shifts to another surviving agent while removing the old owner",
+    previous: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "other" } },
+        entries: { main: {}, bystander: {}, other: {} },
+      },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "main" } },
+        entries: { main: {}, bystander: {} },
+      },
+    },
+  },
+  {
+    name: "inherited auth owner shifts between surviving agents without agent removal",
+    previous: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "other" } },
+        entries: { main: {}, bystander: {}, other: {} },
+      },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "main" } },
+        entries: { main: {}, bystander: {}, other: {} },
+      },
+    },
+  },
+  {
     name: "a non-agent model ref changes alongside agent removal",
     previous: {
       agents: {
@@ -911,6 +945,20 @@ it.each([
         entries: { main: {} },
       },
       hooks: { gmail: { model: "openai/gpt-5.5" } },
+    },
+  },
+  {
+    name: "agent ownership mode changes alongside agent removal",
+    previous: {
+      agents: {
+        entries: { main: {}, other: {} },
+      },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { main: {} },
+      },
     },
   },
 ])("keeps full model runtime refresh when $name", ({ previous, next }) => {
@@ -1006,6 +1054,7 @@ it.each<[changedPaths: string[], invalidates: boolean, reloadPlugins?: boolean]>
   [["agents.list"], true],
   [["agents.defaults"], true],
   [["agents.defaults.model"], true],
+  [["agents.defaults.authInheritance.agentId"], true],
   [["agents.defaults.compaction"], false],
   [["agents.defaults.compaction.memoryFlush"], false],
   [["agents.defaults.subagents"], true],
