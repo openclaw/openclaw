@@ -260,15 +260,28 @@ describe("llama.cpp managed setup", () => {
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
 
-  it("does not offer the default download below the RAM floor", async () => {
-    vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
-    const ctx = authContext(true);
-    await expectSkipped(
-      ctx,
-      /embedding-only.*0\.3 GB.*memory\.search\.provider.*local.*models auth login --provider llama-cpp --method local/su,
-    );
-    expectNoDownload();
-  });
+  it.each([
+    { total: 4, available: 4, reason: /below every recommended recipe.*Freeing memory cannot/su },
+    { total: 8, available: 3, reason: /needs about 6 GiB available.*3 GiB available now/su },
+  ])(
+    "explains the memory refusal without downloading ($total/$available GiB)",
+    async ({ total, available, reason }) => {
+      mocks.hardware.mockResolvedValue({
+        ...(await mocks.hardware()),
+        totalMemoryBytes: total * GIB,
+        availableMemoryBytes: available * GIB,
+      });
+      const ctx = authContext(true);
+      await expectSkipped(ctx, reason);
+      expect(ctx.prompter.note).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /embedding-only.*0\.3 GB.*memory\.search\.provider.*local.*models auth login --provider llama-cpp --method local/su,
+        ),
+        "Setup skipped",
+      );
+      expectNoDownload();
+    },
+  );
 
   it("uses the configured embedding model during chat setup", async () => {
     vi.mocked(os.totalmem).mockReturnValue(16 * GIB);

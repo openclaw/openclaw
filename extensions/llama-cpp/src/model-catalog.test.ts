@@ -55,7 +55,11 @@ describe("local model recommendation", () => {
 
   it("charges only missing artifacts when retrying a cached model", () => {
     const host = { ...hardware(8), availableDiskBytes: 128 * 1024 ** 2 };
-    expect(recommendLlamaCppModel(host, "metal")).toMatchObject({ kind: "unavailable" });
+    expect(recommendLlamaCppModel(host, "metal")).toEqual({
+      kind: "unavailable",
+      reason:
+        "There is not enough free disk space for a recommended model, embeddings, and the runtime. Free space in the model cache and retry setup.",
+    });
     expect(
       recommendLlamaCppModel(host, "metal", {
         modelIds: new Set([SMALL_MODEL]),
@@ -104,14 +108,75 @@ describe("local model recommendation", () => {
     },
   );
 
-  it.each([
-    { host: { ...hardware(32), availableDiskBytes: undefined }, reason: /permissions/u },
-    { host: hardware(4), reason: /memory budget/u },
-  ])("explains why an unsafe download cannot be recommended", ({ host, reason }) => {
-    expect(recommendLlamaCppModel(host, "metal")).toMatchObject({
+  it("explains when disk space cannot be measured", () => {
+    expect(
+      recommendLlamaCppModel({ ...hardware(32), availableDiskBytes: undefined }, "metal"),
+    ).toMatchObject({
       kind: "unavailable",
-      reason: expect.stringMatching(reason),
+      reason: expect.stringMatching(/permissions/u),
     });
+  });
+
+  it.each(["cpu", "metal"] as const)(
+    "explains the available-memory shortfall on an eligible 8 GiB %s host",
+    (backend) => {
+      const result = recommendLlamaCppModel(
+        { ...hardware(8), availableMemoryBytes: 3 * GIB },
+        backend,
+      );
+
+      expect(result.kind).toBe("unavailable");
+      expect(result.reason).toContain("8 GiB total");
+      expect(result.reason).toContain("3 GiB available now");
+      expect(result.reason).toContain("3 GiB memory budget");
+      expect(result.reason).toContain("Qwen3.5 4B (Q4_K_M)");
+      expect(result.reason).toContain("needs a 6 GiB memory budget");
+      expect(result.reason).toContain("needs about 6 GiB available");
+      expect(result.reason).toContain("about 3 GiB more");
+      expect(result.reason).toContain("Close other applications and retry");
+    },
+  );
+
+  it("explains that freeing memory cannot help a 4 GiB host below every recipe floor", () => {
+    const result = recommendLlamaCppModel(hardware(4), "metal");
+
+    expect(result.kind).toBe("unavailable");
+    expect(result.reason).toContain("4 GiB total");
+    expect(result.reason).toContain("4 GiB available now");
+    expect(result.reason).toContain("2 GiB memory budget");
+    expect(result.reason).toContain("below every recommended recipe");
+    expect(result.reason).toContain("at least 8 GiB total");
+    expect(result.reason).toContain("Freeing memory cannot");
+    expect(result.reason).not.toContain("Close other applications");
+    expect(result.reason).toContain("existing GGUF or external server");
+    expect(result.reason).toMatch(
+      /embedding-only.*0\.3 GB.*memory\.search\.provider.*local.*models auth login --provider llama-cpp --method local/su,
+    );
+  });
+
+  it("does not suggest freeing host memory alone will fix a CUDA budget shortfall", () => {
+    const host = hardware(64);
+    host.accelerator = {
+      kind: "cuda",
+      devices: [
+        {
+          name: "NVIDIA Device",
+          totalMemoryBytes: 4 * GIB,
+          availableMemoryBytes: 4 * GIB,
+          driverVersion: "580.65.06",
+        },
+      ],
+    };
+
+    const result = recommendLlamaCppModel(host, "cuda");
+
+    expect(result.kind).toBe("unavailable");
+    expect(result.reason).toContain("64 GiB total");
+    expect(result.reason).toContain("64 GiB available now");
+    expect(result.reason).toContain("3 GiB memory budget");
+    expect(result.reason).toContain("needs a 6 GiB memory budget");
+    expect(result.reason).toContain("single GPU");
+    expect(result.reason).not.toContain("Close other applications");
   });
 
   it("resolves the selected immutable download and rejects arbitrary sources", () => {
