@@ -48,7 +48,7 @@ function harness(
       if (method === "sessions.list" && options.row) {
         return { sessions: [options.row] };
       }
-      if (method === "sessions.get" && options.transcript) {
+      if (method === "chat.history" && options.transcript) {
         return options.transcript();
       }
       return { ok: true };
@@ -143,7 +143,7 @@ it("replays transcript text and thinking with current session controls and usage
 it("reports a failed history read instead of loading an empty chat", async () => {
   const { agent, sessionUpdate } = harness({
     transcript: () => {
-      throw new Error("sessions.get unavailable");
+      throw new Error("history unavailable");
     },
   });
   await expect(agent.loadSession(createLoadSessionRequest(sessionId))).rejects.toMatchObject({
