@@ -366,8 +366,9 @@ suite.define(() => {
 
   it("keeps the first wrapped folder name inside its row on a phone", async () => {
     const page = await openPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const longName = "accessibility-validation-".repeat(4);
     const entries = Array.from({ length: 25 }, (_, index) => {
-      const name = index === 0 ? "accessibility-validation-".repeat(4) : `project-${index}`;
+      const name = index === 0 ? longName : `project-${index}`;
       return { name, path: `${WORKSPACE}/${name}` };
     });
     await installMockGateway(page, {
@@ -377,7 +378,7 @@ suite.define(() => {
     await page.goto(`${suite.server.baseUrl}new`);
     await page.locator("#new-session-project-trigger").click();
     await page.getByRole("button", { name: "Browse folders" }).click();
-    const label = page.getByText(entries[0].name, { exact: true });
+    const label = page.getByText(longName, { exact: true });
     const topInset = await label.evaluate(
       (el) => el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top,
     );
