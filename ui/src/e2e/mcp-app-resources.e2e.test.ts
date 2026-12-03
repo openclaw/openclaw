@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Composer app resources" });
@@ -17,16 +18,34 @@ const dispatch = {
   title: "Dispatch reference",
 };
 
-async function openResources(page: Page) {
-  await page.getByRole("button", { name: "Add attachment", exact: true }).click();
+async function openResources(page: Page, activate: "click" | "tap" = "click") {
+  await page.getByRole("button", { name: "Add attachment", exact: true })[activate]();
   await page
     .getByRole("menuitem", { name: "Add from an app", exact: true })
     .and(page.locator('[data-value="open-resources"]'))
-    .click();
+    [activate]();
   return page.getByRole("menu").filter({ has: page.getByRole("searchbox", { name: "Search" }) });
 }
 
 suite.define(() => {
+  it("keeps the app catalog off Chat boot when discovery is unavailable", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const catalog = controlUiE2eBuiltModuleRequest("ui/src/components/mcp-app-catalog.tsx");
+      const requests: string[] = [];
+      page.on("request", (request) => {
+        if (catalog.test(request.url())) {
+          requests.push(request.url());
+        }
+      });
+      const sessionKey = "agent:main:no-discovery";
+      await installMockGateway(page, { sessionKey, featureMethods: [] });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.getByRole("button", { name: "Add attachment", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Skills", exact: true }).waitFor();
+      expect(requests).toEqual([]);
+    });
+  });
+
   it("searches from the attachment menu and adds the selected reference to the draft", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:resource-ownership";
@@ -101,7 +120,7 @@ suite.define(() => {
           },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-        const picker = await openResources(page);
+        const picker = await openResources(page, "tap");
         await picker.getByRole("searchbox").fill("dispatch");
         const source = picker.getByRole("menuitem", { name: longName });
         const bounds = (await source.boundingBox())!;
@@ -125,7 +144,7 @@ suite.define(() => {
         await error.waitFor();
         expect(await error.textContent()).toBe("Couldn’t search this app.");
         await gateway.setMethodResponse("mcp.app.mention", { resources: [dispatch] });
-        await picker.getByRole("menuitem", { name: "Retry" }).click();
+        await picker.getByRole("menuitem", { name: "Retry" }).tap();
         await picker.getByRole("menuitem", { name: "Dispatch reference" }).waitFor();
         await gateway.setMethodResponse("mcp.app.mention", { resources: [] });
         await picker.getByRole("menuitem", { name: "Manuals" }).tap();
@@ -143,6 +162,26 @@ suite.define(() => {
         });
         await picker.getByRole("menuitem", { name: "Add from an app", exact: true }).tap();
         await page.getByRole("menuitem", { name: "Skills", exact: true }).waitFor();
+        await page.locator('[data-value="open-resources"]').tap();
+        const openPanel = page.locator(".agent-chat__capability-menu-panel:popover-open");
+        await picker.getByRole("button", { name: "Close", exact: true }).tap();
+        await openPanel.waitFor({ state: "hidden" });
+        await openResources(page, "tap");
+        const grabber = picker.locator(".picker-select__grabber");
+        await grabber.tap({ trial: true });
+        const box = (await grabber.boundingBox())!;
+        const touch = await page.context().newCDPSession(page);
+        await touch.send("Input.synthesizeScrollGesture", {
+          x: box.x + box.width / 2,
+          y: box.y + box.height / 2,
+          yDistance: 160,
+          gestureSourceType: "touch",
+        });
+        await touch.detach();
+        await openPanel.waitFor({ state: "hidden" });
+        await gateway.setMethodResponse("mcp.app.mention", { resources: [dispatch] });
+        await openResources(page, "tap");
+        await picker.getByRole("menuitem", { name: "Dispatch reference" }).waitFor();
       },
     );
   });

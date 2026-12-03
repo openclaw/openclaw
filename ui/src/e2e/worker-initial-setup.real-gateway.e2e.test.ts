@@ -38,107 +38,79 @@ import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { deviceGatewayEnv } from "./device-gateway-env.test-support.ts";
 
-const sessionKey = "agent:main:setup-proof";
-const sessionId = "setup-proof-session";
-
-async function startSetupGateway(baseUrl: string) {
-  const port = await getFreePort();
-  const state = await createOpenClawTestState({
-    label: "initial-setup-custody",
-    layout: "home",
-    env: { ...deviceGatewayEnv, OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
-  });
-  let gateway: GatewayServer | undefined;
-  const close = () => gateway?.close({ reason: "isolated setup proof complete" });
-  try {
-    const workspace = state.path("workspace");
-    await mkdir(workspace, { recursive: true });
-    const { models } = createEmbeddedAgentRunnerOpenAiConfig(["gpt-4.1"]);
-    const provider = models!.providers!.openai!;
-    Object.assign(provider, {
-      apiKey: "synthetic-fixture-key",
-      baseUrl: "http://127.0.0.1:9/v1",
-    });
-    Object.assign(provider.models[0]!, {
-      name: "Synthetic worker model",
-      contextWindow: 128000,
-      maxTokens: 4096,
-    });
-    const config: OpenClawConfig = {
-      models,
-      plugins: { enabled: false },
-      tools: { sessions: { visibility: "all" } },
-      agents: {
-        defaults: {
-          workspace,
-          model: { primary: "openai/gpt-4.1" },
-          models: { "openai/gpt-4.1": { agentRuntime: { id: "openclaw" } } },
-        },
-        entries: { main: { name: "Setup proof", workspace } },
-      },
-      gateway: {
-        auth: { mode: "none" },
-        controlUi: { allowedOrigins: [new URL(baseUrl).origin], enabled: false },
-        port,
-      },
-    };
-    await state.writeConfig(config);
-    state.applyEnv();
-    setRuntimeConfigSnapshot(config);
-    const scope = {
-      agentId: "main",
-      sessionKey,
-      sessionId,
-      storePath: resolveSessionStorePathForScope({ agentId: "main", sessionKey }),
-    };
-    await upsertSessionEntryCore(scope, {
-      sessionId,
-      updatedAt: Date.now(),
-      label: "Worker setup proof",
-    });
-    const { startGatewayServer } = await import("../../../src/gateway/server.js");
-    gateway = await startGatewayServer(port, {
-      auth: { mode: "none" },
-      bind: "loopback",
-      controlUiEnabled: false,
-      sidecarStartup: "start",
-    });
-    await gateway.startupSettled;
-    return { port, workspace, scope, close, release: state.cleanup };
-  } catch (error) {
-    try {
-      await close();
-    } finally {
-      await state.cleanup();
-    }
-    throw error;
-  }
-}
-
-let fixture: Awaited<ReturnType<typeof startSetupGateway>>;
 const suite = createControlUiE2eSuite({
   name: "Initial setup custody with a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run() {
-      fixture = await startSetupGateway(suite.server.baseUrl);
-    },
-    async close() {
-      await fixture?.close();
-    },
-    async release() {
-      await fixture?.release();
-    },
-  },
 });
+const sessionKey = "agent:main:setup-proof";
+const sessionId = "setup-proof-session";
 
 suite.define(() => {
   it("holds browser and sessions_send input during sync, then launches each exactly once", async () => {
-    const { port, workspace, scope } = fixture;
-    const release = createDeferredCore();
+    const port = await getFreePort();
+    const state = await createOpenClawTestState({
+      label: "initial-setup-custody",
+      layout: "home",
+      env: { ...deviceGatewayEnv, OPENCLAW_TEST_MINIMAL_GATEWAY: "0" },
+    });
+    let gateway: GatewayServer | undefined;
     let uninstall: (() => void) | undefined;
+    const release = createDeferredCore();
     let dispatchOperation: Promise<unknown> | undefined;
     try {
+      const workspace = state.path("workspace");
+      await mkdir(workspace, { recursive: true });
+      const { models } = createEmbeddedAgentRunnerOpenAiConfig(["gpt-4.1"]);
+      const provider = models!.providers!.openai!;
+      Object.assign(provider, {
+        apiKey: "synthetic-fixture-key",
+        baseUrl: "http://127.0.0.1:9/v1",
+      });
+      Object.assign(provider.models[0]!, {
+        name: "Synthetic worker model",
+        contextWindow: 128000,
+        maxTokens: 4096,
+      });
+      const config: OpenClawConfig = {
+        models,
+        plugins: { enabled: false },
+        tools: { sessions: { visibility: "all" } },
+        agents: {
+          defaults: {
+            workspace,
+            model: { primary: "openai/gpt-4.1" },
+            models: { "openai/gpt-4.1": { agentRuntime: { id: "openclaw" } } },
+          },
+          entries: { main: { name: "Setup proof", workspace } },
+        },
+        gateway: {
+          auth: { mode: "none" },
+          controlUi: { allowedOrigins: [new URL(suite.server.baseUrl).origin], enabled: false },
+          port,
+        },
+      };
+      await state.writeConfig(config);
+      state.applyEnv();
+      setRuntimeConfigSnapshot(config);
+      const scope = {
+        agentId: "main",
+        sessionKey,
+        sessionId,
+        storePath: resolveSessionStorePathForScope({ agentId: "main", sessionKey }),
+      };
+      await upsertSessionEntryCore(scope, {
+        sessionId,
+        updatedAt: Date.now(),
+        label: "Worker setup proof",
+      });
+      const { startGatewayServer } = await import("../../../src/gateway/server.js");
+      gateway = await startGatewayServer(port, {
+        auth: { mode: "none" },
+        bind: "loopback",
+        controlUiEnabled: false,
+        sidecarStartup: "start",
+      });
+      await gateway.startupSettled;
       const database = openOpenClawStateDatabase();
       const placements = createWorkerSessionPlacementStore({ database });
       const syncing = createDeferredCore();
@@ -306,7 +278,8 @@ suite.define(() => {
             // Release server work before the browser fixture waits for RPC roots.
             release.resolve();
             await dispatchOperation?.catch(() => undefined);
-            await fixture.close();
+            await gateway?.close({ reason: "isolated setup browser complete" });
+            gateway = undefined;
           }
         },
       );
@@ -314,6 +287,11 @@ suite.define(() => {
       release.resolve();
       await dispatchOperation?.catch(() => undefined);
       uninstall?.();
+      try {
+        await gateway?.close({ reason: "isolated setup proof complete" });
+      } finally {
+        await state.cleanup();
+      }
     }
   }, 90_000);
 });

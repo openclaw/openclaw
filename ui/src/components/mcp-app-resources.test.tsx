@@ -5,7 +5,7 @@ import type {
   McpAppDiscoveredServer,
   McpAppMentionResult,
 } from "../../../src/shared/mcp-app-extensions.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../api/gateway.ts";
 import { createAgentSelectionCapability } from "../app/agent-selection.ts";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
@@ -173,33 +173,10 @@ it("attaches the full reference from its supplying app only when the draft accep
   );
 });
 
-it("keeps the search editable while the first app response is pending", async () => {
-  const pending = createDeferred<McpAppMentionResult>();
-  const search = vi
-    .fn<() => Promise<McpAppMentionResult>>()
-    .mockReturnValueOnce(pending.promise)
-    .mockResolvedValue({ resources: [gear] });
-  const view = mountResources(search);
-  await view.open();
-  await waitForSolid(() =>
-    expect(view.getByRole("searchbox", { hidden: true })).toHaveProperty("disabled", false),
-  );
-  view.edit("brass");
-  await waitForSolid(() => expect(view.item("Gear")).toBeTruthy());
-  expect(view.request).toHaveBeenLastCalledWith("mcp.app.mention", {
-    sessionKey: "agent:main:main",
-    agentId: "main",
-    serverName: "parts",
-    query: "brass",
-  });
-  pending.resolve({ resources: [] });
-  await pending.promise;
-  flush();
-  expect(view.item("Gear")).toBeTruthy();
-});
 it("explains unsupported results and retries the same search", async () => {
   const search = vi
     .fn<() => Promise<McpAppMentionResult>>()
+    .mockResolvedValueOnce({ resources: [] })
     .mockRejectedValueOnce(
       Object.assign(new Error("internal schema detail"), {
         details: { code: "MCP_APP_UNSUPPORTED_MENTION_RESULT" },
@@ -208,6 +185,7 @@ it("explains unsupported results and retries the same search", async () => {
     .mockResolvedValue({ resources: [gear] });
   const view = mountResources(search);
   await view.open();
+  view.edit("brass");
   await waitForSolid(() =>
     expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
       "This app returned a resource list OpenClaw can’t read.",
@@ -215,24 +193,38 @@ it("explains unsupported results and retries the same search", async () => {
   );
   await view.click("Retry");
   await waitForSolid(() => expect(view.item("Gear")).toBeTruthy());
+  expect(view.request).toHaveBeenLastCalledWith("mcp.app.mention", {
+    sessionKey: "agent:main:main",
+    agentId: "main",
+    serverName: "parts",
+    query: "brass",
+  });
   expect(view.container.textContent).not.toContain("internal schema detail");
   expect(view.container.querySelector('[role="alert"]')).toBeNull();
 });
 
-it("rejects a retained row immediately on edit and ignores an answer from an earlier session", async () => {
-  const pending = createDeferred<McpAppMentionResult>();
+it("rejects stale clicks and keeps results when an older query or session answers late", async () => {
+  const first = createDeferred<McpAppMentionResult>();
+  const previousSession = createDeferred<McpAppMentionResult>();
   const search = vi
     .fn<() => Promise<McpAppMentionResult>>()
+    .mockReturnValueOnce(first.promise)
     .mockResolvedValueOnce({ resources: [gear] })
-    .mockReturnValueOnce(pending.promise)
-    .mockResolvedValue({ resources: [] });
+    .mockReturnValueOnce(previousSession.promise)
+    .mockResolvedValue({ resources: [{ ...gear, name: "Washer" }] });
   const view = mountResources(search);
   await view.open();
-  const retained = await waitForSolid(() => view.item("Gear"));
+  expect(view.getByRole("searchbox", { hidden: true })).toHaveProperty("disabled", false);
+  view.edit("brass");
+  await waitForSolid(() => view.item("Gear"));
+  first.resolve({ resources: [] });
+  await nextEventLoopTurn();
+  flush();
+  const retained = view.item("Gear");
   view.edit("second");
   retained.click();
   expect(view.container.querySelector('[role="menu"]')?.matches(":popover-open")).toBe(true);
-  await waitForSolid(() => expect(search).toHaveBeenCalledTimes(2));
+  await waitForSolid(() => expect(search).toHaveBeenCalledTimes(3));
   view.discover([]);
   view.setSession("agent:main:other");
   await waitForSolid(() =>
@@ -240,8 +232,11 @@ it("rejects a retained row immediately on edit and ignores an answer from an ear
   );
   view.setSession("agent:main:main");
   view.discover([parts]);
-  pending.resolve({ resources: [gear] });
-  await waitForSolid(() => expect(view.container.textContent).toContain("No resources match"));
+  await waitForSolid(() => view.item("Washer"));
+  previousSession.resolve({ resources: [gear] });
+  await nextEventLoopTurn();
+  flush();
+  expect(view.item("Washer")).toBeTruthy();
   expect(view.queryByRole("menuitem", { name: "Gear", hidden: true })).toBeNull();
   expect(view.writeAttachments).not.toHaveBeenCalled();
 });
