@@ -697,6 +697,12 @@
   flex: none;
 }
 
+/* Reserve the spinner slot so the input and button keep their widths when config arrives. */
+.settings-theme-import__field .btn:not([aria-busy="true"]) .btn__spinner {
+  visibility: hidden;
+  animation: none;
+}
+
 .settings-theme-import__meta-value {
   min-width: 0;
   overflow-wrap: anywhere;

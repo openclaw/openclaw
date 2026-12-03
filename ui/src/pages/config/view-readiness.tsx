@@ -127,9 +127,13 @@ export function ConfigReadBoundary(props: {
   );
 }
 
-/** Keep section controls mounted while their shared config owner loads or retries. */
+/** The importer has a busy button; announce the read without adding layout rows. */
 export function ConfigReadStatus(props: { config: ConfigReadState }) {
-  const loading = () => <SettingsLoadingSkeleton rows={2} />;
+  const loading = () => (
+    <span class="sr-only" role="status">
+      {t("common.loading")}
+    </span>
+  );
   return (
     <ConfigReadBoundary config={props.config} fallback={loading()}>
       {!props.config.configLoaded && props.config.loading && !props.config.configRead

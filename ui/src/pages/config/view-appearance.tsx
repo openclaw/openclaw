@@ -426,7 +426,6 @@ export function AppearanceSection(props: ConfigProps) {
                     {t("configView.appearance.browseTweakcn")} <Icon name="externalLink" />
                   </a>
                 </div>
-                <ConfigReadStatus config={props} />
                 <div class="settings-theme-import__field">
                   <input
                     ref={(input) => (customThemeImportInput = input)}
@@ -451,8 +450,10 @@ export function AppearanceSection(props: ConfigProps) {
                       (props.connected && (!props.configLoaded || props.loading)) ||
                       props.customThemeImportUrl.trim().length === 0
                     }
+                    aria-busy={props.connected && props.loading ? "true" : undefined}
                     onClick={importTheme}
                   >
+                    <span class="btn__spinner" aria-hidden="true" />
                     {importing()
                       ? t("common.importing")
                       : props.hasCustomTheme
@@ -462,6 +463,7 @@ export function AppearanceSection(props: ConfigProps) {
                         : t("configView.appearance.importTheme")}
                   </button>
                 </div>
+                <ConfigReadStatus config={props} />
                 {props.hasCustomTheme ? (
                   <div class="settings-theme-import__meta">
                     <span class="settings-row__desc settings-theme-import__meta-value">

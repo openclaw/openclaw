@@ -406,6 +406,30 @@ suite.define(() => {
     });
   });
 
+  it("keeps the theme importer still while the Gateway loads its config", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await appearanceGateway(page, {}, "theme-import-geometry", {
+        heldMethods: ["config.get"],
+      });
+      await page.goto(`${suite.server.baseUrl}settings/appearance`);
+      await page.locator(".settings-theme-card--custom").click();
+      await gateway.waitForRequest("config.get");
+      const input = page.getByRole("textbox", { name: "Theme link or ID" });
+      const submit = page.getByRole("button", { name: "Import theme", exact: true });
+      await input.fill("amethyst-haze");
+      await expect.poll(() => submit.isDisabled()).toBe(true);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const before = await Promise.all([input.boundingBox(), submit.boundingBox()]);
+      expect(before[0]).not.toBeNull();
+      expect(before[1]).not.toBeNull();
+
+      await gateway.resolveDeferred("config.get");
+      await expect.poll(() => submit.isEnabled()).toBe(true);
+      expect(await Promise.all([input.boundingBox(), submit.boundingBox()])).toEqual(before);
+      expect(await input.inputValue()).toBe("amethyst-haze");
+    });
+  });
+
   it("announces a failed custom-theme import, then persists a successful retry across reload", async () => {
     await suite.withPage({ ...pageOptions, colorScheme: "dark" }, async ({ page }) => {
       const gateway = await appearanceGateway(page, {}, "custom-theme-invalid-1");
