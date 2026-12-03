@@ -74,7 +74,10 @@ import type { NodeWorkerMcpSession } from "./node-worker-mcp.js";
 import { invokeNodeWorkerSupervisorCommand } from "./node-worker-supervisor-commands.js";
 import type { NodeWorkerSupervisorControl } from "./node-worker-supervisor-contract.js";
 import type { NodeWorkerWorkspaceRuntime } from "./node-worker-workspace.js";
-import { invokeRegisteredNodeHostCommand as invokePlugin } from "./plugin-node-host.js";
+import {
+  invokeRegisteredNodeHostCommand as invokePlugin,
+  openRegisteredNodeHostComputerDesktop,
+} from "./plugin-node-host.js";
 import { preferMacAppExecHost } from "./runtime-manifest.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
 import { resolveNodeHostedSkillDirectory } from "./skills.js";
@@ -317,12 +320,26 @@ export async function handleInvoke(
     }
     if (command === NODE_DESKTOP_STREAM_COMMAND) {
       try {
+        const signal = runtime.signal;
+        const nativeDesktopComputer = runtime.nativeDesktopComputer;
         await invokeNodeDesktopStream({
           paramsJSON: frame.paramsJSON,
           gatewayUrl: runtime.gatewayUrl,
           gatewayTlsFingerprint: runtime.gatewayTlsFingerprint,
           gatewayCloudflareAccess: runtime.gatewayCloudflareAccess,
           config: runtime.desktopHostConfig,
+          openComputer: signal
+            ? () =>
+                nativeDesktopComputer
+                  ? nativeDesktopComputer(frame.id, signal)
+                  : process.platform === "darwin"
+                    ? Promise.reject(
+                        new Error(
+                          "COMPUTER_DRIVER_UNAVAILABLE: the signed Mac app must provide desktop capture",
+                        ),
+                      )
+                    : openRegisteredNodeHostComputerDesktop(signal)
+            : undefined,
           signal: runtime.signal,
           emitStatus: runtime.emitProgress,
         });

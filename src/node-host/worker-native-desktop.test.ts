@@ -1,0 +1,127 @@
+import { describe, expect, it, vi } from "vitest";
+import { NodeHostWorkerBridgeClient } from "./worker-support.js";
+
+describe("private native desktop bridge", () => {
+  it("keeps captures and close on the parent execution without exposing a Gateway RPC", async () => {
+    const write = vi.fn();
+    const client = new NodeHostWorkerBridgeClient(write);
+    client.setConnection(7, true);
+    const abort = new AbortController();
+    const desktop = await client.withConnection(7, () =>
+      client.openNativeDesktop("stream-1", abort.signal),
+    );
+    const capture = desktop.snapshot(abort.signal);
+    const frame = write.mock.calls[0][0];
+    expect(frame).toMatchObject({
+      type: "native-desktop",
+      generation: 7,
+      parentInvokeId: "stream-1",
+      command: "screen.snapshot",
+    });
+    expect(frame.params.executionId).toBe(frame.executionId);
+    expect(frame.params).toMatchObject({ maxWidth: 1600, quality: 0.72, format: "jpeg" });
+    client.handleResponse({
+      type: "native-desktop-response",
+      generation: 7,
+      id: frame.id,
+      ok: true,
+      result: { format: "jpeg", base64: "aGVsbG8=", width: 10, height: 20 },
+    });
+    await expect(capture).resolves.toMatchObject({ width: 10, height: 20, referenceWidth: 1600 });
+    const close = desktop.close("viewer closed");
+    const closing = write.mock.calls[1][0];
+    expect(closing).toMatchObject({
+      command: "close",
+      executionId: frame.executionId,
+      parentInvokeId: "stream-1",
+    });
+    client.handleResponse({
+      type: "native-desktop-response",
+      generation: 7,
+      id: closing.id,
+      ok: true,
+      result: {},
+    });
+    await close;
+    await desktop.close("again");
+    await expect(desktop.snapshot(abort.signal)).rejects.toThrow("session is closed");
+    expect(write).toHaveBeenCalledTimes(2);
+    client.close();
+  });
+
+  it("borrows one registered consumer per native parent and releases it even after route loss", async () => {
+    const write = vi.fn();
+    const consumer = {
+      snapshot: vi.fn(async () => ({
+        format: "jpeg" as const,
+        base64: "eA==",
+        width: 1280,
+        height: 720,
+        referenceWidth: 1600,
+      })),
+      act: vi.fn(async () => ({ ok: true })),
+      close: vi.fn(async () => {}),
+    };
+    const open = vi.fn(async () => consumer);
+    const client = new NodeHostWorkerBridgeClient(write, open);
+    client.setConnection(1, true);
+    const desktop = await client.openNativeDesktop("viewer", new AbortController().signal);
+    await client.handleDesktopConsumer({
+      type: "desktop-consumer",
+      generation: 1,
+      parentInvokeId: "missing",
+      request: { id: "orphan", nodeId: "test-node", command: "screen.snapshot" },
+    });
+    expect(open).not.toHaveBeenCalled();
+    await client.handleDesktopConsumer({
+      type: "desktop-consumer",
+      generation: 1,
+      parentInvokeId: "viewer",
+      request: { id: "capture", nodeId: "test-node", command: "screen.snapshot" },
+    });
+    await client.handleDesktopConsumer({
+      type: "desktop-consumer",
+      generation: 1,
+      parentInvokeId: "viewer",
+      request: {
+        id: "input",
+        nodeId: "test-node",
+        command: "computer.act",
+        paramsJSON: JSON.stringify({ action: "left_click", x: 10, y: 20 }),
+      },
+    });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(consumer.snapshot).toHaveBeenCalledTimes(1);
+    expect(consumer.act).toHaveBeenCalledTimes(1);
+    expect(write.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "invoke-result",
+      result: { id: "input", ok: true },
+    });
+    client.setConnection(2, false);
+    await expect(desktop.close("parent gone")).rejects.toThrow("route is closed");
+    expect(consumer.close).toHaveBeenCalledTimes(1);
+    client.close();
+  });
+
+  it("cancels pending capture and refuses replacement-route reuse", async () => {
+    const write = vi.fn();
+    const client = new NodeHostWorkerBridgeClient(write);
+    client.setConnection(1, true);
+    const abort = new AbortController();
+    const desktop = await client.openNativeDesktop("stream", abort.signal);
+    const capture = desktop.snapshot(abort.signal);
+    const rejected = expect(capture).rejects.toThrow("capture cancelled");
+    abort.abort(new Error("capture cancelled"));
+    await rejected;
+    client.setConnection(2, true);
+    const freshSignal = new AbortController().signal;
+    await expect(desktop.snapshot(freshSignal)).rejects.toThrow("capture cancelled");
+    await expect(desktop.close("route replaced")).rejects.toThrow("route is closed");
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write.mock.calls[1][0]).toMatchObject({
+      type: "native-desktop-cancel",
+      parentInvokeId: "stream",
+    });
+    client.close();
+  });
+});

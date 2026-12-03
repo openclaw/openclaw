@@ -30,20 +30,29 @@ enables human input. Hiding or reopening the viewer never answers a question.
 A real human-only blocker can instead use the same source in an
 [`ask_user` manual-step handoff](/tools/ask-user#required-manual-steps).
 
-This reuses existing authenticated desktop streaming on macOS, Windows, and
-Linux. Configure the existing Screen Sharing/VNC service and computer provider
-for the **same interactive desktop**. macOS Screen Sharing, Windows TightVNC,
-and Linux TigerVNC remain platform setup prerequisites; the mobile handoff does
-not install them, grant OS permissions, unlock a machine, or create a desktop.
-A Gateway running as a service outside the graphical session may have no usable
-desktop. Windows secure/UAC screens and locked sessions can be unavailable.
-Managed desktop creation remains Linux-only.
+With desktop sharing and Computer Control enabled, ordinary paired computers
+stream the same native provider that supplies agent screenshots and input. The
+Gateway's own desktop uses its configured computer provider. Gateway access,
+node pairing, command policy, and **Take control** authorize the viewer; there
+is no additional VNC password or macOS account sign-in. Pairing does not grant
+OS permissions or enable a disabled provider.
 
-External VNC and native computer providers do not inherently identify the same
-framebuffer. Verify that alignment before claiming a human-to-agent recheck;
-the managed Gateway route continues to refuse an external-VNC mismatch. Android
-connections saved with a TLS fingerprint continue to refuse embedded pages;
-use a separately authorized supported trust route for positive viewer tests.
+On macOS, the signed OpenClaw app owns Screen Recording, Accessibility, and
+Computer Control. On Windows and Linux, enable the experimental `cua-computer`
+provider in the interactive desktop session. The native stream captures a fresh
+image for viewer updates and supports provider-backed clicks, completed drags,
+scrolling, text, and shortcuts using letters or named keys. Shortcuts using
+digits or punctuation, arbitrary held keys, and desktop resizing are unavailable.
+This is not a video frame-rate guarantee.
+
+A Gateway running outside the graphical session may have no usable desktop.
+Windows secure/UAC screens and locked sessions can be unavailable. Linux native
+Wayland is not qualified; use the supported X11 setup. Managed desktop creation
+remains Linux-only. Explicit external VNC configuration retains its separate
+server authentication; verify it shows the same desktop as the computer provider
+before claiming a human-to-agent recheck. Android connections saved with a TLS
+fingerprint continue to refuse embedded pages; use a separately authorized
+supported trust route for positive viewer tests.
 
 ## Requirements
 

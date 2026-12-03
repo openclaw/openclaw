@@ -242,7 +242,10 @@ export function startComputerHostProcess(params: {
       try {
         return await entry.promise;
       } catch (error) {
-        if (request.signal?.aborted || timedOut || !active) {
+        if (
+          !active ||
+          (!request.command.startsWith("desktop.") && (request.signal?.aborted || timedOut))
+        ) {
           await close();
         }
         throw error;

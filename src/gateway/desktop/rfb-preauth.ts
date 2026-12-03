@@ -15,6 +15,7 @@ const MAX_REASON_BYTES = 64 * 1024;
 const DEFAULT_PREAUTH_TIMEOUT_MS = 10_000;
 
 export type RfbPreauthDescriptor =
+  | { auth: "paired-native" }
   | {
       auth: "ard-account";
       credentials: { username: string; password: string };
@@ -381,8 +382,16 @@ export async function negotiateServer(params: {
   if (version.kind !== "rfb") {
     throw new Error(`unsupported RFB protocol version ${JSON.stringify(version.banner)}`);
   }
+  if (params.preauth.auth === "paired-native" && !banner.equals(RFB_3_8_VERSION)) {
+    throw new Error("paired native desktop must use RFB protocol version 3.8");
+  }
   await params.peer.write(version.reply, params.signal);
-  const requiredType = params.preauth.auth === "ard-account" ? RFB_SECURITY_ARD : RFB_SECURITY_VNC;
+  const requiredType =
+    params.preauth.auth === "paired-native"
+      ? RFB_SECURITY_NONE
+      : params.preauth.auth === "ard-account"
+        ? RFB_SECURITY_ARD
+        : RFB_SECURITY_VNC;
   await selectSecurityType({
     peer: params.peer,
     protocolMinor: version.minor,
@@ -395,7 +404,7 @@ export async function negotiateServer(params: {
       credentials: params.preauth.credentials,
       signal: params.signal,
     });
-  } else {
+  } else if (params.preauth.auth === "vnc-password") {
     await negotiateVncAuth({
       peer: params.peer,
       password: params.preauth.credentials.password,

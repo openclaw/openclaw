@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-const command = z.enum(["screen.snapshot", "computer.act"]);
+const command = z.enum([
+  "screen.snapshot",
+  "computer.act",
+  "desktop.open",
+  "desktop.snapshot",
+  "desktop.act",
+  "desktop.close",
+]);
 export type ComputerHostCommand = z.infer<typeof command>;
 const executionCloseSchema = z.strictObject({
   executionId: z.string().min(1),

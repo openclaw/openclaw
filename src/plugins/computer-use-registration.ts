@@ -3,6 +3,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import {
   COMPUTER_EXECUTION_ID_PATTERN,
+  parseComputerActResult,
+  parseScreenSnapshotResult,
   type ComputerUseCapabilityDescriptor,
 } from "./computer-use-contract.js";
 import type {
@@ -11,9 +13,18 @@ import type {
   OpenClawPluginNodeHostCommandContext,
 } from "./types.node-host.js";
 
+// Desktop consumers carry live authority through provider preparation to dispatch.
 type ComputerUseExecution = {
-  snapshot(paramsJSON: string | null | undefined, signal?: AbortSignal): Promise<string>;
-  act(paramsJSON: string | null | undefined, signal?: AbortSignal): Promise<string>;
+  snapshot(
+    paramsJSON: string | null | undefined,
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ): Promise<string>;
+  act(
+    paramsJSON: string | null | undefined,
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ): Promise<string>;
   close(reason: string): Promise<void>;
 };
 
@@ -42,7 +53,14 @@ export function registerComputerUseProvider(
   api: ComputerUseRegistrationApi,
   provider: ComputerUseProvider,
 ): void {
-  let execution: { id: string; promise: Promise<ComputerUseExecution> } | undefined;
+  let execution:
+    | {
+        id: string;
+        promise: Promise<ComputerUseExecution>;
+        viewerOnly: boolean;
+        consumers: number;
+      }
+    | undefined;
   let closingPromise: Promise<void> | undefined;
   let pendingClose: Promise<void> | undefined;
   const hasActiveWork = () =>
@@ -70,10 +88,15 @@ export function registerComputerUseProvider(
   const getExecution = async (
     executionId: string,
     context?: OpenClawPluginNodeHostCommandContext,
-  ) => {
+    viewerOnly = false,
+  ): Promise<ComputerUseExecution> => {
     // An earlier queued close can replace the barrier while this acquisition resumes.
     for (let barrier = closingPromise; barrier !== undefined; barrier = closingPromise) {
       await barrier;
+    }
+    if (execution?.viewerOnly && !viewerOnly) {
+      await closeExecution(execution.id, "agent-acquired");
+      return await getExecution(executionId, context);
     }
     if (execution && execution.id !== executionId) {
       throw new Error("COMPUTER_HOST_BUSY: another provider execution owns this computer");
@@ -89,7 +112,7 @@ export function registerComputerUseProvider(
           execution = undefined;
         }
       });
-      execution = { id: executionId, promise: opened };
+      execution = { id: executionId, promise: opened, viewerOnly, consumers: 0 };
     }
     return execution.promise;
   };
@@ -182,14 +205,20 @@ export function registerComputerUseProvider(
           await getExecution(envelope.executionId, context)
         ).snapshot(paramsJSON, context?.signal);
       }
-      const executionId = randomUUID();
-      const opened = await provider.openExecution(
-        context?.sessionKey ? { executionId, sessionKey: context.sessionKey } : { executionId },
-      );
+      const existing = execution;
+      const opened = await getExecution(existing?.id ?? randomUUID(), context, true);
+      const owner = execution;
+      if (!owner || (await owner.promise) !== opened) {
+        throw new Error("COMPUTER_STALE_OBSERVATION: desktop execution changed");
+      }
+      owner.consumers++;
       try {
         return await opened.snapshot(paramsJSON, context?.signal);
       } finally {
-        await opened.close("snapshot-complete");
+        owner.consumers--;
+        if (execution === owner && owner.viewerOnly && owner.consumers === 0) {
+          await closeExecution(owner.id, "snapshot-complete");
+        }
       }
     },
   });
@@ -198,6 +227,65 @@ export function registerComputerUseProvider(
     cap: "computer",
     dangerous: true,
     computerUse: () => provider.capabilities(),
+    openDesktop: async (context) => {
+      context.assertCurrent();
+      context.signal.throwIfAborted();
+      const id = execution?.id ?? randomUUID();
+      const opened = await getExecution(id, undefined, true);
+      const owner = execution;
+      if (!owner || owner.id !== id || (await owner.promise) !== opened) {
+        throw new Error("COMPUTER_STALE_OBSERVATION: desktop execution changed");
+      }
+      owner.consumers++;
+      let closed = false;
+      const assertCurrent = (signal: AbortSignal) => {
+        context.assertCurrent();
+        context.signal.throwIfAborted();
+        signal.throwIfAborted();
+        if (closed || execution !== owner || closingPromise) {
+          throw new Error("COMPUTER_STALE_OBSERVATION: desktop execution changed");
+        }
+      };
+      return {
+        snapshot: async (signal) => {
+          assertCurrent(signal);
+          const result: unknown = JSON.parse(
+            await opened.snapshot(
+              JSON.stringify({
+                executionId: owner.id,
+                screenIndex: 0,
+                maxWidth: 1600,
+                format: "jpeg",
+                quality: 0.72,
+              }),
+              signal,
+              () => assertCurrent(signal),
+            ),
+          );
+          assertCurrent(signal);
+          return { ...parseScreenSnapshotResult(result), referenceWidth: 1600 };
+        },
+        act: async (params, signal) => {
+          assertCurrent(signal);
+          const result: unknown = JSON.parse(
+            await opened.act(JSON.stringify({ ...params, executionId: owner.id }), signal, () =>
+              assertCurrent(signal),
+            ),
+          );
+          assertCurrent(signal);
+          return parseComputerActResult(result);
+        },
+        close: async (reason) => {
+          if (!closed) {
+            closed = true;
+            owner.consumers--;
+          }
+          if (execution === owner && owner.viewerOnly && owner.consumers === 0) {
+            await closeExecution(owner.id, reason);
+          }
+        },
+      };
+    },
     isAvailable: () => provider.isAvailable(),
     hasActiveWork,
     handle: async (paramsJSON, _io, context) => {

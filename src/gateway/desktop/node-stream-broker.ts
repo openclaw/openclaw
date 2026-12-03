@@ -27,11 +27,13 @@ type WebSocket = import("ws").WebSocket;
 const DEFAULT_TICKET_TTL_MS = 60_000;
 const streamLog = createSubsystemLogger("gateway/node-stream");
 
-type NodeDesktopStreamMetadata = {
-  auth: "vnc-password" | "ard-account";
-  /** Managed RFB password for VncAuth or ARD; never returned to a browser. */
-  vncPassword?: string;
-};
+type NodeDesktopStreamMetadata =
+  | { auth: "paired-native" }
+  | {
+      auth: "vnc-password" | "ard-account";
+      /** Managed RFB password for VncAuth or ARD; never returned to a browser. */
+      vncPassword?: string;
+    };
 
 type AttachedNodeDesktopStream = NodeDesktopStreamMetadata & { stream: Duplex };
 type AttachedNodePortalStream = { stream: Duplex };
@@ -81,6 +83,11 @@ function parseStreamMetadata(
       throw new Error("invalid node portal attach metadata");
     }
     return undefined;
+  }
+  // This in-process exporter belongs to the paired node, not an external RFB
+  // server. Its existing one-use ticket authenticates the entire byte stream.
+  if (isRecord(value) && value.auth === "paired-native" && hasExactOwnKeys(value, ["auth"])) {
+    return { auth: "paired-native" };
   }
   if (
     !isRecord(value) ||

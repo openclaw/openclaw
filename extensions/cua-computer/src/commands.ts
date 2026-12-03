@@ -32,6 +32,7 @@ import type { CuaExecutionState } from "./execution-state.js";
 import {
   adoptGeneration,
   issueFrame,
+  invalidateDesktopFrames,
   verifyFrame,
   type CuaDesktopGeometry,
   type CuaFrameState,
@@ -218,10 +219,12 @@ async function currentFrame(
   frameState: CuaFrameState,
   params: CuaComputerActParams,
   signal?: AbortSignal,
+  assertAuthority?: () => void,
 ): Promise<CuaLastFrame> {
-  const current = screenSize(await driver.getScreenSize(signal));
+  const current = screenSize(await driver.getScreenSize(signal, assertAuthority));
+  assertAuthority?.();
   if (driver.generation !== frameState.generation) {
-    frameState.lastFrame = undefined;
+    invalidateDesktopFrames(frameState);
     throw new Error("COMPUTER_STALE_FRAME: the computer driver reconnected; take a new screenshot");
   }
   return verifyFrame(frameState, params.displayFrameId, current, params.refWidth);
@@ -233,6 +236,7 @@ async function handleDesktopAct(
   frameState: CuaFrameState,
   params: ComputerActParams,
   signal?: AbortSignal,
+  assertAuthority?: () => void,
 ): Promise<string> {
   // `wait` is local pacing in core and never reaches the native wire.
   if (!(CUA_WIRE_ACTION_NAMES as readonly string[]).includes(params.action)) {
@@ -262,7 +266,10 @@ async function handleDesktopAct(
       if (!desktopParams.text) {
         throw new Error("COMPUTER_INVALID_REQUEST: text is required for type");
       }
-      result = assertToolSuccess(await driver.typeText(desktopParams.text, signal), "type_text");
+      result = assertToolSuccess(
+        await driver.typeText(desktopParams.text, signal, assertAuthority),
+        "type_text",
+      );
       break;
     }
     case "key": {
@@ -270,7 +277,10 @@ async function handleDesktopAct(
       // and native Wayland by internally promoting a modifier chord to
       // hotkey_focused. No separate hotkey call is needed for chords.
       const chord = parseKeyChord(desktopParams.keys, platform);
-      result = assertToolSuccess(await driver.pressKey(chord, signal), "press_key");
+      result = assertToolSuccess(
+        await driver.pressKey(chord, signal, assertAuthority),
+        "press_key",
+      );
       break;
     }
     case "scroll": {
@@ -286,7 +296,7 @@ async function handleDesktopAct(
       // frame-authorized like clicks. We deliberately do not synthesize a point
       // from get_cursor_position: that mixes cursor and capture coordinate
       // spaces across X11/Wayland/Windows and would scroll an unverified target.
-      const frame = await currentFrame(driver, frameState, desktopParams, signal);
+      const frame = await currentFrame(driver, frameState, desktopParams, signal, assertAuthority);
       const point = scalePoint(frame, desktopParams.x, desktopParams.y, desktopParams.action);
       const direction = {
         up: ScrollDirection.Up,
@@ -303,13 +313,14 @@ async function handleDesktopAct(
             ...point,
           },
           signal,
+          assertAuthority,
         ),
         "scroll",
       );
       break;
     }
     default: {
-      const frame = await currentFrame(driver, frameState, desktopParams, signal);
+      const frame = await currentFrame(driver, frameState, desktopParams, signal, assertAuthority);
       switch (desktopParams.action) {
         case "left_click":
         case "right_click":
@@ -318,14 +329,21 @@ async function handleDesktopAct(
         case "triple_click": {
           const { button, count } = CLICK_ACTIONS[desktopParams.action];
           result = assertToolSuccess(
-            await driver.click(clickArgs(platform, frame, desktopParams, button, count), signal),
+            await driver.click(
+              clickArgs(platform, frame, desktopParams, button, count),
+              signal,
+              assertAuthority,
+            ),
             "click",
           );
           break;
         }
         case "mouse_move": {
           const point = scalePoint(frame, desktopParams.x, desktopParams.y, desktopParams.action);
-          result = assertToolSuccess(await driver.moveCursor(point, signal), "move_cursor");
+          result = assertToolSuccess(
+            await driver.moveCursor(point, signal, assertAuthority),
+            "move_cursor",
+          );
           break;
         }
         case "left_click_drag": {
@@ -345,6 +363,7 @@ async function handleDesktopAct(
                   : { durationMs: BigInt(Math.min(10_000, desktopParams.durationMs)) }),
               },
               signal,
+              assertAuthority,
             ),
             "drag",
           );
@@ -446,10 +465,11 @@ export function createCuaComputerProvider(): ComputerUseProvider {
       const executionState: CuaExecutionState = { resources, recording: {} };
       const queue = new KeyedAsyncQueue();
       const frameState: CuaFrameState = { generation: executionDriver.generation };
-      const prepareExecution = async (signal?: AbortSignal) => {
+      const prepareExecution = async (signal?: AbortSignal, assertCurrent?: () => void) => {
         const assertAuthority = () => {
           signal?.throwIfAborted();
           assertOpen();
+          assertCurrent?.();
         };
         assertAuthority();
         try {
@@ -480,16 +500,16 @@ export function createCuaComputerProvider(): ComputerUseProvider {
         }
       };
       return {
-        snapshot: async (paramsJSON, signal) =>
+        snapshot: async (paramsJSON, signal, assertCurrent) =>
           await queue.enqueue("execution", async () => {
             assertOpen();
             const params = parseScreenSnapshotParamsJSON(paramsJSON);
             assertPrimaryDisplay(params.screenIndex);
-            await prepareExecution(signal);
+            await prepareExecution(signal, assertCurrent);
             const format = params.format ?? "jpeg";
             const maxWidth = params.maxWidth ?? (format === "png" ? 900 : 1_600);
             const quality = Math.min(1, Math.max(0.05, params.quality ?? 0.72));
-            const desktop = await executionDriver.getDesktopState(signal);
+            const desktop = await executionDriver.getDesktopState(signal, assertCurrent);
             const geometry = desktopGeometry(desktop);
             // Windows and Linux report capture and input geometry in the same
             // physical-pixel space. macOS intentionally reports logical screen
@@ -518,6 +538,7 @@ export function createCuaComputerProvider(): ComputerUseProvider {
               width = result.width;
               height = result.height;
             }
+            assertCurrent?.();
             adoptGeneration(frameState, executionDriver.generation);
             const displayFrameId = issueFrame(frameState, geometry, {
               width,
@@ -533,11 +554,29 @@ export function createCuaComputerProvider(): ComputerUseProvider {
               height,
             });
           }),
-        act: async (paramsJSON, signal) =>
+        act: async (paramsJSON, signal, assertCurrent) =>
           await queue.enqueue("execution", async () => {
             assertOpen();
             const params = parseComputerActParamsJSON(paramsJSON);
-            await prepareExecution(signal);
+            await prepareExecution(signal, assertCurrent);
+            if (assertCurrent) {
+              if (
+                ("windowRef" in params && params.windowRef) ||
+                ("elementRef" in params && params.elementRef)
+              ) {
+                throw new Error(
+                  "COMPUTER_UNSUPPORTED_ACTION: desktop viewers cannot target windows or elements",
+                );
+              }
+              return await handleDesktopAct(
+                platform,
+                executionDriver,
+                frameState,
+                params,
+                signal,
+                assertCurrent,
+              );
+            }
             return await handleWindowAct(
               platform,
               executionDriver,

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { PluginNodeHostCommandRegistration } from "../plugins/registry-types.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -10,12 +11,14 @@ import {
   isRegisteredNodeHostCommandDuplex as isDuplex,
   listRegisteredNodeHostCapsAndCommands as listCommands,
   notifyRegisteredNodeHostCommandDisconnect as disconnect,
+  openRegisteredNodeHostComputerDesktop as openDesktop,
   watchRegisteredNodeHostCommandAvailability as watchAvailability,
 } from "./plugin-node-host.js";
 
 const availabilityContext = { config: {}, env: {} };
 type Command = PluginNodeHostCommandRegistration["command"];
 afterEach(resetPluginRuntimeStateForTest);
+afterEach(() => resetConfigRuntimeState());
 
 it.each([undefined, "optional", true] as const)(
   "advertises and dispatches commands with duplex=%s",
@@ -172,4 +175,33 @@ it("retains unavailable plugin work until its shared disconnect owner cleans up 
   await disconnect();
   expect(onDisconnect).toHaveBeenCalledOnce();
   expect(hasActiveWork()).toBe(false);
+});
+
+it("keeps a desktop consumer bound to its current registered provider", async () => {
+  setRuntimeConfigSnapshot({});
+  const signal = new AbortController().signal;
+  let available = true;
+  const snapshot = vi.fn(async () => ({
+    format: "png" as const,
+    base64: "aGk=",
+    referenceWidth: 1600,
+  }));
+  const act = vi.fn(async () => ({ ok: true }));
+  const close = vi.fn(async () => {});
+  registerCommands({
+    command: "computer.act",
+    isAvailable: () => available,
+    openDesktop: async () => ({ snapshot, act, close }),
+  });
+  const desktop = await openDesktop(signal);
+  await desktop.snapshot(signal);
+  available = false;
+  await expect(desktop.snapshot(signal)).rejects.toThrow("paired computer provider is unavailable");
+  await expect(desktop.act({ action: "key", keys: "Return" }, signal)).rejects.toThrow(
+    "paired computer provider is unavailable",
+  );
+  expect(snapshot).toHaveBeenCalledOnce();
+  expect(act).not.toHaveBeenCalled();
+  await desktop.close("disabled");
+  expect(close).toHaveBeenCalledOnce();
 });

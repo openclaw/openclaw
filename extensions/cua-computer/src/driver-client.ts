@@ -132,8 +132,10 @@ class DirectCuaDriverSession {
   private async invoke<T>(
     signal: AbortSignal | undefined,
     operation: () => Promise<T>,
+    assertAuthority?: () => void,
   ): Promise<T> {
     await this.ensureSessionStarted(signal);
+    assertAuthority?.();
     return await operation();
   }
 
@@ -159,82 +161,116 @@ class DirectCuaDriverSession {
       this.session.getSessionState({ session: this.publicSession }, asyncOptions(signal)),
     );
   }
-  async getDesktopState(signal?: AbortSignal) {
-    return await this.invoke(signal, () => this.session.getDesktopState({}, asyncOptions(signal)));
+  async getDesktopState(signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.invoke(
+      signal,
+      () => this.session.getDesktopState({}, asyncOptions(signal)),
+      assertAuthority,
+    );
   }
-  async getScreenSize(signal?: AbortSignal) {
-    return await this.invoke(signal, () => this.session.getScreenSize({}, asyncOptions(signal)));
+  async getScreenSize(signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.invoke(
+      signal,
+      () => this.session.getScreenSize({}, asyncOptions(signal)),
+      assertAuthority,
+    );
   }
   async click(
     input: { x: number; y: number; button: ClickButton; count: number },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ): Promise<CuaToolResult> {
-    return await this.invoke(signal, async () => {
-      // Typed clicks return ActionResult and throw tool refusals; other SDK
-      // actions still use the shared ToolResult envelope.
-      try {
-        const action = await this.session.click(
-          {
-            position: this.sdk.ClickPosition.Coordinates.new({ x: input.x, y: input.y }),
-            deliveryMode: this.sdk.InputDeliveryMode.Foreground,
-            button: input.button,
-            count: input.count,
-            target: this.desktopTarget,
-          },
-          asyncOptions(signal),
-        );
-        return { text: "", images: [], isError: false, degraded: false, rawJson: "{}", action };
-      } catch (error) {
-        if (!this.sdk.DriverError.Tool.instanceOf(error)) {
-          throw error;
+    return await this.invoke(
+      signal,
+      async () => {
+        // Typed clicks return ActionResult and throw tool refusals; other SDK
+        // actions still use the shared ToolResult envelope.
+        try {
+          const action = await this.session.click(
+            {
+              position: this.sdk.ClickPosition.Coordinates.new({ x: input.x, y: input.y }),
+              deliveryMode: this.sdk.InputDeliveryMode.Foreground,
+              button: input.button,
+              count: input.count,
+              target: this.desktopTarget,
+            },
+            asyncOptions(signal),
+          );
+          return { text: "", images: [], isError: false, degraded: false, rawJson: "{}", action };
+        } catch (error) {
+          if (!this.sdk.DriverError.Tool.instanceOf(error)) {
+            throw error;
+          }
+          return {
+            text: error.inner.message,
+            images: [],
+            isError: true,
+            degraded: false,
+            rawJson: "{}",
+            errorCode: error.inner.errorCode,
+          };
         }
-        return {
-          text: error.inner.message,
-          images: [],
-          isError: true,
-          degraded: false,
-          rawJson: "{}",
-          errorCode: error.inner.errorCode,
-        };
-      }
-    });
+      },
+      assertAuthority,
+    );
   }
   async drag(
     input: { fromX: number; fromY: number; toX: number; toY: number; durationMs?: bigint },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ) {
-    return await this.invoke(signal, () =>
-      this.session.drag({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+    return await this.invoke(
+      signal,
+      () => this.session.drag({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
-  async moveCursor(input: { x: number; y: number }, signal?: AbortSignal) {
-    return await this.invoke(signal, () =>
-      this.session.moveCursor({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+  async moveCursor(
+    input: { x: number; y: number },
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ) {
+    return await this.invoke(
+      signal,
+      () => this.session.moveCursor({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
   async scroll(
     input: { x: number; y: number; direction: ScrollDirection; amount: bigint },
     signal?: AbortSignal,
+    assertAuthority?: () => void,
   ) {
-    return await this.invoke(signal, () =>
-      this.session.scroll(
-        {
-          ...input,
-          target: this.desktopTarget,
-          by: this.sdk.ScrollBy.Line,
-        },
-        asyncOptions(signal),
-      ),
+    return await this.invoke(
+      signal,
+      () =>
+        this.session.scroll(
+          {
+            ...input,
+            target: this.desktopTarget,
+            by: this.sdk.ScrollBy.Line,
+          },
+          asyncOptions(signal),
+        ),
+      assertAuthority,
     );
   }
-  async typeText(text: string, signal?: AbortSignal) {
-    return await this.invoke(signal, () =>
-      this.session.typeText({ text, target: this.desktopTarget }, asyncOptions(signal)),
+  async typeText(text: string, signal?: AbortSignal, assertAuthority?: () => void) {
+    return await this.invoke(
+      signal,
+      () => this.session.typeText({ text, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
-  async pressKey(input: { key: string; modifiers: string[] }, signal?: AbortSignal) {
-    return await this.invoke(signal, () =>
-      this.session.pressKey({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+  async pressKey(
+    input: { key: string; modifiers: string[] },
+    signal?: AbortSignal,
+    assertAuthority?: () => void,
+  ) {
+    return await this.invoke(
+      signal,
+      () => this.session.pressKey({ ...input, target: this.desktopTarget }, asyncOptions(signal)),
+      assertAuthority,
     );
   }
 

@@ -142,6 +142,42 @@ function rejectArd(serverScript: (server: ScriptedPeer) => Promise<void>, messag
 }
 
 describe("RFB server-side pre-authentication", () => {
+  it("negotiates native pixels only inside the paired-node carrier", async () => {
+    await runPreauth({
+      preauth: { auth: "paired-native" },
+      serverScript: async (server) => {
+        await offerSecurity(server, [1]);
+        await server.write(Buffer.alloc(4));
+      },
+    });
+  });
+
+  it("does not downgrade an external VNC server to native carrier authentication", async () => {
+    await expect(
+      runPreauth({
+        preauth: VNC,
+        browserScript: async () => {},
+        serverScript: async (server) => {
+          await server.write(VERSION_3_8);
+          await server.readExactly(12);
+          await server.write(Buffer.from([1, 1]));
+        },
+      }),
+    ).rejects.toThrow("required security type 2");
+  });
+
+  it("refuses legacy protocol negotiation on the paired native exporter", async () => {
+    await expect(
+      runPreauth({
+        preauth: { auth: "paired-native" },
+        browserScript: async () => {},
+        serverScript: async (server) => {
+          await server.write(Buffer.from("RFB 003.003\n", "ascii"));
+        },
+      }),
+    ).rejects.toThrow("paired native desktop must use RFB protocol version 3.8");
+  });
+
   it("refuses credential response when ingress authority changes during the challenge read", async () => {
     let current = true;
     const responses: Buffer[] = [];

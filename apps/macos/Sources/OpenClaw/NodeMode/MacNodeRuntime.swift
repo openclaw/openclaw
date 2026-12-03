@@ -147,7 +147,23 @@ actor MacNodeRuntime {
         var action: String?
     }
 
-    private func handleDesktopInvoke(_ req: BridgeInvokeRequest) async -> BridgeInvokeResponse {
+    func handleDesktopConsumerInvoke(
+        _ req: BridgeInvokeRequest,
+        parent: MacNodeDesktopParent) async -> BridgeInvokeResponse
+    {
+        guard Self.cuaOwnedCommands.contains(req.command) else {
+            return Self.errorResponse(
+                req,
+                code: .invalidRequest,
+                message: "INVALID_REQUEST: invalid desktop consumer operation")
+        }
+        return await self.handleDesktopInvoke(req, desktopParent: parent)
+    }
+
+    private func handleDesktopInvoke(
+        _ req: BridgeInvokeRequest,
+        desktopParent: MacNodeDesktopParent? = nil) async -> BridgeInvokeResponse
+    {
         let envelope: DesktopExecutionEnvelope
         do {
             envelope = try Self.decodeParams(DesktopExecutionEnvelope.self, from: req.paramsJSON ?? "{}")
@@ -177,7 +193,11 @@ actor MacNodeRuntime {
                 }
                 await self.cancelDesktopInvokes(permits: [permit])
                 let response: BridgeInvokeResponse = if self.computerControlProvider() == .cua, let nodeHostWorker {
-                    await nodeHostWorker.invoke(req)
+                    if let desktopParent {
+                        await nodeHostWorker.invokeDesktopConsumer(req, parent: desktopParent)
+                    } else {
+                        await nodeHostWorker.invoke(req)
+                    }
                 } else {
                     BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: #"{"ok":true}"#)
                 }
@@ -235,7 +255,11 @@ actor MacNodeRuntime {
                         throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
                     }
                     try Task.checkCancellation()
-                    response = await nodeHostWorker.invoke(req)
+                    if let desktopParent {
+                        response = await nodeHostWorker.invokeDesktopConsumer(req, parent: desktopParent)
+                    } else {
+                        response = await nodeHostWorker.invoke(req)
+                    }
                 } else {
                     try await desktop.validate(permit)
                     guard generation == self.computerInputReleaseGeneration else {

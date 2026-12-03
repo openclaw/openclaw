@@ -10,9 +10,11 @@ import {
   invokeRegisteredNodeHostCommand,
   listRegisteredNodeHostCapsAndCommands,
   notifyRegisteredNodeHostCommandDisconnect,
+  openRegisteredNodeHostComputerDesktop,
   watchRegisteredNodeHostCommandAvailability,
 } from "../../node-host/plugin-node-host.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createComputerHostDesktopSessions } from "./computer-desktop-worker.js";
 import {
   parseComputerHostInput,
   type ComputerHostExecutionClose,
@@ -25,6 +27,7 @@ async function runComputerHost(): Promise<void> {
   const requests = new Map<string, AbortController>();
   const operations = new Set<Promise<void>>();
   const completion = createDeferredCore();
+  const desktops = createComputerHostDesktopSessions(openRegisteredNodeHostComputerDesktop);
   const write = (message: ComputerHostOutput) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
   const log = (message: string) => process.stderr.write(`${message}\n`);
@@ -48,6 +51,7 @@ async function runComputerHost(): Promise<void> {
       try {
         const results = await Promise.allSettled([
           (async () => {
+            await desktops.close();
             if (execution) {
               await invokeRegisteredNodeHostCommand(
                 "computer.act",
@@ -142,18 +146,15 @@ async function runComputerHost(): Promise<void> {
         if (stopping) {
           throw new Error("Computer host is stopping");
         }
-        const payload = await invokeRegisteredNodeHostCommand(
-          request.command,
-          request.paramsJSON,
-          undefined,
-          {
-            signal: controller.signal,
-            sessionKey: request.sessionKey,
-            sendNodeEvent: async () => {
-              throw new Error("Computer host does not publish node events");
-            },
-          },
-        );
+        const payload = request.command.startsWith("desktop.")
+          ? await desktops.invoke(request.command, request.paramsJSON, controller.signal)
+          : await invokeRegisteredNodeHostCommand(request.command, request.paramsJSON, undefined, {
+              signal: controller.signal,
+              sessionKey: request.sessionKey,
+              sendNodeEvent: async () => {
+                throw new Error("Computer host does not publish node events");
+              },
+            });
         if (payload === null) {
           throw new Error("COMPUTER_DRIVER_UNAVAILABLE: computer command is unavailable");
         }
