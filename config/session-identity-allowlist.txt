@@ -97,7 +97,7 @@ extensions/codex/src/command-rpc.ts	2
 extensions/codex/src/conversation-binding-hooks.ts	2
 extensions/codex/src/conversation-binding-preparation.ts	4
 extensions/codex/src/conversation-binding.ts	3
-extensions/codex/src/conversation-control.ts	6
+extensions/codex/src/conversation-control.ts	4
 extensions/codex/src/migration/native-assignment-repair.ts	7
 extensions/codex/src/migration/native-task-assignments.ts	9
 extensions/codex/src/migration/session-binding-orphans.ts	1
@@ -935,12 +935,12 @@ src/gateway/server-methods/sessions-github.ts	2
 src/gateway/server-methods/sessions-goal-replace.ts	15
 src/gateway/server-methods/sessions-goal.ts	9
 src/gateway/server-methods/sessions-mutations.ts	18
-src/gateway/server-methods/sessions-patch-archive.ts	11
+src/gateway/server-methods/sessions-patch-archive.ts	10
 src/gateway/server-methods/sessions-patch-errors.ts	1
-src/gateway/server-methods/sessions-patch-expectations.ts	12
+src/gateway/server-methods/sessions-patch-expectations.ts	11
 src/gateway/server-methods/sessions-patch-permissions.runtime.ts	1
 src/gateway/server-methods/sessions-patch-replacement.ts	2
-src/gateway/server-methods/sessions-patch-sandbox.runtime.ts	5
+src/gateway/server-methods/sessions-patch-sandbox.runtime.ts	4
 src/gateway/server-methods/sessions-patch-sidebar-ancestors.ts	7
 src/gateway/server-methods/sessions-provider-review.ts	2
 src/gateway/server-methods/sessions-reactions.ts	2
