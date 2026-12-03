@@ -18,7 +18,10 @@ import type {
   ReplyPayload,
 } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import {
+  sanitizeAssistantVisibleText,
+  stripInlineDirectiveTagsForDelivery,
+} from "openclaw/plugin-sdk/text-chunking";
 import { createSlackDraftStream } from "../../draft-stream.js";
 import { formatSlackError } from "../../errors.js";
 import { SLACK_TEXT_LIMIT } from "../../limits.js";
@@ -138,7 +141,10 @@ export function createSlackProgressRuntime(runtimeParams: {
     if (payload.phase === "start" || payload.phase === "update") {
       return;
     }
-    const text = payload.progressText?.replace(/\s+/gu, " ").trim() ?? "";
+    // Same cleanup as the compositor's headline: delivery directives never show.
+    const text = stripInlineDirectiveTagsForDelivery(payload.progressText ?? "")
+      .text.replace(/\s+/gu, " ")
+      .trim();
     const id = payload.itemId ?? text;
     const existing = commentaryNotes.find((note) => note.id === id);
     if (!text) {

@@ -43,7 +43,7 @@ it("shows commentary as rows, never tool rows, and ends Completed", async () => 
   await dispatchCardsScenario({
     progress: DEFAULT_PROGRESS,
     events: [
-      preamble("Checking the build first.", "p-1"),
+      preamble("[[reply_to_current]] Checking the build first.", "p-1"),
       toolStart({ command: "pnpm build" }, { itemId: "tool-1" }),
       settle,
       toolEnd(1),
