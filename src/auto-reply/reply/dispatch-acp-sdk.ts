@@ -62,6 +62,7 @@ export async function tryDispatchAcpReplyHookCore(
     dispatcher: ctx.dispatcher,
     runId: event.runId,
     sessionKey: event.sessionKey,
+    clientCaps: event.clientCaps ?? finalizedCtx.GatewayClientCaps,
     toolsAllow: event.toolsAllow,
     images: event.images,
     abortSignal: ctx.abortSignal,

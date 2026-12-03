@@ -7,6 +7,7 @@ export type PluginHookReplyDispatchEvent = {
   ctx: FinalizedMsgContext;
   runId?: string;
   sessionKey?: string;
+  clientCaps?: string[];
   toolsAllow?: string[];
   images?: Array<{ data: string; mimeType: string }>;
   inboundAudio: boolean;

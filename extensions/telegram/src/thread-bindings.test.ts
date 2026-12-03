@@ -772,4 +772,33 @@ describe("telegram thread bindings", () => {
       deletion.mockRestore();
     }
   });
+
+  it("binds a Telegram forum topic with distinct agentId and acpAgentId antigravity", async () => {
+    const cfg = { agents: { entries: { finance: {}, "it-guy": {} } } };
+    const accountId = "multi-agent";
+    const manager = await createManager({ accountId, cfg });
+    const topicConversation = conversationFor(accountId, "-100999:topic:42");
+    const targetSessionKey = "agent:finance:acp:topic-42";
+
+    await getSessionBindingService().bind({
+      targetSessionKey,
+      targetKind: "session",
+      conversation: topicConversation,
+      metadata: {
+        agentId: "finance",
+        acpAgentId: "antigravity",
+        boundBy: "system",
+      },
+    });
+
+    const resolved = await getSessionBindingService().resolveByConversationAsync(topicConversation);
+    expect(resolved?.targetSessionKey).toBe(targetSessionKey);
+    expect(resolved?.metadata).toMatchObject({
+      agentId: "finance",
+      acpAgentId: "antigravity",
+    });
+    expect(manager.getByConversationId("-100999:topic:42")?.targetSessionKey).toBe(
+      targetSessionKey,
+    );
+  });
 });

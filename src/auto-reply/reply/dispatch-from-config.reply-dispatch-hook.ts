@@ -36,6 +36,7 @@ export function runReplyDispatchHook(
               ctx: state.ctx,
               runId: params.replyOptions?.runId,
               sessionKey: state.acpDispatchSessionKey,
+              clientCaps: state.ctx.GatewayClientCaps,
               toolsAllow: params.replyOptions?.toolsAllow,
               images: params.replyOptions?.images,
               inboundAudio: state.inboundAudio,

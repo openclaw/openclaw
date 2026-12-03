@@ -89,4 +89,26 @@ describe("dashboard WebChat ACP binding", () => {
     expect(await resolveBinding(webchatContext(siblingKey))).toBe(targetSessionKey);
     expect(await resolveBinding()).toBeUndefined();
   });
+
+  it("preserves clientCaps (inline-widgets) on PluginHookReplyDispatchEvent for bound WebChat ACP", async () => {
+    const { createReplyDispatchEvent } =
+      await import("../../auto-reply/reply/dispatch-from-config.events.js");
+    const ctx = finalizeInboundContext({
+      ...webchatContext(sessionKey, true),
+      GatewayClientCaps: ["inline-widgets"],
+    });
+    const event = createReplyDispatchEvent({
+      ctx,
+      sessionKey: targetSessionKey,
+      clientCaps: ctx.GatewayClientCaps,
+      inboundAudio: false,
+      shouldRouteToOriginating: true,
+      shouldSendToolSummaries: () => true,
+      shouldSendToolSummariesAsync: async () => true,
+      shouldSendFullToolDetails: false,
+      shouldSendFullToolDetailsAsync: async () => false,
+      sendPolicy: "allow",
+    });
+    expect(event.clientCaps).toEqual(["inline-widgets"]);
+  });
 });

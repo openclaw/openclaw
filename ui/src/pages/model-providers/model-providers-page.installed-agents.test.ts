@@ -734,3 +734,20 @@ it("retains inventory and its refresh control through a failed refresh and retry
   expect(agentRow(page, "opencode")).toBe(row);
   expect(agentText(page)).toContain("OpenCode refreshed");
 });
+
+it("displays Google Antigravity (ACP) as installed when acpx.agents.list reports antigravity", async () => {
+  const harness = createHarness("main");
+  harness.snapshot.hello!.features!.methods!.push("acpx.agents.list");
+  handleRequests(harness.request, {
+    "acpx.agents.list": async () => ({
+      agents: [agent("antigravity", "Google Antigravity", { enabled: true })],
+    }),
+    "models.list": () => ({ models: [catalogModel("acp-antigravity")] }),
+  });
+  const page = appendPage(harness.context);
+  await waitForProviders(page);
+  await waitForSolid(() => expect(agentRow(page, "antigravity")).not.toBeNull());
+  const row = agentRow(page, "antigravity")!;
+  expect(row.textContent).toContain("Google Antigravity");
+  expect(row.textContent).toContain("Installed");
+});

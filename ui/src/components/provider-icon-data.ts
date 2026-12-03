@@ -130,6 +130,7 @@ const PROVIDER_ICON_ALIASES: Readonly<Record<string, string>> = {
 
 // ACP harness ids whose agent is not named like the provider that shares its id.
 const ACP_HARNESS_LABELS: Readonly<Record<string, string>> = {
+  "acp-antigravity": "Google Antigravity (ACP)",
   "acp-copilot": "GitHub Copilot CLI",
   "acp-kilocode": "Kilo Code (ACP)",
   "acp-opencode": "OpenCode (ACP)",

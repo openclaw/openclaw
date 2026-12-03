@@ -639,6 +639,61 @@ OpenClaw defaults to `permissionMode=approve-reads` and `nonInteractivePermissio
 If you need to restrict permissions, set `nonInteractivePermissions` to `deny` so sessions deny restricted actions instead of crashing.
 </Warning>
 
+## Multi-agent Telegram forum topics and single-source MCP
+
+You can bind distinct OpenClaw agent workspaces (`agentId`) to separate Telegram
+forum topics while running all of them on `acp.agent: "antigravity"`. Each
+agent keeps its own workspace (`IDENTITY.md`, `SOUL.md`, `USER.md`,
+`MEMORY.md`, and `memory-wiki`), and top-level `mcp.servers` entries in
+`openclaw.json` are exposed to ACP sessions automatically:
+
+```json5
+{
+  agents: {
+    list: [
+      { id: "finance", workspace: "~/.openclaw/workspaces/finance" },
+      { id: "it-guy", workspace: "~/.openclaw/workspaces/it-guy" },
+    ],
+  },
+  bindings: [
+    {
+      type: "acp",
+      agentId: "finance",
+      match: {
+        channel: "telegram",
+        peer: { kind: "group", id: "-1001234567890:topic:42" },
+      },
+      acp: {
+        backend: "acpx",
+        agent: "antigravity",
+        mode: "persistent",
+      },
+    },
+    {
+      type: "acp",
+      agentId: "it-guy",
+      match: {
+        channel: "telegram",
+        peer: { kind: "group", id: "-1001234567890:topic:43" },
+      },
+      acp: {
+        backend: "acpx",
+        agent: "antigravity",
+        mode: "persistent",
+      },
+    },
+  ],
+  mcp: {
+    servers: {
+      ledger: {
+        command: "npx",
+        args: ["-y", "@example/ledger-mcp"],
+      },
+    },
+  },
+}
+```
+
 ## Related
 
 - [ACP agents](/tools/acp-agents) — overview, operator runbook, concepts

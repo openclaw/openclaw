@@ -96,6 +96,7 @@ export type AcpDispatchAttemptParams = Omit<
 > & {
   preparedTtsPreferences?: PreparedTtsPreferences;
   ctx: FinalizedRuntimeMsgContext;
+  clientCaps?: string[];
   toolsAllow?: string[];
   images?: Array<{ data: string; mimeType: string }>;
   extractedFileImages?: ExtractedFileImage[];

@@ -17,6 +17,7 @@ describe("model provider labels", () => {
     ["acp-qwen", "Qwen Code (ACP)"],
     ["acp-pi", "Pi (ACP)"],
     ["acp-copilot", "GitHub Copilot CLI"],
+    ["acp-antigravity", "Google Antigravity (ACP)"],
     ["tencent-tokenhub", "Tencent TokenHub"],
     ["vllm", "vLLM"],
     ["llmman", "llmman server"],
@@ -33,6 +34,7 @@ describe("model provider labels", () => {
     expect(hasProviderBrandIcon("llmman")).toBe(true);
     expect(hasProviderBrandIcon("acp-opencode")).toBe(true);
     expect(hasProviderBrandIcon("acp-copilot")).toBe(true);
+    expect(hasProviderBrandIcon("acp-antigravity")).toBe(true);
     expect(hasProviderBrandIcon("acp-example")).toBe(false);
   });
 });
