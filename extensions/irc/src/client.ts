@@ -144,7 +144,8 @@ export async function connectIrcClient(options: IrcClientOptions) {
     ? tls.connect({
         host: options.host,
         port: options.port,
-        servername: options.host,
+        // SNI carries host names only; Bun refuses an IP address here.
+        ...(net.isIP(options.host) ? {} : { servername: options.host }),
       })
     : net.connect({ host: options.host, port: options.port });
 
