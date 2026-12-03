@@ -638,6 +638,8 @@ export interface PreparedSystemPrompt {
   readonly text: string;
   readonly stripped: string;
   readonly instructions: string;
+  /** A null relocation records that the prompt has no movable Runtime block. */
+  readonly relocation?: Readonly<{ remainingPrompt: string; relocatable: string }> | null;
 }
 
 export interface Context {
