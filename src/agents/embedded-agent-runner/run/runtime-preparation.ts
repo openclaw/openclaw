@@ -1,8 +1,13 @@
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../../plugins/provider-model-profiles.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
+import {
+  prepareCandidateModelProfile,
+  type PreparedCandidateModelProfile,
+} from "../../model-profile-selection.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
@@ -55,6 +60,7 @@ export async function prepareEmbeddedRunTransport(input: {
     modelId: string;
     api: string;
     harnessId: string;
+    preparedModelProfile: PreparedCandidateModelProfile;
   };
 }) {
   const params = input.runParams;
@@ -203,6 +209,47 @@ export async function prepareEmbeddedRunTransport(input: {
   let { activePreparedAuthPlan } = preparedAuthPlan;
   preparedThinkingCapabilityReady = true;
   applyResolvedRuntimeModel(models.runtime);
+  const prepareProviderRuntimeHandle = () => {
+    const routeFacts = getModelProviderRequestRouteFacts(models.effective);
+    const fallbackEndpointClass = routeFacts
+      ? undefined
+      : resolveProviderEndpoint(models.effective.baseUrl, pluginMetadataSnapshot?.owners)
+          .endpointClass;
+    const providerOwner =
+      routeFacts?.providerOwner ??
+      (fallbackEndpointClass &&
+      !["default", "invalid", "local", "custom"].includes(fallbackEndpointClass)
+        ? fallbackEndpointClass
+        : undefined);
+    return {
+      ...resolveProviderRuntimePluginHandle({
+        provider,
+        providerOwner,
+        modelId,
+        config: params.config,
+        workspaceDir: input.workspaceDir,
+        env: process.env,
+        ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
+      }),
+      modelId,
+      prepared: true as const,
+    };
+  };
+  let profileRuntimeHandle = prepareProviderRuntimeHandle();
+  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) =>
+    input.refreshTransport?.preparedModelProfile ??
+    prepareCandidateModelProfile({
+      provider,
+      modelId,
+      wireModelId: models.effective.id,
+      runtime: agentHarness.id,
+      policy: resolveProviderModelProfilePolicy({
+        provider,
+        runtimeHandle: profileRuntimeHandle,
+      }),
+      previous,
+    });
+  let preparedModelProfile = prepareModelProfile(params.preparedModelProfile);
   const genericCompactionRecoveryAllowed =
     !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;
   const profileCandidates = preparedAuthAttempts.map((attempt) => attempt.profileId);
@@ -309,6 +356,8 @@ export async function prepareEmbeddedRunTransport(input: {
       commit() {
         applyResolvedRuntimeModel(nextRuntimeModel, nextResolvedModel);
         activePreparedAuthPlan = attempt.plan;
+        profileRuntimeHandle = prepareProviderRuntimeHandle();
+        preparedModelProfile = prepareModelProfile(preparedModelProfile);
       },
     };
   };
@@ -440,31 +489,8 @@ export async function prepareEmbeddedRunTransport(input: {
     }
     input.markStartupStage("auth");
     input.notifyExecutionPhase("auth", { provider, model: modelId });
-    const routeFacts = getModelProviderRequestRouteFacts(models.effective);
-    const fallbackEndpointClass = routeFacts
-      ? undefined
-      : resolveProviderEndpoint(models.effective.baseUrl, pluginMetadataSnapshot?.owners)
-          .endpointClass;
-    const providerOwner =
-      routeFacts?.providerOwner ??
-      (fallbackEndpointClass &&
-      !["default", "invalid", "local", "custom"].includes(fallbackEndpointClass)
-        ? fallbackEndpointClass
-        : undefined);
-    const providerRuntimeHandle = {
-      ...resolveProviderRuntimePluginHandle({
-        provider,
-        providerOwner,
-        modelId,
-        config: params.config,
-        workspaceDir: input.workspaceDir,
-        env: process.env,
-        ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
-      }),
-      modelId,
-      prepared: true as const,
-    };
-
+    // Keep the existing hook-owner lifetime; later retries refresh only profile facts.
+    const providerRuntimeHandle = profileRuntimeHandle;
     return {
       provider,
       modelId,
@@ -530,6 +556,7 @@ export async function prepareEmbeddedRunTransport(input: {
         runtimeAuthState: authState.runtimeAuthState,
         pluginMetadataSnapshot,
         providerRuntimeHandle,
+        preparedModelProfile,
       }),
     };
   } catch (error) {
