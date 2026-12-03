@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import {
   createMemo,
+  createSignal,
   Errored,
   For,
   isPending,
@@ -16,20 +17,20 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
-import {
-  buildAgentMainSessionKey,
-  resolveUiConfiguredMainKey,
-} from "../../lib/sessions/session-key.ts";
 import { computeSkillReasons, isSkillAvailable } from "../../lib/skills-shared.ts";
 import {
   skillApiKeyReplaceable,
   storedSkillApiKeySource,
 } from "../../lib/skills/api-key-source.ts";
 import type { ClawHubSkillSecurityVerdict } from "../../lib/skills/index.ts";
+import { showToast } from "../../lib/toast.ts";
 import { PluginReadmeWell } from "../plugins/detail-shell.tsx";
 import { MarkdownContent } from "./skill-markdown.tsx";
 import {
@@ -126,27 +127,54 @@ export function InstalledSkillPage(props: {
 }) {
   const updateLocked = createMemo(() => props.controlsLocked || !props.view.canUpdate);
   const context = useOptionalApplication();
-  const fixInChat = () => {
-    if (!context) {
+  const gateway = context && projectGateway(context.gateway);
+  const [opening, setOpening] = createSignal(false);
+  const canFixInChat = () => {
+    const snapshot = gateway?.read().snapshot;
+    return (
+      Boolean(props.view.state.skillsAgentId) &&
+      readSessionMethodAccess(snapshot, { method: "sessions.create", sessionScope: true })
+        .allowed &&
+      canCallGatewayMethod(snapshot, "chat.send", "operator.sessions.write")
+    );
+  };
+  const fixInChat = async () => {
+    const agentId = props.view.state.skillsAgentId;
+    if (!context || !agentId || opening() || !canFixInChat()) {
       return;
     }
-    const agentId = props.view.state.skillsAgentId ?? "";
-    const mainKey = resolveUiConfiguredMainKey({
-      agentsList: context.agents.state.agentsList,
-      hello: context.gateway.snapshot.hello,
+    const location = context.router.getState().location;
+    const isCurrent = () =>
+      context.router.getState().location === location && props.view.state.skillsAgentId === agentId;
+    const draft = t("skillsPage.fixLinksRequest", {
+      name: props.skill.name,
+      path: props.skill.filePath,
     });
-    const { options } = sessionNavigationTarget({
-      context,
-      face: "chat",
-      sessionKey: buildAgentMainSessionKey({ agentId, mainKey }),
-      agentId,
-      focusComposer: true,
-      draft: t("skillsPage.fixLinksRequest", {
-        name: props.skill.name,
-        path: props.skill.filePath,
-      }),
-    });
-    context.navigate("chat", options);
+    setOpening(true);
+    try {
+      const created = await context.sessions.createResult(
+        { agentId },
+        { reconciliation: "background" },
+      );
+      if (created && isCurrent()) {
+        const { options } = sessionNavigationTarget({
+          context,
+          face: "chat",
+          sessionKey: created.key,
+          agentId,
+          exactKey: true,
+          focusComposer: true,
+          draft,
+        });
+        context.navigate("chat", options);
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        showToast({ severity: "error", message: formatUiError(error) });
+      }
+    } finally {
+      setOpening(false);
+    }
   };
   const active = () =>
     props.view.state.skillOperation?.kind === "skill" &&
@@ -254,21 +282,35 @@ export function InstalledSkillPage(props: {
           </Show>
           <Show
             when={
-              context &&
-              !props.skill.disabled &&
-              isSkillAvailable(props.skill) &&
-              props.skill.missingFiles
+              !props.skill.disabled && isSkillAvailable(props.skill) && props.skill.missingFiles
             }
           >
             <InlineAlert
               tone="info"
               action={
-                <button type="button" class="btn btn--sm" onClick={fixInChat}>
-                  {t("skillsPage.fixInChat")}
-                </button>
+                canFixInChat() ? (
+                  <button
+                    type="button"
+                    class="btn btn--sm"
+                    disabled={opening()}
+                    onClick={() => void fixInChat()}
+                  >
+                    {t("skillsPage.fixInChat")}
+                  </button>
+                ) : undefined
               }
             >
-              {t("skillsPage.brokenLinksNotice")}
+              <Show
+                when={props.skill.firstMissingFile}
+                fallback={t("skillsPage.brokenLinksNotice")}
+              >
+                {(file) =>
+                  t("skillsPage.missingLinkNotice", {
+                    target: file().target,
+                    line: String(file().line),
+                  })
+                }
+              </Show>
             </InlineAlert>
           </Show>
           <Show when={reasons().length > 0}>

@@ -235,7 +235,9 @@ publishing plugin links or changing the skills.
 The Control UI runs the same check when it loads Skills: a skill that points to
 files that don't exist shows **Broken links** instead of **Ready**, the
 Installed shelf counts them, and Settings > Skills can filter for them. Run the
-command to see which files are missing.
+command to list every missing file. The skill page shows the first missing file and
+line. If you can start a chat and send messages, **Fix in chat** opens a separate
+chat for the selected agent with an unsent repair request. Your other drafts stay intact.
 
 Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
 folder advertised by the loader. For a symlinked skill, `../review/SKILL.md`
