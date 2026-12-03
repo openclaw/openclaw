@@ -92,7 +92,7 @@ export function prepareChannelRunAdmission(params: {
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   /** Captured transport identity used to decide configured-owner audience once at ingress. */
-  channelOwnerIdentity?: import("../../state/user-profiles.types.js").UserChannelIdentity;
+  channelOwnerIdentity?: import("../../gateway/operator-admission.js").ChannelSenderFacts;
   onAdmitted?: (context: AdmittedRunContext) => void;
 }): PreparedAgentRunAdmission {
   const operationalRunInstance = createOperationalRunInstanceRef(params.runId);
@@ -138,7 +138,8 @@ export function prepareChannelRunAdmission(params: {
           channelOwner:
             params.channelOwnerIdentity === undefined
               ? undefined
-              : isChannelOwner(params.cfg, params.channelOwnerIdentity),
+              : params.channelOwnerIdentity.authentication === "verified" &&
+                isChannelOwner(params.cfg, params.channelOwnerIdentity),
           facts: {
             runId: params.runId,
             agentId: params.agentId,

@@ -383,3 +383,49 @@ it("does not reuse a closed injected bridge on the next serverless turn", async 
     },
   );
 });
+
+it("keeps a newer overlapping oneshot MCP registration when the older handle closes", async () => {
+  await withProcessRuntime("acpx-session-mcp-overlap", async ({ runtime }) => {
+    const target = {
+      ...fixtureSession("session-mcp-overlap", "oneshot"),
+      agentId: "main",
+      mcpServers: [
+        {
+          name: "user-server",
+          command: process.execPath,
+          args: ["-e", "process.exit(0)"],
+          env: [{ name: "OWNER", value: "older" }],
+        },
+      ],
+    };
+    const older = await runtime.ensureSession(target);
+    const newer = await runtime.ensureSession({
+      ...target,
+      mcpServers: [{ ...target.mcpServers[0], env: [{ name: "OWNER", value: "newer" }] }],
+    });
+    await runtime.close({ handle: older, reason: "older overlapping handle" });
+    const result = await promptJson(runtime, newer, "newer registration", "newer-registration");
+    expect(result.mcpServers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          env: expect.arrayContaining([expect.objectContaining({ value: "newer" })]),
+        }),
+      ]),
+    );
+    await runtime.close({ handle: newer, reason: "newer handle complete" });
+  });
+});
+
+it("cleans up its MCP registration when ensureSession fails", async () => {
+  await withProcessRuntime("acpx-session-mcp-launch-failure", async ({ runtime }) => {
+    const target = {
+      ...fixtureSession("session-mcp-launch-failure"),
+      agentId: "main",
+      agentCommand: ["missing-acp-executable-openclaw-test"],
+      mcpServers: mcpServers("main", "session-mcp-launch-failure"),
+    };
+    await expect(runtime.ensureSession(target)).rejects.toThrow();
+    const registrations = Reflect.get(runtime, "sessionMcpServersByKey") as Map<string, unknown>;
+    expect(registrations.has("session-mcp-launch-failure")).toBe(false);
+  });
+});

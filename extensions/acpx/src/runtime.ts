@@ -384,7 +384,11 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly sessionMcpServersScope = new AsyncLocalStorage<
     readonly AcpRuntimeMcpServer[] | undefined
   >();
-  private readonly sessionMcpServersByKey = new Map<string, readonly AcpRuntimeMcpServer[]>();
+  private readonly sessionMcpServersByKey = new Map<
+    string,
+    { owner: symbol; servers: readonly AcpRuntimeMcpServer[] }
+  >();
+  private readonly sessionMcpRegistrationOwners = new WeakMap<object, symbol>();
   private readonly probe: AcpxRuntimeProbe;
   private readonly pluginToolsMcpBridgeEnabled: boolean;
   private readonly openclawToolsMcpBridgeEnabled: boolean;
@@ -458,7 +462,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             const injectedServers = this.mcpHttpBridgeEnabled
               ? (this.sessionMcpServersScope.getStore() ??
                 (target?.sessionKey
-                  ? this.sessionMcpServersByKey.get(target.sessionKey)
+                  ? this.sessionMcpServersByKey.get(target.sessionKey)?.servers
                   : undefined))
               : undefined;
             if (injectedServers?.length) {
@@ -1020,38 +1024,54 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       : ensureInput;
     const bridgeSessionKey =
       resolveBridgeSession(logicalInput)?.sessionKey ?? logicalInput.sessionKey;
+    const registrationOwner = Symbol("acpx-session-mcp-registration");
     if (bridgeSessionKey) {
-      // A serverless turn must replace the previous turn's registration too.
-      this.sessionMcpServersByKey.set(bridgeSessionKey, logicalInput.mcpServers ?? []);
+      this.sessionMcpServersByKey.set(bridgeSessionKey, {
+        owner: registrationOwner,
+        servers: logicalInput.mcpServers ?? [],
+      });
     }
-    const handle = await this.sessionMcpServersScope.run(logicalInput.mcpServers, () =>
-      this.runWithLaunchLease({
-        agent: restoredInput.agent,
-        sessionKey: ensureInput.sessionKey,
-        command: stableLaunchCommand,
-        reusableCommand: restoration?.reusableCommand,
-        run: () =>
-          this.withCodexWrapperDiagnostics({
-            command: stableLaunchCommand,
-            fallbackCode: "ACP_SESSION_INIT_FAILED",
-            run: () => {
-              this.generationRegistry.assertCurrentGeneration(generation);
-              return codexModelOverride
-                ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
-                : ensureSessionWithModelRef((request) => {
-                    this.generationRegistry.assertCurrentGeneration(generation);
-                    return delegate.ensureSession(request);
-                  }, restoredInput);
-            },
-          }),
-      }),
-    );
-    return {
+    let handle: OpenClawRuntimeHandle;
+    try {
+      handle = await this.sessionMcpServersScope.run(logicalInput.mcpServers ?? [], () =>
+        this.runWithLaunchLease({
+          agent: restoredInput.agent,
+          sessionKey: ensureInput.sessionKey,
+          command: stableLaunchCommand,
+          reusableCommand: restoration?.reusableCommand,
+          run: () =>
+            this.withCodexWrapperDiagnostics({
+              command: stableLaunchCommand,
+              fallbackCode: "ACP_SESSION_INIT_FAILED",
+              run: () => {
+                this.generationRegistry.assertCurrentGeneration(generation);
+                return codexModelOverride
+                  ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
+                  : ensureSessionWithModelRef((request) => {
+                      this.generationRegistry.assertCurrentGeneration(generation);
+                      return delegate.ensureSession(request);
+                    }, restoredInput);
+              },
+            }),
+        }),
+      );
+    } catch (error) {
+      if (
+        bridgeSessionKey &&
+        this.sessionMcpServersByKey.get(bridgeSessionKey)?.owner === registrationOwner
+      ) {
+        this.sessionMcpServersByKey.delete(bridgeSessionKey);
+      }
+      throw error;
+    }
+    const ownedHandle = {
       ...handle,
       ...logicalTarget,
       ...(appliedModel ? { appliedModel } : {}),
       ...(dropInheritedCodexMax ? { appliedThinking: { kind: "dropped" as const } } : {}),
     };
+    this.sessionMcpRegistrationOwners.set(ownedHandle, registrationOwner);
+    return ownedHandle;
   }
 
   async *runTurn(input: Parameters<AcpRuntime["runTurn"]>[0]): AsyncIterable<AcpRuntimeEvent> {
@@ -1361,7 +1381,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         }
         const bridgeSessionKey =
           resolveBridgeSession(input.handle)?.sessionKey ?? input.handle.sessionKey;
-        this.sessionMcpServersByKey.delete(bridgeSessionKey);
+        const registrationOwner = this.sessionMcpRegistrationOwners.get(input.handle);
+        if (
+          registrationOwner &&
+          this.sessionMcpServersByKey.get(bridgeSessionKey)?.owner === registrationOwner
+        ) {
+          this.sessionMcpServersByKey.delete(bridgeSessionKey);
+        }
         // Oneshot sessions can share the logical key without sharing physical
         // records. Closing one handle cannot retire another record's live lane.
         const recordId =

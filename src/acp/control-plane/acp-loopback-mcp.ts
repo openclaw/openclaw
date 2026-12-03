@@ -55,6 +55,7 @@ export type AcpLoopbackMessagingEvidence = {
 export type PreparedAcpTurnLoopbackMcp = {
   acpMcpServer: AcpRuntimeMcpServer;
   getMessagingEvidence: () => AcpLoopbackMessagingEvidence;
+  drain: () => Promise<void>;
   cleanup: () => Promise<void>;
 };
 
@@ -345,17 +346,16 @@ export async function prepareAcpTurnLoopbackMcp(
       },
     });
 
+    const drain = async () => {
+      await waitForMcpLoopbackToolCallCaptureIdle(sessionIdentity.captureKey, { timeoutMs: 2_000 });
+    };
     let cleanedUp = false;
     const cleanup = async () => {
       if (cleanedUp) {
         return;
       }
       cleanedUp = true;
-      await Promise.allSettled([
-        Promise.resolve().then(() =>
-          waitForMcpLoopbackToolCallCaptureIdle(sessionIdentity.captureKey, { timeoutMs: 2_000 }),
-        ),
-      ]);
+      await Promise.allSettled([drain()]);
       deactivateMcpLoopbackClientGrantCapture({
         token: sessionIdentity.token,
         runtimeOwnerToken: runtime.ownerToken,
@@ -378,6 +378,7 @@ export async function prepareAcpTurnLoopbackMcp(
         messagingToolSentTargets: [...messagingToolSentTargets],
         toolMediaUrls: [...toolMediaUrls],
       }),
+      drain,
       cleanup,
     };
   } catch (error) {

@@ -644,6 +644,8 @@ export async function tryDispatchAcpReplyCore(
         channelId: params.ctx.Provider ?? params.ctx.Surface ?? "",
         accountId: effectiveDispatchAccountId ?? "",
         senderId: params.ctx.SenderId ?? "",
+        // SenderId alone is a transport claim; ACP dispatch has no verified sender fact here.
+        authentication: "asserted",
       },
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
@@ -851,6 +853,8 @@ export async function tryDispatchAcpReplyCore(
   } catch (err) {
     turnFailure = err;
     params.turnAdoption?.assertCurrent();
+    await loopbackMcp?.drain();
+    messagingEvidence = loopbackMcp?.getMessagingEvidence();
     const acpError = toAcpRuntimeError({
       error: err,
       fallbackCode: "ACP_TURN_FAILED",

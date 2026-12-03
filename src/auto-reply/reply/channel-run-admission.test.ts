@@ -262,7 +262,12 @@ it.each([
     const cfg = { commands: { ownerAllowFrom: ["discord:owner-1"] } };
     const prepared = prepare({
       cfg,
-      channelOwnerIdentity: { channelId: "discord", accountId: "default", senderId },
+      channelOwnerIdentity: {
+        channelId: "discord",
+        accountId: "default",
+        senderId,
+        authentication: "verified",
+      },
     });
     // Policy changes after admission starts do not change the captured audience fact.
     const admittedPromise = prepared.admit("acp");
@@ -271,3 +276,16 @@ it.each([
     expect(admitted.channelOwner).toBe(expected);
   },
 );
+
+it("does not admit an asserted owner-shaped sender as channel owner", async () => {
+  const prepared = prepare({
+    cfg: { commands: { ownerAllowFrom: ["discord:owner-1"] } },
+    channelOwnerIdentity: {
+      channelId: "discord",
+      accountId: "default",
+      senderId: "owner-1",
+      authentication: "asserted",
+    },
+  });
+  expect((await prepared.admit("acp")).channelOwner).toBe(false);
+});

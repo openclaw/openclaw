@@ -149,6 +149,7 @@ const transcriptMocks = vi.hoisted(() => ({
 
 const loopbackMcpMocks = vi.hoisted(() => ({
   didSendViaMessagingTool: false,
+  drain: vi.fn(async () => {}),
   cleanup: vi.fn(async () => {}),
 }));
 
@@ -173,6 +174,7 @@ vi.mock("../../acp/control-plane/acp-loopback-mcp.js", () => ({
       messagingToolSentTargets: [],
       toolMediaUrls: [],
     }),
+    drain: loopbackMcpMocks.drain,
     cleanup: loopbackMcpMocks.cleanup,
   })),
 }));
@@ -429,6 +431,8 @@ describe("tryDispatchAcpReplyCore", () => {
   });
   beforeEach(() => {
     loopbackMcpMocks.didSendViaMessagingTool = false;
+    loopbackMcpMocks.drain.mockReset();
+    loopbackMcpMocks.drain.mockImplementation(async () => {});
     loopbackMcpMocks.cleanup.mockClear();
     auditMocks.emitAcpLifecycleStart.mockReset();
     auditMocks.emitAcpRuntimeEvent.mockReset();
@@ -1336,6 +1340,17 @@ describe("tryDispatchAcpReplyCore", () => {
       expect(dispatcherCall(dispatcher.sendFinalReply).text).toContain(error.message);
     },
   );
+
+  it("drains loopback messaging capture before deciding failed-turn final delivery", async () => {
+    managerMocks.runTurn.mockRejectedValueOnce(new Error("turn failed after tool send"));
+    loopbackMcpMocks.drain.mockImplementationOnce(async () => {
+      loopbackMcpMocks.didSendViaMessagingTool = true;
+    });
+    const { dispatcher } = createDispatcher();
+    await runDispatch({ bodyForAgent: "send then fail", dispatcher });
+    expect(loopbackMcpMocks.drain).toHaveBeenCalledOnce();
+    expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
 
   it("honors the configured default account when checking bound-session identity notices", async () => {
     const canonicalSessionKey = "agent:main:main";
