@@ -47,7 +47,13 @@ struct ShareDestinationTests {
     @Test func `caps the recent sessions and skips blank titles`() {
         let sessions = (1...9).map { ("agent:molty:ios-\($0)", $0 == 2 ? "  " : "Chat \($0)") }
         let choices = ShareDestinationPlan.choices(homeKey: self.home, recent: self.recent(sessions), limit: 3)
-        #expect(choices.map(\.title) == ["Main chat", "Chat 1", "Chat 3", "Chat 4"])
+        #expect(choices.map(\.title) == ["Main chat", "Chat 1", "Chat 3"])
+    }
+
+    @Test func `shows at most five conversations, the main chat included`() {
+        let sessions = (1...9).map { ("agent:molty:ios-\($0)", "Chat \($0)") }
+        let choices = ShareDestinationPlan.choices(homeKey: self.home, recent: self.recent(sessions))
+        #expect(choices.map(\.title) == ["Main chat", "Chat 1", "Chat 2", "Chat 3", "Chat 4"])
     }
 
     @Test func `a bare main Home uses the list the app saved for it`() {

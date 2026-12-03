@@ -33,12 +33,13 @@ enum ShareRecipientLook: Equatable {
 /// Which conversations the sheet offers, in a fixed order: the agent's main chat first,
 /// then the sessions the app saw most recently for the same agent.
 enum ShareDestinationPlan {
-    static let maximumRecentChoices = 5
+    /// Conversation chips in the "To" row, the main chat included; "+" comes on top of these.
+    static let maximumConversationChips = 5
 
     static func choices(
         homeKey: String,
         recent: ShareRecentDestinations?,
-        limit: Int = maximumRecentChoices) -> [ShareDestinationChoice]
+        limit: Int = maximumConversationChips) -> [ShareDestinationChoice]
     {
         // Another agent's sessions are not reachable from this destination.
         let sessions = self.sharesAgent(homeKey: homeKey, recent: recent) ? recent?.sessions ?? [] : []
@@ -50,7 +51,7 @@ enum ShareDestinationPlan {
                   let title = session.title.trimmedNonEmpty else { return nil }
             return ShareDestinationChoice(sessionKey: session.sessionKey, title: title)
         }
-        return [ShareDestinationChoice(sessionKey: homeKey, title: homeTitle)] + others.prefix(limit)
+        return [ShareDestinationChoice(sessionKey: homeKey, title: homeTitle)] + others.prefix(max(limit - 1, 0))
     }
 
     /// The saved list belongs to this main chat when the app saved it for the same key, or for the same agent.

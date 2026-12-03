@@ -5444,7 +5444,7 @@ extension NodeAppModel {
         from entries: [OpenClawChatSessionEntry],
         mainSessionKey: String,
         agentID: String?,
-        limit: Int = 8) -> [ShareRecentSession]
+        limit: Int = 5) -> [ShareRecentSession]
     {
         // The list names the main chat "agent:<id>:main" while the relay may hold the bare "main".
         var homeKeys: Set<String> = [mainSessionKey]
