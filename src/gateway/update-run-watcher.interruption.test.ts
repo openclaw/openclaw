@@ -193,6 +193,40 @@ it("recovers an acknowledged terminal notice hidden by newer update history", as
   );
 });
 
+it.each(["ready", "stopped"])("defers history until plugin attachment (%s)", async (outcome) => {
+  const previous = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
+  finishUpdateRun(previous.runId, { status: "succeeded" });
+  const active = createUpdateRun({ trigger: "cli" });
+  const attached = createDeferredCore();
+  const broadcast = vi.fn();
+  vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
+  watcher = startUpdateRunWatcher({
+    lifecycle,
+    broadcast,
+    log: { warn: vi.fn() },
+    waitForNoticeRecovery: () => attached.promise,
+  });
+  await vi.waitFor(() =>
+    expect(broadcast).toHaveBeenCalledWith(
+      "update.run.changed",
+      expect.objectContaining({ runId: active.runId }),
+    ),
+  );
+  expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
+  if (outcome === "stopped") {
+    await watcher.stop();
+    expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
+  } else {
+    attached.resolve();
+    await vi.waitFor(() =>
+      expect(notifyUpdateRunPhase).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ runId: previous.runId }),
+      ),
+    );
+  }
+});
+
 it("observes an active update while historical notice delivery is pending", async () => {
   openOpenClawStateDatabase();
   const previous = createUpdateRun({ trigger: "cli" });

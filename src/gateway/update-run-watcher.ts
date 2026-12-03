@@ -1,3 +1,4 @@
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import type { UpdateCheckLifecycle } from "../infra/update-check-lifecycle.js";
@@ -32,6 +33,7 @@ export function startUpdateRunWatcher(params: {
   lifecycle: UpdateCheckLifecycle;
   broadcast: GatewayBroadcastFn;
   log: { warn: (message: string) => void };
+  waitForNoticeRecovery?: () => Promise<unknown>;
 }): { stop: () => Promise<void> } {
   const work = new AsyncWorkScope();
   const scheduler = params.lifecycle.scheduler.scope();
@@ -59,6 +61,10 @@ export function startUpdateRunWatcher(params: {
     // activity or hold an active update's notice behind a slow transport.
     history = work
       .track(async () => {
+        // Deferred plugins must attach before an absent route can become a final skip.
+        if (params.waitForNoticeRecovery) {
+          await waitForAbortSignal(work.signal, params.waitForNoticeRecovery());
+        }
         while (historyRequested && !work.isClosing) {
           historyRequested = false;
           let before: { createdAtMs: number; runId: string } | undefined;

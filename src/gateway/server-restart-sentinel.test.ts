@@ -1290,12 +1290,14 @@ describe("scheduleRestartSentinelWake", () => {
           channel: "telegram",
           to: "changed-room",
           accountId: "changed-account",
-          threadId: "changed-topic",
         };
         sentinel.payload.threadId = "changed-topic";
       }
       mocks.readRestartSentinel.mockResolvedValue(sentinel);
-      mocks.resolveOutboundTarget.mockImplementation((params) => ({ ok: true, to: params.to }));
+      mocks.resolveOutboundTarget.mockImplementation((params) => ({
+        ok: true,
+        to: params?.to ?? "missing",
+      }));
       mocks.getRuntimeConfig.mockReturnValue({
         commands: { ownerAllowFrom: ["telegram:room-77", "telegram:changed-room"] },
       });
