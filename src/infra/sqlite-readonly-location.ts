@@ -63,6 +63,8 @@ type SourceSidecars = {
 
 type SourceJournalMode = "empty" | "rollback" | "unknown" | "wal";
 export class SqliteSourceChangedError extends Error {}
+class SqliteCopyContentChangedError extends SqliteSourceChangedError {}
+class SqliteCopyNeverStabilizedError extends SqliteSourceChangedError {}
 
 function statIfPresent(pathname: string): BigIntStats | undefined {
   try {
@@ -327,7 +329,7 @@ function* createStableReadOnlyCopyInTempDirectory(
         const copied = copyPrefix?.();
         assertPinnedIdentityUnchanged(wal);
         if (copied === false) {
-          throw new SqliteSourceChangedError(
+          throw new SqliteCopyContentChangedError(
             `SQLite WAL generation changed while copying: ${pathname}`,
           );
         }
@@ -350,7 +352,9 @@ function* createStableReadOnlyCopyInTempDirectory(
       for (const suffix of sidecarSuffixes) {
         if (!sourceMatchesCopy(`${pathname}${suffix}`, `${snapshotPath}${suffix}`)) {
           const label = suffix === "-wal" ? "WAL" : "rollback journal";
-          throw new SqliteSourceChangedError(`SQLite ${label} changed while copying: ${pathname}`);
+          const ChangeError =
+            suffix === "-wal" ? SqliteCopyContentChangedError : SqliteSourceChangedError;
+          throw new ChangeError(`SQLite ${label} changed while copying: ${pathname}`);
         }
       }
       assertExpectedSidecars(pathname, sidecars);
@@ -360,7 +364,7 @@ function* createStableReadOnlyCopyInTempDirectory(
       const mainUnchanged = sourceMatchesCopy(pathname, firstPath, expectedSourceIdentity);
       assertExpectedSidecars(pathname, sidecars);
       if (!mainUnchanged) {
-        throw new SqliteSourceChangedError(
+        throw new SqliteCopyContentChangedError(
           `SQLite main database changed while copying: ${pathname}`,
         );
       }
@@ -586,6 +590,7 @@ function* prepareArtifactPreservingCopy(
 ): Generator<CopyRequest, PreparedSqliteReadOnlyLocation, void> {
   const canonicalPath = fs.realpathSync.native(pathname);
   let lastChange: Error | undefined;
+  let onlyContentChanges = true;
   for (let attempt = 0; attempt < MAX_SNAPSHOT_ATTEMPTS; attempt += 1) {
     try {
       const journalMode = readSourceJournalMode(canonicalPath, expectedSourceIdentity);
@@ -603,10 +608,14 @@ function* prepareArtifactPreservingCopy(
         throw error;
       }
       lastChange = error;
+      onlyContentChanges &&= error instanceof SqliteCopyContentChangedError;
       waitForSnapshotRetrySync(attempt);
     }
   }
-  throw new SqliteSourceChangedError(
+  const ChangeError = onlyContentChanges
+    ? SqliteCopyNeverStabilizedError
+    : SqliteSourceChangedError;
+  throw new ChangeError(
     `SQLite source did not stabilize after ${MAX_SNAPSHOT_ATTEMPTS} read-only inspection attempts (the database may be under concurrent write activity): ${canonicalPath}. Wait a moment for write activity to settle, then retry the inspection`,
     {
       cause: lastChange,
@@ -625,14 +634,45 @@ export function prepareSqliteReadOnlyLocationSyncInProcess(
 }
 
 /** Artifact-preserving acquisition with native CoW where supported, in the isolated child. */
-export function prepareSqliteReadOnlyCopyInProcess(
+export async function prepareSqliteReadOnlyCopyInProcess(
   pathname: string,
   stagingRoot?: string,
   expectedSourceIdentity?: DatabaseFileIdentity,
 ): Promise<PreparedSqliteReadOnlyLocation> {
-  return copyPreparedLocation(
-    prepareArtifactPreservingCopy(pathname, stagingRoot, expectedSourceIdentity),
-  );
+  try {
+    return await copyPreparedLocation(
+      prepareArtifactPreservingCopy(pathname, stagingRoot, expectedSourceIdentity),
+    );
+  } catch (error) {
+    if (!(error instanceof SqliteCopyNeverStabilizedError)) {
+      throw error;
+    }
+    const canonicalPath = fs.realpathSync.native(pathname);
+    const source = openPinnedFile(canonicalPath, expectedSourceIdentity);
+    try {
+      const sidecars = readSourceSidecars(canonicalPath);
+      if (
+        readSourceJournalMode(canonicalPath, expectedSourceIdentity) !== "wal" ||
+        !sidecars.wal ||
+        !sidecars.shm ||
+        sidecars.journal
+      ) {
+        throw error;
+      }
+      // Leave idle and crashed families on the byte-preserving path; only
+      // sustained content changes in an indexed WAL family use native backup.
+      const prepared = await createOnlineReadOnlyBackup(canonicalPath, stagingRoot);
+      try {
+        assertPinnedIdentityUnchanged(source);
+      } catch (identityError) {
+        prepared.cleanup();
+        throw identityError;
+      }
+      return prepared;
+    } finally {
+      fs.closeSync(source.descriptor);
+    }
+  }
 }
 
 /** Fixed metadata inspection in the read-only child; no payload scan or backup

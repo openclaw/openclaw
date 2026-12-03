@@ -7,8 +7,10 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { startSqliteConcurrentWriter } from "./sqlite-concurrent-writer.test-support.js";
+import * as copies from "./sqlite-file-copy.js";
 import { readMainDatabasePosixLocks } from "./sqlite-posix-locks.test-support.js";
 import {
+  prepareSqliteReadOnlyCopyInProcess,
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyLocationSyncInProcess,
   SqliteSourceChangedError,
@@ -64,6 +66,34 @@ function readLogicalFamily(pathname: string): Map<string, Buffer> {
 }
 
 describe("prepareSqliteReadOnlyLocation", () => {
+  it("takes a consistent online backup when verified WAL churn exhausts byte copies", async () => {
+    const source = createTempDatabasePath("CREATE TABLE writes (id INTEGER PRIMARY KEY)");
+    const writer = startSqliteConcurrentWriter(source, "WAL");
+    writers.push(writer);
+    await writer.waitFor("ready");
+    const copy = copies.copySqliteFile;
+    const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
+      const result = await copy(...args);
+      if (args[0] === source) {
+        // Force the same copy mismatch as a checkpoint updating the main file.
+        const bytes = fs.readFileSync(args[1]);
+        bytes.writeUInt32BE(bytes.readUInt32BE(60) + 1, 60);
+        fs.writeFileSync(args[1], bytes);
+      }
+      return result;
+    });
+    const prepared = await prepareSqliteReadOnlyCopyInProcess(source);
+    try {
+      using snapshot = new sqlite.DatabaseSync(prepared.location, { readOnly: true });
+      const row = snapshot.prepare("SELECT count(*) AS count FROM writes").get();
+      expect(row?.count).toBeGreaterThan(0);
+      expect(Number(row?.count) % 32).toBe(0);
+      expect(raw.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      expect(prepared.cleanup()).toBe(true);
+    }
+  });
+
   it("keeps each scoped artifact-preserving inspection byte-neutral across writer commits", async () => {
     const cacheRoot = path.join(tempDirs.make("openclaw-sqlite-snapshot-cache-"), "missing");
     const databasePath = createTempDatabasePath();
