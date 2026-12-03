@@ -147,7 +147,7 @@ describe("automatic release campaigns", () => {
       }),
     );
     expect(listUpdateRuns()[0]).toMatchObject({ runId, phase: "restarting", status: "running" });
-    expect(restart).toHaveBeenCalledExactlyOnceWith({ reason: "update.auto" });
+    expect(restart).toHaveBeenCalledExactlyOnceWith({ reason: "update.auto", updateRunId: runId });
   });
 
   it.each([false, true])(
@@ -162,7 +162,10 @@ describe("automatic release campaigns", () => {
       });
 
       if (pluginsChanged) {
-        expect(restart).toHaveBeenCalledExactlyOnceWith({ reason: "update.auto" });
+        expect(restart).toHaveBeenCalledExactlyOnceWith({
+          reason: "update.auto",
+          updateRunId: runId,
+        });
       } else {
         expect(restart).not.toHaveBeenCalled();
       }

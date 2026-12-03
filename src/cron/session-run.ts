@@ -266,7 +266,7 @@ export async function runCronSessionTurn(
             assertCurrent,
           });
           assertCurrent();
-          const { commandBody } = await buildCronCommandBody({
+          const { commandBody } = buildCronCommandBody({
             job,
             cfg,
             message,

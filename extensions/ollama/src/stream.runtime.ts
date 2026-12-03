@@ -102,7 +102,7 @@ const OLLAMA_OPTION_PARAM_KEYS = new Set([
   "num_thread",
 ]);
 
-const OLLAMA_TOP_LEVEL_PARAM_KEYS = new Set(["format", "keep_alive", "truncate", "shift"]);
+const OLLAMA_TOP_LEVEL_PARAM_KEYS = new Set(["keep_alive", "truncate", "shift"]);
 
 /**
  * Resolves num_ctx for native /api/chat requests:
@@ -442,10 +442,10 @@ function createRawOllamaStreamFn(
         const responseFormat =
           ollamaTools.length > 0
             ? undefined
-            : resolveOllamaResponseFormat(options?.responseFormat, {
+            : (resolveOllamaResponseFormat(options?.responseFormat, {
                 baseUrl,
                 modelId: model.id,
-              });
+              }) ?? model.params?.format);
         // Direct completions skip the agent wrapper; configured thinking still wins over off.
         const think =
           resolveOllamaConfiguredThink(model, supportsNativeOllamaMax(model, baseUrl)) ??

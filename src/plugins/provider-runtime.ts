@@ -10,7 +10,7 @@ import {
   prepareModelProfilePrompt,
   resolveModelProfilePrompt,
 } from "../agents/model-profile-prompt.js";
-import type { PreparedModelProfile } from "../agents/model-profile.js";
+import type { PreparedModelProfile } from "../agents/model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../agents/model-profiles/built-in.js";
 import {
   applyPluginTextReplacements,
