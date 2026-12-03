@@ -96,10 +96,10 @@ it.each([
     // GitHub reports the repository private; verified account 101 (login "guest") can read it.
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      const path = new URL(url).pathname;
-      const body = path.endsWith("/user/101")
+      const pathname = new URL(url).pathname;
+      const body = pathname.endsWith("/user/101")
         ? { id: 101, login: "guest" }
-        : path.endsWith("/collaborators/guest/permission")
+        : pathname.endsWith("/collaborators/guest/permission")
           ? { permission: "read", user: { id: 101 } }
           : { visibility: "private" };
       return new Response(JSON.stringify(body), {
