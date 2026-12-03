@@ -3,7 +3,11 @@ import {
   resolveThinkingSelectionForModel,
   type ThinkingCatalogResolver,
 } from "../auto-reply/thinking.js";
-import { normalizeThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
+import {
+  normalizeThinkLevel,
+  type ThinkLevel,
+  type ThinkingCatalogEntry,
+} from "../auto-reply/thinking.shared.js";
 import { MODEL_APIS } from "../config/model-config-vocabulary.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderThinkingPolicySource } from "../plugins/provider-thinking.types.js";
@@ -20,7 +24,7 @@ type ThinkingDefaultParams = {
   cfg: OpenClawConfig;
   provider: string;
   model: string;
-  catalog?: ModelCatalogEntry[];
+  catalog?: ThinkingCatalogEntry[];
   agentRuntime?: string | null;
   preparedModelProfile?: PreparedCandidateModelProfile;
   agentId?: string;

@@ -4,8 +4,8 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { Model } from "../../../llm/types.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
+import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { resolveRunModelFallbacksOverride } from "../../agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../defaults.js";
 import type { AgentHarnessPluginSelection } from "../../harness/runtime-plugin-load-plan.js";
@@ -114,7 +114,10 @@ export function resolveInitialThinkLevel(params: {
   provider: string;
   modelId: string;
   model: Partial<
-    Pick<Model, "api" | "baseUrl" | "compat" | "id" | "params" | "reasoning" | "thinkingLevelMap">
+    Pick<
+      ProviderRuntimeModel,
+      "api" | "baseUrl" | "compat" | "id" | "params" | "reasoning" | "thinkingLevelMap"
+    >
   >;
   agentRuntime?: string;
   preparedModelProfile?: PreparedCandidateModelProfile;
