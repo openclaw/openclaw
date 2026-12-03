@@ -1,5 +1,16 @@
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
+import {
+  createJwt,
+  sseResponse,
+} from "../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
+import {
+  completed,
+  message,
+  outputItem,
+  reasoning,
+} from "../../packages/ai/src/transports/openai-responses-stream-parity.test-helpers.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { attachModelProviderRequestTransport } from "../agents/provider-request-config.js";
 import type { ProviderStreamOptions } from "../llm/types.js";
@@ -444,6 +455,114 @@ describe("image runtime cancellation and retries", () => {
       expect(transform).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([true, false])(
+    "maps Codex image reasoning once on the wire, including a reasoning-only retry (reasoning: %s)",
+    async (supportsReasoning) => {
+      vi.stubEnv("OPENAI_API_KEY", "");
+      const apiKey = createJwt();
+      getApiKeyForModelMock.mockResolvedValue({
+        apiKey,
+        source: "profile:openai:default",
+        mode: "oauth",
+      });
+      mockImageModel({
+        provider: "openai",
+        id: "gpt-6-astra",
+        api: "openai-chatgpt-responses",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        headers: { "content-encoding": "identity" },
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        reasoning: supportsReasoning,
+        thinkingLevelMap: { low: "medium", medium: "high" },
+      });
+      completeMock.mockImplementation((model, context, options) =>
+        defaultLlmRuntime.complete(model, context, { ...options, transport: "sse" }),
+      );
+      const thought = reasoning("rs_image", "thinking", "fixture-ciphertext");
+      fetchMock
+        .mockResolvedValueOnce(
+          sseResponse(
+            outputItem("added", thought, 0),
+            outputItem("done", thought, 0),
+            completed("resp_first", [thought]),
+          ),
+        )
+        .mockResolvedValueOnce(
+          sseResponse(completed("resp_retry", [message("msg_image", "codex vision ok")])),
+        );
+
+      await expect(
+        describeImageWithModelCore(
+          request(
+            { provider: "openai", model: "gpt-6-astra" },
+            {
+              authStore: {
+                version: 1,
+                profiles: {
+                  "openai:default": {
+                    type: "oauth",
+                    provider: "openai",
+                    access: apiKey,
+                    refresh: "test-refresh",
+                    expires: Date.now() + 60_000,
+                  },
+                },
+              },
+            },
+          ),
+        ),
+      ).resolves.toEqual({ text: "codex vision ok", model: "gpt-6-astra" });
+      expect(
+        fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(init.body).reasoning]),
+      ).toEqual([
+        [
+          "https://chatgpt.com/backend-api/codex/responses",
+          supportsReasoning ? { effort: "medium", summary: "auto" } : undefined,
+        ],
+        [
+          "https://chatgpt.com/backend-api/codex/responses",
+          supportsReasoning ? { effort: "medium" } : undefined,
+        ],
+      ]);
+    },
+  );
+
+  it("retries mandatory-reasoning native OpenAI Responses models with low instead of none", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "test-token");
+    getApiKeyForModelMock.mockResolvedValue({
+      apiKey: "test-token",
+      source: "test",
+      mode: "api-key",
+    });
+    mockImageModel({
+      provider: "openai",
+      id: "gpt-6-astra",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      reasoning: true,
+    });
+    const completion = imageCompletion("openai-responses", "openai", "gpt-6-astra", "retry ok");
+    completeMock
+      .mockResolvedValueOnce({
+        ...completion,
+        content: [{ type: "thinking", thinking: "x", thinkingSignature: "reasoning_content" }],
+      })
+      .mockImplementationOnce(async (model, _context, options) => {
+        const onPayload = expectDefined(options.onPayload, "retry payload transform");
+        expect(
+          await onPayload(
+            { reasoning: { effort: "high" }, include: ["reasoning.encrypted_content"] },
+            model,
+          ),
+        ).toEqual({ reasoning: { effort: "low" } });
+        return completion;
+      });
+
+    await expect(
+      describeImageWithModelCore(request({ provider: "openai", model: "gpt-6-astra" })),
+    ).resolves.toEqual({ text: "retry ok", model: "gpt-6-astra" });
+  });
 
   it("does not start the reasoning-only retry after caller cancellation", async () => {
     const controller = new AbortController();

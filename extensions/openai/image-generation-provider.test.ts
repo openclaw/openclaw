@@ -817,6 +817,7 @@ describe("openai image generation provider", () => {
             },
           ],
           instructions: "You are an image generation assistant.",
+          reasoning: { effort: "low" },
           stream: true,
           store: false,
           tools: [
