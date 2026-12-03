@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -21,7 +22,7 @@ suite.define(() => {
           label: "Workspace review",
         } satisfies GatewaySessionRow;
         const now = Date.now();
-        const children = Array.from({ length: 4_115 }, (_, i): GatewaySessionRow => {
+        const children = Array.from({ length: 4_115 }, (_, i) => {
           // The sixteen working agents are older than every finished one.
           const running = i >= 4_099;
           return {
@@ -34,9 +35,10 @@ suite.define(() => {
             label: running ? `Review workspace change ${i - 4_098}` : `Completed review ${i + 1}`,
             status: running ? "running" : "done",
             hasActiveRun: running,
+            hasActiveSubagentRun: running,
             activeRunIds: running ? [`run-${i}`] : [],
             updatedAt: now - i,
-          };
+          } satisfies GatewaySessionRow;
         });
         const firstWorking = children[4_099]!;
         const gateway = await installMockGateway(page, {
@@ -88,13 +90,19 @@ suite.define(() => {
           path.join(suite.artifactDir, "working-before-finished-panel.png"),
           frame.elements[0]!.png,
         );
-        expect(
-          (await gateway.getRequests("sessions.list", finishedQuery)).map((r) => r.params),
-        ).toEqual([expect.objectContaining({ limit: 10 })]);
-
         await gateway.resolveDeferred("sessions.list", undefined, { match: finishedQuery });
         const done = panel.locator(".subagents-desktop__row[data-group=done]");
         await expect.poll(() => done.count()).toBe(10);
+        const panelReads = (await gateway.getRequests("sessions.list")).flatMap(({ params }) => {
+          const query = asOptionalRecord(params);
+          return query?.subagentView === "working" || query?.subagentView === "finished"
+            ? [query]
+            : [];
+        });
+        expect(panelReads).toEqual([
+          expect.objectContaining({ spawnedBy: parent.key, subagentView: "working", limit: 100 }),
+          expect.objectContaining({ spawnedBy: parent.key, subagentView: "finished", limit: 10 }),
+        ]);
         const more = panel.locator(".subagents-desktop__more");
         await more.click();
         await expect.poll(() => done.count()).toBe(20);
@@ -107,10 +115,8 @@ suite.define(() => {
         ]);
         const historyKeys = async () =>
           (await gateway.getRequests("chat.history")).flatMap((r) => {
-            const params = r.params as { sessionKey?: string } | undefined;
-            return params?.sessionKey?.startsWith("agent:main:subagent:")
-              ? [params.sessionKey]
-              : [];
+            const key = asOptionalRecord(r.params)?.sessionKey;
+            return typeof key === "string" && key.startsWith("agent:main:subagent:") ? [key] : [];
           });
         const beforeInspection = await historyKeys();
         expect(beforeInspection).toEqual([]);
@@ -124,6 +130,7 @@ suite.define(() => {
               children: children.length,
               working: 16,
               firstPaintMs,
+              panelReadsBeforeMore: panelReads.length,
               finishedPages: pages,
               historyBeforeInspection: beforeInspection.length,
               inspectedChild: firstWorking.key,

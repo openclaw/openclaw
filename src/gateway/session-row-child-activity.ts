@@ -18,6 +18,8 @@ import { projectPreparedSessionChild } from "./session-utils-display.js";
 import { projectSessionRowChildLinks } from "./session-utils-projection.js";
 
 type Link = NonNullable<MaterializedRow["materialized"]["source"]["childLinks"]>[number];
+type ChildIdentity = Pick<Link, "key" | "agentId" | "storePath">;
+type CanReadChild = Parameters<ReturnType<typeof createSessionRowChildVisibility>["read"]>[2];
 type Contribution = {
   link: Link;
   included: boolean;
@@ -48,11 +50,13 @@ const EMPTY: SessionChildActivity = {
   childSessions: undefined,
   hasActiveSubagentRun: false,
 };
-const childId = (link: Pick<Link, "key" | "agentId" | "storePath">) =>
+const childId = (link: ChildIdentity) =>
   `${link.agentId ?? ""}\0${link.storePath ?? ""}\0${link.key}`;
 
 /** The resident projection updates child contributions; consumers reuse their visible aggregate. */
-export function createSessionRowChildActivity(readChildren: (link: Link) => readonly Link[]) {
+export function createSessionRowChildActivity(
+  readChildren: (link: ChildIdentity) => readonly Link[],
+) {
   const parents = new Map<string, Parent>();
   const dependents = new Map<string, Set<Parent>>();
   let agentRevision = readAgentRunIndexVersion();
@@ -115,6 +119,29 @@ export function createSessionRowChildActivity(readChildren: (link: Link) => read
     parents.delete(id);
   }
   return {
+    // Cold selection has committed links even before their parent has a display row.
+    hasVisibleActiveChild(
+      parent: ChildIdentity,
+      context: SessionListRowContext,
+      now: number,
+      canRead: CanReadChild,
+    ) {
+      const links = readChildren(parent);
+      // As in row presentation, one unreadable physical link excludes its key.
+      const hidden = new Set(
+        links
+          .filter((link) => !canRead(link.key, link.entry, link.agentId, link.storePath))
+          .map((link) => link.key),
+      );
+      const path = new Set([childId(parent)]);
+      return links.some((link) => {
+        if (hidden.has(link.key)) {
+          return false;
+        }
+        const child = projectChild(link, parent.key, context, now, path);
+        return child.included && child.active;
+      });
+    },
     invalidate,
     invalidateRuntime(keys?: Iterable<string>) {
       if (keys) {
@@ -352,7 +379,7 @@ export function createSessionRowChildProjection(params: {
   referenced(reference: string): Row | undefined;
   readChildLinks(row: Row): readonly SessionChildLink[];
 }) {
-  const readChildren = (link: Link) =>
+  const readChildren = (link: ChildIdentity) =>
     params
       .matching({ key: link.key, agentId: link.agentId, storePath: link.storePath })
       .flatMap((row) => projectSessionRowChildLinks(params.readChildLinks(row)) ?? []);
@@ -450,6 +477,7 @@ export function createSessionRowChildProjection(params: {
       }
     },
     readers: {
+      hasVisibleActiveChild: activity.hasVisibleActiveChild,
       readChildVisibility: (...args: Parameters<typeof visibility.read>) => {
         const owner = args[0].privateSource ? createSessionRowChildVisibility() : visibility;
         return owner.read(...args);

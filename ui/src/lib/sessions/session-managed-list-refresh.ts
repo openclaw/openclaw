@@ -8,6 +8,7 @@ import {
   isAwaitingGatewayFailure,
   resolveGatewayReadRetryDelayMs,
 } from "../gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
@@ -287,6 +288,7 @@ export function createSessionManagedListRefresh(
             loading: false,
             error: isAwaitingGatewayFailure(error, host.snapshot()) ? null : formatUiError(error),
             readSucceeded: false,
+            retryableError: isRetryableGatewayReadError(error, "sessions.list"),
             startupPending,
           },
           () => readIsCurrent(read),

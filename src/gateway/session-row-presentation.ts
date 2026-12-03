@@ -265,11 +265,20 @@ export function prepareProjectedSessionPresentation(
   const profileId = profile
     ? projectSessionParticipant({ type: "profile", id: profile.id }, profiles).identity.id
     : undefined;
-  const canReadLinkedEntry = prepareLinkedSessionEntryFilter(
+  const readLinkedEntry = prepareLinkedSessionEntryFilter(
     projection,
-    sharing.entryFilter,
+    entryFilter,
     sharing.sessionCap === "invited" ? sharing.identity?.id : undefined,
   );
+  const canReadLinkedEntry: typeof readLinkedEntry = (key, entry, agentId, storePath) => {
+    const owner = agentId ? undefined : resolveRequestedSessionAgentId(cfg, key, undefined, "read");
+    return readLinkedEntry(
+      key,
+      entry,
+      agentId ?? (owner?.ok ? owner.agentId : undefined),
+      storePath,
+    );
+  };
   const listView = (
     opts: SessionsListParams,
     selection = false,
@@ -382,17 +391,7 @@ export function prepareProjectedSessionPresentation(
         ? projection.readChildVisibility(
             record,
             sharing.getCacheKey(),
-            (key, entry, agentId, storePath) => {
-              const owner = agentId
-                ? undefined
-                : resolveRequestedSessionAgentId(cfg, key, undefined, "read");
-              return canReadLinkedEntry(
-                key,
-                entry,
-                agentId ?? (owner?.ok ? owner.agentId : undefined),
-                storePath,
-              );
-            },
+            canReadLinkedEntry,
             (query) => projection.selectEntries(query),
             fullRow,
           )
@@ -619,6 +618,7 @@ export function prepareProjectedSessionPresentation(
   };
   return {
     rowContext: preparedRowContext,
+    canReadLinkedEntry,
     active,
     sharing,
     target,

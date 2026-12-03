@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createComponent } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
+import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../../api/types.ts";
 import { childSessionListQuery } from "../../../lib/sessions/child-session-data.ts";
 import {
@@ -380,6 +381,8 @@ it.each([undefined, false, true])(
     ).toBe(working.key);
     preview.resolve();
     await f.waitForCount(selector, 11);
+    expect(f.panel.textContent).toContain("10 loaded");
+    expect(more()?.textContent).toContain("Show more finished agents");
     expect(offsets).toEqual([0]);
     expect(f.request.mock.calls.some(([method]) => method === "chat.history")).toBe(false);
 
@@ -398,6 +401,7 @@ it.each([undefined, false, true])(
     expect(offsets).toEqual([0, 10]);
     more()!.click();
     await f.waitForCount(selector, 22);
+    expect(f.panel.textContent).not.toContain(" loaded");
     expect(offsets).toEqual([0, 10, 20]);
     expect(more()).toBeNull();
     expect(
@@ -417,6 +421,86 @@ it.each([undefined, false, true])(
         ),
       ).toBe(true),
     );
+  },
+);
+
+it("identifies a working continuation without assigning its remaining rows to Done", async () => {
+  const first = child("first");
+  const second = child("second");
+  const failed = {
+    ...child("failed"),
+    status: "failed" as const,
+    activeRunIds: [],
+    hasActiveRun: false,
+  };
+  const f = mountRows(() => [], false, {
+    list: (params) =>
+      params.subagentView === "finished"
+        ? page([failed])
+        : params.offset === 1
+          ? page([second], { offset: 1, totalCount: 2 })
+          : page([first], { hasMore: true, totalCount: 2, nextOffset: 1 }),
+  });
+  await f.waitForCount(openSelector(false), 2);
+  const more = f.find(".subagents-desktop__more")!;
+  expect(more.textContent).toBe("Show more working agents");
+  expect(
+    f.panel.querySelector('[aria-label="Active"] .subagents-desktop__count')?.textContent,
+  ).toBe("1 loaded");
+  expect(
+    f.panel.querySelector('[aria-label="Failed"] .subagents-desktop__count')?.textContent,
+  ).toBe("1 loaded");
+  more.click();
+  await f.waitForCount(openSelector(false), 3);
+  expect(
+    f.panel.querySelector('[aria-label="Active"] .subagents-desktop__count')?.textContent,
+  ).toBe("2");
+  expect(f.find(".subagents-desktop__more")).toBeNull();
+});
+
+it.each([undefined, false, true])(
+  "keeps the working row and Stop usable when a finished preview needs retry in the %s list",
+  async (mobile) => {
+    const working = child("active");
+    const done = {
+      ...child("done"),
+      status: "done" as const,
+      hasActiveRun: false,
+      activeRunIds: [],
+    };
+    let attempts = 0;
+    const f = mountRows(() => [], mobile, {
+      list: (params) => {
+        if (params.subagentView === "working") {
+          return page([working]);
+        }
+        if (++attempts === 1) {
+          throw new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Finished preview unavailable",
+            retryable: true,
+          });
+        }
+        return page([done]);
+      },
+    });
+    const selector = openSelector(mobile);
+    const notice = () => f.panel.querySelector('[role="alert"]');
+    await waitForSolid(() =>
+      expect(notice()?.textContent).toContain("Finished preview unavailable"),
+    );
+    const retained = f.find(selector);
+    expect(retained).not.toBeNull();
+    const stop = f.find(
+      ".subagents-desktop__stop, .chat-subagents-mobile__stop, .chat-subagents__stop",
+    );
+    expect(stop?.disabled).toBe(false);
+    expect(f.panel.textContent).toContain("1 loaded");
+    notice()!.querySelector<HTMLButtonElement>("button")!.click();
+    await f.waitForCount(selector, 2);
+    expect(attempts).toBe(2);
+    expect(f.find(selector)).toBe(retained);
+    expect(notice()).toBeNull();
   },
 );
 

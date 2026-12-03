@@ -280,6 +280,56 @@ it("pages working child agents ahead of newer finished sessions within the paren
   });
 });
 
+it("includes cold archived coordinators in the correct child window before paging", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const parent = "agent:main:dashboard:parent";
+    const visible = "agent:main:subagent:visible-branch";
+    const hidden = "agent:main:subagent:hidden-branch";
+    const visibleLeaf = "agent:main:subagent:visible-leaf";
+    const hiddenLeaf = "agent:main:subagent:hidden-leaf";
+    for (const [sessionKey, spawnedBy] of [
+      [visible, parent],
+      [hidden, parent],
+      [visibleLeaf, visible],
+      [hiddenLeaf, hidden],
+    ] as const) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: sessionKey,
+          updatedAt: 1,
+          archivedAt: 2,
+          spawnedBy,
+          visibility: sessionKey === hiddenLeaf ? "draft" : "shared",
+          createdActor: { type: "human", source: "profile", id: "other@example.test" },
+        },
+      );
+    }
+    // The durable navigation parent differs from the run's controller: only the
+    // caller-visible stored child link can make this archived coordinator working.
+    for (const leaf of [visibleLeaf, hiddenLeaf]) {
+      await addReadSubagent(leaf, leaf, "agent:main:controller", {
+        pauseReason: "sessions_yield",
+        endedAt: 3,
+        endedReason: "subagent-complete",
+      });
+    }
+    const { list } = sessionReader(config);
+    const query = { spawnedBy: parent, archived: true, limit: 1 };
+    for (const [subagentView, expected] of [
+      ["working", visible],
+      ["finished", hidden],
+    ] as const) {
+      const result = await list({ ...query, subagentView });
+      expect(result.totalCount).toBe(1);
+      expect(result.sessions.map((row) => row.key)).toEqual([expected]);
+      expect(Boolean(result.sessions[0]?.hasActiveSubagentRun)).toBe(subagentView === "working");
+    }
+  });
+});
+
 it.each(["global", "unknown"] as const)(
   "keeps %s activity with its agent when physical stores share a session ID",
   async (sessionKey) => {

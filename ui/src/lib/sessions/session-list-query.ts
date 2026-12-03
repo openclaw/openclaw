@@ -74,6 +74,7 @@ export function canApplySessionListSnapshot(
       hasBoard: undefined,
       boardFace: undefined,
       spawnedBy: undefined,
+      subagentView: undefined,
       includeOwnerSessionCounts: false,
       involvingMe: false,
       ownerId: undefined,
@@ -121,6 +122,7 @@ export function canApplySessionListSnapshot(
       if (snapshot === payload) {
         const children = source.childSessions;
         if (
+          options.subagentView ||
           !complete ||
           result.hasMore !== false ||
           !Array.isArray(source.childOwnerSessionKeys) ||
@@ -194,6 +196,11 @@ export function canApplySessionListSnapshot(
     ) {
       covered = true;
       continue;
+    }
+    // A certified different parent cannot affect either child view. For this
+    // parent, only the Gateway can admit membership across a lifecycle change.
+    if (options.subagentView) {
+      return false;
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;

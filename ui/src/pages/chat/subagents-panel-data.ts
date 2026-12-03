@@ -59,7 +59,7 @@ export type SubagentsPanelInput = {
 };
 
 type Metrics = SubagentActivitySnapshot & {
-  read: boolean;
+  history: "unread" | "ready" | "failed";
   liveToolObserved: boolean;
   preparedCalls: Set<string>;
   unidentifiedCall: boolean;
@@ -94,8 +94,11 @@ export class SubagentsPanelData {
     return this.lifetime.promise;
   }
   hasResult = false;
-  hasMore = false;
-  hasMoreFinished = false;
+  nextPageView: SubagentsPanelChildrenSnapshot["nextPageView"];
+  get hasMore(): boolean {
+    return this.nextPageView !== undefined;
+  }
+  pageError: string | null = null;
   hasCompleteRoster = false;
   loadingMore = false;
 
@@ -207,6 +210,7 @@ export class SubagentsPanelData {
     this.children = new SubagentsPanelChildren(this.context.sessions, {
       query: this.childQuery(this.input),
       includeDescendants: this.input.includeDescendants === true,
+      inspectedKey: () => this.inspectedKey,
       isCurrent: () => this.current(generation),
       changed: (snapshot) => this.applyList(snapshot),
     });
@@ -232,6 +236,10 @@ export class SubagentsPanelData {
     };
   }
 
+  async retryPage(): Promise<void> {
+    await this.children?.retryPage();
+  }
+
   async loadMore(): Promise<void> {
     await this.children?.loadMore();
   }
@@ -241,7 +249,11 @@ export class SubagentsPanelData {
     if (!this.current(generation)) {
       return;
     }
-    this.metrics.clear();
+    const inspected = this.inspectedKey === null ? undefined : this.metrics.get(this.inspectedKey);
+    if (inspected?.history === "failed") {
+      inspected.history = "unread";
+      this.readMetrics();
+    }
     this.failure = null;
     await Promise.all([this.children?.refresh() ?? Promise.resolve(), this.readNative()]);
   }
@@ -298,8 +310,8 @@ export class SubagentsPanelData {
     this.loading = snapshot.loading;
     this.failure = snapshot.error ? { kind: "read", message: snapshot.error } : null;
     this.hasResult = snapshot.hasResult;
-    this.hasMore = snapshot.hasMore;
-    this.hasMoreFinished = snapshot.hasMoreFinished;
+    this.nextPageView = snapshot.nextPageView;
+    this.pageError = snapshot.pageError;
     this.hasCompleteRoster = snapshot.hasCompleteRoster;
     this.loadingMore = snapshot.loadingMore;
     this.syncReadCompletion();
@@ -341,7 +353,7 @@ export class SubagentsPanelData {
         startedAt: row.startedAt,
         updatedAt: row.updatedAt,
       })),
-      openSessionKey: this.input?.sessionKey ?? "",
+      openSessionKey: this.inspectedKey ?? "",
       agentId: this.input?.agentId ?? "main",
     });
   }
@@ -349,6 +361,7 @@ export class SubagentsPanelData {
   inspect(sessionKey: string | null): void {
     if (this.inspectedKey !== sessionKey) {
       this.inspectedKey = sessionKey;
+      this.syncNarration();
       this.readMetrics();
     }
   }
@@ -361,7 +374,7 @@ export class SubagentsPanelData {
     const metrics: Metrics = {
       calls: new Map(),
       complete: false,
-      read: false,
+      history: "unread",
       liveToolObserved: false,
       preparedCalls: new Set(),
       unidentifiedCall: false,
@@ -385,7 +398,7 @@ export class SubagentsPanelData {
     if (
       !row ||
       !metrics ||
-      metrics.read ||
+      metrics.history !== "unread" ||
       !this.scope ||
       !this.current(this.generation) ||
       (isSessionRunStateActive(row) && !this.messageSubscriptions.has(row.key))
@@ -442,6 +455,7 @@ export class SubagentsPanelData {
         metrics.calls = snapshot.calls;
         metrics.complete = snapshot.complete && !metrics.unidentifiedCall;
         metrics.tool = snapshot.tool;
+        metrics.history = "ready";
       })
       .catch(() => {
         // Counts are optional. Explicit refresh retries unavailable history.
@@ -452,7 +466,9 @@ export class SubagentsPanelData {
         }
         this.metricsRead = undefined;
         if (current()) {
-          metrics.read = true;
+          if (metrics.history !== "ready") {
+            metrics.history = "failed";
+          }
           this.publish();
         }
       });
@@ -724,8 +740,8 @@ export class SubagentsPanelData {
     this.messageSubscriptions.clear();
     this.loading = false;
     this.hasResult = false;
-    this.hasMore = false;
-    this.hasMoreFinished = false;
+    this.nextPageView = undefined;
+    this.pageError = null;
     this.hasCompleteRoster = false;
     this.loadingMore = false;
     this.failure = null;

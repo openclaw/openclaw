@@ -35,7 +35,7 @@ export type ChatSubagentsMobileListProps = {
   finishedId: string;
   finishedOpen: boolean;
   hasMore: boolean;
-  hasMoreFinished: boolean;
+  formatCount: (count: number) => string;
   more: JSX.Element;
   onToggleFinished: () => void;
   onOpen: (key: string) => void;
@@ -159,7 +159,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
         <section class="chat-subagents-mobile__group">
           <h3 class="chat-subagents-mobile__heading">
             <span>{props.runningLabel}</span>
-            <span>{props.running.length}</span>
+            <span>{props.formatCount(props.running.length)}</span>
           </h3>
           <Show
             when={props.running.length}
@@ -192,10 +192,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
           >
             <span class="chat-subagents-mobile__heading">
               <span>{props.finishedLabel}</span>
-              <span>
-                {props.finished.length}
-                {props.hasMoreFinished ? "+" : ""}
-              </span>
+              <span>{props.formatCount(props.finished.length)}</span>
             </span>
             <Icon name={props.finishedOpen ? "chevronDown" : "chevronRight"} />
           </button>
@@ -219,9 +216,9 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
               </For>
             </Show>
           </div>
-          {props.more}
         </section>
       </Show>
+      {props.more}
     </div>
   );
 }

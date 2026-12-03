@@ -482,31 +482,29 @@ export function prepareProjectedSessionList(params: {
           if (!isSubagentSessionKey(target.key)) {
             return undefined;
           }
-          // Branches need the recipient's visible descendant activity. Historical leaves
-          // can be classified from prepared run facts without materializing display rows.
-          let state;
-          if (projection.hasLogicalChildEntries(target)) {
-            const { row } = presentation.snapshot(
-              { key: target.key, agentId: target.agentId, storePath: target.storeTarget.storePath },
-              { rowMode: "compact" },
-            );
-            if (!row) {
-              return undefined;
-            }
-            state = row;
-          } else {
-            const { fields } = projectGatewaySessionRunState({
-              key: target.key,
-              entry: target.entry,
-              now,
-              rowContext: presentation.rowContext,
-            });
-            state = {
-              ...fields,
-              ...projectGatewaySessionActiveRun(presentation.active(target), fields.status),
-            };
+          const { fields } = projectGatewaySessionRunState({
+            key: target.key,
+            entry: target.entry,
+            now,
+            rowContext: presentation.rowContext,
+          });
+          const state = {
+            ...fields,
+            ...projectGatewaySessionActiveRun(presentation.active(target), fields.status),
+          };
+          if (state.status === "queued" || isUnfinishedSubagent(state)) {
+            return "working";
           }
-          return state.status === "queued" || isUnfinishedSubagent(state) ? "working" : "finished";
+          // Fold visible descendant work from the resident links, including cold archives.
+          return projection.hasLogicalChildEntries(target) &&
+            projection.hasVisibleActiveChild(
+              { key: target.key, agentId: target.agentId, storePath: target.storeTarget.storePath },
+              presentation.rowContext,
+              now,
+              presentation.canReadLinkedEntry,
+            )
+            ? "working"
+            : "finished";
         }
       : undefined,
     entryFilter:

@@ -324,6 +324,7 @@ export function createSessionRowProjectionFixture(params: {
     onMembershipChange() {},
     onFactsChange: revisions.onFactsChange,
     readTaskPublicationRevision: revisions.taskPublication,
+    hasVisibleActiveChild: childActivity.hasVisibleActiveChild,
     hasLogicalChildEntries: (parent) => selectEntries({ parentSessionKey: parent }).length > 0,
     readPreparedRowContext: () => rowContext,
     readPreparedSpawnedBy(query) {

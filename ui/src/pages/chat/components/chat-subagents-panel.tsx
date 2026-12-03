@@ -150,14 +150,14 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         </Loading>
       </Errored>
     );
+    const canShowEmpty = () =>
+      data().hasResult && !data().hasMore && !data().pageError && !data().stopError;
     const Empty = () => (
       <Show when={!data().nativeSnapshot && !data().nativeError}>
         <Show
           when={!data().hasResult && isPending(readiness.read)}
           fallback={
-            data().hasResult &&
-            !data().hasMore &&
-            !data().stopError && (
+            canShowEmpty() && (
               <PanelEmptyState
                 presentation={props.mobile === true ? "mobile" : undefined}
                 icon={<Icon name="bot" />}
@@ -321,20 +321,47 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             : undefined,
       };
     };
-    const MoreRows = () => (
-      <Show when={data().hasMore}>
-        <button
-          class="btn btn--sm chat-subagents__more"
-          type="button"
-          disabled={data().loadingMore}
-          onClick={() => {
-            setFinishedOpen(true);
-            void data().loadMore();
-          }}
-        >
-          {t("chat.subagentsPanel.desktopShowMore")}
-        </button>
+    const formatCount = (count: number) =>
+      data().hasCompleteRoster
+        ? String(count)
+        : t("chat.subagentsPanel.loadedCount", { count: String(count) });
+    const moreLabel = () =>
+      t(
+        data().nextPageView === "working"
+          ? "chat.subagentsPanel.showMoreWorking"
+          : "chat.subagentsPanel.showMoreFinished",
+      );
+    const PageNotice = () => (
+      <Show when={data().pageError}>
+        {(error) => (
+          <div class="chat-subagents__error" role="alert">
+            <span>{error()}</span>
+            <button class="btn btn--sm" type="button" onClick={() => void data().retryPage()}>
+              {t("common.retry")}
+            </button>
+          </div>
+        )}
       </Show>
+    );
+    const MoreRows = () => (
+      <>
+        <PageNotice />
+        <Show when={data().hasMore}>
+          <button
+            class="btn btn--sm chat-subagents__more"
+            type="button"
+            disabled={data().loadingMore}
+            onClick={() => {
+              if (data().nextPageView === "finished") {
+                setFinishedOpen(true);
+              }
+              void data().loadMore();
+            }}
+          >
+            {moreLabel()}
+          </button>
+        </Show>
+      </>
     );
     const mobileRunning = createMemo(() =>
       props.mobile === true ? running().map(mobileItem) : [],
@@ -397,7 +424,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                 }
                 empty={<Empty />}
                 hasMore={data().hasMore}
-                hasMoreFinished={data().hasMoreFinished}
+                formatCount={formatCount}
                 more={<MoreRows />}
               />
             </ReadBoundary>
@@ -413,8 +440,11 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               emptyLoading={emptyLoading()}
               error={data().stopError}
               hasResult={data().hasResult}
-              hasMore={data().hasMore}
-              hasMoreFinished={data().hasMoreFinished}
+              nextPageView={data().nextPageView}
+              canShowEmpty={canShowEmpty()}
+              formatCount={formatCount}
+              pageNotice={<PageNotice />}
+              moreLabel={moreLabel()}
               loadingMore={data().loadingMore}
               onLoadMore={() => data().loadMore()}
               nativeSnapshot={data().nativeSnapshot}
@@ -462,7 +492,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                       kind="subagents"
                       running={running()}
                       finished={finished()}
-                      hasMoreFinished={data().hasMoreFinished}
+                      formatCount={formatCount}
                       keyFor={(row) => row.session.key}
                       finishedId={finishedId}
                       finishedOpen={finishedOpen()}

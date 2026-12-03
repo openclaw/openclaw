@@ -285,8 +285,42 @@ describe("Subagents panel data ownership", () => {
       () => f.data.rows.find((entry) => entry.session.key === other.key)?.callCount?.exact === true,
     );
     f.data.inspect(null);
+    f.publish(other, readItem({ toolCallId: "after-inspection" }));
     await f.data.refresh();
     expect(reads).toEqual([other.key]);
+    expect(f.data.rows.find((entry) => entry.session.key === other.key)?.callCount).toEqual({
+      count: 3,
+      exact: true,
+    });
+  });
+
+  it("subscribes the inspected worker outside the background limit and retries its failed history on refresh", async () => {
+    const rows = Array.from({ length: 7 }, (_, i) => runningChild(`worker-${i}`));
+    const reads: string[] = [];
+    const f = fixture(
+      (params) => page(params.spawnedBy ? rows : []),
+      (params) => {
+        const row = rows.find((candidate) => candidate.key === params.sessionKey)!;
+        reads.push(row.key);
+        if (reads.length === 1) {
+          throw new Error("Optional history unavailable");
+        }
+        return history(row, 2);
+      },
+    );
+    f.open();
+    await vi.waitFor(() => expect(f.subscriptions.size).toBe(6));
+    const inspected = rows.find((row) => !f.subscriptions.has(row.key))!;
+    f.data.inspect(inspected.key);
+    await vi.waitFor(() => expect(reads).toEqual([inspected.key]));
+    await f.data.refresh();
+    await f.when(
+      () =>
+        f.data.rows.find((entry) => entry.session.key === inspected.key)?.callCount?.exact === true,
+    );
+    await f.data.refresh();
+    expect(reads).toEqual([inspected.key, inspected.key]);
+    expect(f.subscriptions.has(inspected.key)).toBe(true);
   });
 
   it.each(["parent", "connection"])(
@@ -430,6 +464,74 @@ describe("Subagents panel data ownership", () => {
       ...finished.slice(0, 20).map((row) => row.key),
     ]);
     expect(f.data.hasMore).toBe(true);
+  });
+
+  it("recovers a missing finished row that moved across the next offset", async () => {
+    const finished = Array.from({ length: 11 }, (_, i) => child(`child-${i}`));
+    let ordered = finished;
+    const offsets: number[] = [];
+    const f = fixture(
+      (params) => {
+        if (params.subagentView !== "finished") {
+          return page([]);
+        }
+        const offset = Number(params.offset ?? 0);
+        const limit = Number(params.limit);
+        offsets.push(offset);
+        return page(ordered.slice(offset, offset + limit), {
+          totalCount: ordered.length,
+          offset,
+          hasMore: offset + limit < ordered.length,
+          nextOffset: offset + limit < ordered.length ? offset + limit : null,
+        });
+      },
+      () => history(finished[0]!),
+    );
+    await ready(f, () => f.data.rows.length === 10);
+    ordered = [finished[10]!, ...finished.slice(0, 10)];
+    await f.data.loadMore();
+    expect(offsets).toEqual([0, 10, 0, 10]);
+    expect(new Set(f.data.rows.map((row) => row.session.key))).toEqual(
+      new Set(finished.map((row) => row.key)),
+    );
+    expect(f.data.hasCompleteRoster).toBe(true);
+  });
+
+  it("keeps an inspected worker while its working and finished windows settle separately", async () => {
+    const active = runningChild("settling");
+    const done = { ...active, hasActiveRun: false, activeRunIds: [], status: "done" } as const;
+    const confirmed = createDeferred<SessionsListResult>();
+    let settled = false;
+    const f = fixture(
+      (params) =>
+        params.subagentView === "working"
+          ? page(settled ? [] : [active])
+          : params.subagentView === "finished" && settled
+            ? confirmed.promise
+            : page([]),
+      () => history(active),
+    );
+    onTestFinished(() => confirmed.resolve(page([{ ...done, activeRunIds: [] }])));
+    await ready(f, () => f.data.hasCompleteRoster && view(f)?.session.key === active.key);
+    f.data.inspect(active.key);
+    settled = true;
+    f.connection.publishEvent("sessions.changed", {
+      sessionKey: active.key,
+      reason: "run-end",
+      ts: Date.now(),
+      ancestorSessions: [],
+      session: { ...done, updatedAt: Date.now(), childOwnerSessionKeys: [parentKey] },
+    });
+    expect(view(f)?.session.key).toBe(active.key);
+    await f.sessions.refreshList({
+      ...childSessionListQuery(parentKey),
+      subagentView: "working",
+      force: true,
+    });
+    expect(f.data.hasCompleteRoster).toBe(false);
+    confirmed.resolve(page([{ ...done, activeRunIds: [] }]));
+    await f.when(() => view(f)?.session.status === "done" && f.data.hasCompleteRoster);
+    expect(view(f)?.session.key).toBe(active.key);
   });
 
   it("rejects a stale Stop target while allowing the current run to be stopped exactly", async () => {

@@ -9,6 +9,27 @@ import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const row = (key: string, extra: Partial<GatewaySessionRow> = {}) =>
   sessionRow(`agent:main:${key}`, { sessionId: `${key}-session`, ...extra });
+it("skips certified unrelated child changes while revalidating working and finished membership", () => {
+  const parent = "agent:main:parent";
+  const held = row("subagent:held", { childOwnerSessionKeys: [parent], updatedAt: 12 });
+  const window = { ...sessionsResult([held], 20), hasMore: true, nextOffset: 1, totalCount: 22 };
+  const incoming = row("subagent:outside", { updatedAt: 23 });
+  const event = (owners: string[]) => ({
+    reason: "run-end",
+    sessionKey: incoming.key,
+    session: { ...incoming, childOwnerSessionKeys: owners },
+    ancestorSessions: [],
+  });
+  for (const subagentView of ["working", "finished"] as const) {
+    const query = { spawnedBy: parent, subagentView, limit: 1 };
+    expect(canApplySessionListSnapshot(window, event(["agent:main:other"]), query)).toBe(true);
+    expect(canApplySessionListSnapshot(window, event([parent]), query)).toBe(false);
+    expect(
+      canApplySessionListSnapshot(window, { ...event([]), ancestorSessions: undefined }, query),
+    ).toBe(false);
+  }
+});
+
 it.each([
   [200, 60, true],
   [200, 59, false],

@@ -2,7 +2,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/index.ts";
-import { isSubagentsPanelSession, isUnfinishedSubagent } from "./chat-spawned-subagent.ts";
+import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
 
 type ChildQuery = ReturnType<typeof childSessionListQuery> & { agentId?: string };
 type ChildView = "working" | "finished";
@@ -11,6 +11,7 @@ type ChildList = {
   snapshot?: SessionListSnapshot;
   observation?: ReturnType<SessionCapability["observeList"]>;
   error?: string;
+  requestedOffset?: number;
 };
 type Branch = Partial<Record<ChildView, ChildList>>;
 
@@ -18,8 +19,8 @@ export type SubagentsPanelChildrenSnapshot = {
   rows: Array<{ session: GatewaySessionRow; depth: number }>;
   loading: boolean;
   hasResult: boolean;
-  hasMore: boolean;
-  hasMoreFinished: boolean;
+  nextPageView?: ChildView;
+  pageError: string | null;
   hasCompleteRoster: boolean;
   loadingMore: boolean;
   error: string | null;
@@ -27,7 +28,14 @@ export type SubagentsPanelChildrenSnapshot = {
 
 function nextOffset(list: ChildList) {
   const page = list.snapshot?.pagination ?? list.snapshot?.result;
-  return page?.hasMore ? page.nextOffset : null;
+  if (!page) {
+    return null;
+  }
+  if (page.hasMore) {
+    return page.nextOffset ?? page.count;
+  }
+  // A row can move ahead of the preceding offset while the user pages.
+  return page.totalCount !== undefined && page.count < page.totalCount ? 0 : null;
 }
 
 /** Observe working families first; each explicit continuation extends one managed window. */
@@ -37,12 +45,16 @@ export class SubagentsPanelChildren {
   private disposed = false;
   private more?: ChildList;
   private appending?: Promise<void>;
+  private retry?: ChildList;
+  private missingDetail?: { key: string; confirmed: boolean };
+  private detailParent?: { key: string; parent: string };
 
   constructor(
     private readonly sessions: SessionCapability,
     private readonly options: {
       query: ChildQuery;
       includeDescendants: boolean;
+      inspectedKey: () => string | null;
       isCurrent: () => boolean;
       changed: (snapshot: SubagentsPanelChildrenSnapshot) => void;
     },
@@ -72,7 +84,12 @@ export class SubagentsPanelChildren {
     list.observation = this.sessions.observeList(list.query, (snapshot) => {
       if (this.current(list)) {
         list.snapshot = snapshot;
-        list.error = undefined;
+        if (!snapshot.loading) {
+          list.error = snapshot.error ?? undefined;
+          if (!list.error) {
+            list.requestedOffset = undefined;
+          }
+        }
         this.publish();
       }
     });
@@ -81,6 +98,7 @@ export class SubagentsPanelChildren {
   }
 
   private async read(list: ChildList, offset?: number): Promise<void> {
+    list.requestedOffset = offset;
     try {
       if (offset === undefined) {
         await list.observation?.refresh();
@@ -106,6 +124,12 @@ export class SubagentsPanelChildren {
     }
   }
 
+  async retryPage(): Promise<void> {
+    if (this.retry && this.current(this.retry)) {
+      await this.read(this.retry, this.retry.requestedOffset);
+    }
+  }
+
   async loadMore(): Promise<void> {
     if (this.appending) {
       return this.appending;
@@ -121,8 +145,19 @@ export class SubagentsPanelChildren {
           await this.sessions.refreshList(list.query);
         }
         const offset = nextOffset(list);
-        if (this.current(list) && !list.snapshot?.error && offset != null) {
+        if (!this.current(list) || list.error || offset == null) {
+          return;
+        }
+        if (offset > 0) {
           await this.read(list, offset);
+        }
+        if (this.current(list) && !list.error && nextOffset(list) === 0) {
+          // Repair the retained prefix once. Further churn leaves a continuation.
+          await this.read(list);
+          const next = nextOffset(list);
+          if (this.current(list) && !list.error && next != null && next > 0) {
+            await this.read(list, next);
+          }
         }
       })
       .finally(() => {
@@ -141,6 +176,7 @@ export class SubagentsPanelChildren {
     const rows: SubagentsPanelChildrenSnapshot["rows"] = [];
     const seen = new Set([this.options.query.spawnedBy]);
     const retained = new Set<string>();
+    const inspected = this.options.inspectedKey();
     const visit = (query: ChildQuery, depth: number) => {
       const parent = query.spawnedBy;
       retained.add(parent);
@@ -148,11 +184,10 @@ export class SubagentsPanelChildren {
       this.branches.set(parent, branch);
       const working = this.observe(query, "working", branch);
       // The first finished page is a bounded preview. It never holds up known working rows.
-      if (working.snapshot?.result && !working.snapshot.error) {
+      if (working.snapshot?.result && !working.error) {
         this.observe(query, "finished", branch);
       }
-      // A rejected parent read withdraws its cached children, including the sibling window.
-      if (Object.values(branch).some((list) => list.error || list.snapshot?.error)) {
+      if (Object.values(branch).some((list) => list.error && !list.snapshot?.retryableError)) {
         return;
       }
       for (const list of Object.values(branch)) {
@@ -160,16 +195,15 @@ export class SubagentsPanelChildren {
           if (!isSubagentsPanelSession(session) || seen.has(session.key)) {
             continue;
           }
-          const workingNow = session.status === "queued" || isUnfinishedSubagent(session);
-          if (workingNow !== (list.query.subagentView === "working")) {
-            continue;
-          }
+          // Accepted rows can settle before the working and finished windows revalidate.
           seen.add(session.key);
+          if (session.key === inspected) {
+            this.detailParent = { key: inspected, parent };
+          }
           rows.push({ session, depth });
-          if (
-            this.options.includeDescendants &&
-            (session.childSessions?.length || session.hasActiveSubagentRun)
-          ) {
+          // The active flag also covers the worker's own run. Visible child links
+          // are the evidence that this row actually has a branch to observe.
+          if (this.options.includeDescendants && session.childSessions?.length) {
             visit(childSessionListQuery(session.key), depth + 1);
           }
         }
@@ -190,34 +224,83 @@ export class SubagentsPanelChildren {
     }
     const root = this.branches.get(this.options.query.spawnedBy)!;
     const lists = [...this.branches.values()].flatMap((branch) => Object.values(branch));
-    const pageable = lists.filter((list) => !list.snapshot?.error && nextOffset(list) != null);
+    const pageable = lists.filter((list) => !list.error && nextOffset(list) != null);
     this.more = pageable.find((list) => list.query.subagentView === "working") ?? pageable[0];
-    const error = lists.map((list) => list.error ?? list.snapshot?.error).find(Boolean) ?? null;
+    const failures = lists.filter((list) => list.error);
+    const failedRead = failures.find(
+      (list) => list.query.subagentView === "working" || !list.snapshot?.retryableError,
+    );
+    this.retry = failures.find(
+      (list) => list.query.subagentView === "finished" && list.snapshot?.retryableError,
+    );
+    const error = failedRead?.error ?? null;
+    const pageError = this.retry?.error ?? null;
     const hasResult =
       Boolean(root.working?.snapshot?.result) &&
-      (rows.length > 0 || Boolean(root.finished?.snapshot?.result));
+      (rows.length > 0 || Boolean(root.finished?.snapshot?.result) || Boolean(pageError));
+    const complete =
+      !error &&
+      !pageError &&
+      !this.more &&
+      lists.every(
+        (list) =>
+          list.snapshot?.result && list.snapshot.readSucceeded !== false && !list.snapshot.loading,
+      );
     this.options.changed({
       rows,
+      hasResult,
+      error,
+      pageError,
+      nextPageView: this.more?.query.subagentView,
+      loadingMore: Boolean(this.appending) || Boolean(this.retry?.snapshot?.loading),
       loading:
         !error &&
         (!hasResult ||
           Boolean(root.working?.snapshot?.loading) ||
           (!rows.length && Boolean(root.finished?.snapshot?.loading))),
-      hasResult,
-      hasMore: Boolean(this.more),
-      hasMoreFinished: pageable.some((list) => list.query.subagentView === "finished"),
-      hasCompleteRoster:
-        !error &&
-        !this.more &&
-        lists.every(
-          (list) =>
-            list.snapshot?.result &&
-            list.snapshot.readSucceeded !== false &&
-            !list.snapshot.loading,
-        ),
-      loadingMore: Boolean(this.appending),
-      error,
+      hasCompleteRoster: this.confirmDetailAbsence(inspected, seen.has(inspected ?? ""), complete),
     });
+  }
+
+  private confirmDetailAbsence(
+    inspected: string | null,
+    present: boolean,
+    complete: boolean,
+  ): boolean {
+    if (!inspected || present || this.missingDetail?.key !== inspected) {
+      this.missingDetail = undefined;
+    }
+    if (complete && inspected && !present && !this.missingDetail?.confirmed) {
+      // The two views can settle in either order when a run finishes. Confirm
+      // absence across both reads before dismissing the detail being inspected.
+      if (!this.missingDetail) {
+        const detail = { key: inspected, confirmed: false };
+        this.missingDetail = detail;
+        void Promise.resolve().then(async () => {
+          if (
+            this.current() &&
+            this.options.inspectedKey() === detail.key &&
+            this.missingDetail === detail
+          ) {
+            const branch =
+              this.detailParent?.key === detail.key
+                ? this.branches.get(this.detailParent.parent)
+                : undefined;
+            await Promise.all(
+              Object.values(branch ?? this.branches.get(this.options.query.spawnedBy)!).map(
+                (list) => this.read(list),
+              ),
+            );
+            if (this.missingDetail === detail) {
+              detail.confirmed = true;
+              this.publish();
+            }
+          }
+        });
+      }
+      return false;
+    }
+    return complete;
   }
 
   dispose(): void {
