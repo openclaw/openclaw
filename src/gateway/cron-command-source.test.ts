@@ -213,7 +213,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
       const runs: Promise<unknown>[] = [];
       try {
         for (let i = 0; i < 2; i++) {
-          const f = expectDefined(files[i]);
+          const f = expectDefined(files[i], `requester ${i} files`);
           fs.writeFileSync(f.release, "");
           const child = `const fs=require('fs');const w=fs.watch(${JSON.stringify(f.release)});w.once('change',()=>{w.close();fs.writeFileSync(${JSON.stringify(f.effect)},'done')});fs.writeFileSync(${JSON.stringify(f.start)},'ready');`;
           const code = `const cp=require('child_process');const c=cp.spawn(process.execPath,['-e',${JSON.stringify(child)}],{stdio:'inherit'});c.on('exit',code=>process.exit(code??1));`;
@@ -236,7 +236,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
                 kind: "gateway",
                 agentId: "main",
                 sourceRunId: "turn-" + i,
-                snapshot: expectDefined(sources[i]).snapshot,
+                snapshot: expectDefined(sources[i], `requester ${i} source`).snapshot,
               },
             },
           );
@@ -253,7 +253,7 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         const admin = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
         await dispatchGatewayRequestInProcess(
           "users.setRole",
-          { profileId: expectDefined(people[0]).id, role: "reader" },
+          { profileId: expectDefined(people[0], "selected requester").id, role: "reader" },
           {
             context,
             client: createOperatorClient({ profileId: admin.id, scopes: ["operator.admin"] }),
@@ -261,10 +261,10 @@ it("the role writer settles the selected direct Cron process tree and preserves 
         );
         for (const f of files) fs.writeFileSync(f.release, "go");
         await Promise.all(runs);
-        const selectedFiles = expectDefined(files[0]);
-        const otherFiles = expectDefined(files[1]);
-        const selectedJob = expectDefined(jobs[0]);
-        const otherJob = expectDefined(jobs[1]);
+        const selectedFiles = expectDefined(files[0], "selected files");
+        const otherFiles = expectDefined(files[1], "other files");
+        const selectedJob = expectDefined(jobs[0], "selected job");
+        const otherJob = expectDefined(jobs[1], "other job");
         expect(fs.existsSync(selectedFiles.effect)).toBe(false);
         expect(fs.readFileSync(otherFiles.effect, "utf8")).toBe("done");
         expect(cron.getJob(selectedJob.id)?.state.lastRunStatus).toBe("error");
