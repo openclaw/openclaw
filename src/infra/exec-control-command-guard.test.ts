@@ -270,6 +270,40 @@ describe("exec control command guard", () => {
           "live-state-sqlite",
         );
       });
+
+      it("keeps a sqlite3 word that is only an argument, or an offline target, allowed", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+        const offline = path.join(root, "offline-copy.sqlite");
+
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" sqlite3 "unterminated`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(offline)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        // A live-state target with the same broken quoting stays unsafe.
+        await expect(
+          detectUnsafeExecControlShellCommand(`${direct} "unterminated`, context),
+        ).resolves.toBe("live-state-sqlite");
+      });
     },
   );
+
+  it("treats a /approve or channels-login marker in an unparseable command as unsafe", async () => {
+    await expect(detectUnsafeExecControlShellCommand('/approve "unterminated')).resolves.toBe(
+      "approve",
+    );
+    // A bare marker occurrence is enough, even outside the command position.
+    await expect(detectUnsafeExecControlShellCommand('echo /approve "unterminated')).resolves.toBe(
+      "approve",
+    );
+    await expect(
+      detectUnsafeExecControlShellCommand('openclaw channels login "unterminated'),
+    ).resolves.toBe("channel-login");
+  });
 });

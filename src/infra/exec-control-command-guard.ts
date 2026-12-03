@@ -69,6 +69,14 @@ const RAW_CONTROL_COMMAND_PATTERNS: ReadonlyArray<
   ["live-state-sqlite", /\bsqlite3(?:\.exe|\.cmd)?\b/iu],
 ];
 
+// A guard-scoped `sqlite3` that only appears as another command's argument is not a live
+// state open; the partial-parse path decides it with state-path evidence instead of
+// matching the bare word (`printf "%s" sqlite3` stays allowed). The `/approve` and
+// channels-login markers are the opposite direction: any occurrence in the raw text of an
+// unparseable command is unsafe, so those are matched as markers.
+const RAW_APPROVE_MARKER_PATTERN = /\/approve(?:@[^\s]+)?/iu;
+const RAW_SQLITE_MARKER_PATTERN = /\bsqlite3(?:\.exe|\.cmd)?\b/iu;
+
 function detectUnanalyzedExecControlShellCommand(
   rawCommand: string,
 ): UnsafeExecControlShellCommandKind | null {
@@ -268,30 +276,81 @@ function targetsLiveStateSqliteDatabase(
   argv: string[],
   context: ExecControlShellCommandContext,
 ): boolean {
+  return parseSqliteDatabaseTokens(argv).some((databaseToken) =>
+    resolvesInsideStateDir(databaseToken, context),
+  );
+}
+
+// Whether one token names a path that lands inside the state directory. Shared by the argv
+// check and the partial-parse raw rule so both decide the same target.
+function resolvesInsideStateDir(token: string, context: ExecControlShellCommandContext): boolean {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
     return false;
   }
-  // External SQLite clients bypass OpenClaw's runtime/version guard and can join the live WAL.
-  // Resolve existing ancestors so an alias outside the state root cannot hide that ownership.
+  const expandedTarget = expandSqliteDatabaseToken(token, stateDir);
+  if (!expandedTarget) {
+    return false;
+  }
+  const targetPath = path.isAbsolute(expandedTarget)
+    ? expandedTarget
+    : path.resolve(context.workdir ?? process.cwd(), expandedTarget);
   const canonicalStateDir = resolvePathViaExistingAncestorSync(stateDir);
-  return parseSqliteDatabaseTokens(argv).some((databaseToken) => {
-    const expandedTarget = expandSqliteDatabaseToken(databaseToken, stateDir);
-    if (!expandedTarget) {
-      return false;
-    }
-    const targetPath = path.isAbsolute(expandedTarget)
-      ? expandedTarget
-      : path.resolve(context.workdir ?? process.cwd(), expandedTarget);
-    const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
-    return (
-      canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget)
-    );
-  });
+  const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
+  return canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget);
 }
 
 const MAX_GUARD_SHELL_LINE_DEPTH = 32;
 const MAX_GUARD_PAYLOAD_DEPTH = 512;
+
+const PATH_LIKE_TOKEN_PATTERN = /[\\/~$]|\.sqlite3?$|\.db$/iu;
+
+function stripWrappingQuotes(token: string): string {
+  if (token.length >= 2) {
+    const quote = token[0];
+    if ((quote === '"' || quote === "'") && token[token.length - 1] === quote) {
+      return token.slice(1, -1);
+    }
+  }
+  return token;
+}
+
+// The raw text of a command whose syntax could not be verified. A token only counts as a
+// state path when it looks like a path and resolves inside the state directory, so a
+// `sqlite3` word that is only an argument (or an offline copy) never trips this.
+function rawNamesStatePath(
+  rawCommand: string,
+  context: ExecControlShellCommandContext,
+): boolean {
+  for (const rawToken of rawCommand.split(/\s+/u)) {
+    const token = stripWrappingQuotes(rawToken);
+    if (!token || !PATH_LIKE_TOKEN_PATTERN.test(token)) {
+      continue;
+    }
+    if (resolvesInsideStateDir(token, context)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Partial-parse fallback. `/approve` and the channels-login phrase fire on any marker
+// occurrence in the raw text; sqlite3 stays narrow and needs state-path evidence too.
+function detectUnparsedExecControlShellCommand(
+  rawCommand: string,
+  context: ExecControlShellCommandContext,
+): UnsafeExecControlShellCommandKind | null {
+  if (RAW_APPROVE_MARKER_PATTERN.test(rawCommand)) {
+    return "approve";
+  }
+  if (RAW_CHANNEL_LOGIN_PATTERN.test(rawCommand)) {
+    return "channel-login";
+  }
+  if (RAW_SQLITE_MARKER_PATTERN.test(rawCommand) && rawNamesStatePath(rawCommand, context)) {
+    return "live-state-sqlite";
+  }
+  return null;
+}
 
 type GuardCandidateSink = {
   candidates: string[][];
@@ -403,7 +462,7 @@ export async function detectUnsafeExecControlShellCommand(
     }
   }
   if (analysisIncomplete) {
-    return detectUnanalyzedExecControlShellCommand(rawCommand);
+    return detectUnparsedExecControlShellCommand(rawCommand, context);
   }
   return null;
 }
