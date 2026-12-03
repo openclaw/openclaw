@@ -228,7 +228,8 @@ describe("cron model schema regressions", () => {
   it("tells script payload authors to return an object, not a bare string", () => {
     const enabled = createCronTool({ config: { cron: { triggers: { enabled: true } } } });
     expect(enabled.description).toContain("Return an object {notify?,wake?,state?,nextCheck?}");
-    expect(enabled.description).toContain("A bare string fails the run.");
+    expect(enabled.description).toContain("(or emit one with json())");
+    expect(enabled.description).toContain("A bare string alone fails the run.");
   });
 
   it("omits unavailable trigger capabilities and explains the disabled surface", () => {
