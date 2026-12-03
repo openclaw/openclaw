@@ -1,6 +1,7 @@
 // Models method tests cover published inventory, configured/all views,
 // validation errors, and protocol response shapes.
 
+import { CLAUDE_FABLE_5_THINKING_PROFILE } from "@openclaw/llm-core/model-contracts/anthropic";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -67,7 +68,8 @@ vi.mock("../../plugins/plugin-metadata-snapshot.js", async (importOriginal) => (
   resolvePluginMetadataSnapshot: () => modelPluginMetadataSnapshot,
 }));
 
-vi.mock("../../plugins/provider-thinking.js", () => ({
+vi.mock("../../plugins/provider-thinking.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/provider-thinking.js")>()),
   resolveEffectiveThinkingProfile: (params: { provider: string; context: { modelId: string } }) => {
     if (params.provider !== "claude-cli") {
       return undefined;
@@ -76,19 +78,7 @@ vi.mock("../../plugins/provider-thinking.js", () => ({
       return { levels: [{ id: "off" }], defaultLevel: "off" };
     }
     if (params.context.modelId === "claude-fable-5") {
-      return {
-        levels: [
-          { id: "minimal" },
-          { id: "low" },
-          { id: "medium" },
-          { id: "high" },
-          { id: "xhigh" },
-          { id: "adaptive" },
-          { id: "max" },
-        ],
-        defaultLevel: "high",
-        preserveWhenCatalogReasoningFalse: true,
-      };
+      return CLAUDE_FABLE_5_THINKING_PROFILE;
     }
     return undefined;
   },
@@ -377,8 +367,8 @@ describe("models.list", () => {
     ).toMatchObject({
       reasoning: false,
       agentRuntime: { id: "claude-cli" },
-      thinkingLevels: thinkingLevels("minimal low medium adaptive high xhigh max ultra"),
-      thinkingDefault: "high",
+      thinkingLevels: thinkingLevels("low medium high xhigh max ultra"),
+      thinkingDefault: "medium",
     });
   });
 
