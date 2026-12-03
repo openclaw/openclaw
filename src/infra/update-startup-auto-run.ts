@@ -100,7 +100,7 @@ export async function runAutoUpdateCommand(
     if (outcome.status === "current") {
       // Changed plugins load in a new process, as after a core update.
       if (outcome.pluginsChanged) {
-        scheduleGatewayRestart({ reason: "update.auto" });
+        scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
       }
       return failure(
         "already-current",
@@ -112,7 +112,7 @@ export async function runAutoUpdateCommand(
       return failure(outcome.reason, outcome.message);
     }
     await recordUpdateRunPhase(params.runId, "restarting");
-    scheduleGatewayRestart({ reason: "update.auto" });
+    scheduleGatewayRestart({ reason: "update.auto", updateRunId: params.runId });
     return { status: "handoff" };
   }
 }

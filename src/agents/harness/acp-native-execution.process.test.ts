@@ -170,15 +170,24 @@ it.each([
           message: { role: "user", content: "Earlier conversation", timestamp: Date.now() },
         });
         attempt.input.currentInboundContext = { text: "Channel context", promptJoiner: "\n" };
+        attempt.input.extraSystemPrompt = "Fixture developer overlay.";
         const outcome = await runAgentHarnessAttempt(attempt.input);
         expect(outcome.terminal).toMatchObject({ kind: "ok" });
         const records = await peerStates(native.peerDirectory);
         expect(records).toMatchObject([
-          { history: [expect.stringContaining("Earlier conversation")] },
+          { currentModelId: "selected", history: [expect.any(String)] },
         ]);
-        expect(records[0]?.history[0]).toContain(
+        const prompt = records[0]?.history[0];
+        assert(prompt);
+        expect(
+          prompt.split(/\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u),
+        ).toEqual([
+          expect.stringMatching(/^Conversation instructions:\n.*Fixture developer overlay\.$/su),
+          expect.stringMatching(
+            /^Conversation context before this turn:\n.*Earlier conversation.*$/u,
+          ),
           "Current turn:\nChannel context\nRecord the requested native effect.",
-        );
+        ]);
         expect(outcome.assistantTexts).toEqual([
           expect.stringContaining("Record the requested native effect."),
         ]);

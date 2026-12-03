@@ -9,6 +9,7 @@ import type { SessionControllerWatchdogAttempt } from "../../../sessions/session
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile-selection.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
 import type { ReplyDeliveryFactsObserver } from "../../reply-completion.js";
 import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -69,6 +70,8 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   joinObservation?: ReplyMessageJoinObservation;
   /** The logical run already invoked model routing before preparing its candidate chain. */
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
+  /** Pure profile selection carried from this candidate's model and harness preparation. */
+  preparedModelProfile?: PreparedCandidateModelProfile;
   preparedTtsPreferences?: PreparedTtsPreferences;
   /** Fail-closed caller input admission against the actual prepared model, before dispatch. */
   assertModelInput?: (model: Pick<Model, "input">) => void;

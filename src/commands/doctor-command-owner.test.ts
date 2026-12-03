@@ -21,6 +21,13 @@ it("formats pairing senders as channel-scoped command owners", () => {
       formatCommandOwnerFromChannelSender({ channel: "telegram", id }),
     ),
   ).toEqual(["telegram:123", "telegram:123"]);
+  expect(
+    formatCommandOwnerFromChannelSender({
+      channel: "telegram",
+      accountId: "TEAM",
+      id: "telegram:123",
+    }),
+  ).toBe("account:telegram:team:123");
 });
 
 it.each([{}, { channels: {} }, owners(), owners("*"), owners("telegram:*")])(

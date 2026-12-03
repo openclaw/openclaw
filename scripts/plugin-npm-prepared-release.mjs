@@ -666,7 +666,7 @@ export async function consumePreparedNpmPackage(params) {
 }
 
 // Prune only after verifying the original qualified package, registry bytes, and
-// selectors. Explicit parent-approved deferrals stay qualified, not published.
+// selectors. Auth deferrals stay qualified, not published.
 export async function selectUnpublishedPreparedNpmPackages(params) {
   const pending = [];
   const deferrals = params.corePluginDeferrals ?? [];
@@ -681,6 +681,20 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     ),
     "Core deferral is outside the original qualified roster.",
   );
+  let childReadback;
+  if (params.requirePublished && params.childPublication) {
+    const { createPluginNpmPublicationReadback } =
+      await import("./plugin-npm-publication-readback.mjs");
+    childReadback = await createPluginNpmPublicationReadback({
+      ...params.childPublication,
+      repository: params.repository,
+      sourceSha: params.sourceSha,
+      sourceRoot: params.sourceRoot,
+      cacheDir: join(params.cacheDir, "child-readback"),
+      token: params.token,
+      fetchImpl: params.fetchImpl,
+    });
+  }
   for (const entry of params.packages) {
     const qualified = await consumePreparedNpmPackage({
       ...params,
@@ -688,7 +702,13 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       sourcePackageJson: join(params.sourceRoot, entry.packageDir, "package.json"),
       outputDir: join(params.outputDir, entry.extensionId),
     });
-    const deferred = deferrals.some((deferral) => deferral.packageName === entry.packageName);
+    const checkpoint =
+      entry.route === "npm-oidc"
+        ? await childReadback?.readDeferredAuth(entry.packageName, entry.version, entry.publishTag)
+        : undefined;
+    const deferred =
+      checkpoint !== undefined ||
+      deferrals.some((deferral) => deferral.packageName === entry.packageName);
     // The final roster runs after the plugin child completes. A missing version
     // here is pending readback, not discovery of unpublished work.
     const requireVisible = params.requirePublished && !deferred;
@@ -711,6 +731,10 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     });
     if (!alreadyPublished && !deferred) {
       pending.push(entry);
+    } else if (!alreadyPublished && checkpoint) {
+      console.log(
+        `${entry.packageName}@${entry.version}: deferred after npm ENEEDAUTH (child checkpoint artifact ${checkpoint.metadata.id}); publication is not asserted.`,
+      );
     }
   }
   return pending;
@@ -1142,6 +1166,19 @@ async function runPreparedNpmCommand(argv) {
             outputDir: options["--output-dir"],
             requirePublished,
             corePluginDeferrals,
+            childPublication:
+              requirePublished &&
+              options["--core-deferral-parent"] === "true" &&
+              common.npmDistTag === "default"
+                ? {
+                    runId: Number(options["--plugin-npm-child-run"]),
+                    workflowSha: process.env.GITHUB_WORKFLOW_SHA ?? process.env.GITHUB_SHA,
+                    workflowRef: process.env.GITHUB_REF_NAME,
+                    parentRunId: Number(process.env.GITHUB_RUN_ID),
+                    parentRunAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+                    npmDistTag: adoption.publicationSelection.npmDistTag,
+                  }
+                : undefined,
           })
         : selectedPackages;
     await requireFanoutCapacity(

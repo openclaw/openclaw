@@ -123,8 +123,19 @@ export async function persistUpdatedJob(params: {
     },
   });
   const committedJob = findJobOrThrow(state, nextJob.id);
+  const fromMs = previousJob.state.nextRunAtMs;
+  const toMs = committedJob.state.nextRunAtMs;
   if (!isJobEnabled(committedJob)) {
     await discardCommittedJobNotices(state, committedJob.id);
+  } else if (
+    previousJob.schedule.kind === "at" &&
+    committedJob.schedule.kind === "at" &&
+    previousJob.schedule.at !== committedJob.schedule.at &&
+    fromMs !== undefined &&
+    toMs !== undefined &&
+    fromMs !== toMs
+  ) {
+    await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
   }
   return committedJob;
 }

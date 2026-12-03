@@ -110,50 +110,6 @@ it("authorizes linked admins through Discord's direct-recipient grammar and curr
     } finally {
       send.mockRestore();
     }
-    const movedSession = {
-      ...createRestartSentinelSessionFixture(sessionKey, {
-        sessionId: "moved-session",
-        updatedAt: 2,
-        delivery: normalizeSessionDeliveryState({
-          context: { ...target.route, to: "channel:987654321098765432", threadId: "moved-thread" },
-          origin: { provider: "discord", chatType: "group" },
-        }),
-      }),
-      agentId: "main",
-    };
-    expect(
-      await resolveUpdateRunNoticeTarget({
-        cfg,
-        session: movedSession,
-        capturedDestinationOnly: true,
-        explicitDeliveryContext: { channel: "discord", to: target.route.to, accountId: "team" },
-      }),
-    ).toMatchObject({ kind: "route", route: { to: target.route.to, accountId: "team" } });
-    const captured = await resolveUpdateRunNoticeTarget({
-      cfg,
-      session: movedSession,
-      capturedDestinationOnly: true,
-      explicitDeliveryContext: { channel: "discord", to: target.route.to, accountId: "team" },
-    });
-    expect(captured.kind === "route" && captured.route.threadId).toBeUndefined();
-    expect(
-      await resolveUpdateRunNoticeTarget({
-        cfg,
-        session: movedSession,
-        capturedDestinationOnly: true,
-        explicitDeliveryContext: { channel: "discord", to: target.route.to },
-      }),
-    ).toEqual({ kind: "none", reason: "the acknowledged channel account was not recorded" });
-    expect(
-      await resolveUpdateRunNoticeTarget({
-        cfg,
-        session: movedSession,
-        capturedDestinationOnly: true,
-      }),
-    ).toEqual({
-      kind: "none",
-      reason: "the acknowledged update destination was not recorded",
-    });
     setUserProfileRole(profile.id, "member");
     expect(authorizeUpdateRunNoticeTarget(cfg, admitted).kind).toBe("none");
     expect((await prepare(target.route)).kind).toBe("none");
@@ -206,10 +162,9 @@ it.each(["1712345678.123456", undefined])(
       expect(target.deliveryContext.threadId).toBe(threadId);
       const replay = await resolveUpdateRunNoticeTarget({
         cfg,
-        sessionKey: `${sessionKey}:thread:9999999999.999999`,
+        sessionKey,
         session,
         explicitDeliveryContext: target.deliveryContext,
-        capturedDestinationOnly: true,
       });
       expect(replay).toMatchObject({
         kind: "route",

@@ -6,6 +6,7 @@ import {
   resolveProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import {
   resolveProviderFollowupFallbackRoute,
@@ -20,7 +21,7 @@ import {
   normalizeProviderToolSchemas,
 } from "../embedded-agent-runner/tool-schema-runtime.js";
 import { resolveModelCyberAccessProgramDefault } from "../model-catalog-access-programs.js";
-import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
@@ -116,20 +117,33 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   const modelApi = params.modelApi ?? params.model?.api ?? undefined;
   const transport = params.resolvedTransport;
   const harness = params.harnessRuntime ?? params.harnessId ?? "openclaw";
-  const modelProfile = Object.hasOwn(params, "modelProfile")
-    ? params.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.provider,
-        canonicalModelId: params.modelId,
-        wireModelId: params.model?.id,
-        runtime: harness === "openclaw" ? "embedded" : harness,
-        task: "chat",
-      });
   const toolPlanningMetadataSnapshot = resolvePreparedMetadataSnapshot(params);
   const preparedPlanning = toolPlanningMetadataSnapshot
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
+  // The profile and its lowering policy share one captured owner; absent policy is final too.
+  const profilePolicy = params.preparedModelProfile
+    ? params.preparedModelProfile.policy
+    : resolveProviderModelProfilePolicy({
+        provider: params.provider,
+        runtimeHandle: providerRuntimeHandleForPlugins,
+      });
+  // Native startup may defer its prompt profile; the original selected transport
+  // still needs its own defaults before native prompt selection can change owners.
+  const transportProfile =
+    params.preparedModelProfile?.modelProfile ??
+    params.modelProfile ??
+    prepareCandidateModelProfile({
+      provider: params.provider,
+      modelId: params.modelId,
+      wireModelId: params.model?.id,
+      runtime: harness,
+      policy: profilePolicy,
+    }).modelProfile;
+  const modelProfile = Object.hasOwn(params, "modelProfile")
+    ? params.modelProfile
+    : transportProfile;
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -201,6 +215,8 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       model: asProviderRuntimeModel(overrides.model) ?? model,
       resolvedTransport: overrides.resolvedTransport ?? transport,
       providerRuntimeHandle: providerRuntimeHandleForPlugins,
+      modelProfile: transportProfile,
+      profilePolicy,
       auth: auth.selectedAuthMode
         ? { mode: auth.selectedAuthMode, authFlow: auth.selectedAuthFlow }
         : undefined,

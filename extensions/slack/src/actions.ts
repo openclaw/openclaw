@@ -20,6 +20,7 @@ import {
   stripSlackNativeDataBlocks,
 } from "./blocks-fallback.js";
 import { validateSlackBlocksArray } from "./blocks-input.js";
+import { slackComparisonText } from "./client-delivery.js";
 import { createSlackLookupClient, createSlackWriteClient, getSlackWriteClient } from "./client.js";
 import {
   listSlackConversationsWithClient,
@@ -435,18 +436,21 @@ export async function editSlackRenderedMessage(
   content: string,
   opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
 ) {
-  await applySlackMessageEdit(channelId, messageId, content, { ...opts, textIsSlackMrkdwn: true });
+  await applySlackMessageEdit(channelId, messageId, content, {
+    ...opts,
+    preparedEditText: content,
+  });
 }
 
-/** Return the exact text of the successful chat.update, including its native-block retry. */
+/** Return final-comparison text for the successful update, including its native-block retry. */
 export async function applySlackMessageEdit(
   channelId: string,
   messageId: string,
   content: string,
-  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[]; textIsSlackMrkdwn?: boolean },
+  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[]; preparedEditText?: string },
 ): Promise<string> {
-  let renderedContent = content;
-  if (!opts.textIsSlackMrkdwn) {
+  let renderedContent = opts.preparedEditText;
+  if (renderedContent === undefined) {
     const accountId =
       opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);
     const tableMode = resolveMarkdownTableMode({ cfg: opts.cfg, channel: "slack", accountId });
@@ -474,8 +478,14 @@ export async function applySlackMessageEdit(
     ...(blocks ? { blocks } : {}),
   };
   try {
-    await client.chat.update(update);
-    return text;
+    const response = await client.chat.update(update);
+    return blocks
+      ? text
+      : slackComparisonText(
+          response.message?.text ?? response.text ?? text,
+          renderedContent,
+          content,
+        );
   } catch (error) {
     if (!hasNativeData || !isSlackInvalidBlocksError(error)) {
       throw error;
