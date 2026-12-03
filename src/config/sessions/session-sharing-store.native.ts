@@ -223,11 +223,13 @@ export function setSessionMemberAccess(
         ),
       );
       if (params.access !== "send") {
-        revokeSessionParticipationQueueInTransaction(database, {
-          sessionKey,
-          sessionId,
-          profileId: identityId,
-        });
+        for (const profileId of new Set([identityId, params.revokedProfileId ?? identityId])) {
+          revokeSessionParticipationQueueInTransaction(database, {
+            sessionKey,
+            sessionId,
+            profileId,
+          });
+        }
       }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {

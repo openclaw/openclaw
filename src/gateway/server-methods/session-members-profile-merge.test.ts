@@ -96,6 +96,7 @@ it("keeps a merged-away profile's session grant for the surviving person until r
       (await read(client, "sessions.describe"))?.[1] as { session: unknown };
 
     expect(await history(clientFor(person.id))).toBe(false);
+    await addSessionMember(scope, { identityId: person.id, addedBy: owner.id, access: "read" });
     await mergeCanonicalUserProfiles(placeholder.id, person.id);
     const merged = clientFor(person.id);
     expect(await sidebar(merged)).toEqual([sessionKey]);
@@ -116,6 +117,20 @@ it("keeps a merged-away profile's session grant for the surviving person until r
     // Stored rows keep the raw ID; the roster lists the person under their merge head.
     expect(listed[0]?.[1]).toMatchObject({
       members: [{ identityId: person.id, addedBy: owner.id, access: "send" }],
+    });
+
+    const changed = await callSessionSharingHandler(
+      "session.members.setAccess",
+      { sessionKey, identityId: person.id, access: "suggest" },
+      context,
+      ownerClient,
+    );
+    expect(changed[0]?.[0]).toBe(true);
+    expect(
+      (await readSessionMembersInWorker(scope)).members.map((member) => member.access),
+    ).toEqual(["suggest", "suggest"]);
+    expect((await describe(clientFor(person.id))).session).toMatchObject({
+      invitedAccess: "suggest",
     });
 
     const removed = await callSessionSharingHandler(

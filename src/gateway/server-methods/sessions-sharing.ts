@@ -693,6 +693,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             scope,
             {
               identityId: member.identityId,
+              revokedProfileId: person,
               access: params.access,
               expectedEntry: sharingExpectedEntry(target),
             },

@@ -70,6 +70,7 @@ export type SessionMemberAdd = {
 };
 export type SessionMemberSetAccess = {
   identityId: string;
+  revokedProfileId?: string;
   access: NonNullable<SessionMember["access"]>;
   expectedSessionId?: string;
   expectedEntry?: SessionSharingExpectedEntry;

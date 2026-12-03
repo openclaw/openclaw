@@ -16,9 +16,14 @@ import {
   setSessionMemberAccess,
 } from "./session-sharing-store.native.js";
 
-it.each(["native", "worker"] as const)(
-  "%s retires persisted participant custody only on commit before re-invite",
-  async (writer) => {
+it.each([
+  ["native", false],
+  ["worker", false],
+  ["native", true],
+  ["worker", true],
+] as const)(
+  "%s retires persisted participant custody only on commit before re-invite (alias=%s)",
+  async (writer, mergedAlias) => {
     await withOpenClawTestState({ layout: "state-only" }, async ({ env }) => {
       await captureRuntimeConfigAsyncReader()();
       const scope = { agentId: "main", env, sessionKey: "agent:main:participation" };
@@ -33,7 +38,9 @@ it.each(["native", "worker"] as const)(
         { ...scope, sessionKey: childKey },
         { sessionId: "child", updatedAt: 1 },
       );
-      addSessionMember(scope, { identityId: "participant", addedBy: "creator", access: "send" });
+      const identityId = mergedAlias ? "merged-away" : "participant";
+      const revokedProfileId = mergedAlias ? "participant" : undefined;
+      addSessionMember(scope, { identityId, addedBy: "creator", access: "send" });
       const seed = (suffix: string) =>
         runOpenClawAgentWriteTransaction((database) => {
           const db = getSessionKysely(database.db);
@@ -118,9 +125,16 @@ it.each(["native", "worker"] as const)(
         expect(() =>
           runOpenClawAgentWriteTransaction(() => {
             if (operation === "downgrade") {
-              setSessionMemberAccess(scope, { identityId: "participant", access: "read" });
+              setSessionMemberAccess(scope, { identityId, access: "read", revokedProfileId });
             } else {
-              removeSessionMember(scope, "participant");
+              removeSessionMember(
+                scope,
+                identityId,
+                undefined,
+                undefined,
+                undefined,
+                revokedProfileId,
+              );
             }
             throw new Error("rollback reduction");
           }, scope),
@@ -129,18 +143,34 @@ it.each(["native", "worker"] as const)(
         if (operation === "downgrade") {
           await (
             writer === "worker" ? sharingWorker.setSessionMemberAccess : setSessionMemberAccess
-          )(scope, { identityId: "participant", access: "read" });
+          )(scope, { identityId, access: "read", revokedProfileId });
         } else {
-          await (writer === "worker" ? sharingWorker.removeSessionMember : removeSessionMember)(
-            scope,
-            "participant",
-          );
+          if (writer === "worker") {
+            await sharingWorker.removeSessionMember(
+              scope,
+              identityId,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              revokedProfileId,
+            );
+          } else {
+            removeSessionMember(
+              scope,
+              identityId,
+              undefined,
+              undefined,
+              undefined,
+              revokedProfileId,
+            );
+          }
         }
         if (operation === "downgrade") {
-          setSessionMemberAccess(scope, { identityId: "participant", access: "send" });
+          setSessionMemberAccess(scope, { identityId, access: "send" });
         } else {
           addSessionMember(scope, {
-            identityId: "participant",
+            identityId,
             addedBy: "creator",
             access: "send",
           });
