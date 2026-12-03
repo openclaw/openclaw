@@ -208,8 +208,8 @@ Other balance failures include guidance for checking the server or its access pe
     into visible answer text; compaction can still replace older history.
 
     ```bash
-    openclaw agent --model ollama/gemma4 --thinking off
-    openclaw agent --model ollama/gemma4 --thinking low
+    openclaw agent --agent main --model ollama/gemma4 --thinking off --message "Reply with exactly: pong"
+    openclaw agent --agent main --model ollama/gemma4 --thinking low --message "Reply with exactly: pong"
     ```
 
     Or set a model default:
@@ -339,8 +339,9 @@ Other balance failures include guidance for checking the server or its access pe
     Reasoning visibility and private-tag filtering still apply.
     See [Text phases and final replies](/concepts/streaming#pending-text-phases).
 
-    For native requests, `/think off`, `openclaw agent --thinking off`, and
-    plugin `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
+    For native requests, `/think off`,
+    `openclaw agent --agent main --model ollama/gemma4 --thinking off --message "Reply with exactly: pong"`,
+    and plugin `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
     `think: false` unless an explicit `params.think`/`params.thinking` is
     configured or discovery reports a model that cannot disable thinking.
     Direct completions that omit `reasoning` keep the model default.
