@@ -264,7 +264,7 @@
   align-items: center;
   gap: var(--space-2);
   flex: 0 0 auto;
-  min-height: 32px;
+  min-height: var(--settings-control-height);
 }
 
 .cron-detail-actions > .cron-enabled-toggle {

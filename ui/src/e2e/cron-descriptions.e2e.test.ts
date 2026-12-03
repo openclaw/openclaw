@@ -140,8 +140,12 @@ suite.define(() => {
           .toBe("Every 1 minute · Paused");
         expect(await main.locator(".cron-detail-title").textContent()).toBe(job.name);
         expect(await main.locator(".cron-detail-actions button,.cron-prompt").count()).toBe(0);
+        const panel = main.locator("#cron-detail-panel");
+        const pendingTop = (await panel.boundingBox())?.y;
+        expect(pendingTop).toBeTypeOf("number");
         await gateway.resolveDeferred("cron.get", job);
         await main.locator('[data-test-id="cron-edit"]').waitFor();
+        expect((await panel.boundingBox())?.y).toBe(pendingTop);
       },
     );
   });
