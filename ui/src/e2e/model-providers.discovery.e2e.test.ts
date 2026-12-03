@@ -45,16 +45,12 @@ suite.define(() => {
         },
       });
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
-      const localTab = page.getByRole("tab", { name: "Local models", exact: true });
-      const providersTab = page.getByRole("tab", { name: "Remote providers", exact: true });
+      const localGroup = page.getByRole("button", { name: /local models/i });
       const search = page.getByRole("searchbox", { name: "Search providers…", exact: true });
       const localCard = page.locator('[data-models-catalog-provider="local-extra"]');
       const remoteCard = page.locator('[data-models-catalog-provider="openrouter"]');
-      await providersTab.waitFor();
-      expect(await providersTab.getAttribute("aria-selected")).toBe("true");
-      expect(await localCard.isVisible()).toBe(false);
-      const remotePanel = page.getByRole("tabpanel", { name: "Remote providers" });
-      await remotePanel.getByRole("heading", { name: "OpenAI", exact: true }).waitFor();
+      await localCard.getByText("Detected", { exact: true }).waitFor();
+      expect(await page.locator("[data-models-catalog]").getByRole("tab").count()).toBe(0);
       expect(await remoteCard.isVisible()).toBe(false);
       expect(await search.getAttribute("placeholder")).toBe("Search providers…");
       await expect
@@ -63,22 +59,19 @@ suite.define(() => {
       await search.fill("openrouter");
       await remoteCard.waitFor();
       await search.clear();
+      await localGroup.click();
+      expect(await localCard.isVisible()).toBe(false);
       await search.fill("local extra");
       await localCard.waitFor();
       expect(await remoteCard.isVisible()).toBe(false);
       await search.clear();
       expect(await localCard.isVisible()).toBe(false);
-      await localTab.click();
-      await localCard.getByText("Detected", { exact: true }).waitFor();
-      expect(await remotePanel.isVisible()).toBe(false);
       const previousScans = (await gateway.getRequests(rpc.detect)).length;
       await page.getByRole("button", { name: "Refresh local models", exact: true }).click();
       await gateway.waitForRequest(rpc.detect, { after: previousScans });
-      expect(await localTab.getAttribute("aria-selected")).toBe("true");
+      await expect.poll(() => localGroup.getAttribute("aria-expanded")).toBe("false");
       expect(await gateway.getRequests(rpc.prepare)).toHaveLength(0);
-      await providersTab.click();
-      expect(await localCard.isVisible()).toBe(false);
-      await providersTab.press("ArrowRight");
+      await localGroup.click();
       await localCard.getByRole("button").click();
       expect((await gateway.waitForRequest(rpc.prepare)).params).toMatchObject({
         authChoice: "local-extra",
