@@ -528,6 +528,11 @@ suite.define(() => {
         await sizing.waitFor();
         await page.setViewportSize({ width: 820, height: 1180 });
         await page.evaluate(() => document.fonts.ready);
+        await expect
+          .poll(() =>
+            panel.locator(".desktop-document").evaluate((document) => document.clientHeight),
+          )
+          .toBe(1180);
         const fit = await sizing.boundingBox();
         await sizing.selectOption("actual");
         const remaining = await sizing.evaluate((el: HTMLSelectElement) => {
@@ -707,110 +712,170 @@ suite.define(() => {
     },
   );
 
-  it("keeps touch controls reachable outside the desktop in narrow and short viewports", async () => {
-    await suite.withPage({ serviceWorkers: "block", hasTouch: true }, async ({ page }) => {
-      const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
-        desktopObserve: { sequence: [observe("view", false), observe("control", true)] },
-      });
-
-      await expectObserve(gateway, "gateway");
-      await expect.poll(() => panel.getAttribute("data-view-only")).toBe("true");
-      const touchActions = panel.locator(".desktop-touch-action, .desktop-sizing");
-      await expect.poll(() => touchActions.count()).toBe(6);
-      await expect.poll(() => button(panel, "Audio unavailable").isDisabled()).toBe(true);
-      await button(panel, "Open desktop in Picture-in-Picture").waitFor();
-      await button(panel, "Back").waitFor();
-
-      for (const [width, height] of [
-        [320, 844],
-        [390, 844],
-        [390, 300],
-        [844, 200],
-        [1280, 844],
-      ] as const) {
-        await page.setViewportSize({ width, height });
-        const surface = await panel.locator(".desktop-surface").boundingBox();
-        const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
-        expect(surface, "desktop has layout space").not.toBeNull();
-        expect(toolbar, "touch controls have layout space").not.toBeNull();
-        expect(surface!.height).toBeGreaterThan(0);
-        expect(
-          surface!.y + surface!.height,
-          "controls must not obscure remote pixels",
-        ).toBeLessThanOrEqual(toolbar!.y);
-        const actions = await touchActions.evaluateAll(
-          (elements, viewportWidth) =>
-            elements.map((element) => {
-              const rect = element.getBoundingClientRect();
-              const root = element.getRootNode() as ShadowRoot;
-              const icon = element.querySelector("svg")?.getBoundingClientRect();
-              const reachable = [
-                [rect.left + 2, rect.top + rect.height / 2],
-                [rect.right - 2, rect.top + rect.height / 2],
-                [rect.left + rect.width / 2, rect.top + 2],
-                [rect.left + rect.width / 2, rect.bottom - 2],
-                [rect.left + rect.width / 2, rect.top + rect.height / 2],
-              ].every(([x, y]) => element.contains(root.elementFromPoint(x!, y!)));
-              return {
-                label: element.getAttribute("aria-label"),
-                size: rect.width >= 44 && rect.height >= 44,
-                inset: rect.left >= 12 && rect.right <= viewportWidth - 12,
-                reachable,
-                iconContained:
-                  !icon ||
-                  (icon.left >= rect.left &&
-                    icon.right <= rect.right &&
-                    icon.top >= rect.top &&
-                    icon.bottom <= rect.bottom),
-              };
-            }),
-          width,
-        );
-        for (const action of actions) {
-          expect(action, action.label ?? "touch control").toMatchObject({
-            size: true,
-            inset: true,
-            reachable: true,
-            iconContained: true,
-          });
+  it.each([false, true])(
+    "keeps touch controls reachable outside the desktop in narrow and short viewports (audio=%s)",
+    async (audio) => {
+      await suite.withPage({ serviceWorkers: "block", hasTouch: true }, async ({ page }) => {
+        if (audio) {
+          await page.routeWebSocket("**/desktop/audio?token=layout", () => {});
         }
-      }
-      await page.setViewportSize({ width: 320, height: 844 });
-      await panel.getByRole("combobox", { name: "Desktop size", exact: true }).focus();
-      await page.keyboard.press("Tab");
-      expect(await activeLabel(panel)).toBe("Back");
-      await page.keyboard.press("Shift+Tab");
-      await page.keyboard.press("Shift+Tab");
-      expect(await activeLabel(panel)).toBe("Take control");
-      await page.keyboard.press("Enter");
-      await expect.poll(async () => (await gateway.getRequests("desktop.observe")).length).toBe(2);
-      await expectObserve(gateway, "gateway", true, 1);
-      await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
+        const observation = (token: string, control = false) => ({
+          ...observe(token, control),
+          ...(audio
+            ? {
+                audio: {
+                  wsPath: "/desktop/audio?token=layout",
+                  encoding: "pcm-s16le",
+                  sampleRate: 48000,
+                  channels: 2,
+                },
+              }
+            : {}),
+        });
+        const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
+          desktopObserve: { sequence: [observation("view", false), observation("control", true)] },
+        });
 
-      const sizing = panel.getByRole("combobox", { name: "Desktop size", exact: true });
-      await sizing.selectOption("actual");
-      await expect.poll(() => panel.getAttribute("data-scale-viewport")).toBe("false");
+        await expectObserve(gateway, "gateway");
+        await expect.poll(() => panel.getAttribute("data-view-only")).toBe("true");
+        const touchActions = panel.locator(".desktop-touch-action, .desktop-sizing");
+        await expect.poll(() => touchActions.count()).toBe(6);
+        await expect
+          .poll(() =>
+            panel
+              .getByRole("button", {
+                name: audio ? "Unmute desktop audio" : "Audio unavailable",
+                exact: true,
+                includeHidden: true,
+              })
+              .isDisabled(),
+          )
+          .toBe(!audio);
+        if (audio) {
+          await expect
+            .poll(() => button(panel, "Open desktop in Picture-in-Picture").isEnabled())
+            .toBe(true);
+        }
+        await button(panel, "Back").waitFor();
 
-      await button(panel, "Keyboard").click();
-      expect(
-        await panel.evaluate((element) =>
-          (element.getRootNode() as Document | ShadowRoot).activeElement?.classList.contains(
-            "desktop-keyboard-input",
+        for (const [width, height] of [
+          [320, 844],
+          [390, 844],
+          [390, 300],
+          [320, 160],
+          [844, 200],
+          [1280, 844],
+        ] as const) {
+          await page.setViewportSize({ width, height });
+          const surface = await panel.locator(".desktop-surface").boundingBox();
+          const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+          expect(surface, "desktop has layout space").not.toBeNull();
+          expect(toolbar, "touch controls have layout space").not.toBeNull();
+          expect(surface!.height).toBeGreaterThan(0);
+          expect(toolbar!.height, "touch controls reserve only one row").toBeLessThanOrEqual(55);
+          const controlLabel = panel.locator(
+            ".desktop-touch-action--control .desktop-touch-action__label",
+          );
+          expect(await controlLabel.isVisible(), "taking control has a visible label").toBe(true);
+          expect(await controlLabel.textContent()).toBe("Take control");
+          const labelWidth = await controlLabel.evaluate((label) => ({
+            visible: label.clientWidth,
+            text: label.scrollWidth,
+          }));
+          expect(labelWidth.text, "the full Take control label stays readable").toBeLessThanOrEqual(
+            labelWidth.visible + 1,
+          );
+          for (const label of [
+            "Take control",
+            "Keyboard",
+            "Back",
+            ...(audio ? ["Unmute desktop audio", "Open desktop in Picture-in-Picture"] : []),
+          ]) {
+            expect(await button(panel, label).isVisible(), `${label} remains available`).toBe(true);
+          }
+          expect(
+            surface!.y + surface!.height,
+            "controls must not obscure remote pixels",
+          ).toBeLessThanOrEqual(toolbar!.y);
+          const actions = await panel
+            .locator(".desktop-touch-action:visible, .desktop-sizing:visible")
+            .evaluateAll(
+              (elements, viewportWidth) =>
+                elements.map((element) => {
+                  const rect = element.getBoundingClientRect();
+                  const root = element.getRootNode() as ShadowRoot;
+                  const icon = element.querySelector("svg")?.getBoundingClientRect();
+                  const reachable = [
+                    [rect.left + 2, rect.top + rect.height / 2],
+                    [rect.right - 2, rect.top + rect.height / 2],
+                    [rect.left + rect.width / 2, rect.top + 2],
+                    [rect.left + rect.width / 2, rect.bottom - 2],
+                    [rect.left + rect.width / 2, rect.top + rect.height / 2],
+                  ].every(([x, y]) => element.contains(root.elementFromPoint(x!, y!)));
+                  return {
+                    label: element.getAttribute("aria-label"),
+                    size: rect.width >= 44 && rect.height >= 44,
+                    inset: rect.left >= 12 && rect.right <= viewportWidth - 12,
+                    reachable,
+                    iconContained:
+                      !icon ||
+                      (icon.width === 0 && icon.height === 0) ||
+                      (icon.left >= rect.left &&
+                        icon.right <= rect.right &&
+                        icon.top >= rect.top &&
+                        icon.bottom <= rect.bottom),
+                  };
+                }),
+              width,
+            );
+          for (const action of actions) {
+            expect(action, action.label ?? "touch control").toMatchObject({
+              size: true,
+              inset: true,
+              reachable: true,
+              iconContained: true,
+            });
+          }
+        }
+        await page.setViewportSize({ width: 320, height: 844 });
+        await panel.getByRole("combobox", { name: "Desktop size", exact: true }).focus();
+        await page.keyboard.press("Tab");
+        expect(await activeLabel(panel)).toBe("Back");
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Shift+Tab");
+        expect(await activeLabel(panel)).toBe("Take control");
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(async () => (await gateway.getRequests("desktop.observe")).length)
+          .toBe(2);
+        await expectObserve(gateway, "gateway", true, 1);
+        await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
+
+        const sizing = panel.getByRole("combobox", { name: "Desktop size", exact: true });
+        await sizing.selectOption("actual");
+        await expect.poll(() => panel.getAttribute("data-scale-viewport")).toBe("false");
+
+        await button(panel, "Keyboard").click();
+        expect(
+          await panel.evaluate((element) =>
+            (element.getRootNode() as Document | ShadowRoot).activeElement?.classList.contains(
+              "desktop-keyboard-input",
+            ),
           ),
-        ),
-      ).toBe(true);
-      await page.keyboard.type("k");
-      await expect.poll(() => panel.getAttribute("data-last-keyboard-event")).toBe("keyup:k");
-      await panel.locator(".desktop-keyboard-input").evaluate((element) => {
-        const input = element as HTMLTextAreaElement;
-        input.value += "m";
-        input.dispatchEvent(
-          new InputEvent("input", { data: "m", inputType: "insertText", bubbles: true }),
-        );
+        ).toBe(true);
+        await page.keyboard.type("k");
+        await expect.poll(() => panel.getAttribute("data-last-keyboard-event")).toBe("keyup:k");
+        await panel.locator(".desktop-keyboard-input").evaluate((element) => {
+          const input = element as HTMLTextAreaElement;
+          input.value += "m";
+          input.dispatchEvent(
+            new InputEvent("input", { data: "m", inputType: "insertText", bubbles: true }),
+          );
+        });
+        await expect.poll(() => panel.getAttribute("data-last-keyboard-text")).toBe("m");
       });
-      await expect.poll(() => panel.getAttribute("data-last-keyboard-text")).toBe("m");
-    });
-  });
+    },
+  );
 
   it.each([{ hasTouch: false }, { hasTouch: true }])(
     "keeps desktop controls above a visual keyboard without resizing the layout viewport (touch=$hasTouch)",
