@@ -210,9 +210,11 @@ struct ChatPullRequestLinkSheet: ViewModifier {
     }
 
     private func open(_ url: URL) -> Bool {
-        guard self.sheet == nil,
-              let link = ChatPullRequestLink.resolve(url, linked: self.viewModel.linkedPullRequests)
-        else { return false }
+        let linked = self.viewModel.linkedPullRequests
+        guard self.sheet == nil, let link = ChatPullRequestLink.resolve(url, linked: linked) else { return false }
+        // Without a GitHub reader the sheet could show nothing for a PR the chat doesn't link; keep the plain link.
+        let readable = self.viewModel.transport is any ChatPRReaderTransport
+        guard readable || linked.contains(where: { $0.id == link.id }) else { return false }
         if ChatPullRequestOpener.openOutside(url) { return true }
         self.sheet = .pullRequest(link.id)
         return true

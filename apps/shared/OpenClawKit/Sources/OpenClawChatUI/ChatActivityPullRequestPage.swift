@@ -63,12 +63,13 @@ struct ChatActivityPullRequestPage: View {
                         }
                     }
                 } else if let request {
-                    let readable = self.viewModel.transport is any ChatPRReaderTransport
-                    if entry != nil || reader.failures.contains(request.url) || !readable {
+                    let failed = reader.failures.contains(request.url)
+                    if entry != nil || failed || !(self.viewModel.transport is any ChatPRReaderTransport) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Couldn’t load this pull request.")
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
-                            if readable {
+                            // A read that answered without a usable state is cached; retrying it would do nothing.
+                            if failed {
                                 Button { self.load(request) } label: { Text("Try again") }
                                     .accessibilityIdentifier("chat-activity-try-again")
                             }

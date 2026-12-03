@@ -20,7 +20,7 @@ struct NativeCodingSettingsScreen: View {
                 .accessibilityIdentifier("coding-open-pull-requests")
             } footer: {
                 if self.openPullRequestsIn == .gitHubApp {
-                    SettingsFootnote("Without the GitHub app, they open in your browser.")
+                    SettingsFootnote("Without the GitHub app, pull requests open in your browser.")
                 }
             }
         }
