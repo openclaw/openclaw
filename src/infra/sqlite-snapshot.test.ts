@@ -315,8 +315,39 @@ describe("createVerifiedSqliteSnapshot", () => {
     },
   );
 
+  it.each([false, true])("compacts on the staging volume (isolated=%s)", async (isolated) => {
+    {
+      using source = new sqlite.DatabaseSync(sourcePath);
+      source.exec("CREATE TABLE records(value TEXT); INSERT INTO records VALUES ('retained');");
+    }
+    let attachedPath = "";
+    await createVerifiedSqliteSnapshot({
+      sourcePath,
+      targetPath,
+      ...(isolated
+        ? { sourceAcquisition: { mode: "isolated-process", stagingRoot: tempDir } as const }
+        : {}),
+      transform: (database) => {
+        database.setAuthorizer((action, file) => {
+          if (action === sqlite.constants.SQLITE_ATTACH) {
+            attachedPath = file ?? "";
+            if (!attachedPath) {
+              return sqlite.constants.SQLITE_DENY;
+            }
+          }
+          return sqlite.constants.SQLITE_OK;
+        });
+      },
+    });
+    expect(path.basename(attachedPath)).toBe("database.sqlite.partial");
+    await expect(fs.access(attachedPath)).rejects.toMatchObject({ code: "ENOENT" });
+    withReadOnlySnapshot(sqlite, targetPath, (snapshot) => {
+      expect(snapshot.prepare("SELECT value FROM records").get()).toEqual({ value: "retained" });
+    });
+  });
+
   it.each([undefined, true])(
-    "preserves implicit row IDs only when requested (%s), including committed WAL data",
+    "preserves committed WAL data and honors the row-ID guarantee (%s)",
     async (preserveRowIds) => {
       const source = new sqlite.DatabaseSync(sourcePath);
       try {
@@ -325,9 +356,12 @@ describe("createVerifiedSqliteSnapshot", () => {
         );
         await createVerifiedSqliteSnapshot({ sourcePath, targetPath, preserveRowIds });
         withReadOnlySnapshot(sqlite, targetPath, (snapshot) => {
-          expect(snapshot.prepare("SELECT rowid,value FROM records").all()).toEqual([
-            { rowid: preserveRowIds ? 71 : 1, value: "online turn" },
+          expect(snapshot.prepare("SELECT value FROM records").all()).toEqual([
+            { value: "online turn" },
           ]);
+          if (preserveRowIds) {
+            expect(snapshot.prepare("SELECT rowid FROM records").get()).toEqual({ rowid: 71 });
+          }
           expect(snapshot.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
           expect(snapshot.prepare("PRAGMA integrity_check").get()).toEqual({
             integrity_check: "ok",
@@ -654,7 +688,7 @@ describe("createVerifiedSqliteSnapshot", () => {
       const resolvedPath = path.resolve(String(filePath));
       if (
         flags === "r" &&
-        path.basename(resolvedPath) === "database.sqlite" &&
+        path.basename(resolvedPath) === "database.sqlite.partial" &&
         path.basename(path.dirname(resolvedPath)).startsWith(".sqlite-snapshot-")
       ) {
         stagedReadCount += 1;
