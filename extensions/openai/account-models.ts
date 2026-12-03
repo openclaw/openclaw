@@ -10,10 +10,10 @@ export const OPENAI_UNKNOWN_MODEL_COST = {
 } satisfies ModelDefinitionConfig["cost"];
 
 // API-key turns use /v1/responses, which rejects search models with 400 "not supported
-// with the Responses API" (#167462; dated snapshots too, 2026-11-16).
+// with the Responses API" (dated snapshots too, 2026-11-16).
 const OPENAI_RESPONSES_UNSUPPORTED_MODEL_ID_PATTERN = /(?:^|-)search(?:-|$)/;
 // Listed live, cyber, experiment and alpha ids often return 404 or 500 for the listing
-// key (#167462, re-probed 2026-11-16), but some accounts are entitled to them. They stay
+// key (re-probed 2026-11-16), but some accounts are entitled to them. They stay
 // out of default pickers; a typed or configured ref still runs.
 const OPENAI_UNLIKELY_ACCOUNT_MODEL_ID_PATTERN = /(?:^|-)(?:live|cyber|exp|alpha)(?:-|$)/;
 // Listings advertise the modern tool surface; many pre-GPT-5 models reject hosted

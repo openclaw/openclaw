@@ -23,6 +23,7 @@ import { writePublishablePluginFixture } from "../helpers/publishable-plugin-fix
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 import {
+  createNpmPublicationReadbackFixture,
   packNpmFixture,
   npmRegistryPackument,
   npmWorkflowRun,
@@ -623,7 +624,11 @@ it("consumes the original qualified package in another run without a source inst
   let verificationAttempt = 0;
   let firstPackumentRead: (() => void) | undefined;
   const deferral = { packageName: entry.packageName, version, sourceSha };
-  const verify = (requirePublished: boolean, corePluginDeferrals: (typeof deferral)[] = []) =>
+  const verify = (
+    requirePublished: boolean,
+    corePluginDeferrals: (typeof deferral)[] = [],
+    childPublication?: Awaited<ReturnType<typeof createNpmPublicationReadbackFixture>>["options"],
+  ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
       outputDir: join(root, `registry-verification-${++verificationAttempt}`),
@@ -631,7 +636,11 @@ it("consumes the original qualified package in another run without a source inst
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
+      childPublication: childPublication && { ...childPublication, npmDistTag: "beta" },
       fetchImpl: async (url: string) => {
+        if (childPublication && /\/artifacts\/(43|44)(?:\/zip)?$/u.test(url)) {
+          return childPublication.fetchImpl(url);
+        }
         if (!url.startsWith("https://registry.npmjs.org/")) {
           return consumeParams.fetchImpl(url);
         }
@@ -664,6 +673,17 @@ it("consumes the original qualified package in another run without a source inst
       `pending @openclaw/demo@${version}. Retry readback, not publication.`,
   );
   expect(await verify(true, [deferral])).toEqual([]);
+  const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
+  expect(await verify(true, [], child.options)).toEqual([]);
+  const childWithoutCheckpoint = await createNpmPublicationReadbackFixture(
+    join(root, "no-checkpoint"),
+  );
+  await expect(verify(true, [], childWithoutCheckpoint.options)).rejects.toThrow(
+    "0/1 readable, core start needs 1",
+  );
+  await expect(
+    verify(true, [], { ...child.options, parentRunAttempt: child.options.parentRunAttempt + 1 }),
+  ).rejects.toThrow("checkpoint differs from the approved parent");
   await expect(
     verify(true, [{ ...deferral, packageName: "@openclaw/unselected" }]),
   ).rejects.toThrow("outside the original qualified roster");
@@ -671,6 +691,7 @@ it("consumes the original qualified package in another run without a source inst
   published.dist.integrity = "sha512-conflicting";
   await expect(verify(false)).rejects.toThrow("registry bytes conflict");
   await expect(verify(true, [deferral])).rejects.toThrow("registry bytes conflict");
+  await expect(verify(true, [], child.options)).rejects.toThrow("registry bytes conflict");
 });
 function registryFixture() {
   const bytes = Buffer.from("exact qualified bytes");
@@ -762,8 +783,7 @@ it("starts core once every publish is accepted and 90% of plugins read back", as
     }
     return Response.json(packument);
   };
-  const run = (unconfirmedPublications: string[] = []) =>
-    awaitCoreStartVisibility(packages, { fetchImpl, unconfirmedPublications });
+  const run = () => awaitCoreStartVisibility(packages, { fetchImpl });
   vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "25");
   const summary = join(root, "summary.md");
   vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
@@ -772,9 +792,6 @@ it("starts core once every publish is accepted and 90% of plugins read back", as
   await expect(run()).resolves.toBeUndefined();
   expect(readFileSync(summary, "utf8")).toContain(
     `Starting core with 9/10 accepted plugin publications readable; still propagating: @openclaw/plugin-9@${version}.`,
-  );
-  await expect(run(["plugin-9"])).rejects.toThrow(
-    `9/10 readable, core start needs 9 and every unconfirmed publication; pending @openclaw/plugin-9@${version}`,
   );
   missing.add("plugin-8");
   await expect(run()).rejects.toThrow("8/10 readable, core start needs 9");

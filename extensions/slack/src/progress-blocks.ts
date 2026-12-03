@@ -214,6 +214,44 @@ function formatProgressAttentionTitle(
   return compactTitle(finalStatus === "complete" ? `Recovered: ${title}` : title);
 }
 
+/** What the quiet card is doing now and since when: a running tool's line, else thinking. */
+export type SlackSummaryActivity = { line?: ChannelProgressDraftLine; elapsedMs: number };
+
+// Elapsed shows once an activity runs this long, in steps the liveness tick
+// crosses, so a tick only sends when the visible text changes.
+const SLACK_ACTIVITY_ELAPSED_MIN_MS = 30_000;
+const SLACK_ACTIVITY_ELAPSED_STEP_SECONDS = 15;
+
+function formatSlackActivityElapsed(elapsedMs: number): string {
+  const seconds =
+    Math.floor(elapsedMs / 1000 / SLACK_ACTIVITY_ELAPSED_STEP_SECONDS) *
+    SLACK_ACTIVITY_ELAPSED_STEP_SECONDS;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes === 0) {
+    return `${seconds}s`;
+  }
+  if (minutes < 60) {
+    return seconds % 60 ? `${minutes}m ${seconds % 60}s` : `${minutes}m`;
+  }
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** Summary row title: the current activity, plus its own elapsed time once it runs long. */
+function formatSlackSummaryActivity(activity: SlackSummaryActivity, maxLineChars: number): string {
+  const { line } = activity;
+  const detail = line?.detail ? compactDetail(line.detail, maxLineChars) : undefined;
+  const label = line
+    ? detail
+      ? `${lineTaskTitle(line)} — ${detail}`
+      : lineTaskTitle(line)
+    : SLACK_PROGRESS_PLAN_FALLBACK_TITLE;
+  if (activity.elapsedMs < SLACK_ACTIVITY_ELAPSED_MIN_MS) {
+    return compactTitle(label);
+  }
+  const suffix = ` · ${formatSlackActivityElapsed(activity.elapsedMs)}`;
+  return `${compactTitle(label, SLACK_PROGRESS_TASK_TITLE_MAX - suffix.length)}${suffix}`;
+}
+
 export function buildSlackProgressStreamChunks(params: {
   title?: string;
   lines: readonly ChannelProgressDraftLine[];
@@ -221,6 +259,8 @@ export function buildSlackProgressStreamChunks(params: {
   maxLineChars?: number;
   /** Quiet cards keep one stable work row instead of a task per tool call. */
   summaryRow?: boolean;
+  /** Running quiet card: the summary row shows this instead of the headline. */
+  summaryActivity?: SlackSummaryActivity;
   /** Terminal status applied to rows still in progress when the turn finishes. */
   finalInProgressStatus?: "complete" | "error";
   diffStat?: SlackProgressDiffStat;
@@ -314,7 +354,11 @@ export function buildSlackProgressStreamChunks(params: {
     // add it only as a receipt.
     tasks.unshift({
       id: "openclaw_summary",
-      title: params.summaryRow ? compactTitle(title) : summaryTitle,
+      title: params.summaryRow
+        ? params.summaryActivity && !params.finalInProgressStatus
+          ? formatSlackSummaryActivity(params.summaryActivity, maxLineChars)
+          : compactTitle(title)
+        : summaryTitle,
       status: params.finalInProgressStatus ?? (params.summaryRow ? "in_progress" : "complete"),
     });
   }

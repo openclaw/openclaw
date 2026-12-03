@@ -666,7 +666,7 @@ export async function consumePreparedNpmPackage(params) {
 }
 
 // Prune only after verifying the original qualified package, registry bytes, and
-// selectors. Explicit parent-approved deferrals stay qualified, not published.
+// selectors. Auth deferrals stay qualified, not published.
 export async function selectUnpublishedPreparedNpmPackages(params) {
   const pending = [];
   const awaitingVisibility = [];
@@ -682,6 +682,20 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     ),
     "Core deferral is outside the original qualified roster.",
   );
+  let childReadback;
+  if (params.requirePublished && params.childPublication) {
+    const { createPluginNpmPublicationReadback } =
+      await import("./plugin-npm-publication-readback.mjs");
+    childReadback = await createPluginNpmPublicationReadback({
+      ...params.childPublication,
+      repository: params.repository,
+      sourceSha: params.sourceSha,
+      sourceRoot: params.sourceRoot,
+      cacheDir: join(params.cacheDir, "child-readback"),
+      token: params.token,
+      fetchImpl: params.fetchImpl,
+    });
+  }
   for (const entry of params.packages) {
     const qualified = await consumePreparedNpmPackage({
       ...params,
@@ -689,7 +703,13 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       sourcePackageJson: join(params.sourceRoot, entry.packageDir, "package.json"),
       outputDir: join(params.outputDir, entry.extensionId),
     });
-    const deferred = deferrals.some((deferral) => deferral.packageName === entry.packageName);
+    const checkpoint =
+      entry.route === "npm-oidc"
+        ? await childReadback?.readDeferredAuth(entry.packageName, entry.version, entry.publishTag)
+        : undefined;
+    const deferred =
+      checkpoint !== undefined ||
+      deferrals.some((deferral) => deferral.packageName === entry.packageName);
     // The final roster runs after the plugin child completes. A missing version
     // here is pending readback, not discovery of unpublished work.
     if (params.requirePublished && !deferred) {
@@ -707,6 +727,10 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     });
     if (!alreadyPublished && !deferred) {
       pending.push(entry);
+    } else if (!alreadyPublished && checkpoint) {
+      console.log(
+        `${entry.packageName}@${entry.version}: deferred after npm ENEEDAUTH (child checkpoint artifact ${checkpoint.metadata.id}); publication is not asserted.`,
+      );
     }
   }
   if (awaitingVisibility.length > 0) {
@@ -718,10 +742,9 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
 // npm has never dropped a publish it accepted, but its readback can lag for
 // over an hour. Once every package was accepted, core may start when 90% are
 // readable; the parent's postpublish verifier still requires every package
-// before the release completes. ENEEDAUTH checkpoints were never accepted, so
-// they must be readable (or explicitly deferred) like before.
+// before the release completes. Authenticated ENEEDAUTH checkpoints and explicit
+// deferrals never reach this quorum, so every package here was accepted.
 export async function awaitCoreStartVisibility(packages, params) {
-  const unconfirmed = new Set(params.unconfirmedPublications ?? []);
   const minimumVisible = Math.ceil((packages.length * 9) / 10);
   const deadlineMs = npmRegistryReadbackDeadline();
   let waiting = packages;
@@ -754,8 +777,7 @@ export async function awaitCoreStartVisibility(packages, params) {
     await Promise.all(Array.from({ length: Math.min(8, waiting.length) }, probe));
     waiting = waiting.filter((item) => !visible.has(item));
     const names = waiting.map(({ entry }) => `${entry.packageName}@${entry.version}`);
-    const blocked = waiting.some(({ entry }) => unconfirmed.has(entry.extensionId));
-    if (!blocked && packages.length - waiting.length >= minimumVisible) {
+    if (packages.length - waiting.length >= minimumVisible) {
       if (waiting.length > 0) {
         const message = `Starting core with ${packages.length - waiting.length}/${packages.length} accepted plugin publications readable; still propagating: ${names.join(", ")}. Release completion verifies every package. Do not republish.`;
         console.warn(`::warning::${message}`);
@@ -765,7 +787,7 @@ export async function awaitCoreStartVisibility(packages, params) {
       }
       return;
     }
-    const status = `${packages.length - waiting.length}/${packages.length} readable, core start needs ${minimumVisible}${blocked ? " and every unconfirmed publication" : ""}; pending ${names.join(", ")}`;
+    const status = `${packages.length - waiting.length}/${packages.length} readable, core start needs ${minimumVisible}; pending ${names.join(", ")}`;
     const remainingMs = deadlineMs - Date.now();
     if (remainingMs <= 0) {
       throw new NpmRegistryUnavailableError(
@@ -1212,7 +1234,19 @@ async function runPreparedNpmCommand(argv) {
             outputDir: options["--output-dir"],
             requirePublished,
             corePluginDeferrals,
-            unconfirmedPublications: JSON.parse(options["--unconfirmed-publications"] ?? "[]"),
+            childPublication:
+              requirePublished &&
+              options["--core-deferral-parent"] === "true" &&
+              common.npmDistTag === "default"
+                ? {
+                    runId: Number(options["--plugin-npm-child-run"]),
+                    workflowSha: process.env.GITHUB_WORKFLOW_SHA ?? process.env.GITHUB_SHA,
+                    workflowRef: process.env.GITHUB_REF_NAME,
+                    parentRunId: Number(process.env.GITHUB_RUN_ID),
+                    parentRunAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+                    npmDistTag: adoption.publicationSelection.npmDistTag,
+                  }
+                : undefined,
           })
         : selectedPackages;
     await requireFanoutCapacity(

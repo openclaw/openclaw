@@ -55,6 +55,7 @@ import {
   type CodexAppServerBindingIdentity,
   type CodexAppServerThreadBinding,
 } from "./session-binding.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import { buildContextEngineBinding } from "./thread-context-engine.js";
 import {
   codexLegacyDynamicToolsFingerprint as legacyFingerprintDynamicTools,
@@ -71,7 +72,7 @@ import type {
 } from "./thread-lifecycle-types.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
 import { assertAdoptedCodexThreadResumeAllowed } from "./thread-policy.js";
-import { resolveCodexOpenClawBaseInstructions } from "./thread-prompt.js";
+import { prepareCodexThreadPrompt, resolveCodexOpenClawBaseInstructions } from "./thread-prompt.js";
 import {
   assertCodexManagedRequirementsDoNotOverrideToolPolicy,
   buildCodexRingZeroThreadConfigPatch,
@@ -250,6 +251,59 @@ export async function prepareCodexThreadRequestContext(
     binding.connectionScope === "supervision" && binding.model
       ? { ...params.params, modelId: binding.model }
       : params.params;
+  // Rendering and request construction reuse one preparation per selected native identity.
+  const preparedPrompts = new Map<string, PreparedCodexThreadPrompt>();
+  const carriedPrompt = params.preparedRuntimePrompt;
+  const carriedContext = carriedPrompt?.modelProfile?.resolved.context;
+  if (
+    carriedPrompt &&
+    carriedContext?.runtime === "codex" &&
+    carriedContext.task === "chat" &&
+    carriedContext.providerId &&
+    carriedContext.canonicalModelId
+  ) {
+    preparedPrompts.set(
+      JSON.stringify([carriedContext.providerId, carriedContext.canonicalModelId]),
+      carriedPrompt,
+    );
+  }
+  const preparedPrompt = (binding?: CodexAppServerThreadBinding) => {
+    const attempt = binding ? resumeAttempt(binding) : params.params;
+    const selectedBinding = binding ?? options.selectionBinding;
+    const preservesNativeModel =
+      selectedBinding?.preserveNativeModel || selectedBinding?.connectionScope === "supervision";
+    if (
+      selectedBinding?.pendingSupervisionBranch ||
+      (attempt.provider === "codex" && !preservesNativeModel)
+    ) {
+      // A fresh supervised branch learns its identity from its native probe response.
+      return undefined;
+    }
+    const provider = preservesNativeModel
+      ? selectedBinding.modelProvider
+      : (startModelProvider ?? (typeof nativeProvider === "string" ? nativeProvider : undefined));
+    const modelId = preservesNativeModel ? selectedBinding.model : startModelSelection.model;
+    if (!provider || !modelId) {
+      return attempt.runtimePlan
+        ? Object.freeze({
+            modelProfile: attempt.runtimePlan.modelProfile,
+            prompt: attempt.runtimePlan.prompt,
+          })
+        : undefined;
+    }
+    const key = JSON.stringify([provider, modelId]);
+    let prepared = preparedPrompts.get(key);
+    if (!prepared) {
+      prepared = prepareCodexThreadPrompt(attempt, { provider, modelId });
+      if (!attempt.runtimePlan && selectedBinding?.connectionScope !== "supervision") {
+        // A model profile does not grant prompt ownership to an adopted native thread.
+        prepared = Object.freeze({ modelProfile: prepared.modelProfile });
+      }
+      preparedPrompts.set(key, prepared);
+    }
+    return prepared;
+  };
+  params.preparedRuntimePrompt = preparedPrompt();
   const resumeOptions = (binding: CodexAppServerThreadBinding) => ({
     ...params,
     threadId: binding.threadId,
@@ -259,6 +313,7 @@ export async function prepareCodexThreadRequestContext(
     preserveNativeCollaboration: binding.connectionScope === "supervision",
     nativeModelProvider:
       binding.connectionScope === "supervision" ? binding.modelProvider : undefined,
+    preparedRuntimePrompt: preparedPrompt(binding),
     hostSystemAgentActive: options.preflight.hostSystemAgentActive,
     restrictedToolSurfaceInheritedMcpServerNames:
       options.preflight.restrictedToolSurfaceInheritedMcpServerNames,

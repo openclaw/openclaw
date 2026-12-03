@@ -15,6 +15,7 @@ import {
 } from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { VERSION } from "../version.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import { prepareWriterContext } from "./doctor-gateway-services.writer-order.test-support.js";
 
@@ -286,11 +287,15 @@ describe("Doctor gateway config writer ordering", () => {
     },
   );
 
-  // Without a configured primary, writes keep the era stamp until Doctor decides the model.
+  const legacyVersion = "2026.5.16-beta.4";
+  const primary = "local-fixture/chat";
+  // A chosen primary makes the legacy parent's version override observable.
   it.each([
-    { parent: "legacy writable", defer: undefined },
-    { parent: "explicit deferral", defer: "1" },
-  ])("preserves update recovery bytes for a $parent parent", async ({ defer }) => {
+    { parent: "legacy writable", defer: undefined, model: undefined, stamp: legacyVersion },
+    { parent: "explicit deferral", defer: "1", model: undefined, stamp: legacyVersion },
+    { parent: "legacy writable", defer: undefined, model: primary, stamp: legacyVersion },
+    { parent: "explicit deferral", defer: "1", model: primary, stamp: VERSION },
+  ])("keeps update recovery bytes ($parent, primary=$model)", async ({ defer, model, stamp }) => {
     await withDoctorConfigPreflightHome(async (home) => {
       await withEnvAsync(
         {
@@ -305,7 +310,8 @@ describe("Doctor gateway config writer ordering", () => {
         },
         async () => {
           const configPath = await writeOpenClawConfig(home, {
-            meta: { lastTouchedVersion: "2026.5.16-beta.4" },
+            meta: { lastTouchedVersion: legacyVersion },
+            ...(model ? { agents: { defaults: { model } } } : {}),
             gateway: { mode: "local" },
             plugins: { enabled: false },
           });
@@ -313,7 +319,7 @@ describe("Doctor gateway config writer ordering", () => {
           const preUpdatePath = `${configPath}.pre-update`;
           await fs.writeFile(preUpdatePath, originalBytes);
           const ctx = await prepareWriterContext(configPath);
-          expect(ctx.configResult.sourceLastTouchedVersion).toBe("2026.5.16-beta.4");
+          expect(ctx.configResult.sourceLastTouchedVersion).toBe(legacyVersion);
           const initialBaseline = ctx.cfgForPersistence;
           ctx.cfg = { ...ctx.cfg, gateway: { ...ctx.cfg.gateway, port: 19090 } };
 
@@ -321,7 +327,7 @@ describe("Doctor gateway config writer ordering", () => {
 
           const committedBytes = await fs.readFile(configPath, "utf8");
           expect(JSON.parse(committedBytes)).toMatchObject({
-            meta: { lastTouchedVersion: "2026.5.16-beta.4" },
+            meta: { lastTouchedVersion: stamp },
             gateway: { port: 19090 },
           });
           expect(ctx.cfgForPersistence).not.toBe(initialBaseline);

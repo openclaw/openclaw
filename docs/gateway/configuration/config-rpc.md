@@ -54,7 +54,8 @@ openclaw gateway call config.patch --params '{
 `config.patch` records explicitly supplied values in the config file even when
 they equal the current runtime defaults. Unchanged runtime defaults stay omitted. Its
 successful response includes `changedPaths`, the effective runtime paths changed
-after validation and secret restoration, or `[]` for a no-op. These paths contain
+after validation and secret restoration, or `[]` for a no-op. Adding or removing
+an empty section includes its path even when no service needs to reload. These paths contain
 no configuration values; clients can use them to distinguish a channel change
 from an unrelated write even when secret values are redacted.
 

@@ -2232,13 +2232,8 @@ jobs:
             exit 0
           fi
           # Verify every original qualified package after the child settles. Only
-          # the exact operator-approved deferrals may remain unpublished. Core
-          # may start before the slowest 10% become readable, but never before
-          # an ENEEDAUTH checkpoint (a publish npm did not accept) is readable.
+          # authenticated ENEEDAUTH checkpoints or operator-approved deferrals may remain unpublished.
           if [[ -n "${PREPARED_NPM_ARTIFACT:-}" ]]; then
-            UNCONFIRMED_PUBLICATIONS="$(gh_read api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${plugin_npm_run_id}/artifacts?per_page=100" --jq '.artifacts[].name' |
-              jq -Rsc --arg run "${plugin_npm_run_id}" '[split("\n")[] | capture("^plugin-npm-deferred-auth-(?<id>.+)-" + $run + "-[0-9]+$")?.id] | unique')"
-            export UNCONFIRMED_PUBLICATIONS
             node --input-type=module <<'NODE'
           import { main } from './.release-harness/scripts/plugin-npm-prepared-release.mjs';
           const env = process.env;
@@ -2246,7 +2241,7 @@ jobs:
             '--npm-dist-tag', env.RELEASE_NPM_DIST_TAG === 'extended-stable' ? 'extended-stable' : 'default',
             '--require-published', 'true',
             '--core-deferral-parent', 'true',
-            '--unconfirmed-publications', env.UNCONFIRMED_PUBLICATIONS,
+            '--plugin-npm-child-run', env.CHILD_PLUGIN_NPM_RUN_ID,
             '--cache-dir', env.RUNNER_TEMP + '/core-roster-downloads',
             '--output-dir', env.RUNNER_TEMP + '/core-roster-packages',
             '--output', env.RUNNER_TEMP + '/core-roster.json',

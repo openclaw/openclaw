@@ -77,7 +77,7 @@ it.each([
   { trigger: "cron" as const, requestMs: 2000, idleMs: 2000 },
   { trigger: "cron" as const, requestMs: 600_000, idleMs: 600_000 },
 ])("keeps missing-EOF recovery at $idleMs ms", async ({ trigger, requestMs, idleMs }) => {
-  // Human report #93610: tokens arrived, but the upstream never terminated.
+  // Tokens arrived, but the upstream never terminated.
   const { source, stream, onTimeout, requestOptions } = await openStream(trigger, requestMs);
   expect((requestOptions as FirstStreamEventInternalOptions).firstEventTimeoutMs).toBe(
     requestMs ?? 300_000,

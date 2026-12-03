@@ -4,7 +4,10 @@ import {
   drainPendingDeliveriesCore,
   type DeliverFn,
 } from "../infra/outbound/delivery-queue-recovery.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  GatewayDrainingError,
+  runWithGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 
 type DrainPendingDeliveriesOptions = Omit<
@@ -26,7 +29,9 @@ const loadOutboundDeliverRuntime = createLazyRuntimeModule(
  */
 export async function drainPendingDeliveries(opts: DrainPendingDeliveriesOptions): Promise<void> {
   const capturedState = captureDeliveryQueueStateContext(opts.stateDir);
+  let admitted = false;
   await runWithGatewayIndependentRootWorkAdmission(async () => {
+    admitted = true;
     // Keep lazy resolution and draining in one lease so suspension cannot split the handoff.
     const deliver =
       opts.deliver ?? (await loadOutboundDeliverRuntime()).deliverOutboundPayloadsInternal;
@@ -44,5 +49,10 @@ export async function drainPendingDeliveries(opts: DrainPendingDeliveriesOptions
       opts.deliver ? undefined : deliver,
       capturedState,
     );
-  }, "delivery-queue:drain");
+  }, "delivery-queue:drain").catch((error: unknown) => {
+    // A committed stop or restart leaves unclaimed entries for startup recovery.
+    if (admitted || !(error instanceof GatewayDrainingError)) {
+      throw error;
+    }
+  });
 }

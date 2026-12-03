@@ -6,7 +6,7 @@ import { createMcpAppUnmountGate } from "../../../components/mcp-app-unmount.ts"
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
-import type { ChatSessionScrollPosition, ChatScrollToEndOptions } from "../scroll.ts";
+import type { ChatScrollToEndOptions } from "../scroll.ts";
 import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
 import { ChatMessageEntryAnimations } from "./chat-message-entry.ts";
 import { ChatMessageReveal } from "./chat-message-reveal.ts";
@@ -40,6 +40,7 @@ import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import { leavingTranscriptMcpAppRows, previewTranscriptRowKeys } from "./chat-transcript-range.ts";
 import { TranscriptReaderAnchor } from "./chat-transcript-reader-anchor.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import {
   applyPendingScrollOffset,
   cancelPendingScrollRetry,

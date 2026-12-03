@@ -178,6 +178,8 @@ targets:
           - remote-notification
         BGTaskSchedulerPermittedIdentifiers:
           - "$(PRODUCT_BUNDLE_IDENTIFIER).bgrefresh"
+        NSUserActivityTypes:
+          - INSendMessageIntent
         NSLocalNetworkUsageDescription: OpenClaw discovers and connects to your OpenClaw gateway on the local network.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
@@ -224,7 +226,12 @@ targets:
       Release: Signing.xcconfig
     sources:
       - path: ShareExtension
+      - path: Sources/Chat/IOSShareSuggestion.swift
       - path: Resources/Localizable.xcstrings
+        buildPhase: resources
+      - path: "Sources/Fonts/RedHatDisplay[wght].ttf"
+        buildPhase: resources
+      - path: "Sources/Fonts/Inter[opsz,wght].ttf"
         buildPhase: resources
     dependencies:
       - package: OpenClawKit
@@ -257,16 +264,22 @@ targets:
         CFBundleDisplayName: OpenClaw Share
         CFBundleShortVersionString: "$(OPENCLAW_MARKETING_VERSION)"
         OpenClawAppGroupIdentifier: "$(OPENCLAW_ACTIVE_APP_GROUP_ID)"
+        UIAppFonts:
+          - "RedHatDisplay[wght].ttf"
+          - "Inter[opsz,wght].ttf"
         CFBundleVersion: "$(OPENCLAW_BUILD_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
           NSExtensionAttributes:
+            IntentsSupported:
+              - INSendMessageIntent
             NSExtensionActivationRule:
               NSExtensionActivationSupportsText: true
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               # Match ShareViewController.maxImageAttachments; videos are not sent yet.
               NSExtensionActivationSupportsImageWithMaxCount: 3
+              NSExtensionActivationSupportsFileWithMaxCount: 1
 
   OpenClawActivityWidget:
     type: app-extension
@@ -517,9 +530,13 @@ targets:
         group: Shared
       - path: ShareExtension/ShareDraftComposer.swift
         group: ShareExtension
+      - path: ShareExtension/ShareDocument.swift
+        group: ShareExtension
       - path: ShareExtension/ShareContentExtractor.swift
         group: ShareExtension
       - path: ShareExtension/ShareComposeState.swift
+        group: ShareExtension
+      - path: ShareExtension/ShareDestination.swift
         group: ShareExtension
       - path: ShareExtension/ShareAttachmentSummary.swift
         group: ShareExtension

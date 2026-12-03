@@ -172,6 +172,15 @@ it("selects advertised classes for the draft OS and retains custom values across
     });
     await waitText(() => page, "Profile saved");
     click(profileRow(page, "worker"), "Edit");
+    // The saved revision is not applied yet, so the old catalog cannot describe it.
+    await waitForSolid(() =>
+      expect(page.querySelector('input[aria-label="Max lifetime"]')).not.toBeNull(),
+    );
+    expect(page.querySelector("#cloud-worker-machine-class")).toBeNull();
+    expect(page.querySelector<HTMLInputElement>('input[aria-label="Device class"]')?.value).toBe(
+      "windows-build",
+    );
+    await runtimeConfig.refresh();
     await waitForSolid(() =>
       expect(page.querySelector("#cloud-worker-machine-class")?.textContent).toContain(
         "Windows build",
