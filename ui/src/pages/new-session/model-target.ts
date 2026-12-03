@@ -225,6 +225,10 @@ function resolveDraftModelUnavailableReason(
     : resolveChatModelUnavailableReason(model, undefined, metadata.catalog);
 }
 
+function isAuthUnavailableReason(reason: ModelCatalogEntry["unavailableReason"]): boolean {
+  return reason === "missing-auth" || reason === "auth-failed";
+}
+
 export function isDraftAccountModelAvailable(
   account: { model: string; provider: string },
   catalog: ModelCatalogEntry[],
@@ -247,6 +251,17 @@ export function resolveDraftModelSelectionBlockedReason(params: {
   accountSelected: boolean;
   accountReady: boolean;
   metadataPending: boolean;
+  /**
+   * The selected account supplies its own credentials, so auth-derived unavailability
+   * from the plain (agent-scoped) catalog does not describe the pin.
+   */
+  accountCoversAuth?: boolean;
+  /**
+   * The selected account's own credential facts are not confirmed (an unavailable read).
+   * The draft then sends nothing rather than fall back to a model the operator did not
+   * choose.
+   */
+  accountFactsUnknown?: boolean;
   inference?: "worker";
 }): string | undefined {
   const { metadata, model, agentRuntime } = params;
@@ -279,16 +294,28 @@ export function resolveDraftModelSelectionBlockedReason(params: {
   if (model && entry?.manualSelectionAllowed === false) {
     return t("chat.modelControls.modelsUnavailable");
   }
-  if (agentRuntime && entry?.available === false) {
+  // The catalog's reason is judged raw first: a selected account exempts only its own
+  // auth-derived unavailability. Every other unavailability still blocks, and so does any
+  // unavailability of a draft with no such account — including one the catalog reports
+  // without a reason.
+  const rawUnavailableReason = resolveDraftModelUnavailableReason(params);
+  const accountExemptsAuth =
+    Boolean(params.accountCoversAuth) && isAuthUnavailableReason(rawUnavailableReason);
+  if (agentRuntime && entry?.available === false && !accountExemptsAuth) {
     return (
-      chatModelUnavailableMessage(resolveDraftModelUnavailableReason(params)) ??
-      t("chat.modelControls.modelsUnavailable")
+      chatModelUnavailableMessage(rawUnavailableReason) ?? t("chat.modelControls.modelsUnavailable")
     );
   }
   const unavailable = chatModelUnavailableMessage(
-    resolveDraftModelUnavailableReason(params),
+    accountExemptsAuth ? undefined : rawUnavailableReason,
     !model && !agentRuntime && !params.accountSelected ? params.inference : undefined,
   );
+  if (params.accountFactsUnknown) {
+    // A concrete model or runtime refusal keeps precedence — also when the runtime came
+    // along with the model instead of the draft's own choice. Otherwise the unconfirmed
+    // account facts are the reason the draft sends nothing.
+    return unavailable ?? t("profilePage.modelAccounts.draftCredentialsUnconfirmed");
+  }
   if (params.accountSelected) {
     if (metadata.status === "error") {
       return t("chat.modelControls.modelsUnavailable");

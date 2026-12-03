@@ -37,6 +37,7 @@ const enModelAccounts = {
       savedAccounts: "Saved accounts",
       loadMore: accountList.loadMore,
       inventoryFailed: accountList.inventoryFailed,
+      draftCredentialsUnconfirmed: accountList.draftCredentialsUnconfirmed,
       authTypes: {
         oauth: "Browser sign-in · saved account",
         token: "Token · saved account",

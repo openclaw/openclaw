@@ -7,8 +7,6 @@ import type {
   ModelCatalogResult,
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
-import { t } from "../../i18n/index.ts";
 import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
@@ -20,11 +18,14 @@ import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
 import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
-import { renderChatModelAccountControl } from "../chat/components/chat-model-account-control.ts";
 import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";
-import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
+import {
+  DraftPersonalAccount,
+  DraftSharedProfileOwner,
+  renderDraftAccountSection,
+} from "./draft-account-menu.ts";
 import {
   NewSessionModelSelection,
   type ModelSelectionChange,
@@ -33,7 +34,6 @@ import {
 import {
   reconcileDraftModelSelection,
   createEmptyDraftModelMetadata,
-  isDraftAccountModelAvailable,
   resolveDraftModelControls,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
@@ -63,9 +63,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private metadataIdentityId: string | undefined;
   private metadataGateway: ApplicationContext["gateway"] | undefined;
   private metadataHello: ApplicationContext["gateway"]["snapshot"]["hello"] | undefined;
-  private draftAccount:
-    | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
-    | undefined;
+  private readonly accounts = new DraftPersonalAccount();
+  /** The draft's shared-profile facts; a shared pin needs no personal preview scope. */
+  private readonly sharedProfiles: DraftSharedProfileOwner;
   private pendingPreference: NewSessionPreference | null | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
@@ -80,6 +80,17 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   ) {
     super(onSelectionChange, changed);
     this.catalogTargets = new CatalogTargetDiscovery(this.notify);
+    this.sharedProfiles = new DraftSharedProfileOwner({
+      notify: this.notify,
+      onChoose: () => {
+        this.selectionGeneration += 1;
+        this.restoringPreference = false;
+        if (this.accounts.hasPin()) {
+          this.clearDraftAccount();
+          this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
+        }
+      },
+    });
     this.metadataReader = new ModelCatalogReader(
       () => {
         if (
@@ -88,7 +99,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           !this.ownsMetadata(this.metadataClient, this.metadataScope)
         ) {
           this.restoringPreference = false;
-          this.draftAccount = undefined;
+          this.clearDraftAccount();
           this.clearMetadataSubscription();
           this.updateMetadataState({ catalog: [], hasSnapshot: false, status: "offline" });
           return;
@@ -126,7 +137,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             this.assignMetadataCatalog(result);
             this.metadataState.accountSelection = result.accountSelection;
             if (
-              !this.draftAccount &&
+              !this.accounts.hasPin() &&
               this.pendingSelectionGeneration === this.selectionGeneration
             ) {
               if (this.initialModelPending && !result.modelSelectionPolicy?.restricted) {
@@ -136,7 +147,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               }
             }
             this.initialModelPending = false;
-            if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
+            if (
+              !this.accounts.hasPin() &&
+              result.modelSelectionPolicy?.restricted &&
+              this.selected
+            ) {
               const selection = reconcileDraftModelSelection({
                 model: this.selected,
                 agentRuntime: this.agentRuntime,
@@ -156,7 +171,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             if (
               !this.metadataState.retired &&
               !this.metadataState.modelSelectionPolicy?.restricted &&
-              !this.draftAccount &&
+              !this.accounts.hasPin() &&
               this.pendingSelectionGeneration === this.selectionGeneration
             ) {
               if (this.initialModelPending) {
@@ -185,7 +200,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private get effectiveModel(): string {
-    return this.draftAccount?.model ?? this.selected;
+    return this.accounts.model() ?? this.sharedProfiles.pinModel() ?? this.selected;
   }
 
   private clearMetadataSubscription() {
@@ -255,6 +270,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     };
   }
 
+  private clearDraftAccount(): boolean {
+    if (!this.accounts.clear()) {
+      return false;
+    }
+    this.clearMetadataSubscription();
+    this.metadataState = createEmptyDraftModelMetadata();
+    return true;
+  }
+
   private selectDraftAccount(account: UserModelAccount, model: string): Promise<boolean> {
     const client = this.metadataClient;
     if (!client || !model) {
@@ -262,7 +286,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
     this.selectionGeneration += 1;
     this.restoringPreference = false;
-    this.draftAccount = { authProfileId: account.authProfileId, provider: account.provider, model };
+    this.sharedProfiles.clearPin();
+    this.accounts.begin(account, model);
     const requestedScope = { agentId: this.agentId, authProfileId: account.authProfileId };
     this.metadataState = {
       catalog: [],
@@ -274,16 +299,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return this.metadataReader
       .read()
       .then((result) => Boolean(result) && this.ownsMetadata(client, scope));
-  }
-
-  private clearDraftAccount() {
-    if (!this.draftAccount) {
-      return false;
-    }
-    this.draftAccount = undefined;
-    this.clearMetadataSubscription();
-    this.metadataState = createEmptyDraftModelMetadata();
-    return true;
   }
 
   invalidate(resetSelection = false) {
@@ -298,6 +313,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.pendingDraftSelection = undefined;
       this.agentId = "";
       this.metadataClient = undefined;
+      this.sharedProfiles.reset();
       this.resetSelection();
       this.initialModel = undefined;
       this.initialModelPending = false;
@@ -334,7 +350,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     ) {
       // Model preferences belong to the agent; an explicit account belongs to this connection.
       // Neither its availability nor an in-flight preview can cross an identity change.
-      this.draftAccount = undefined;
+      this.clearDraftAccount();
+      this.sharedProfiles.clearAuth();
+      this.sharedProfiles.clearPin();
       this.clearMetadataSubscription();
       if (this.agentId !== normalizedAgentId) {
         this.resetSelection();
@@ -349,6 +367,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.metadataHello = snapshot?.hello;
     if (!context || snapshot?.phase !== "connected" || !client || !normalizedAgentId || !enabled) {
       this.clearDraftAccount();
+      this.sharedProfiles.clearAuth();
+      this.sharedProfiles.clearPin();
       this.clearMetadataSubscription();
       this.metadataClient = undefined;
       this.restoringPreference = false;
@@ -371,13 +391,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.initialModelPending = true;
     }
     const selectionGeneration = this.selectionGeneration;
+    const scopeAuthProfileId = this.accounts.authProfileId();
     const scope = {
       agentId: normalizedAgentId,
-      ...(this.draftAccount ? { authProfileId: this.draftAccount.authProfileId } : {}),
+      ...(scopeAuthProfileId ? { authProfileId: scopeAuthProfileId } : {}),
     };
     const previousScope = this.metadataScope;
     const boundScope = this.bindMetadataSubscription(client, scope);
     const rebound = boundScope !== previousScope;
+    this.sharedProfiles.syncScope(client, normalizedAgentId, context.gateway.subscribeEvents);
     this.pendingPreference = this.preferenceForDraft(options.preference, {
       policy: this.modelDefaultsPolicy,
       initialModel: this.initialModel,
@@ -387,7 +409,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.pendingSelectionGeneration = selectionGeneration;
     this.applyPendingDraftSelection();
     this.restoringPreference =
-      !this.draftAccount && hasNewSessionModelPreference(this.pendingPreference);
+      !this.accounts.hasPin() && hasNewSessionModelPreference(this.pendingPreference);
     if (this.metadataReader.pending) {
       this.notify();
       return;
@@ -397,7 +419,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       if (
         this.metadataState.status === "ready" &&
         this.metadataState.hasSnapshot &&
-        !this.draftAccount &&
+        !this.accounts.hasPin() &&
         this.pendingSelectionGeneration === this.selectionGeneration
       ) {
         this.restorePreference();
@@ -435,8 +457,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       metadata: this.metadataState,
       agent,
       initialModelPending: this.initialModelPending,
-      accountSelected: Boolean(this.draftAccount),
+      accountSelected: this.accounts.hasPin() || this.sharedProfiles.hasPin(),
       accountReady: this.accountSelectionReady(),
+      accountCoversAuth: this.sharedProfiles.hasPin(),
+      accountFactsUnknown: this.sharedProfiles.pinFactsUnknown(),
       metadataPending: this.metadataReader.pending,
       inference:
         runtime?.id === "openclaw" && runtime.cloudPlacementExecutionMode === "worker-turn"
@@ -463,26 +487,17 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   modelForSubmission(): string {
     // Scope inspection also reads this intent while the submit gate waits for its preview.
     // The account suffix never enters the plain model preferences.
-    return this.draftAccount
-      ? `${this.draftAccount.model}@${this.draftAccount.authProfileId}`
-      : this.selected;
+    return this.accounts.submission() ?? this.sharedProfiles.pinSubmission() ?? this.selected;
   }
 
   accountSelectionReady(): boolean {
-    if (!this.draftAccount) {
-      return true;
-    }
-    const selection = this.metadataState.accountSelection;
-    if (
-      !this.ownsMetadata() ||
-      this.metadataReader.pending ||
-      this.metadataState.status !== "ready" ||
-      selection?.kind !== "personal" ||
-      selection.authProfileId !== this.draftAccount.authProfileId
-    ) {
-      return false;
-    }
-    return isDraftAccountModelAvailable(this.draftAccount, this.catalog, this.agentRuntime);
+    return this.accounts.ready({
+      metadata: this.metadataState,
+      catalog: this.catalog,
+      agentRuntime: this.agentRuntime,
+      ownsMetadata: this.ownsMetadata(),
+      metadataPending: this.metadataReader.pending,
+    });
   }
 
   private restorePreference() {
@@ -520,8 +535,12 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.pendingSelectionGeneration = ++this.selectionGeneration;
     this.pendingPreference = { fastMode: this.fastMode };
     // Account previews are draft-local, not the user’s persistent account preference.
-    if (!restoredOnly && this.clearDraftAccount()) {
-      this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
+    if (!restoredOnly) {
+      const clearedAccount = this.clearDraftAccount();
+      const clearedShared = this.sharedProfiles.clearPin();
+      if (clearedAccount || clearedShared) {
+        this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
+      }
     }
     this.notify();
   }
@@ -589,49 +608,28 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
     const { target, runtimeChanged } = change;
     this.metadataState.displayOnly = false;
-    if (this.draftAccount && this.draftAccount.provider !== target?.provider) {
+    if (this.accounts.hasPin() && this.accounts.provider() !== target?.provider) {
       this.clearDraftAccount();
       this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
-    } else if (this.draftAccount && target) {
-      this.draftAccount = {
-        ...this.draftAccount,
-        model: buildQualifiedChatModelValue(target.model, target.provider),
-      };
+    } else if (this.accounts.hasPin() && target) {
+      this.accounts.setModel(buildQualifiedChatModelValue(target.model, target.provider));
+    }
+    // Any explicit model change replaces the pinned account, like an existing chat's switch.
+    if (this.sharedProfiles.hasPin()) {
+      this.sharedProfiles.clearPin();
     }
     this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
     this.onDraftSelectionChange?.();
     this.notify();
   }
 
-  hostedEnvironmentsLoading(): boolean {
-    return !this.metadataState.hasSnapshot && this.metadataState.status !== "error";
-  }
-
-  hostedEnvironments() {
-    return resolveHostedEnvironments(
-      this.catalog,
-      this.effectiveModel || this.pendingAgent?.model?.primary || "",
-      this.metadataState.status === "ready" &&
-        !this.metadataState.retired &&
-        !this.metadataState.displayOnly,
-    );
-  }
-
-  hostEnvironmentDisabledReason(): string | undefined {
-    return this.resolveAgentRuntime()?.workspaceEnvironment && !this.hostEnvironmentRuntime()
-      ? t("newSession.hostModelRequired")
-      : undefined;
-  }
-
-  hostEnvironmentRuntime() {
-    return this.metadataState.retired ||
-      this.metadataState.displayOnly ||
-      !this.resolveAgentRuntime()?.workspaceEnvironment
-      ? undefined
-      : resolveHostEnvironmentChoice(
-          this.catalog,
-          this.effectiveModel || this.pendingAgent?.model?.primary,
-        );
+  hostEnvironmentSource() {
+    return {
+      metadata: this.metadataState,
+      catalog: this.catalog,
+      currentModel: this.effectiveModel || this.pendingAgent?.model?.primary || "",
+      runtime: this.resolveAgentRuntime(),
+    };
   }
 
   get metadataReadScope() {
@@ -651,39 +649,28 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       defaults: sourceResult?.defaults,
     });
     const client = snapshot?.client;
-    const scope = this.metadataScope;
-    const accountSelection = this.metadataState.accountSelection;
-    const ownsSelection = () =>
-      Boolean(
-        client &&
-        scope &&
-        this.ownsMetadata(client, scope) &&
-        this.metadataState.accountSelection === accountSelection,
-      );
     return {
       ...modelControls,
-      renderAccountSection: (model) =>
-        renderChatModelAccountControl({
-          owner: this,
-          client,
-          selection: ownsSelection() && snapshot?.selfUser ? accountSelection : undefined,
-          model,
-          disabled:
-            options.sending || !model || !hasOperatorWriteAccess(snapshot?.hello?.auth ?? null),
-          ownsSelection,
-          onSelect: (account) =>
-            ownsSelection() ? this.selectDraftAccount(account, model) : Promise.resolve(false),
-          onAutomatic: this.draftAccount
-            ? () => {
-                if (ownsSelection()) {
-                  this.selectionGeneration += 1;
-                  this.clearDraftAccount();
-                  this.load(options.context, options.agentId, true, { agent: options.agent });
-                }
-              }
-            : undefined,
-          onManage: () => options.context?.navigate("profile"),
-        }),
+      renderAccountSection: renderDraftAccountSection({
+        owner: this,
+        client,
+        shared: this.sharedProfiles,
+        auth: snapshot?.hello?.auth ?? null,
+        sending: options.sending,
+        selfUser: Boolean(snapshot?.selfUser),
+        liveSelection: () => this.metadataState.accountSelection,
+        ownsMetadata: () => this.ownsMetadata(client ?? undefined, this.metadataScope),
+        chooseAutomatic: this.accounts.hasPin() || this.sharedProfiles.hasPin(),
+        onSelectAccount: (account, model) => this.selectDraftAccount(account, model),
+        onChooseAutomatic: () => {
+          this.selectionGeneration += 1;
+          this.clearDraftAccount();
+          this.sharedProfiles.clearPin();
+          this.load(options.context, options.agentId, true, { agent: options.agent });
+        },
+        onLoadAuth: () => this.sharedProfiles.load(this.metadataClient, this.agentId),
+        onManage: () => options.context?.navigate("profile"),
+      }),
       activeRunId: null,
       connected: snapshot?.phase === "connected",
       gatewayAvailable: Boolean(snapshot?.client),

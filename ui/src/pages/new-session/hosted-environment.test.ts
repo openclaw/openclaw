@@ -6,7 +6,12 @@ import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { buildSelectedSessionCreateParams } from "./draft-create-params.ts";
 import { createRepositoryFixture } from "./draft-place-state.test-support.ts";
 import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
-import { resolveHostedEnvironments } from "./hosted-environments.ts";
+import {
+  draftHostedEnvironments,
+  draftHostedEnvironmentsLoading,
+  draftHostEnvironmentRuntime,
+  resolveHostedEnvironments,
+} from "./hosted-environments.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import type { NewSessionRouteData } from "./location.ts";
 import { managedModelControls, controlQueries } from "./model-control-view-queries.test-support.ts";
@@ -68,6 +73,27 @@ it("keeps an unavailable hosted workspace distinct from an available one", () =>
   expect(choices.find((choice) => choice.id === unavailableRuntime.id)?.disabledReason).toBe(
     "This hosted workspace isn’t available. Check its setup or choose another workspace.",
   );
+});
+
+it("answers the draft's loading state without scanning the catalog", () => {
+  const poisoned = [] as ModelCatalogEntry[];
+  Object.defineProperty(poisoned, Symbol.iterator, {
+    value: () => {
+      throw new Error("catalog scanned");
+    },
+  });
+  const metadata = {
+    hasSnapshot: false,
+    status: "loading",
+    retired: false,
+    displayOnly: false,
+    catalog: poisoned,
+  } as never;
+  // The loading flag is metadata-only; a catalog scan on this path is the regression.
+  expect(draftHostedEnvironmentsLoading(metadata)).toBe(true);
+  expect(() => draftHostedEnvironments(metadata, poisoned, modelRef)).toThrow("catalog scanned");
+  // No placement runtime is in play, so the draft does not look the catalog up either.
+  expect(draftHostEnvironmentRuntime(metadata, poisoned, modelRef, undefined)).toBeUndefined();
 });
 
 const catalog = (overrides: Partial<ModelCatalogEntry>) => ({
