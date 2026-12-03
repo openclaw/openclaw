@@ -2389,10 +2389,6 @@ openclaw-tooltip:last-child > .refresh-button,
   color: var(--text);
 }
 
-.data-table th[data-sort-dir="desc"] .data-table-sort-icon svg {
-  transform: rotate(180deg);
-}
-
 .data-table td {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);

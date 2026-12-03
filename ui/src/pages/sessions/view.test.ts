@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { iconData } from "../../components/icon-data.ts";
 import { createOverlay, type Overlay } from "../../components/overlay-lifecycle.ts";
 import { registerModalSurface } from "../../components/overlay-registry.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
@@ -167,7 +168,7 @@ describe("sessions view", () => {
     expect(queryAll(".session-key-cell .agent-row-chip")).toHaveLength(0);
   });
 
-  it("retains the focused sort button across direction changes", async () => {
+  it("shows the active sort direction while retaining the focused sort button", async () => {
     const result = buildMultiResult([]);
     const onSortChange = vi.fn((sortColumn: "key" | "updated", sortDir: "asc" | "desc") => {
       renderView(result, { sortColumn, sortDir, onSortChange });
@@ -176,12 +177,19 @@ describe("sessions view", () => {
     await renderSettled(result, { onSortChange });
     const header = query('thead th[aria-sort="descending"]')!;
     const button = header.querySelector("button")!;
+    const arrow = () => header.querySelector("svg path")!.getAttribute("d");
+    expect(arrow()).toBe(iconData.arrowDown.children[0]![1].d);
+    expect(attr("thead th[data-sortable]:not([aria-sort]) svg path", "d")).toBe(
+      iconData.arrowUpDown.children[0]![1].d,
+    );
     button.focus();
     for (const direction of ["ascending", "descending"]) {
       button.click();
       expect(query(`thead th[aria-sort="${direction}"]`)).toBe(header);
       expect(header.querySelector("button")).toBe(button);
       expect(document.activeElement).toBe(button);
+      const icon = direction === "ascending" ? iconData.arrowUp : iconData.arrowDown;
+      expect(arrow()).toBe(icon.children[0]![1].d);
     }
   });
 
@@ -334,6 +342,7 @@ describe("sessions view", () => {
     ]);
 
     expectTexts("tbody .session-data-row .session-key-cell__primary", ["newer", "pinned"]);
+    expect(query('[role="img"][aria-label="Pinned"]')).toBeNull();
   });
 
   it("keeps eligible personal pins in sidebar order before column sorting, including after a reorder", async () => {
@@ -354,6 +363,11 @@ describe("sessions view", () => {
       ],
     });
     expectTexts(selector, ["z", "a", "rail", "archived"]);
+    expect(
+      [...queryAll(`${selector} [role="img"][aria-label="Pinned"]`)].map(
+        (pin) => pin.parentElement?.textContent,
+      ),
+    ).toEqual(["z", "a"]);
     await renderSettled(rows, {
       personalSidebarEntries: ["session:a", "session:z"],
       sortColumn: "key",
@@ -856,11 +870,15 @@ describe("sessions view at phone width", () => {
         createRow("agent:main:alpha", { label: "Alpha", updatedAt: 1 }),
         createRow("agent:main:beta", { label: "Beta", updatedAt: 1 }),
       ],
-      { onSearchChange },
+      { onSearchChange, personalSidebarEntries: ["session:agent:main:alpha"] },
     );
     flush();
 
     expectTexts(".session-list-cell__title", ["Alpha", "Beta"]);
+    expect(queryAll('.session-list-cell__title [role="img"][aria-label="Pinned"]')).toHaveLength(1);
+    expect(
+      query('.session-list-cell__title [aria-label="Pinned"]')?.parentElement?.textContent,
+    ).toBe("Alpha");
     expectTexts(".session-list-cell__key", ["agent:main:alpha", "agent:main:beta"]);
     const search = getInput(".sessions-search input");
     expect(search?.placeholder).toBe("Search sessions…");

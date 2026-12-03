@@ -277,6 +277,15 @@ export function SessionRows(
     row().unread === true ? (
       <span class="session-unread-dot" role="img" aria-label={t("sessionsView.unread")} />
     ) : undefined;
+  const pinIndicator = () =>
+    row().pinned === true ? (
+      <span
+        class="session-css-icon"
+        role="img"
+        aria-label={t("sessionsView.pinned")}
+        style={{ "mask-image": sessionIconMask("pin", ROW_GLYPH_STROKE) }}
+      />
+    ) : undefined;
   function RowLink(link: { text: string }) {
     return (
       <Show when={canLink()} fallback={<span>{link.text}</span>}>
@@ -355,6 +364,7 @@ export function SessionRows(
               <span class="session-list-cell__title">
                 {unreadDot()}
                 <RowLink text={rowTitle()} />
+                {pinIndicator()}
               </span>
               <span class="session-list-cell__meta">
                 <code class="session-list-cell__key">{row().key}</code>
@@ -371,6 +381,7 @@ export function SessionRows(
                 <span class="session-key-cell__primary">
                   {unreadDot()}
                   <RowLink text={rowTitle()} />
+                  {pinIndicator()}
                 </span>
                 {secondaryTitle() ? (
                   <span class="muted session-key-display-name">{secondaryTitle()}</span>
