@@ -65,7 +65,6 @@ import {
 import {
   AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
   AGENT_MEMBER_ACCESS_POSTGRES_MIGRATION_SQL,
-  getAgentMemberAccessMinReader,
   withoutAgentPostgresMemberAccess,
 } from "./openclaw-agent-member-access-schema.js";
 import { withLegacyAgentPostgresMemoryPaths } from "./openclaw-agent-memory-path-migration.js";
@@ -95,7 +94,11 @@ import {
   AGENT_WRITE_LAYOUT_POSTGRES_MIGRATION_SQL,
   withLegacyAgentPostgresWriteLayout,
 } from "./openclaw-agent-write-layout-migration.js";
-import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_STRICT_READER_FLOOR,
+  agentReaderFloor,
+} from "./openclaw-schema-versions.js";
 import { agentPostgresRuntime } from "./postgres-schema.generated/agent-runtime.js";
 import { agentSearchPostgresRuntime } from "./postgres-schema.generated/agent-search-runtime.js";
 
@@ -434,9 +437,7 @@ function createAgentPostgresMigrations(): StoreSchema["postgresMigrations"] {
     },
     {
       version: AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
-      get minReader() {
-        return getAgentMemberAccessMinReader();
-      },
+      minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: {
         postgres: agentPostgresV43Sql,
         postgresVectorDecoderVersion: 2,
@@ -458,9 +459,7 @@ function createAgentPostgresMigrations(): StoreSchema["postgresMigrations"] {
     {
       version: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
       // PostgreSQL never issues the marker; the nullable column keeps the v44 reader floor.
-      get minReader() {
-        return getAgentMemberAccessMinReader();
-      },
+      minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: {
         postgres: agentPostgresV44Sql,
         postgresVectorDecoderVersion: 2,
@@ -485,6 +484,7 @@ function createAgentPostgresMigrations(): StoreSchema["postgresMigrations"] {
 export const agentEngineSchema: StoreSchema & { postgres: string } = {
   id: "agent",
   version: OPENCLAW_AGENT_SCHEMA_VERSION,
+  minReader: agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION),
   sqlite: "",
   get postgres() {
     // SQLite readers import this owner but never consume its PostgreSQL DDL or catalog.
@@ -543,7 +543,7 @@ function admitAgentPostgres(
       agentId,
       role: "agent",
       schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
-      minReader: OPENCLAW_AGENT_SCHEMA_VERSION,
+      minReader: agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION),
     });
   }
   const metadata = readExistingAgentSchemaMeta(db);
