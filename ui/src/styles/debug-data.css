@@ -3,6 +3,11 @@ openclaw-debug-page .code-block {
   margin-block: 0;
 }
 
+/* Snapshot payloads scroll without changing the position of the controls below. */
+.debug-snapshot {
+  block-size: 5lh;
+}
+
 .debug-refresh {
   display: inline-grid;
   grid-template-areas: "label";

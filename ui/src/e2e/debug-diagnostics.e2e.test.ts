@@ -409,6 +409,61 @@ async function exerciseDiagnostics({ page }: { page: Page }) {
 }
 
 suite.define(() => {
+  it("keeps Manual RPC in place when diagnostics arrive on a narrow screen", async () => {
+    await suite.withPage(
+      { locale: "en-US", viewport: { width: 390, height: 844 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const checks = Array.from({ length: 30 }, (_, index) => `Check ${index + 1}`);
+        const gateway = await installMockGateway(page, {
+          heldMethods: ["status"],
+          methodResponses: {
+            status: { checks },
+            health: { ok: true, checks },
+            "diagnostics.lanes": {
+              lanes: Array.from({ length: 11 }, (_, index) => ({
+                lane: `lane-${index + 1}`,
+                activeCount: 0,
+                queuedCount: 0,
+                maxConcurrent: 4,
+                draining: false,
+                generation: 1,
+              })),
+              dynamic: null,
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}debug`);
+        await gateway.waitForRequest("status");
+        const debug = page.locator("openclaw-debug-page");
+        const status = debug.getByRole("group", { name: "Status", exact: true });
+        const method = debug.getByRole("combobox", { name: "Method" });
+        await method.focus();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        expect(await status.textContent()).toBe("{}");
+        expect(await debug.getByText("lane-11", { exact: true }).count()).toBe(0);
+        const methodOffset = () =>
+          method.evaluate(
+            (control) =>
+              control.getBoundingClientRect().top -
+              control.closest(".settings-page")!.getBoundingClientRect().top,
+          );
+        const pendingOffset = await methodOffset();
+        const pendingHeight = (await status.boundingBox())!.height;
+
+        await gateway.resolveDeferred("status");
+        await contains(status, "Check 30");
+        await debug.getByText("lane-11", { exact: true }).waitFor();
+        expect.soft(await methodOffset()).toBeCloseTo(pendingOffset, 0);
+        expect(await method.evaluate((node) => node === document.activeElement)).toBe(true);
+        expect((await status.boundingBox())!.height).toBe(pendingHeight);
+
+        await status.focus();
+        await page.keyboard.press("PageDown");
+        await expect.poll(() => status.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+      },
+    );
+  });
+
   it("renders Gateway diagnostics and current work independently of session history", async () => {
     const viewport = { height: 1000, width: 1280 };
     await suite.withPage(

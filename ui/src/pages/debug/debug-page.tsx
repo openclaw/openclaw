@@ -44,7 +44,12 @@ import "../../styles/debug-data.css";
 
 const formatJson = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
 
-function CodeBlock(props: { title: string; value: unknown; format?: (value: unknown) => string }) {
+function CodeBlock(props: {
+  title: string;
+  value: unknown;
+  format?: (value: unknown) => string;
+  snapshot?: boolean;
+}) {
   // The highlighter escapes source text; preserve the generated nodes until that value changes.
   const value = createMemo(() => props.value);
   const format = createMemo(() => props.format ?? formatJson);
@@ -52,7 +57,7 @@ function CodeBlock(props: { title: string; value: unknown; format?: (value: unkn
   return (
     <SanitizedHtml
       tag="pre"
-      class="code-block"
+      class={["code-block", { "debug-snapshot": props.snapshot }]}
       role="group"
       aria-label={props.title}
       tabindex={0}
@@ -333,47 +338,11 @@ export function DebugPage() {
                   info
                   title={title()}
                   stacked
-                  control={
-                    <>
-                      <CodeBlock title={title()} value={read("data")[key]} />
-                    </>
-                  }
+                  control={<CodeBlock title={title()} value={read("data")[key]} snapshot />}
                 />
               );
             }}
           </For>
-        </Section>
-        <Section
-          title={t("debug.lanes.title")}
-          description={t("debug.lanes.subtitle")}
-          actions={
-            <button class="btn" onClick={() => requestDebugOverlayToggle()}>
-              <Show when={!isNativeEmbedHost()} fallback={t("debug.overlay.open")}>
-                <ShortcutText
-                  fallback={t("debug.overlay.open")}
-                  text={t("debug.overlay.openWithShortcut", { shortcut: "{shortcut}" })}
-                  shortcut={() => (
-                    <KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.debugOverlay} inline />
-                  )}
-                />
-              </Show>
-            </button>
-          }
-        >
-          <div class="data-table-container command-lanes-table-wrap">
-            <table class="data-table command-lanes-table settings-table--stacked" role="table">
-              <thead>
-                <tr>
-                  <For each={["lane", "active", "queued", "group", "blocked"]}>
-                    {(column) => <th scope="col">{t(`debug.lanes.${column}`)}</th>}
-                  </For>
-                </tr>
-              </thead>
-              <tbody>
-                <CommandLaneRows lanes={read("data").lanes} dynamic={read("data").dynamic} />
-              </tbody>
-            </table>
-          </div>
         </Section>
         <Section title={t("debug.manualRpcTitle")} description={t("debug.manualRpcSubtitle")}>
           <Row
@@ -463,6 +432,38 @@ export function DebugPage() {
               />
             </div>
           </Show>
+        </Section>
+        <Section
+          title={t("debug.lanes.title")}
+          description={t("debug.lanes.subtitle")}
+          actions={
+            <button class="btn" onClick={() => requestDebugOverlayToggle()}>
+              <Show when={!isNativeEmbedHost()} fallback={t("debug.overlay.open")}>
+                <ShortcutText
+                  fallback={t("debug.overlay.open")}
+                  text={t("debug.overlay.openWithShortcut", { shortcut: "{shortcut}" })}
+                  shortcut={() => (
+                    <KeyboardShortcut combo={KEYBOARD_SHORTCUT_COMBOS.debugOverlay} inline />
+                  )}
+                />
+              </Show>
+            </button>
+          }
+        >
+          <div class="data-table-container command-lanes-table-wrap">
+            <table class="data-table command-lanes-table settings-table--stacked" role="table">
+              <thead>
+                <tr>
+                  <For each={["lane", "active", "queued", "group", "blocked"]}>
+                    {(column) => <th scope="col">{t(`debug.lanes.${column}`)}</th>}
+                  </For>
+                </tr>
+              </thead>
+              <tbody>
+                <CommandLaneRows lanes={read("data").lanes} dynamic={read("data").dynamic} />
+              </tbody>
+            </table>
+          </div>
         </Section>
         <Section title={t("debug.modelsTitle")} description={t("debug.modelsSubtitle")}>
           <div class="settings-row settings-row--stacked" data-settings-info>
