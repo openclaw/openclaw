@@ -171,8 +171,7 @@ struct RootSidebarApprovalLabel: ViewModifier {
     private var badge: some View {
         Text("Needs approval")
             .font(OpenClawType.caption2Medium)
-            .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? nil : 1)
-            .multilineTextAlignment(.center)
+            .lineLimit(1)
             .padding(.horizontal, self.dynamicTypeSize.isAccessibilitySize ? self.badgeInset : 7)
             .padding(.vertical, 3)
             .foregroundStyle(OpenClawSidebarPalette.text)

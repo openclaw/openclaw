@@ -176,16 +176,18 @@ struct SwiftUIRenderSmokeTests {
     }
 
     @Test @MainActor func sidebarApprovalReservesItsOwnLineAtAccessibilitySizes() {
-        func height(needsApproval: Bool, size: DynamicTypeSize) -> CGFloat {
+        func height(needsApproval: Bool, size: DynamicTypeSize, width: CGFloat) -> CGFloat {
             let title = Text(verbatim: "Review the revised onboarding checklist before the release")
                 .font(OpenClawType.subheadMedium)
                 .lineLimit(1)
                 .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
                 .environment(\.dynamicTypeSize, size)
-            return UIHostingController(rootView: title).sizeThatFits(in: CGSize(width: 240, height: 400)).height
+            return UIHostingController(rootView: title).sizeThatFits(in: CGSize(width: width, height: 400)).height
         }
         for size in [DynamicTypeSize.accessibility1, .accessibility5] {
-            #expect(height(needsApproval: true, size: size) > height(needsApproval: false, size: size))
+            let wideHeight = height(needsApproval: true, size: size, width: 380)
+            #expect(wideHeight > height(needsApproval: false, size: size, width: 380))
+            #expect(height(needsApproval: true, size: size, width: 64) == wideHeight)
         }
     }
 
