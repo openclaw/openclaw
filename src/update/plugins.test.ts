@@ -16,6 +16,8 @@ import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as installStatus from "../infra/update-install-status.js";
+import { resolvePluginArtifactDeclaredSurface } from "../plugins/capability-artifact.js";
+import { computeDeclaredSurfaceHash } from "../plugins/capability-summary.js";
 import { DEMO_PLUGIN_ARCHIVE_ENTRIES } from "../plugins/clawhub.test-support.js";
 import * as pluginRecords from "../plugins/installed-plugin-index-records.js";
 import * as pluginLease from "../plugins/plugin-lifecycle-lease.js";
@@ -368,6 +370,10 @@ it("finishes publishing the replacement record when Windows boot stops package c
         const installPath = state.statePath("extensions", "demo");
         writeCohortPackage(installPath, "demo", { packageName: "demo" });
         const config = { plugins: { entries: { demo: { enabled: true } } } };
+        const acceptedSurface = resolvePluginArtifactDeclaredSurface(installPath, state.env, {
+          config,
+        });
+        const previousIntegrity = "sha256-previous-install";
         await state.writeConfig(config);
         await seedInstalledPluginIndex(
           {
@@ -378,6 +384,10 @@ it("finishes publishing the replacement record when Windows boot stops package c
               clawhubUrl,
               installPath,
               version: "1.0.0",
+              integrity: previousIntegrity,
+              acceptedSurface,
+              acceptedSurfaceHash: computeDeclaredSurfaceHash(acceptedSurface),
+              acceptedSurfaceIntegrity: previousIntegrity,
             },
           },
           { config, env: state.env },
@@ -391,6 +401,9 @@ it("finishes publishing the replacement record when Windows boot stops package c
         using boundary = vi.spyOn(releaseCohort, "convergePluginReleaseCohort");
         boundary.mockImplementationOnce(async (params) => {
           const result = await converge(params);
+          expect(result.updateOutcomes).toContainEqual(
+            expect.objectContaining({ pluginId: "demo", status: "updated" }),
+          );
           expect(await installed()).toBe(DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"]);
           expect(await record()).toBe("1.0.0");
           const ended = once(input, "end");
