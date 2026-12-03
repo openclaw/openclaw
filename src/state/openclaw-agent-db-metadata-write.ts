@@ -13,12 +13,14 @@ type OpenClawAgentMetadataDatabase = {
 /**
  * Read-only: whether `persistAgentSchemaMetadata` with the same arguments would leave the
  * primary row unchanged (its upsert writes only when one of these facts differs).
+ * `anyWriterVersion` leaves the recorded writer version out of the comparison.
  */
 export function hasCurrentAgentSchemaMetadata(
   db: DatabaseSync,
   agentId: string,
   targetVersion: number,
   minReader = targetVersion,
+  options: { anyWriterVersion?: boolean } = {},
 ): boolean {
   const lowerFloor = minReader < targetVersion;
   const hasFloorColumn = tableHasColumn(db, "schema_meta", "min_reader");
@@ -37,7 +39,7 @@ export function hasCurrentAgentSchemaMetadata(
     row !== undefined &&
     row.schema_version === targetVersion &&
     (!hasFloorColumn || (row.min_reader ?? null) === (lowerFloor ? minReader : null)) &&
-    row.app_version === VERSION &&
+    (options.anyWriterVersion === true || row.app_version === VERSION) &&
     row.agent_id === agentId
   );
 }

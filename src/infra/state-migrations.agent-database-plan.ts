@@ -62,6 +62,7 @@ import { transformMediaArchiveContent } from "./state-migrations.media-persisten
 import {
   MEDIA_ARCHIVE_VERIFICATION_KEY,
   migrateCanonicalTranscriptArchives,
+  transcriptDirectiveArchiveRecoveryPending,
 } from "./state-migrations.transcript-directives-archives.js";
 
 /** Inventory decisions taken once, before any database is visited. */
@@ -293,6 +294,13 @@ async function planAgentDatabaseMaintenance(
       return finish(target, conditions);
     }
     conditions["schema-version"] = "none";
+    // Boot with the admission owner's clean-close proof skips archive verification and the
+    // integrity read. The runtime owners keep planner statistics (WAL maintenance) and the writer
+    // version (a validated reopen keeps it as found), so neither sends a sealed store through
+    // the writing pass and its whole-store reads.
+    const sealed =
+      context.reuseCleanCloseIntegrity === true &&
+      readSqliteDatabaseIntegrityVerification(database) !== undefined;
     conditions["schema-additive"] = readCondition(
       () =>
         hasPendingCurrentVersionAgentDatabaseMigration(database) ||
@@ -307,6 +315,7 @@ async function planAgentDatabaseMaintenance(
           target.agentId,
           OPENCLAW_AGENT_SCHEMA_VERSION,
           metadata.minReader ?? userVersion,
+          { anyWriterVersion: sealed },
         ),
     );
     conditions["canonical-indexes"] = readCondition(
@@ -325,13 +334,24 @@ async function planAgentDatabaseMaintenance(
       return false;
     });
     conditions["media-rows"] = readCondition(() => !hasMediaRowsMigrationReceipt(database));
-    conditions["planner-statistics"] = readCondition(() =>
-      sqlitePlannerStatisticsNeedRefresh(database),
-    );
+    if (!sealed) {
+      conditions["planner-statistics"] = readCondition(() =>
+        sqlitePlannerStatisticsNeedRefresh(database),
+      );
+    }
     conditions["cold-navigation"] = readCondition(() => hasPendingSessionColdNavigation(database));
     // Archive verification and the integrity check read the whole store. Once a cheaper
     // condition sends this database through the writing pass, that pass reads them itself.
     if (!agentDatabaseMediaPassIsNoop(finish(target, conditions))) {
+      return finish(target, conditions);
+    }
+    if (sealed) {
+      // The proof covers structure. Archive payloads are hashed by every runtime read and by
+      // `doctor --fix`; only a committed publication journal is archive work at boot.
+      conditions["transcript-archives"] = readCondition(() =>
+        transcriptDirectiveArchiveRecoveryPending(database),
+      );
+      conditions.integrity = "none";
       return finish(target, conditions);
     }
     const canonicalArchives = new Set<string>();
@@ -363,11 +383,6 @@ async function planAgentDatabaseMaintenance(
       ),
     );
     if (conditions["archive-files"] !== "none") {
-      return finish(target, conditions);
-    }
-    // Boot can reuse the admission owner's full proof. Explicit Doctor checks current bytes.
-    if (context.reuseCleanCloseIntegrity && readSqliteDatabaseIntegrityVerification(database)) {
-      conditions.integrity = "none";
       return finish(target, conditions);
     }
     conditions.integrity = await readAsyncCondition(async () => {
