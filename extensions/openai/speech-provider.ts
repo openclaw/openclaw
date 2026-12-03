@@ -399,9 +399,10 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
       return OPENAI_TTS_VOICES.filter((voice) => custom || voice !== "juniper").map((voice) => ({
         id: voice,
         name: voice,
-        ...(!custom && MINI_TTS_ONLY_VOICES.has(voice)
-          ? { description: "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd." }
-          : {}),
+        description:
+          !custom && MINI_TTS_ONLY_VOICES.has(voice)
+            ? "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd."
+            : undefined,
       }));
     },
     // Retained for synchronous SDK consumers through 2026-12-31.
