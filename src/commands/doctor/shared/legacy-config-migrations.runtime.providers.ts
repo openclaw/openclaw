@@ -7,7 +7,7 @@ const LEGACY_OPENAI_CODEX_PLUGIN_ID = "openai-codex";
 const OPENAI_PLUGIN_ID = "openai";
 const LEGACY_CODEX_SUPERVISOR_PLUGIN_ID = "codex-supervisor";
 const CODEX_PLUGIN_ID = "codex";
-const RETIRED_OPENCLAW_ID_ACCESS_PLUGIN_ID = "openclaw-id-access";
+const RETIRED_ACCESS_PLUGIN_ID = "openclaw-id-access";
 
 function normalizePluginIdForMigration(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim().toLowerCase() : undefined;
@@ -185,7 +185,7 @@ function removeRetiredOpenClawIdAccessPolicy(raw: Record<string, unknown>): stri
     return [];
   }
   const isAccessPlugin = (value: unknown) =>
-    normalizePluginIdForMigration(value) === RETIRED_OPENCLAW_ID_ACCESS_PLUGIN_ID;
+    normalizePluginIdForMigration(value) === RETIRED_ACCESS_PLUGIN_ID;
   const changes: string[] = [];
   for (const key of ["allow", "deny"] as const) {
     const list = plugins[key];
