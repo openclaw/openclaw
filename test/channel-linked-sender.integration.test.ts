@@ -26,77 +26,81 @@ import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js"
 it.each(["signal", "whatsapp"] as const)(
   "%s binds the linked member's scopes without changing configured command ownership",
   async (channelId) => {
-    await withTestChannelRegistry(channelId === "signal" ? signalPlugin : whatsappPlugin, () =>
-      withOpenClawTestState({ scenario: "minimal" }, async () => {
-        const configured = "+15550001111";
-        const linkedOnly = "+15550002222";
-        const unlinked = "+15550003333";
-        const open = { dmPolicy: "open" as const, allowFrom: ["*"] };
-        const cfg: OpenClawConfig = {
-          channels: { whatsapp: open },
-          commands: { ownerAllowFrom: [configured, unlinked].map((id) => `${channelId}:${id}`) },
-          gateway: { roles: createCommandOwnerTestRoles() },
-        };
-        await publishCanonicalUserChannelPolicy(cfg.gateway, cfg.commands?.ownerAllowFrom);
-        const profile = ensureProfileForEmail("member@example.test");
-        for (const senderId of [configured, linkedOnly]) {
-          linkUserChannelIdentity(profile.id, { channelId, accountId: "default", senderId });
-        }
-        const host = createHostIngressFixture(channelId, cfg);
-        const runtime = createPluginRuntimeMock();
-        runtime.channel.inbound.ingress = host.ingress;
-        if (channelId === "signal") {
-          setSignalRuntime(runtime);
-        } else {
-          setWhatsAppRuntime(runtime);
-        }
-        for (const senderId of [configured, linkedOnly, unlinked]) {
-          const message = ingressMessage(
-            channelId,
-            `agent:main:${channelId}:direct:${senderId}`,
-            senderId,
-            {
-              conversation: { kind: "direct", id: senderId },
-            },
-          );
-          const { contextBinding } = ingressInput(message);
-          const channelIngress =
-            channelId === "signal"
-              ? await resolveSignalAccessState({
-                  ...open,
-                  cfg,
-                  accountId: "default",
-                  groupPolicy: "disabled",
-                  groupAllowFrom: [],
-                  sender: { kind: "phone", raw: senderId, e164: senderId },
-                  readStoreAllowFrom: async () => [],
-                  contextBinding,
-                })
-              : await resolveWhatsAppIngressAccess({
-                  cfg,
-                  policy: resolveWhatsAppInboundPolicy({ cfg }),
-                  isGroup: false,
-                  conversationId: senderId,
-                  senderId,
-                  contextBinding,
-                });
-          expect(channelIngress.senderAccess.allowed).toBe(true);
-          const ctx = host.buildContext({ ...message, channelIngress });
-          const owner = getCommandOwnerAuthority(ctx);
-          expect(owner?.isCurrent()).toBe(senderId === linkedOnly ? undefined : true);
-          expect(owner?.operatorAuthority).toBeUndefined();
-          const requester = getRequesterProfile(ctx);
-          if (senderId === unlinked) {
-            expect(requester).toBeUndefined();
-          } else {
-            expect(requester?.id).toBe(profile.id);
-            expect(requester?.operatorAuthority?.scopes).toEqual([
-              "operator.read",
-              "operator.write",
-            ]);
+    await withTestChannelRegistry(
+      (channelId === "signal" ? signalPlugin : whatsappPlugin) as Parameters<
+        typeof withTestChannelRegistry
+      >[0],
+      () =>
+        withOpenClawTestState({ scenario: "minimal" }, async () => {
+          const configured = "+15550001111";
+          const linkedOnly = "+15550002222";
+          const unlinked = "+15550003333";
+          const open = { dmPolicy: "open" as const, allowFrom: ["*"] };
+          const cfg: OpenClawConfig = {
+            channels: { whatsapp: open },
+            commands: { ownerAllowFrom: [configured, unlinked].map((id) => `${channelId}:${id}`) },
+            gateway: { roles: createCommandOwnerTestRoles() },
+          };
+          await publishCanonicalUserChannelPolicy(cfg.gateway, cfg.commands?.ownerAllowFrom);
+          const profile = ensureProfileForEmail("member@example.test");
+          for (const senderId of [configured, linkedOnly]) {
+            linkUserChannelIdentity(profile.id, { channelId, accountId: "default", senderId });
           }
-        }
-      }),
+          const host = createHostIngressFixture(channelId, cfg);
+          const runtime = createPluginRuntimeMock();
+          runtime.channel.inbound.ingress = host.ingress;
+          if (channelId === "signal") {
+            setSignalRuntime(runtime);
+          } else {
+            setWhatsAppRuntime(runtime);
+          }
+          for (const senderId of [configured, linkedOnly, unlinked]) {
+            const message = ingressMessage(
+              channelId,
+              `agent:main:${channelId}:direct:${senderId}`,
+              senderId,
+              {
+                conversation: { kind: "direct", id: senderId },
+              },
+            );
+            const { contextBinding } = ingressInput(message);
+            const channelIngress =
+              channelId === "signal"
+                ? await resolveSignalAccessState({
+                    ...open,
+                    cfg,
+                    accountId: "default",
+                    groupPolicy: "disabled",
+                    groupAllowFrom: [],
+                    sender: { kind: "phone", raw: senderId, e164: senderId },
+                    readStoreAllowFrom: async () => [],
+                    contextBinding,
+                  })
+                : await resolveWhatsAppIngressAccess({
+                    cfg,
+                    policy: resolveWhatsAppInboundPolicy({ cfg }),
+                    isGroup: false,
+                    conversationId: senderId,
+                    senderId,
+                    contextBinding,
+                  });
+            expect(channelIngress.senderAccess.allowed).toBe(true);
+            const ctx = host.buildContext({ ...message, channelIngress });
+            const owner = getCommandOwnerAuthority(ctx);
+            expect(owner?.isCurrent()).toBe(senderId === linkedOnly ? undefined : true);
+            expect(owner?.operatorAuthority).toBeUndefined();
+            const requester = getRequesterProfile(ctx);
+            if (senderId === unlinked) {
+              expect(requester).toBeUndefined();
+            } else {
+              expect(requester?.id).toBe(profile.id);
+              expect(requester?.operatorAuthority?.scopes).toEqual([
+                "operator.read",
+                "operator.write",
+              ]);
+            }
+          }
+        }),
     );
   },
 );

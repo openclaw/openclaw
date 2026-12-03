@@ -467,7 +467,7 @@ it.skipIf(process.platform === "win32").for([
             sessionKey: original.childSessionKey,
             sessionId: childEntry.sessionId,
             env: instance.env,
-          });
+          } as Parameters<typeof SessionManager.openAsync>[0]);
           await transcript.appendMessageAsync({
             ...makeAgentAssistantMessage({
               content: [{ type: "text", text: SAVED_CHILD_ANSWER }],
@@ -475,7 +475,7 @@ it.skipIf(process.platform === "win32").for([
               stopReason: "stop",
             }),
             __openclaw: { runId: original.runId, runTerminal: true },
-          });
+          } as Parameters<typeof transcript.appendMessageAsync>[0]);
           await closeOpenClawAgentDatabasesAsync();
         }
         provider.restart();
