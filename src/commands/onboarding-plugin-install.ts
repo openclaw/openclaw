@@ -937,4 +937,3 @@ export async function ensureOnboardingPluginInstalled(
     );
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -598,6 +598,13 @@ messages remain held for individual review and retry.
 Continuation sends the acknowledged message exactly once as the next user turn.
 Runtime context stays separate, and existing transcript messages remain unchanged.
 
+To drop a pending review instead, reset the chat: choose **Reset chat** in the
+review dialog in the Control UI, or send `/reset` in a channel conversation. A
+reset starts a fresh session lifecycle, like a new chat: it sends nothing to the
+provider, discards the pending review and its findings, and does not continue
+the reviewed turn. Ordinary sends, Talk, and queued input stay paused until the
+review is continued or the chat is reset.
+
 Ordinary API-key Responses and incognito conversations do not offer continuation.
 Missing or incomplete findings also cannot authorize one. A stopped conversation
 does not undo actions already completed. See [OpenAI's misalignment monitoring

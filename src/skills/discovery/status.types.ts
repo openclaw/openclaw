@@ -43,6 +43,7 @@ export type SkillStatusEntry = {
   skillCard?: LocalSkillCardStatus;
   /** The skill file mentions files that are not there; `openclaw skills lint` lists them. */
   missingFiles?: true;
+  firstMissingFile?: { target: string; line: number };
 };
 
 export type SkillStatusReport = {
@@ -63,5 +64,6 @@ export type WorkspaceSkillStatusFacts = {
     clawhub?: ClawHubSkillStatusLink;
     skillCard?: LocalSkillCardStatus & { content?: string };
     missingFiles?: true;
+    firstMissingFile?: SkillStatusEntry["firstMissingFile"];
   }>;
 };

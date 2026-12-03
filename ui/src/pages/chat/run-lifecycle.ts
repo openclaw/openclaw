@@ -627,7 +627,7 @@ function currentSessionRow(host: RunLifecycleHost) {
 // terminal to that row — but only while its active-run identity exactly
 // matches the locally completed run. Keep that identity tombstone until the
 // Gateway reports terminal state or a different run, because poll lag has no
-// safe time bound. (#87875)
+// safe time bound.
 function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycleHost): boolean {
   const recent = host.lastLocalTerminalReconcile;
   if (

@@ -29,6 +29,7 @@ import {
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getLoadedPwAiModule, getPwAiModule } from "../pw-ai-module.js";
 import { finalizeRoleSnapshot } from "../pw-role-snapshot.js";
+import { noteBrowserPageAccess } from "../request-scope.js";
 import { scaleAnnotations } from "../screenshot-annotate.js";
 import {
   DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES,
@@ -405,7 +406,11 @@ export function registerBrowserAgentSnapshotRoutes(
           }
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
-          const jsonSnapshot = (snapshot: Record<string, unknown>) =>
+          const jsonSnapshot = (snapshot: Record<string, unknown>) => {
+            // Labels write an image.
+            if (!plan.labels && !usesChromeMcp) {
+              noteBrowserPageAccess("read");
+            }
             res.json({
               ok: true,
               format: plan.format,
@@ -413,6 +418,7 @@ export function registerBrowserAgentSnapshotRoutes(
               url: tab.url,
               ...snapshot,
             });
+          };
           const snapshotOptions = {
             interactive: plan.interactive,
             compact: plan.compact,

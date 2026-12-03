@@ -157,7 +157,6 @@ struct GatewayConnection: Equatable {
 
 @MainActor
 @Observable
-// swiftlint:disable type_body_length file_length
 final class NodeAppModel {
     struct AgentDeepLinkPrompt: Identifiable, Equatable {
         let id: String
@@ -7698,7 +7697,7 @@ extension NodeAppModel {
             wakeId: wakeId,
             trigger: .silentPush)
         let chat = await self.drainChatOutboxForBackgroundWake(wakeId: wakeId, startedAt: wakeStartedAt)
-        // A throttled beacon mutates nothing and reports no data (#129026); delivered chat
+        // A throttled beacon mutates nothing and reports no data; delivered chat
         // sends and their history refresh are new data for that same wake.
         let disposition: SilentPushWakeResult = result.disposition == .noData && chat == .delivered
             ? .newData
@@ -10287,5 +10286,3 @@ extension NodeAppModel {
     }
 }
 #endif
-
-// swiftlint:enable type_body_length file_length
