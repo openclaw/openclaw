@@ -31,28 +31,25 @@ Done when the flow has a committed workload, a baseline table and a written rule
 
 ## 2. Find waste
 
-Ask of every counted operation: does this request need it? Recurring OpenClaw waste:
+Ask of every counted operation: does this request need it? Look for:
 
-- **Eager work on the critical path:** a registry lookup imported the plugin loader (47.07 s → 10.36 s); optional runtimes loaded at startup.
-- **Per-row or per-call recompute:** a sync read per archived row (56,700 reads → 0); log patterns resolved per frame (539 → 17 ms per 10,000 frames).
-- **Re-checking admitted state:** schema, admission or freshness checks on warm handles.
-- **Full rescan per streamed delta:** every token reprocessed the whole reply (5,342 → 1 ms CPU at 256 KiB).
-- **Re-reading your own write:** two database backups per lookup (772.8 → 7.7 ms); Doctor rescanned and backed up what it had just checked (~26 → 3.0 s).
-- **Repeated catalog or registry builds:** a per-agent catalog rebuild at startup (24.9 → 5.0 s); rebuilds per miss or TTL.
-- **Waiting on optional data:** the Usage page waited on provider plans and retried unrelated reads.
-- **Defensive copies and wrapping:** `structuredClone` per turn (1.685 MiB → 0); per-value boundary wrapping (11,571 → 500 ns/event).
-- **Spawn or fan-out per call:** a child process per resolution (100 → 0).
-- **Render cascades and full payloads:** a render per update (250 → 79); full rows resent for one delta (21.75 → 0.95 MB).
+- **Eager imports:** a registry lookup loading the plugin runtime, or startup loading optional runtimes.
+- **Repeated work:** a synchronous read per archived row, log patterns resolved per frame, or a child process per lookup.
+- **Redundant checks and backups:** rechecking schema or admission on a warm handle, or rescanning and backing up state just checked or written.
+- **Catalog rebuilds:** rebuilding per agent, per miss, or on every TTL expiry.
+- **Unrelated waits:** blocking the Usage page on optional provider plans or retrying unrelated reads.
+- **Unnecessary copies:** cloning a payload per turn or wrapping every value as it crosses a boundary.
+- **Work that grows with each delta:** reparsing the whole reply per token, rendering on every update, or resending full rows for one change.
 
 Done when each dominant count traces to the code that issues it, with a yes or no on "needed".
 
 ## 3. Fix in this order
 
-1. **Delete** the waste. Deletes rarely come back; a failed delete removed a guard, so keep every check that protects a contract and prove the contract still holds.
+1. **Delete** the waste. Keep checks that protect a contract and prove the contract still holds.
 2. **Once at the owner:** callers consume the owner's recorded fact.
 3. **Carry the prepared fact** through the hot path.
-4. **Batch** independent work, and prove the batch keeps frames, latency tails and cold start steady: coalescing was reverted three times.
-5. **Cache**, with a written reason why steps 1–4 do not apply. Follow root "Cache identity", invalidate from the owner's writes, bound the size, and add an interleaved work-count test. Three of four cache re-fixes were silent misses: readers evicting each other, a budget that thrashed.
+4. **Batch** independent work, and prove the batch keeps frames, latency tails and cold start steady.
+5. **Cache**, with a written reason why steps 1–4 do not apply. Follow root "Cache identity", invalidate from the owner's writes, bound the size, and add an interleaved work-count test. Check whether readers evict each other or the budget causes repeated misses.
 
 A worker move or a deferral relocates cost; count main-thread and total work both.
 
@@ -61,7 +58,7 @@ Done when the waste is gone from the counts, or the PR says which step stopped a
 ## 4. Land
 
 - Rerun the step 1 workload on baseline and candidate under the same rule.
-- **Every user-facing metric holds or improves:** latency, p95/p99, frames, cold start, CPU, memory, counts. A worse metric needs the owner's explicit acceptance in the PR. A 20% move in one cell is a stop, never "within spread": five of six reverted performance PRs showed their regression in their own body.
+- **Every user-facing metric holds or improves:** latency, p95/p99, frames, cold start, CPU, memory, counts. A worse metric needs the owner's explicit acceptance in the PR. A 20% move in one cell is a stop, never "within spread".
 - Revert changes without a measurable gain.
 - **Proof lives in the PR**, not in new tests: the before/after counts are the evidence. Extend a flow's existing work-count test only when this waste has come back before; [test-audit](../test-audit/SKILL.md) owns test value.
 - PR evidence: workload command, acceptance rule, before/after table (counts and times, median and p95, samples), waste removed, and any metric that moved the wrong way.

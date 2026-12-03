@@ -25,7 +25,7 @@
 
 ## Repair release tooling without changing the product (C ≠ Q)
 
-Use [tooling recovery](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate) for workflow, runner, harness, planner, receipt, or qualification-contract defects (November 2026 plan-cache incident), not shipped-byte defects.
+Use [tooling recovery](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate) for workflow, runner, harness, planner, receipt, or qualification-contract defects, such as a failed plan-cache restore. Do not use it for defects in shipped bytes.
 
 | Defect owner                      | Change                                                                      | Preserve                                                                               |
 | --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |

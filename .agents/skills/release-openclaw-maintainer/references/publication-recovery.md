@@ -420,7 +420,7 @@ the runner before you dispatch again.
 ## Docker mirror
 
 The Vercel Container Registry mirror is advisory and fails without failing the
-parent. 2026.9.6 hit a stale 500 MB layer cap. The updated cap is 2 GB.
+parent. The mirror's layer cap is 2 GB.
 After a failed mirror, dispatch `vercel-container-registry-publish.yml` from
 `main` with `version`, `include_browser`, and the `source_digests` block copied
 from the parent's mirror job log. Verify the `latest`, `main`, `slim`, and
