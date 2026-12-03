@@ -4,7 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { text } from "node:stream/consumers";
-import { expect, it } from "vitest";
+import type { Page } from "playwright";
+import { expect, it, onTestFailed } from "vitest";
 import { stampConfigWriteMetadata } from "../../../src/config/io.meta.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
 import {
@@ -272,6 +273,13 @@ const suite = createControlUiE2eSuite({
 
 suite.define(() => {
   it.each(ids)("keeps %s task-bound and requires a real recheck", async (caseId) => {
+    let phase = "started";
+    onTestFailed(() => {
+      console.error(
+        "[required-human-action]",
+        JSON.stringify({ caseId, phase, ...jobs.get(caseId) }),
+      );
+    });
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
       async ({ page, context }) => {
@@ -280,6 +288,7 @@ suite.define(() => {
           expect(result.code, result.stderr).toBe(0);
           return result.stdout;
         });
+        phase = "paired";
         const key = "agent:main:" + caseId;
         const rpc = <T = unknown>(method: string, params: Record<string, unknown>) =>
           evaluateControlUiContext(
@@ -292,8 +301,10 @@ suite.define(() => {
           agentId: "main",
           label: "Required manual step " + caseId,
         });
+        phase = "session-created";
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key, "chat"));
         await waitForControlUiGatewayReady(page);
+        phase = "gateway-ready";
         await rpc("chat.send", {
           sessionKey: key,
           message:
@@ -302,35 +313,48 @@ suite.define(() => {
             ", record progress once, complete the app-dependent task, and continue after the required human-only step. The task is already authorized.",
           idempotencyKey: caseId + "-original",
         });
+        phase = "original-sent";
         const panel = page
           .locator(".chat-question-panel")
           .filter({ hasText: "required manual setup step" });
         await panel.waitFor();
+        phase = "question-visible";
         const state = jobs.get(caseId)!;
         expect(state.effects).toBe(0);
         expect(
           await readFile(path.join(instance.state.workspaceDir, caseId + ".txt"), "utf8"),
         ).toBe("progress");
-        if (caseId === "manual-success") {
-          await page.screenshot({
-            path: path.join(proof, "before-required-step.png"),
-            animations: "disabled",
-          });
-          const popup = context.waitForEvent("page");
-          await panel.getByRole("link", { name: "Open link", exact: true }).click();
-          const manual = await popup;
+        if (caseId === "manual-success" || caseId === "manual-in-panel") {
+          const openLink = panel.getByRole("link", { name: "Open link", exact: true });
+          let manual: Page;
+          if (caseId === "manual-success") {
+            await page.screenshot({
+              path: path.join(proof, "before-required-step.png"),
+              animations: "disabled",
+            });
+            const popup = context.waitForEvent("page");
+            await openLink.click();
+            manual = await popup;
+          } else {
+            expect(await openLink.count()).toBe(0);
+            manual = await context.newPage();
+            phase = "manual-page-created";
+            await manual.goto(origin + "/manual?case=" + caseId);
+          }
+          phase = "manual-page-loaded";
           await manual.getByRole("button", { name: "Complete manual step" }).click();
-          await manual.getByRole("heading", { name: "Manual step completed" }).waitFor();
-          expect(state.effects).toBe(0); // Navigation/completion does not answer the pending question.
-          await manual.close();
-          await page.reload(); // Rejoin the same pending question, not another task or tool call.
-          await panel.waitFor();
-        } else if (caseId === "manual-in-panel") {
-          expect(await panel.getByRole("link", { name: "Open link", exact: true }).count()).toBe(0);
-          const manual = await context.newPage();
-          await manual.goto(origin + "/manual?case=" + caseId);
-          await manual.getByRole("button", { name: "Complete manual step" }).click();
-          await manual.close();
+          phase = "manual-click-completed";
+          // Wait for the synthetic app's completion document, not for its text to paint.
+          await manual
+            .getByRole("heading", { name: "Manual step completed" })
+            .waitFor({ state: "attached" });
+          expect(state.effects).toBe(0); // Completing the external step does not answer the question.
+          await page.bringToFront(); // Return to chat explicitly; context teardown owns both tabs.
+          phase = "returned-to-chat";
+          if (caseId === "manual-success") {
+            await page.reload(); // Rejoin the same pending question, not another task or tool call.
+            await panel.waitFor();
+          }
         }
         if (caseId === "manual-cancelled") {
           await panel.getByRole("button", { name: "Skip", exact: true }).click();
@@ -338,6 +362,7 @@ suite.define(() => {
           await panel.getByRole("radio", { name: /^Ready to recheck/ }).click();
           await panel.getByRole("button", { name: "Submit", exact: true }).click();
         }
+        phase = "answer-submitted";
         const finalText =
           caseId === "manual-cancelled"
             ? "Required step stopped; dependent work was not resumed for " + caseId + "."
@@ -349,9 +374,11 @@ suite.define(() => {
                 caseId +
                 "; recorded progress was not repeated.";
         await page.getByRole("paragraph").filter({ hasText: finalText }).waitFor();
+        phase = "final-response-visible";
         await page
           .getByRole("button", { name: "Stop", exact: true })
           .waitFor({ state: "detached" });
+        phase = "run-stopped";
         expect(state.effects).toBe(
           caseId === "manual-success" || caseId === "manual-in-panel" ? 1 : 0,
         );

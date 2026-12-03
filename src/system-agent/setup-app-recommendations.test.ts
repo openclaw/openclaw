@@ -151,13 +151,14 @@ it("gathers, dedupes, and sorts candidates with their ClawHub publisher ids", as
   expect(result.matches[0]?.candidate.id).toBe("@demo-owner/notes-tools");
 });
 
-it("rejects coincidental official-name substrings while preserving exact app matches", async () => {
+it("rejects substrings when the official catalog has a whole-word match, but keeps renamed apps", async () => {
   const result = await matched({
-    labels: ["Linear", "LINE Desktop"],
-    channels: [officialEntry("line", true)],
+    labels: ["Linear", "LINE Desktop", "Slack2"],
+    channels: [officialEntry("line", true), officialEntry("slack", true)],
     plugins: [officialEntry("linear")],
     searchSkills: async () => [],
     matches: [
+      match("slack", "renamed app", "Slack2"),
       match("line", "substring overlap", "Linear"),
       match("linear", "project integration", "Linear"),
       match("line", "messaging integration", "LINE Desktop"),
@@ -169,6 +170,7 @@ it("rejects coincidental official-name substrings while preserving exact app mat
   expect(result.matches.map(({ appLabel, candidateId }) => [appLabel, candidateId])).toEqual([
     ["LINE Desktop", "line"],
     ["Linear", "linear"],
+    ["Slack2", "slack"],
   ]);
 });
 

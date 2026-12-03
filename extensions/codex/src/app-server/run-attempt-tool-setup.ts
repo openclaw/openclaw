@@ -19,6 +19,7 @@ import {
   resolveCodexMessageToolProvider,
   shouldWarnCodexDynamicToolBuildStageSummary,
 } from "./dynamic-tool-build.js";
+import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import {
   filterCodexDynamicTools,
   resolveCodexDynamicToolsLoadingForRuntime,
@@ -27,7 +28,6 @@ import {
   createCodexDynamicToolBridge,
   projectCodexExecutableDynamicTools,
 } from "./dynamic-tools.js";
-import { resolveGatewayOnlySkillDirs } from "./gateway-only-skills.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
 import type { NativePendingChild } from "./native-subagent-monitor-types.js";
 import {
@@ -424,6 +424,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       agentDir: policyContext.agentDir,
       cfg: params.config,
       manifestRegistry: bundleManifestRegistry,
+      metadata: params.preparedModelRuntime?.metadataSnapshot,
+      isTurnTainted: params.isTurnTainted,
       toolsAllow: params.toolsAllow,
       toolOverrides: codexMcpToolOverrides,
       autoApproveCodexAppServerApprovals: shouldAutoApproveCodexAppServerApprovals(
@@ -436,6 +438,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       params.requireWorkspaceOnly !== true && configuredMcpSurface
         ? await materializeStaticMcpToolsForHarnessRun({
             ...mcpOptions,
+            storeAdmission: params.hostCapabilities,
             sessionId: params.sessionId,
             sessionKey: params.sessionKey,
             agentId: sessionAgentId,
@@ -461,6 +464,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? undefined
         : await materializeRequesterScopedMcpToolsForHarnessRun({
             ...mcpOptions,
+            storeAdmission: params.hostCapabilities,
             sessionId: params.sessionId,
             sessionKey: params.sessionKey,
             // Requester servers cannot consume stored grants; Allow Always would re-prompt.

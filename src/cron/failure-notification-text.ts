@@ -1,4 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
+import { automationAccountUnrecordedRefusalText } from "../gateway/operator-refusal.js";
 import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
@@ -74,6 +75,17 @@ export function cronFailureDetailLines(
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
+  }
+  if (failureNotificationDetail.kind === "inference-account-unrecorded") {
+    // The refusal names the stored account; keep it in automation history, not in chat.
+    return [automationAccountUnrecordedRefusalText];
+  }
+  if (failureNotificationDetail.kind === "human-owner-unavailable") {
+    return failureNotificationDetail.catalogUnavailable
+      ? [
+          "The Gateway could not check the automation's owner. Wait until the Gateway is ready and try again.",
+        ]
+      : ["Ask an administrator to review the owner on the Automations page."];
   }
   if (failureNotificationDetail.kind === "invalid-target") {
     return [

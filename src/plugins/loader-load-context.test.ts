@@ -1,11 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { setGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import * as installedPluginIndexInstallRecords from "./installed-plugin-index-install-records.js";
 import * as installedPluginIndexRecords from "./installed-plugin-index-records.js";
 import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
+import * as registrationConfig from "./loader-registration-config.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { restorePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
@@ -17,6 +18,32 @@ import {
 afterEach(() => {
   clearCurrentPluginMetadataSnapshot();
   vi.restoreAllMocks();
+});
+
+it("reuses registration facts per captured runtime/source pair and replaces them on reload", async () => {
+  await using owner = createPluginCache();
+  withPluginCache(owner, () => {
+    const config = (value: string, enabled = true) =>
+      freezeJsonSnapshot({
+        plugins: { slots: { memory: "none" }, entries: { alpha: { enabled, config: { value } } } },
+      });
+    const runtime = config("resolved");
+    const source = config("authored");
+    const replacement = config("replacement", false);
+    const metadataSnapshot = restorePluginMetadataSnapshot(createPluginMetadataSnapshotFixture());
+    const derive = vi.spyOn(registrationConfig, "resolvePluginRegistrationConfigKey");
+    const read = (activationSourceConfig: typeof source, current = runtime) =>
+      resolvePluginLoadCacheContext({ config: current, activationSourceConfig, metadataSnapshot });
+    const first = read(source);
+    const next = read(replacement);
+    expect(next.registrationConfigKey).not.toBe(first.registrationConfigKey);
+    expect(read(source).cacheKey).toBe(first.cacheKey);
+    expect(read(replacement).cacheKey).toBe(next.cacheKey);
+    const reloaded = read(source, replacement);
+    expect(reloaded.registrationConfigKey).not.toBe(first.registrationConfigKey);
+    expect(read(source, replacement).cacheKey).toBe(reloaded.cacheKey);
+    expect(derive).toHaveBeenCalledTimes(3);
+  });
 });
 
 it.each([false, true])(
@@ -135,48 +162,4 @@ it("uses the published install ledger for projected manifests and follows its re
   expect(next.installRecords).toEqual({ alpha: { source: "npm", spec: "alpha@2" } });
   expect(first.installRecords.alpha?.spec).toBe("alpha@1");
   expect(read).not.toHaveBeenCalled();
-});
-
-it.each<{ policy: string; plugins: NonNullable<OpenClawConfig["plugins"]> }>([
-  { policy: "deny", plugins: { deny: [" PROVIDER-ALIAS "] } },
-  { policy: "disabled", plugins: { entries: { " PROVIDER-ALIAS ": { enabled: false } } } },
-])(
-  "normalizes captured runtime and source $policy policy with the supplied metadata",
-  ({ plugins }) => {
-    const metadata = restorePluginMetadataSnapshot(
-      createPluginMetadataSnapshotFixture({
-        plugins: [{ id: "owner", providers: ["provider-alias"], origin: "global" }],
-      }),
-    );
-    const config: OpenClawConfig = { plugins: { allow: ["owner"], ...plugins } };
-    const activationSourceConfig: OpenClawConfig = { plugins: { ...config.plugins } };
-    const context = resolvePluginLoadCacheContext({
-      config,
-      activationSourceConfig,
-      env: {},
-      installRecords: {},
-      normalizePluginId: metadata.normalizePluginId,
-    });
-    expect(context.normalized.allow).toEqual(["owner"]);
-    expect(context.normalized.deny).toEqual(plugins.deny ? ["owner"] : []);
-    expect(context.normalized.entries.owner?.enabled).toBe(plugins.entries ? false : undefined);
-    expect(context.activationSource.plugins.allow).toEqual(["owner"]);
-    expect(context.activationSource.plugins.deny).toEqual(plugins.deny ? ["owner"] : []);
-    expect(context.activationSource.plugins.entries.owner?.enabled).toBe(
-      plugins.entries ? false : undefined,
-    );
-    expect(context.cfg.plugins).toEqual(config.plugins);
-    expect(context.activationSourceConfig.plugins).toEqual(activationSourceConfig.plugins);
-  },
-);
-
-it("keeps ordinary loader normalization when no prepared resolver is supplied", () => {
-  const context = resolvePluginLoadCacheContext({
-    config: { plugins: { allow: [" GOOGLE-GEMINI-CLI "], deny: [" PROVIDER-ALIAS "] } },
-    activationSourceConfig: { plugins: { entries: { " MINIMAX-PORTAL ": { enabled: false } } } },
-    installRecords: {},
-  });
-  expect(context.normalized.allow).toEqual(["google"]);
-  expect(context.normalized.deny).toEqual(["provider-alias"]);
-  expect(context.activationSource.plugins.entries.minimax?.enabled).toBe(false);
 });

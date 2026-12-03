@@ -28,6 +28,7 @@ const selectedResolution = {
   boardPresentation: "expanded",
 } satisfies SessionsResolveResult;
 const capacityKey = "agent:main:dashboard:capacity";
+const dashboardListMatch = { hasBoard: true };
 const agesSeconds = [3, 8, 18, 42, 75, 130, 160, 190, 220, 250, 280, 310];
 const dashboardRows = agesSeconds.map((age, index) => ({
   key:
@@ -90,6 +91,71 @@ async function searchDashboards(gallery: Locator, query: string) {
   await field.fill(query);
 }
 suite.define(() => {
+  it("keeps enlarged read failures legible inside a dashboard grid preview", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, { textScale: 140 });
+        const sessions = [{ ...dashboardRows[0]!, hasBoard: true }];
+        await installMockGateway(page, {
+          sessions,
+          featureMethods: ["board.get"],
+          methodResponses: {
+            "sessions.list": {
+              cases: [
+                responseCase(
+                  { hasBoard: true },
+                  {
+                    ts: now,
+                    path: "",
+                    count: 1,
+                    defaults: { contextTokens: null, model: null, modelProvider: null },
+                    sessions,
+                  },
+                ),
+              ],
+            },
+            "board.get": {
+              __mockError: {
+                code: "UNAVAILABLE",
+                message: "Dashboard storage is temporarily unavailable",
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "dashboards");
+        const card = page.locator("[data-dashboard-session]").first(),
+          notice = card.locator(".board-document__state--error");
+        await notice.waitFor();
+        expect(await notice.textContent()).toBe("Dashboard storage is temporarily unavailable");
+        const inside = await notice.evaluate((el) => {
+          const preview = el.closest(".dashboard-preview")!.getBoundingClientRect(),
+            sheet = el.closest(".dashboard-preview__sheet")!.getBoundingClientRect(),
+            range = document.createRange();
+          range.selectNodeContents(el);
+          const rects = [...range.getClientRects()];
+          return (
+            rects.length > 0 &&
+            rects.every(
+              (r) =>
+                r.left >= sheet.left &&
+                r.right <= sheet.right &&
+                r.top >= sheet.top &&
+                r.bottom <= Math.min(sheet.bottom, preview.bottom),
+            )
+          );
+        });
+        expect(inside).toBe(true);
+        await card.getByRole("link", { name: "Release health" }).focus();
+        expect(
+          await card
+            .getByRole("link", { name: "Release health" })
+            .evaluate((el) => el === document.activeElement),
+        ).toBe(true);
+      },
+    );
+  });
+
   it.each(["dark", "light"] as const)("fits empty dashboard previews in %s mode", async (mode) => {
     const capture = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
     const emptyKey = "agent:main:dashboard:empty";
@@ -125,7 +191,7 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           sessions: rows,
           featureMethods: ["board.get"],
-          deferredRequests: [{ method: "sessions.list", match: { hasBoard: true } }],
+          deferredRequests: [{ method: "sessions.list", match: dashboardListMatch }],
           methodResponses: {
             "config.get": themeConfigResponse("dash", mode),
             "sessions.list": { cases: [responseCase({ hasBoard: true }, list(rows))] },
@@ -145,7 +211,8 @@ suite.define(() => {
         const header = gallery.locator(".dashboards-header");
         await gallery.locator(".dashboards-loading").waitFor();
         const loadingHeader = await header.boundingBox();
-        await gateway.resolveDeferred("sessions.list");
+        await gateway.waitForRequest("sessions.list", { match: dashboardListMatch });
+        await gateway.resolveDeferred("sessions.list", undefined, { match: dashboardListMatch });
         await gallery.locator("[data-dashboard-session]").first().waitFor();
         const loadedHeader = await header.boundingBox();
         expect(loadedHeader!.y).toBeCloseTo(loadingHeader!.y, 0);
@@ -225,7 +292,8 @@ suite.define(() => {
         });
         await page.reload();
         await gallery.locator(".dashboards-loading").waitFor();
-        await gateway.resolveDeferred("sessions.list");
+        await gateway.waitForRequest("sessions.list", { match: dashboardListMatch });
+        await gateway.resolveDeferred("sessions.list", undefined, { match: dashboardListMatch });
         await gallery.locator("[data-dashboards-empty]").waitFor();
         expect(await gallery.locator("[data-dashboards-no-results]").count()).toBe(0);
         await saveFrame("catalog-empty", gallery.locator("[data-dashboards-empty]"));
@@ -265,7 +333,7 @@ suite.define(() => {
           const gateway = await installMockGateway(page, {
             sessions: rows,
             featureMethods: ["board.get"],
-            deferredRequests: [{ method: "sessions.list", match: { hasBoard: true } }],
+            deferredRequests: [{ method: "sessions.list", match: dashboardListMatch }],
             methodResponses: {
               "board.get": boardSnapshots[0],
               "sessions.list": {
@@ -301,10 +369,14 @@ suite.define(() => {
               path: path.join(suite.artifactDir, `phone-${view}-loading.png`),
             });
           }
-          await gateway.resolveDeferred("sessions.list");
+          await gateway.waitForRequest("sessions.list", { match: dashboardListMatch });
+          await gateway.resolveDeferred("sessions.list", undefined, { match: dashboardListMatch });
           await gallery.locator("[data-dashboard-session]").first().waitFor();
           await gallery.locator("[data-dashboard-session]").waitFor();
           const loaded = await geometry();
+          const entry = (await gallery.locator("[data-dashboard-session]").boundingBox())!;
+          const search = (await gallery.locator(".dashboards-search").boundingBox())!;
+          expect(Math.abs(search.x - entry.x)).toBeLessThanOrEqual(1);
           console.log("phone gallery geometry", view, { loading, loaded });
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
             await page.screenshot({
@@ -376,11 +448,20 @@ suite.define(() => {
           '[data-dashboard-session="agent:main:dashboard:volume-1"] a',
         );
         const third = gallery.locator('[data-dashboard-session="agent:main:dashboard:volume-2"] a');
+        const secondActions = gallery.locator(
+          '[data-dashboard-session="agent:main:dashboard:volume-1"] button[aria-label="Dashboard actions"]',
+        );
         await second.focus();
-        await page.keyboard.press("Tab");
-        expect(await third.evaluate((element) => element.matches(":focus"))).toBe(true);
-        await page.keyboard.press("Shift+Tab");
-        expect(await second.evaluate((element) => element.matches(":focus"))).toBe(true);
+        // Each entry's actions menu follows its link in the tab order.
+        for (const [key, target] of [
+          ["Tab", secondActions],
+          ["Tab", third],
+          ["Shift+Tab", secondActions],
+          ["Shift+Tab", second],
+        ] as const) {
+          await page.keyboard.press(key);
+          expect(await target.evaluate((element) => element.matches(":focus"))).toBe(true);
+        }
         await page.locator(".content").evaluate((element) => {
           element.scrollTop = element.scrollHeight / 2;
         });
@@ -521,7 +602,10 @@ suite.define(() => {
         await page.waitForURL(
           /\/dashboard\/main\/release-health-1234567890abcdef1234567890abcdef(?:\?.*)?$/u,
         );
-        await page.locator('a.nav-item[href="/dashboards"]:not([aria-current])').waitFor();
+        // The pages menu closed on the choice; its Dashboards item no longer reads as current.
+        await page
+          .locator('a.nav-item[href="/dashboards"]:not([aria-current])')
+          .waitFor({ state: "attached" });
         await noteInput.waitFor();
         expect(await noteInput.inputValue()).toBe(notes);
         expect(await widgetRows.allTextContents()).toEqual(["🦞", "雪", "café"]);
@@ -580,6 +664,24 @@ suite.define(() => {
         await expect.poll(() => gallery.locator(".dashboard-row").count()).toBe(12);
         await expect.poll(() => gallery.locator(".dashboards-group__heading").count()).toBe(2);
         await page.keyboard.press("Escape");
+        // Closing the menu returns the phone keyboard outline to the trailing action.
+        expect(
+          await display.evaluate((button) => {
+            const header = button.closest<HTMLElement>(".dashboards-header")!;
+            const rightEdge =
+              getComputedStyle(header).overflowX === "visible"
+                ? document.documentElement.clientWidth
+                : header.getBoundingClientRect().right;
+            const style = getComputedStyle(button);
+            const ring =
+              Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+            return (
+              button.matches(":focus-visible") &&
+              ring > 0 &&
+              button.getBoundingClientRect().right + ring <= rightEdge
+            );
+          }),
+        ).toBe(true);
         await page.reload();
         await expect.poll(() => gallery.locator(".dashboard-row").count()).toBe(12);
         await expect.poll(() => gallery.locator(".dashboards-group__heading").count()).toBe(2);

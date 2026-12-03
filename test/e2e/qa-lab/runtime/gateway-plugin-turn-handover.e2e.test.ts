@@ -166,9 +166,7 @@ it.for(scenarios)(
     const events = path.join(home, "engine.log");
     const engineId = plugins.find((plugin) => plugin.contextEngine)?.id;
     await Promise.all(
-      [stateDir, workspaceDir, bundledPluginsDir].map((dir) =>
-        fs.mkdir(dir, { recursive: true, mode: 0o700 }),
-      ),
+      [stateDir, workspaceDir, bundledPluginsDir].map((dir) => fs.mkdir(dir, { recursive: true })),
     );
     const written = bundled
       ? [{ ...bundled, root: "" }]
@@ -218,14 +216,12 @@ it.for(scenarios)(
               }
               const outputs = body.input.filter((item) => item.type === "function_call_output");
               for (const output of outputs.slice(steps.length)) {
+                assert(output.output, "missing tool output");
+                const payload = output.output.replace(/\n\[System note: You called .*\]$/u, "");
                 steps.push({
                   step: steps.length + 1,
                   atMs: Date.now() - startedAt,
-                  // The fixture returns one-line JSON; the repeat guard can append guidance.
-                  ...(JSON.parse((output.output ?? "{}").split("\n", 1)[0]!) as Pick<
-                    Step,
-                    "plugin" | "generation"
-                  >),
+                  ...(JSON.parse(payload) as Pick<Step, "plugin" | "generation">),
                 });
                 // The bundled tool is fast; slow its steps so the reload lands mid-turn.
                 if (bundled) {

@@ -173,7 +173,8 @@ async function prepareStartupConfig(
       await withPluginLifecycleLease(
         { env, assertCurrent: assertLeaseCurrent, processBound: true },
         async (pluginLease) => {
-          // Recovery must consume the current config after both writers settle.
+          // Refuse backup drift before a fresh plan can skip the changed candidate.
+          read.recovery?.assertBackupUnchanged();
           read = await readAdmitted();
           if (!read.snapshot.valid) {
             return;
@@ -229,11 +230,7 @@ async function prepareStartupConfig(
       prepareUnwrittenWebhookCompletion,
       readWebhookCompletion,
     } = await import("./doctor/shared/legacy-webhook-pins.js");
-    const webhookCompletion = await measureDoctorConfigPreflightStep(
-      "webhook-completion-read",
-      () => readWebhookCompletion(read.snapshot.sourceConfig, env),
-      measure,
-    );
+    const webhookCompletion = await readWebhookCompletion(read.snapshot.sourceConfig, env);
     const pendingWebhookChannels =
       webhookCompletion === true
         ? []

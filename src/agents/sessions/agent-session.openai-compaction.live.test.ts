@@ -226,12 +226,7 @@ describeLive("OpenAI AgentSession repeated compaction live", () => {
             models: {
               [`openai/${MODEL_ID}`]: {
                 agentRuntime: { id: "openclaw" },
-                // This fixture proves client-written textual summaries, not provider checkpoints.
-                params: {
-                  transport: "sse",
-                  responsesServerCompaction: false,
-                  responsesCompactEndpoint: false,
-                },
+                params: { transport: "sse" },
               },
             },
           },

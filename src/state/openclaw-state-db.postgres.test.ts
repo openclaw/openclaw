@@ -128,8 +128,9 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
   );
   const eager = expectDefined(source.postgres, "Historical PostgreSQL DDL");
   // DROP COLUMN retains an attnum hole, including at the tail. Recreate the empty
-  // receipt and setup tables, retaining incoming foreign keys from installed optional fragments too.
+  // receipt, setup and approval tables, retaining incoming foreign keys from optional fragments too.
   for (const table of [
+    "operator_approvals",
     "worker_environments",
     "worker_workspace_pending_results",
     "workspace_setup_state",
@@ -231,6 +232,11 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         await closeOpenClawStateDatabaseAsync();
         let prior: Awaited<ReturnType<typeof backends>> = [];
         if (writer === "update-bookkeeping") {
+          // Keep a separate primary alive without relying on update creation to open it.
+          await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(options), {
+            type: "machineState.write",
+            input: { key: "reconnect.primary", value: "retained" },
+          });
           const created = await createUpdateRunAsync({ runId, trigger: "cli" }, options);
           expect(created.runId).toBe(runId);
           prior = await backends();

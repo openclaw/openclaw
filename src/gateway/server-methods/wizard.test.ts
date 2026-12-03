@@ -27,7 +27,12 @@ import {
 import type { RuntimeEnv } from "../../runtime.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import type { WizardSession } from "../../wizard/session.js";
-import { createWizardSessionTracker } from "../server-wizard-sessions.js";
+import { authorizationClient } from "../server-methods.authorization.test-support.js";
+import {
+  bindWizardLoginOwner,
+  createWizardSessionTracker,
+  keepWizardTerminalResult,
+} from "../server-wizard-sessions.js";
 
 const setupTargetLock = vi.hoisted(() => ({
   beforeRelease: undefined as Promise<void> | undefined,
@@ -541,4 +546,79 @@ it.each([false, true])("redacts sensitive defaults after plain step=%s", async (
   expect(result.step).toMatchObject({ sensitive: true });
   expect(result.step).not.toHaveProperty("initialValue");
   await cancelWizardSessions(context.wizardSessions);
+});
+
+describe("lost terminal results", () => {
+  async function nextAs(context: WizardTestContext, sessionId: unknown, client: unknown) {
+    const respond = vi.fn();
+    await expectDefined(
+      wizardHandlers["wizard.next"],
+      "wizard.next",
+    )({
+      params: { sessionId },
+      respond,
+      context,
+      client,
+    } as never);
+    return respond.mock.calls[0];
+  }
+  async function finish(context: WizardTestContext, sessionId: unknown, client: unknown) {
+    for (;;) {
+      const [ok, result] = expectDefined(await nextAs(context, sessionId, client), "reply");
+      expect(ok).toBe(true);
+      if ((result as { done?: boolean }).done) {
+        return result;
+      }
+    }
+  }
+  const notFound = [
+    false,
+    undefined,
+    expect.objectContaining({ details: { code: "WIZARD_NOT_FOUND" } }),
+  ];
+
+  it("answers a kept session's terminal result once more, to its owner only", async () => {
+    const runnerSettled = createDeferred();
+    const context = suspendedWizard(runnerSettled.promise, "error");
+    const start = await startWizard(context);
+    const session = getSession(context, start.sessionId);
+    const owner = authorizationClient("owner", ["operator.admin"]);
+    const other = authorizationClient("other", ["operator.admin"]);
+    bindWizardLoginOwner(session, owner);
+    keepWizardTerminalResult(session);
+    runnerSettled.resolve();
+
+    // This reply is the one a closed socket would lose.
+    const terminal = await finish(context, start.sessionId, owner);
+    expect(terminal).toMatchObject({
+      done: true,
+      status: "error",
+      error: "Provider rejected sign-in",
+    });
+    expect(context.wizardSessions.has(String(start.sessionId))).toBe(false);
+
+    expect(await nextAs(context, start.sessionId, other)).toEqual(notFound);
+    expect(await nextAs(context, start.sessionId, owner)).toEqual([true, terminal, undefined]);
+    expect(await nextAs(context, start.sessionId, owner)).toEqual(notFound);
+  });
+
+  it.each(["setup", "channels"] as const)(
+    "still forgets a finished %s wizard after its terminal reply",
+    async (flow) => {
+      const runnerSettled = createDeferred();
+      const runner = vi.fn(async (_opts: unknown, _runtime: unknown, prompter: WizardPrompter) => {
+        prompter.progress("working");
+        await runnerSettled.promise;
+      });
+      const context = { ...createWizardContext(runner), channelWizardRunner: runner };
+      const start = await invokeWizard(
+        "wizard.start",
+        flow === "channels" ? { flow } : { mode: "local" },
+        context,
+      );
+      runnerSettled.resolve();
+      expect(await finish(context, start.sessionId, null)).toMatchObject({ done: true });
+      expect(await nextAs(context, start.sessionId, null)).toEqual(notFound);
+    },
+  );
 });

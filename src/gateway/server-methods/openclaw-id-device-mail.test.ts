@@ -42,24 +42,23 @@ async function failedCall(failure: Error) {
 }
 
 describe("owner-device mail relay failures", () => {
-  it("does not log credentials carried by an upstream error", async () => {
-    const { lines } = await failedCall(new Error(`relay rejected ${idToken} ${signature}`));
-    expect(lines.join("\n")).not.toContain(idToken);
-    expect(lines.join("\n")).not.toContain(signature);
-  });
-  it("reports a retryable failure without upstream error text", async () => {
+  it("logs the operation and the real cause without request credentials", async () => {
     const aborted = new DOMException("This operation was aborted", "AbortError");
     const { response, lines } = await failedCall(aborted);
     expect(response).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
-    expect(lines).toEqual(["openclaw-id: owner-device mail could not be delivered"]);
+    expect(lines).toEqual([
+      "openclaw-id: device mail receive failed: AbortError: This operation was aborted",
+    ]);
   });
 
-  it("omits network cause text and request credentials", async () => {
+  it("includes a network cause code but never the token or signature", async () => {
     const failure = new TypeError("fetch failed", {
       cause: Object.assign(new Error(`connect ${idToken}`), { code: "ECONNRESET" }),
     });
     const { lines } = await failedCall(failure);
-    expect(lines).toEqual(["openclaw-id: owner-device mail could not be delivered"]);
+    expect(lines).toEqual([
+      "openclaw-id: device mail receive failed: TypeError: fetch failed (ECONNRESET)",
+    ]);
     expect(lines.join("\n")).not.toContain(idToken);
     expect(lines.join("\n")).not.toContain(signature);
   });

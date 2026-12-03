@@ -365,8 +365,8 @@ describe("registered installed Matrix reads", () => {
       });
       await expect(fixture.invoke("read", { limit: 1 })).rejects.toThrow(
         owner === "caller"
-          ? "The message turn has ended. Start a new turn to retry."
-          : /no longer active/,
+          ? "Message-read turn authority is no longer active"
+          : "Plugin matrix was reloaded during the read. Retry the action.",
       );
       if (boundary === "preparation") {
         expect(fixture.requests.map((request) => request.path)).toEqual([revokeAt]);

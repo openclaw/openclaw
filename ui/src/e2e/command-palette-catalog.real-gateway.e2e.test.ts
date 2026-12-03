@@ -462,7 +462,7 @@ suite.define(() => {
     }
   }, 120_000);
 
-  it("shows acquisition failures in automation editors while keeping model search quiet and usable", async () => {
+  it("keeps automation editors and model search quiet and usable after acquisition failures", async () => {
     const outcomes: unknown[] = [];
     const refresh = async () => {
       const payload = requireRecord(
@@ -506,13 +506,20 @@ suite.define(() => {
           expect.objectContaining({ provider: "ollama", id: "refresh-fixture:latest" }),
         );
         expect(JSON.stringify(failed)).not.toContain("private upstream error body");
-        await automations.locator('[data-test-id="cron-new-task"]').click();
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "visible" });
-        await automations.locator('[data-test-id="cron-back"]').click();
-        await automations.locator('[data-test-id="cron-new-task"]').waitFor({ state: "visible" });
+        // Without an automation, the page's empty state offers New automation.
+        const create = automations.locator('[data-test-id="cron-new-task"]');
+        await create.click();
+        await automations.locator(".cron-editor-actions").waitFor({ state: "visible" });
         expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
-        await automations.locator('[data-test-id="cron-new-task"]').click();
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "visible" });
+        await automations
+          .locator(".cron-editor-actions")
+          .getByRole("button", { name: "Cancel", exact: true })
+          .click();
+        await automations.locator(".cron-overview-empty").waitFor({ state: "visible" });
+        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
+        await create.click();
+        await automations.locator(".cron-editor-actions").waitFor({ state: "visible" });
+        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
         await page.keyboard.press("ControlOrMeta+K");
         await page.locator(".cmd-palette__input").fill("refresh-fixture");
         const model = page.getByRole("option", {
@@ -521,6 +528,7 @@ suite.define(() => {
         });
         await model.waitFor({ state: "visible" });
         expect(await model.count()).toBe(1);
+        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
         expect(await page.locator(".cmd-palette").getByText(warning, { exact: true }).count()).toBe(
           0,
         );
@@ -547,7 +555,7 @@ suite.define(() => {
           JSON.stringify({
             providerTraffic,
             outcomes,
-            automationEditorWarning: true,
+            automationEditorWarning: false,
             paletteWarning: false,
             retainedModelCount: 1,
             successfulEmptyClearedModelAndWarnings: true,

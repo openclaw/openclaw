@@ -56,7 +56,6 @@ beforeAll(() => {
     "scripts/lib/canonical-json.mjs",
     "scripts/lib/docker-e2e-plan.mts",
     "scripts/lib/docker-e2e-scenarios.mts",
-    "scripts/e2e/lib/upgrade-survivor/installed-recovery-cases.mjs",
     "scripts/lib/official-external-channel-catalog.json",
     "scripts/lib/official-external-provider-catalog.json",
     "scripts/lib/record-shared.mjs",
@@ -427,7 +426,7 @@ function runnerSandbox(context: Record<string, unknown>) {
 }
 
 describe("release validation no-push transport", () => {
-  it.each(["github", "hybrid", "boat", ""])(
+  it.each(["github", "hybrid", ""])(
     "keeps the QA Lab runtime-pair lane on Blacksmith when the backend is %j",
     (backend) => {
       const release = readWorkflow(RELEASE_CHECKS);
@@ -444,8 +443,8 @@ describe("release validation no-push transport", () => {
       const notice = job(release, "resolve_target").steps?.find(
         (candidate) => candidate.name === "Report release runner routing",
       );
-      expect(notice?.if).toBeUndefined();
-      expect(notice?.run).toContain("pins Linux release lanes to Blacksmith");
+      expect(notice?.if).toBe("vars.OPENCLAW_CI_RUNNER_BACKEND == 'github'");
+      expect(notice?.run).toContain("QA Lab runtime-pair stays on its dedicated runtime backend");
     },
   );
 
@@ -1984,11 +1983,7 @@ describe("release validation no-push transport", () => {
     const fullText = readFileSync(FULL_RELEASE, "utf8");
     const performance = readWorkflow(PERFORMANCE);
     const publisher = job(performance, "publish");
-    const dangerousSteps = [
-      "Prepare clawgrit report commit",
-      "Create clawgrit reports app token",
-      "Publish to clawgrit reports",
-    ];
+    const dangerousSteps = ["Prepare clawgrit report commit", "Publish to clawgrit reports"];
 
     expect(performance.on?.workflow_dispatch?.inputs?.publish_reports).toMatchObject({
       default: true,

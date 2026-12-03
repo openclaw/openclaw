@@ -11,12 +11,14 @@ import {
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuHandle } from "../../../components/solid/menu.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
+import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import type { MobileDetailsBindings } from "../chat-details-mobile-host-content.tsx";
+import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
@@ -67,8 +69,9 @@ let nextId = 0;
 
 const DETAILS_WIDTH = 300;
 const DETAILS_DESKTOP_INLINE_INSET = 13;
-// Preserve the 48rem reading column plus its gutters before offering automatic docking.
-const DETAILS_DOCK_MIN_WIDTH = 1200;
+// Reserve the default 48rem reading measure and its usual 30px side insets.
+// Classic scrollbars can use a little of that measure without forcing an overlay.
+const DETAILS_DOCK_MIN_WIDTH = 768 + 2 * 30 + DETAILS_WIDTH + DETAILS_DESKTOP_INLINE_INSET;
 
 /** Pane-local adaptive presentation. Data and mutations remain with the pane. */
 export function ChatDetails(props: ChatDetailsViewProps) {
@@ -143,10 +146,38 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   const cachedReady = () =>
     props.chat?.cachedDetails?.subagents !== undefined &&
     props.chat.cachedDetails.automations !== undefined;
+  const knownDetails = createMemo(() => {
+    if (!desktop()) {
+      return false;
+    }
+    if (props.chat?.environment?.placement) {
+      return true;
+    }
+    const session = resolveDetailsSession(props.chat);
+    const people = new Set<string>();
+    for (const person of [
+      session?.owner?.actor,
+      session?.createdActor,
+      ...(session?.expandedParticipants ?? session?.participants ?? []),
+    ]) {
+      if (person?.identity) {
+        people.add(sessionParticipantIdentityKey(person.identity));
+      }
+      if (people.size > 1) {
+        return true;
+      }
+    }
+    return false;
+  });
   const [sessionOpened] = createSignal<boolean>(
     (previous) =>
       previous ||
-      (opened() && (!props.contentPending || cachedReady() || intent() === "open" || !desktop())),
+      (opened() &&
+        (!props.contentPending ||
+          cachedReady() ||
+          knownDetails() ||
+          intent() === "open" ||
+          !desktop())),
   );
   const docked = () => opened() && canDock();
   const surface = document.createElement("div");
@@ -166,24 +197,28 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         : undefined
       : trigger;
   let progressMenu: MenuHandle | undefined;
-  const readLayout = () => ({
-    mobile: isMobile(),
-    conversationVisible: isConversationAnchor(),
-    externalTrigger: hasExternalTrigger(),
-    elements: layoutElements(),
-    presentation: presentation(),
-    mobileHost: Boolean(props.mobileHost),
-    detailsMount: props.mobileHost?.detailsMount,
-    isDesktop: desktop(),
-    open: opened(),
-    presented: isPresented(),
-  });
-  const mountSurface = ({
-    mobile,
-    conversationVisible,
-    elements,
-    detailsMount,
-  }: ReturnType<typeof readLayout>) => {
+  // Native placement and the presentation effect use the same snapshot.
+  const readLayout = () =>
+    [
+      presentation(),
+      opened(),
+      docked(),
+      isMobile(),
+      isConversationAnchor(),
+      hasExternalTrigger(),
+      Boolean(props.mobileHost),
+      props.mobileHost?.detailsMount,
+      desktop(),
+      isPresented(),
+      layoutElements(),
+      props.chat?.connected,
+      sessionOpened(),
+    ] as const;
+  const mountSurface = (layout: ReturnType<typeof readLayout>) => {
+    const mobile = layout[3];
+    const conversationVisible = layout[4];
+    const detailsMount = layout[7];
+    const elements = layout[10];
     // Fullscreen panels hide the conversation frame, but not the pane or mobile header.
     const parent =
       detailsMount ??
@@ -195,17 +230,20 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       parent.append(surface);
     }
   };
-  const position = ({
-    mobile,
-    conversationVisible,
-    externalTrigger,
-    elements,
-    presentation: currentPresentation,
-    mobileHost,
-    isDesktop,
-    open,
-    presented,
-  }: ReturnType<typeof readLayout>) => {
+  const position = (layout: ReturnType<typeof readLayout>) => {
+    const [
+      currentPresentation,
+      open,
+      ,
+      mobile,
+      conversationVisible,
+      externalTrigger,
+      mobileHost,
+      ,
+      isDesktop,
+      presented,
+      elements,
+    ] = layout;
     if (mobileHost) {
       return;
     }
@@ -353,7 +391,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
   };
   const toggle = (event: MouseEvent) => {
     panel.toggleAttribute("data-instant", event.detail === 0);
-    if (opened()) {
+    if (opened() && sessionOpened()) {
       close(false, true);
       return;
     }
@@ -400,114 +438,83 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     }
   };
   // Synchronize the native popover and pane geometry with presentation intent.
-  const surfacePresentation = createMemo(
-    () =>
-      [
-        presentation(),
-        opened(),
-        docked(),
-        isMobile(),
-        isConversationAnchor(),
-        hasExternalTrigger(),
-        Boolean(props.mobileHost),
-        props.mobileHost?.detailsMount,
-        desktop(),
-        isPresented(),
-        layoutElements(),
-        props.chat?.connected,
-      ] as const,
-    { equals: (before, after) => before.every((value, index) => value === after[index]) },
-  );
-  createEffect(
-    surfacePresentation,
-    (
-      [
-        identity,
-        open,
-        dock,
-        mobile,
-        conversationVisible,
-        externalTrigger,
-        mobileHost,
-        detailsMount,
-        isDesktop,
-        presented,
-        elements,
-      ],
-      previous,
-    ) => {
-      const layout = {
-        mobile,
-        conversationVisible,
-        externalTrigger,
-        elements,
-        presentation: identity,
-        mobileHost,
-        detailsMount,
-        isDesktop,
-        open,
-        presented,
-      };
-      const frame = elements?.frame;
-      // A fresh panel enters alongside the conversation; cached/retained panes
-      // restore their geometry immediately instead of replaying that entrance.
-      const manual =
-        manualChange &&
-        previous &&
-        identity === previous[0] &&
-        presented === previous[9] &&
-        open !== previous[1];
-      manualChange = false;
-      const arriving = open && entrancePending && !props.chat?.cachedDetails;
-      if (open) {
-        entrancePending = false;
+  const surfacePresentation = createMemo(readLayout, {
+    equals: (before, after) => before.every((value, index) => value === after[index]),
+  });
+  createEffect(surfacePresentation, (layout, previous) => {
+    const [
+      identity,
+      open,
+      dock,
+      mobile,
+      conversationVisible,
+      externalTrigger,
+      mobileHost,
+      ,
+      isDesktop,
+      presented,
+      elements,
+      ,
+      contentOpened,
+    ] = layout;
+    const frame = elements?.frame;
+    // A cached panel restores its geometry even while its content is loading.
+    const manual =
+      manualChange &&
+      previous &&
+      identity === previous[0] &&
+      presented === previous[9] &&
+      open !== previous[1];
+    manualChange = false;
+    const arriving = open && entrancePending && !props.chat?.cachedDetails;
+    if (open && contentOpened) {
+      entrancePending = false;
+    }
+    panel.toggleAttribute("data-restoring", isDesktop && !manual && !arriving);
+    if (
+      !open ||
+      (previous &&
+        (identity !== previous[0] ||
+          dock !== previous[2] ||
+          mobile !== previous[3] ||
+          mobileHost !== previous[6]))
+    ) {
+      hide();
+    }
+    // Let Portal register delegated events before onSettled first mounts the surface.
+    // It can later move outside the header’s render root into the pane or frame.
+    if (surface.parentElement) {
+      mountSurface(layout);
+    }
+    panel.hidden = !open;
+    // Preserve the last placement through the discrete exit transition.
+    // Removing the dock class/geometry here would teleport a closing column.
+    if (open || !isDesktop) {
+      // Only the conversation-frame path slides behind side panels. Without
+      // that frame, preserve the pane-level popover above the visible tools.
+      panel.popover = (isDesktop && conversationVisible) || dock || mobileHost ? null : "manual";
+      panel.style.cssText = "";
+      panel.classList.toggle("chat-details--docked", dock);
+    }
+    panel.toggleAttribute("data-open", open);
+    frame?.toggleAttribute("data-details-instant", panel.hasAttribute("data-instant"));
+    frame?.toggleAttribute("data-details-restoring", panel.hasAttribute("data-restoring"));
+    frame?.style.setProperty(
+      "--chat-details-space",
+      dock ? `${DETAILS_WIDTH + (isDesktop ? DETAILS_DESKTOP_INLINE_INSET : 0)}px` : "0px",
+    );
+    if (open && (isDesktop || (!dock && !mobileHost))) {
+      position(layout);
+    }
+    if (open && (!isDesktop || !conversationVisible) && !dock && !mobileHost) {
+      // Keep native Tab entry beside its header trigger after portaling the content.
+      if (!panel.matches(":popover-open")) {
+        panel.showPopover({
+          source: focusSource(mobile, externalTrigger, identity),
+        });
       }
-      panel.toggleAttribute("data-restoring", isDesktop && !manual && !arriving);
-      if (
-        !open ||
-        (previous &&
-          (identity !== previous[0] ||
-            dock !== previous[2] ||
-            mobile !== previous[3] ||
-            mobileHost !== previous[6]))
-      ) {
-        hide();
-      }
-      // Let Portal register delegated events before onSettled first mounts the surface.
-      // It can later move outside the header’s render root into the pane or frame.
-      if (surface.parentElement) {
-        mountSurface(layout);
-      }
-      panel.hidden = !open;
-      // Preserve the last placement through the discrete exit transition.
-      // Removing the dock class/geometry here would teleport a closing column.
-      if (open || !isDesktop) {
-        // Only the conversation-frame path slides behind side panels. Without
-        // that frame, preserve the pane-level popover above the visible tools.
-        panel.popover = (isDesktop && conversationVisible) || dock || mobileHost ? null : "manual";
-        panel.style.cssText = "";
-        panel.classList.toggle("chat-details--docked", dock);
-      }
-      panel.toggleAttribute("data-open", open);
-      frame?.toggleAttribute("data-details-instant", panel.hasAttribute("data-instant"));
-      frame?.toggleAttribute("data-details-restoring", panel.hasAttribute("data-restoring"));
-      frame?.style.setProperty(
-        "--chat-details-space",
-        dock ? `${DETAILS_WIDTH + (isDesktop ? DETAILS_DESKTOP_INLINE_INSET : 0)}px` : "0px",
-      );
-      if (open && (isDesktop || (!dock && !mobileHost))) {
-        position(layout);
-      }
-      if (open && (!isDesktop || !conversationVisible) && !dock && !mobileHost) {
-        // Keep native Tab entry beside its header trigger after portaling the content.
-        if (!panel.matches(":popover-open")) {
-          panel.showPopover({
-            source: focusSource(mobile, externalTrigger, identity),
-          });
-        }
-      }
-    },
-  );
+    }
+  });
   const reposition = () => {
     const layout = readLayout();
     mountSurface(layout);
@@ -544,7 +551,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     mountSurface(initialLayout);
     // Open surfaces already measured in the presentation effect. Closed ones
     // still need their destination width before the first resize delivery.
-    if (!initialLayout.open) {
+    if (!initialLayout[1]) {
       position(initialLayout);
     }
     const stop = [
@@ -630,7 +637,9 @@ export function ChatDetails(props: ChatDetailsViewProps) {
         <div
           ref={[(element) => (panel = element), elementRef(props.chat?.onScrollPortRef)]}
           class="chat-details"
+          tabindex={-1}
           data-desktop={desktop() ? "" : undefined}
+          data-awaiting-content={desktop() && !sessionOpened() ? "" : undefined}
           inert={desktop() && !opened()}
           id={panelId}
           popover="manual"

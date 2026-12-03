@@ -23,6 +23,7 @@ import {
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../../state/openclaw-state-worker-store.js";
 import {
+  bindImmutableSubagentRun,
   compactSubagentRunForMemory,
   immutableSubagentRun,
   restoreSubagentRunPayload,
@@ -43,10 +44,7 @@ import {
   publishSubagentRunsAfterAtomicStore,
   rememberRestoredSubagentRunNotification,
 } from "./subagent-registry-state.js";
-import {
-  bindSubagentRunRecord,
-  parseSubagentRegistryWriteReceipt,
-} from "./subagent-registry.store.codec.js";
+import { parseSubagentRegistryWriteReceipt } from "./subagent-registry.store.codec.js";
 import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
@@ -334,22 +332,35 @@ async function commitRows<T>(
   runs: ReadonlyMap<string, SubagentRunRecord>,
 ): Promise<SubagentRunMutationReceipt<T>> {
   const postimages = new Map(
-    [...(planned.postimages ?? [])].map(
-      ([runId, row]) =>
-        [runId, row ? copySubagentRunRuntimeOwner(row, structuredClone(row)) : null] as const,
-    ),
+    [...(planned.postimages ?? [])].map(([runId, row]) => {
+      // Only reuse containers from the registry's immutable current row.
+      const captured = row && { ...row };
+      const previous = runs.get(runId);
+      if (captured) {
+        for (const [key, value] of Object.entries(captured)) {
+          if (
+            value &&
+            typeof value === "object" &&
+            (!previous || value !== Reflect.get(previous, key))
+          ) {
+            Reflect.set(captured, key, structuredClone(value));
+          }
+        }
+      }
+      return [runId, row && captured ? copySubagentRunRuntimeOwner(row, captured) : null] as const;
+    }),
   );
   const values = [...postimages.values()].flatMap((row) => {
     if (!row) {
       return [];
     }
-    const value = bindSubagentRunRecord(row);
+    const value = bindImmutableSubagentRun(row);
     const previous = runs.get(row.runId);
     // Runtime-only reservations still publish, but need no identical durable write.
     // Prepared-only and compacted rows cannot prove equality with stored payloads.
     return previous &&
       !isSubagentRunPayloadEvicted(previous) &&
-      isDeepStrictEqual(value, bindSubagentRunRecord(previous))
+      isDeepStrictEqual(value, bindImmutableSubagentRun(previous))
       ? []
       : [value];
   });

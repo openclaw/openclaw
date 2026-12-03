@@ -9,6 +9,7 @@ import type { AgentMessage } from "../../runtime/index.js";
 import type { PromptOptions } from "../agent-session-types.js";
 import {
   SAFETY_MARGIN,
+  compactionEstimateLimit,
   createFreshLlmBoundaryTokenEstimator,
   estimateCompactionHistoryTokens,
   estimateVariableRequestTokens,
@@ -190,20 +191,21 @@ export function assertCompactionRequestCanFitFromTokens(
   budget: CompactionRequestBudget | undefined,
   hasCompactableHistory: boolean,
 ): void {
+  if (!budget) {
+    return;
+  }
+  const hardLimit = compactionEstimateLimit(budget.contextWindow);
   // Try useful history reduction for pending input; only fixed overhead is unreclaimable here.
-  if (budget && (!hasCompactableHistory || budget.fixedTokens > budget.contextWindow)) {
-    const requestTokens =
-      budget.fixedTokens +
-      budget.pendingTokens +
-      (typeof historyTokens === "function" ? historyTokens() : historyTokens);
-    if (requestTokens > budget.contextWindow) {
-      const retainedTokens = requestTokens - budget.fixedTokens - budget.pendingTokens;
-      throw new Error(
-        `The estimated foreground request budget still exceeds the ${budget.contextWindow}-token model window ` +
-          `(fixed instructions and tools: ${budget.fixedTokens}; pending input: ${budget.pendingTokens}; retained history: ${retainedTokens}). ` +
-          "No further history compaction can make this request fit. Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
-      );
-    }
+  if (hasCompactableHistory && budget.fixedTokens <= hardLimit) {
+    return;
+  }
+  const retainedTokens = typeof historyTokens === "function" ? historyTokens() : historyTokens;
+  if (budget.fixedTokens + budget.pendingTokens + retainedTokens > hardLimit) {
+    throw new Error(
+      `The estimated foreground request budget still exceeds the ${budget.contextWindow}-token model window ` +
+        `(fixed instructions and tools: ${budget.fixedTokens}; pending input: ${budget.pendingTokens}; retained history: ${retainedTokens}). ` +
+        "No further history compaction can make this request fit. Use /context detail to reduce fixed context, shorten the request, or select a larger-context model.",
+    );
   }
 }
 
@@ -212,13 +214,16 @@ export function resolveCompactionRetentionBudgetFromTokens(
   historyTokens: number | (() => number),
   maxSummaryChars = MAX_COMPACTION_SUMMARY_CHARS,
 ) {
-  const preferredTokens =
-    budget.contextWindow - budget.reserveTokens - budget.fixedTokens - budget.pendingTokens;
-  // Fixed prompt and pending input cannot be reclaimed. An approximate reserve
-  // target must not prevent useful history reduction for an accepted request.
+  const requiredTokens = budget.fixedTokens + budget.pendingTokens;
+  const preferredTokens = budget.contextWindow - budget.reserveTokens - requiredTokens;
+  // Recovery can spend the preferred reserve, but must shrink history and fit
+  // the hard send window. All three compaction costs include the safety margin.
   const maxTokens =
     preferredTokens <= 0
-      ? (typeof historyTokens === "function" ? historyTokens() : historyTokens) - 1
+      ? Math.min(
+          compactionEstimateLimit(budget.contextWindow) - requiredTokens,
+          (typeof historyTokens === "function" ? historyTokens() : historyTokens) - 1,
+        )
       : preferredTokens;
   const summaryTokens = estimateCompactionHistoryTokens([
     {
@@ -230,11 +235,10 @@ export function resolveCompactionRetentionBudgetFromTokens(
     },
   ]);
   return {
-    // The legacy fallback can prefer useful reduction over fitting in one pass.
-    // A raised artifact ceiling must not use that fallback to exceed the window.
+    // Operators opting into a larger persisted summary retain the conservative ceiling.
     maxTokens:
       maxSummaryChars > MAX_COMPACTION_SUMMARY_CHARS
-        ? Math.min(maxTokens, budget.contextWindow - budget.fixedTokens - budget.pendingTokens)
+        ? Math.min(maxTokens, budget.contextWindow - requiredTokens)
         : maxTokens,
     reserveTokens: summaryTokens,
   };

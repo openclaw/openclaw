@@ -14,7 +14,6 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
-import { clearAgentRunTerminalWriteContext } from "../../infra/agent-run-terminal-writes.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -147,6 +146,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
+      implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
         onDispatch: () => turn.followupRun.run.internalEventExecution?.onStarted(params.runId),
@@ -243,7 +243,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           config: params.runtimeConfig,
           workspaceDir: turn.followupRun.run.workspaceDir,
         });
-        clearAgentRunTerminalWriteContext(params.preparedRunAdmission.operationalRunInstance);
         params.state.maintenanceAuthProfile = undefined;
         params.state.compactionRequestBudget = undefined;
         invalidateTurnCompactionContext(params.state.compaction);

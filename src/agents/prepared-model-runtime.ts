@@ -365,6 +365,8 @@ const preparedModelRuntimeLeaseContext = {
   getBuildTimeoutMs: () => modelRuntimeBuildTimeoutMs,
   getGatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive,
   getPendingReplacement: getAdmissionReplacement,
+  ensureReady: (params: { agentId: string; abortSignal?: AbortSignal }) =>
+    ensureGatewayPreparedModelRuntimeReady(params),
 };
 const publishedModelRuntime = createPublishedModelRuntimeAccess(
   preparedModelRuntimeLeaseContext,
@@ -756,11 +758,7 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
       resetPreparedModelRuntimeSnapshotsForTest,
       getPreparedModelRuntimeOwnerCountForTest: () => owners.size,
       setModelRuntimeBuildTimeoutMsForTest: (timeoutMs: number) => {
-        const previous = modelRuntimeBuildTimeoutMs;
         modelRuntimeBuildTimeoutMs = timeoutMs;
-        return () => {
-          modelRuntimeBuildTimeoutMs = previous;
-        };
       },
     };
 }

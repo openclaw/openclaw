@@ -9,6 +9,14 @@ import { parseAgentSessionKeyParts, type ParsedAgentSessionKey } from "./session
 const SIGNAL_GROUP_ID_PATTERN = /(^|:)signal:group:([^:]+)/gi;
 // Matrix room/event IDs (#75670) preserve the tail, including nested ownership wrappers.
 const MATRIX_ROOM_KEY_PATTERN = /^(?:(?:agent:[^:]*:)+:*)?matrix:(?:channel|group):/i;
+// A shared DM parent can be a named main key (including persisted custom keys).
+// Explicit channel routes must still match Matrix before preserving the $ event.
+const MATRIX_DM_THREAD_KEY_PATTERN =
+  /^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:(\$.+)$/i;
+
+export function matrixDmThreadEventId(sessionKey: string): string | undefined {
+  return MATRIX_DM_THREAD_KEY_PATTERN.exec(sessionKey)?.[1];
+}
 
 function casePreservingPeerSpan(
   channel: string | undefined | null,
@@ -25,19 +33,12 @@ function casePreservingPeerSpan(
   return undefined;
 }
 
-function matrixEventThreadIdStart(raw: string): number {
-  const marker = ":thread:";
-  const index = raw.toLowerCase().lastIndexOf(marker);
-  const start = index + marker.length;
-  return index >= 0 && raw[start] === "$" ? start : -1;
-}
-
 export function requiresFoldedSessionKeyAliasProof(sessionKey: string | undefined | null): boolean {
   const raw = normalizeOptionalString(sessionKey);
   if (!raw) {
     return false;
   }
-  if (matrixEventThreadIdStart(raw) >= 0) {
+  if (matrixDmThreadEventId(raw)) {
     return true;
   }
   const parts = raw.split(":");
@@ -94,11 +95,6 @@ function writeNormalizedSessionKeyCache(raw: string, normalized: string): void {
 // Collect spans before folding so a Signal-shaped substring cannot lowercase a Matrix tail.
 function collectCasePreservedSpans(raw: string): PreservedSpan[] {
   const spans: PreservedSpan[] = [];
-  // Matrix DMs can thread the shared main session, with no Matrix channel prefix.
-  const eventStart = matrixEventThreadIdStart(raw);
-  if (eventStart >= 0) {
-    spans.push({ start: eventStart, end: raw.length, trim: false });
-  }
   // matchAll clones the global matcher, so separate keys never share a cursor.
   for (const match of raw.matchAll(SIGNAL_GROUP_ID_PATTERN)) {
     const matched = match[0];
@@ -141,9 +137,15 @@ export function normalizeSessionKeyPreservingOpaquePeerIds(
     return cached;
   }
   const folded = raw.toLowerCase();
+  if (folded.includes(":thread:$")) {
+    const eventId = matrixDmThreadEventId(raw);
+    if (eventId) {
+      return raw.slice(0, -eventId.length).toLowerCase() + eventId;
+    }
+  }
   // Ordinary inventory keys are cheap to fold and would churn the bounded
   // opaque-key cache, repeatedly scanning deleted Map entries during eviction.
-  if (!folded.includes("signal:") && !folded.includes("matrix:") && !folded.includes(":thread:$")) {
+  if (!folded.includes("signal:") && !folded.includes("matrix:")) {
     return folded;
   }
   const spans = collectCasePreservedSpans(raw)

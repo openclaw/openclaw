@@ -15,18 +15,9 @@ describe("PostgreSQL runtime constants", () => {
         `data:text/javascript,${encodeURIComponent(source)}`
       );
 
-      for (const field of Object.keys(fixture)) {
-        expect(Object.getOwnPropertyDescriptor(runtime, field)).toMatchObject({
-          get: expect.any(Function),
-        });
-      }
       expect(runtime.eagerSql).toBe(fixture.eagerSql);
       const catalog = runtime.expectedCatalog;
       expect(runtime.expectedCatalog).toBe(catalog);
-      expect(Object.getOwnPropertyDescriptor(runtime, "expectedCatalog")).toMatchObject({
-        value: catalog,
-        writable: true,
-      });
       expect(structuredClone(runtime)).toEqual(fixture);
     },
   );

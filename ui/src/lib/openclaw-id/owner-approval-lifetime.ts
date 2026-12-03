@@ -3,9 +3,17 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway, ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { openClawIdAccount, subscribeOpenClawIdAccount } from "./account.ts";
 import { subscribeOwnerDeviceKey } from "./device-key.ts";
-import { createOwnerApproval, type OwnerApproval } from "./owner-approval.ts";
+import {
+  createOwnerApproval,
+  type OwnerApproval,
+  type OwnerApprovalRequest,
+} from "./owner-approval.ts";
 import { thisOwnerDevice } from "./owner-devices.ts";
-import type { OpenClawIdPeopleLink, OpenClawIdStatusResult } from "./types.ts";
+import type {
+  OpenClawIdPeopleLink,
+  OpenClawIdRecoveryUse,
+  OpenClawIdStatusResult,
+} from "./types.ts";
 
 const owners = new WeakMap<GatewayBrowserClient, OwnerApproval>();
 // Transport-only phases of a client that is still trying to come back.
@@ -30,9 +38,9 @@ export function ownerApprovalFor(client: GatewayBrowserClient): OwnerApproval | 
  */
 export function bindOwnerApproval(
   gateway: ApplicationGateway,
-  onRequest: (client: GatewayBrowserClient) => void,
+  onRequest: (client: GatewayBrowserClient, request: OwnerApprovalRequest) => void,
   onKitUsed: (client: GatewayBrowserClient, device: string | undefined) => void,
-  onMemberDeviceAdded: () => void,
+  onMemberDeviceAdded: (recoveryUse: OpenClawIdRecoveryUse | undefined) => void,
 ) {
   let client: GatewayBrowserClient | null = null;
   let reader: { owner: OwnerApproval; client: GatewayBrowserClient; clawId: string } | null = null;
@@ -80,7 +88,7 @@ export function bindOwnerApproval(
       }
       const owner = createOwnerApproval(
         next,
-        () => onRequest(reader?.client ?? next),
+        (request) => onRequest(reader?.client ?? next, request),
         (device) => onKitUsed(reader?.client ?? next, device),
         onMemberDeviceAdded,
       );

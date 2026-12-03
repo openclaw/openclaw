@@ -25,7 +25,7 @@ import {
 import { formatErrorMessage, readErrorName } from "../../infra/errors.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
-import type { AssistantMessage } from "../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   type GatewayRootWorkAdmissionContinuationScope,
@@ -209,7 +209,6 @@ export async function bindWorkerTurnOwner(
       }
     };
     assertRunActive();
-    operatorAuthority?.assertCurrent();
     assertPreparedCurrent();
     delegatedAuthority = claimAgentRunApprovalAuthority(runAuthority, [approvalLifetime.signal]);
   } catch (error) {
@@ -260,7 +259,7 @@ export async function bindWorkerTurnOwner(
     delegatedSource.assertBinding();
   };
   const assertActive = composeSessionSourceAssertion(
-    [delegatedSource.assertCurrent, assertRunActive, operatorAuthority?.assertCurrent],
+    [delegatedSource.assertCurrent, assertRunActive],
     (assertSources) => {
       assertSources();
       assertOwnerCurrent();
@@ -550,7 +549,7 @@ export async function admitWorkerTurnInput(
   }
   const assertCurrent = () => {
     if (!validate()) {
-      throw new Error("Worker turn admission authority changed");
+      throw new Error("Worker turn placement changed during admission. Start a new turn.");
     }
     runtime.assertActive();
   };
@@ -635,10 +634,10 @@ export function runWorkerTurnAdmissionContinuation<T>(
 }
 
 /** Host-owned preparation runs at append time, after any awaited transcript admission. */
-export function prepareWorkerTurnTranscriptMessage(
+export function prepareWorkerTurnTranscriptMessage<T extends AssistantHistoryMessage>(
   identity: WorkerConnectionIdentity,
-  message: AssistantMessage,
-): AssistantMessage {
+  message: T,
+): T {
   return (
     resolveWorkerTurnRuntime(identity)?.prepareAssistantTranscriptMessage?.(
       message,

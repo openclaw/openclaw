@@ -27,12 +27,9 @@ import {
 } from "../bootstrap-files.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveOpenClawReferencePaths } from "../docs-path.js";
+import { resolveExecConfigState } from "../exec-defaults.js";
 import { prepareAgentMemoryPrompt } from "../memory-prompt-prepare.js";
-import {
-  applyAuthHeaderOverride,
-  applyLocalNoAuthHeaderOverride,
-  resolveModelAuthModeAsync,
-} from "../model-auth.js";
+import { applyAuthHeaderOverride, applyLocalNoAuthHeaderOverride } from "../model-auth.js";
 import { supportsModelTools } from "../model-tool-support.js";
 import { getPreparedModelRuntimeAuthStore } from "../prepared-model-runtime-auth.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "../prompt-surface.js";
@@ -45,7 +42,8 @@ import {
   resolveSessionPermissionExecMode,
   SESSION_PERMISSION_BY_EXEC_MODE,
 } from "../session-permission-exec-mode.js";
-import { detectRuntimeShell } from "../shell-utils.js";
+import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
+import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { resolveRuntimeAgentName } from "../system-prompt-params.js";
 import { toolPolicyRestrictsTools } from "../tool-policy.js";
@@ -310,6 +308,11 @@ export async function buildPreparedCompactionRuntime(
             pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
             oneShotCliRun: params.oneShotCliRun,
             allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
+            sessionProjectMoveEligible: isSessionProjectMoveEligible(
+              params.config,
+              sessionAgentId,
+              params.sessionEntry,
+            ),
             webSearchEnabled: params.toolOverrides?.webSearch !== false,
             sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
             modelHasVision: effectiveModel.input?.includes("image") ?? false,
@@ -318,14 +321,6 @@ export async function buildPreparedCompactionRuntime(
             skillInstructionDeliveryCache,
             conversationCapabilityProfile: runtimeCapabilityProfile,
             preparedModelRuntime: params.preparedModelRuntime,
-            modelAuthMode: await resolveModelAuthModeAsync(
-              effectiveModel.provider,
-              params.config,
-              authProfileStore,
-              {
-                workspaceDir: effectiveWorkspace,
-              },
-            ),
           },
           skillReadResources,
         )
@@ -425,7 +420,16 @@ export async function buildPreparedCompactionRuntime(
       arch: os.arch(),
       node: process.version,
       model: `${provider}/${modelId}`,
-      shell: detectRuntimeShell(),
+      shell: await resolveRuntimeShell({
+        execHost: resolveExecConfigState({
+          cfg: params.config,
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.sessionEntry,
+          execOverrides,
+        }).host,
+        sandboxed: sandbox?.enabled,
+      }),
       channel: runtimeChannel,
       chatType: params.chatType,
       capabilities: runtimeCapabilities,

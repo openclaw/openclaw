@@ -1,4 +1,5 @@
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { captureRequesterCronAuthorityAdmissionAssertion } from "../../agents/subagents/requester-cron-authority.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveAgentIdFromSessionKey } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -23,6 +24,17 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-
 import type { AgentRequestPreflight } from "./agent-request-preflight.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
 import type { AgentTurnIo, AgentTurnPrincipal } from "./types.js";
+
+export function captureAgentTurnRequesterAuthority(params: PrepareAgentRunDispatchParams) {
+  const assertCurrent = captureRequesterCronAuthorityAdmissionAssertion({
+    runId: params.runId,
+    sessionKey: params.resolvedSessionKey,
+    sessionId: params.getAdmittedSessionId(),
+    inputProvenance: params.inputProvenance,
+  });
+  assertCurrent?.();
+  return assertCurrent;
+}
 
 /** Authorize a principal to create or mutate the canonical session an agent turn targets. */
 export async function authorizeAgentTurnSession({
@@ -109,9 +121,8 @@ export async function retainAgentTurnOperatorRun({
   let retained: Awaited<ReturnType<typeof retainGatewayOperatorRun>> | undefined;
   try {
     assertInputCurrent();
-    retained = await retainGatewayOperatorRun({ ...operator, invocationAuthority });
     // A returned result starts another turn; only host-held receipts identify peer returns.
-    if (
+    const returnedResult =
       privateCompletion ||
       (inputProvenance?.kind === "inter_session" &&
         readSessionSendDeliveryAdmission({
@@ -119,28 +130,35 @@ export async function retainAgentTurnOperatorRun({
           sessionKey: resolvedSessionKey,
           sessionId: getAdmittedSessionId(),
           agentId: activeSessionAgentId,
-        })?.delivery.returnedResult)
-    ) {
-      try {
-        retained.authority?.reauthorize?.();
-      } catch (error) {
-        if (resolvedSessionKey && lifecycleStorePath && !isOperatorAuthorityUnavailable(error)) {
-          await recordGatewaySessionRunFailure({
-            target: {
-              agentId: activeSessionAgentId,
-              sessionKey: resolvedSessionKey,
-              sessionId: getAdmittedSessionId(),
-              storePath: lifecycleStorePath,
-            },
-            runId: operator.runId,
-            error,
-            notice:
-              "withheld: The returned result could not start under your current access. Send a new message to continue.",
-            assertCommitAllowed: assertInputCurrent,
-          });
-        }
-        throw error;
+        })?.delivery.returnedResult);
+    try {
+      retained = await retainGatewayOperatorRun({
+        ...operator,
+        agentId: activeSessionAgentId,
+        invocationAuthority,
+      });
+    } catch (error) {
+      if (
+        returnedResult &&
+        resolvedSessionKey &&
+        lifecycleStorePath &&
+        !isOperatorAuthorityUnavailable(error)
+      ) {
+        await recordGatewaySessionRunFailure({
+          target: {
+            agentId: activeSessionAgentId,
+            sessionKey: resolvedSessionKey,
+            sessionId: getAdmittedSessionId(),
+            storePath: lifecycleStorePath,
+          },
+          runId: operator.runId,
+          error,
+          notice:
+            "withheld: The returned result could not start under your current access. Send a new message to continue.",
+          assertCommitAllowed: assertInputCurrent,
+        });
       }
+      throw error;
     }
     return retained;
   } catch (error) {

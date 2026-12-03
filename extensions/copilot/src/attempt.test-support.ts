@@ -1,13 +1,19 @@
 import { EventEmitter } from "node:events";
 import type { CopilotClient, SessionEvent } from "@github/copilot-sdk";
+import { expectDefined } from "@openclaw/normalization-core";
 import {
   agentHarnessAttemptTerminal,
   type AgentHarnessAttemptParamsV2,
+  type AgentHarnessAttemptResult as AgentHarnessAttemptResultContract,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { vi } from "vitest";
+import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
+import {
+  createMockPluginRegistry,
+  runInHarnessToolAuthorityForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { expect, vi } from "vitest";
 import { runCopilotAttempt as runCopilotAttemptImpl } from "./attempt.js";
 import type { CopilotClientPool } from "./runtime.js";
 
@@ -29,6 +35,88 @@ export async function awaitAttemptStage(stage: Promise<unknown>, attempt: Promis
 }
 
 export const projectAgentRunAttemptTerminal = agentHarnessAttemptTerminal.project;
+
+type AgentHarnessAttemptResult = Extract<AgentHarnessAttemptResultContract, { terminal: unknown }>;
+
+export function requireSession(sdk: FakeSdk): FakeSession {
+  return expectDefined(sdk.sessions[0], "first Copilot SDK session");
+}
+
+export function requireCreateSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+  return expectDefined(sdk.createSession.mock.calls[0]?.[0], "Copilot createSession config");
+}
+
+export function requireResumeSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+  return expectDefined(sdk.resumeSession.mock.calls[0]?.[1], "Copilot resumeSession config");
+}
+
+export function flushAsync() {
+  // Drain the in-flight delta and timeout continuations after SDK startup.
+  const tick = () => Promise.resolve();
+  return tick().then(tick).then(tick).then(tick).then(tick);
+}
+
+export function waitForEventLoopTurn(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+export function emitToolResult(session: FakeSession, toolCallId: string, content: string) {
+  session.emit("tool.execution_complete", { result: { content }, success: true, toolCallId });
+}
+
+export function emitToolRequest(
+  session: FakeSession,
+  toolCallId: string,
+  name: string,
+  message: Record<string, unknown>,
+) {
+  session.emit("assistant.message", { toolRequests: [{ name, toolCallId }], ...message });
+  session.emit("tool.execution_start", { toolCallId, toolName: name });
+}
+
+export function userMessage(
+  content = "hello",
+  overrides: Partial<Extract<AgentMessage, { role: "user" }>> = {},
+): Extract<AgentMessage, { role: "user" }> {
+  return { role: "user", content, timestamp: 1, ...overrides };
+}
+
+export function replayState(sdkSessionId: string, replayInvalid = false) {
+  return { sdkSessionId, replayInvalid, hadPotentialSideEffects: false };
+}
+
+export function installHooks(
+  hooks: Record<string, Parameters<typeof createMockPluginRegistry>[0][number]["handler"]>,
+) {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry(
+      Object.entries(hooks).map(([hookName, handler]) => ({ hookName, handler })),
+    ),
+  );
+}
+
+export function promptError(result: AgentHarnessAttemptResult) {
+  return projectAgentRunAttemptTerminal(result.terminal).promptError;
+}
+
+export function expectNotCalled(...mocks: unknown[]) {
+  for (const mock of mocks) {
+    expect(mock).not.toHaveBeenCalled();
+  }
+}
+
+export function expectHook(
+  mock: unknown,
+  event: object,
+  context: object = { sessionId: "session-1" },
+) {
+  expect(mock).toHaveBeenCalledWith(
+    expect.objectContaining(event),
+    expect.objectContaining(context),
+  );
+}
 
 export function makeUserTurnRecorder(message: Extract<AgentMessage, { role: "user" }>) {
   let blocked = false;
@@ -52,6 +140,15 @@ export function makeUserTurnRecorder(message: Extract<AgentMessage, { role: "use
     persistBlocked: vi.fn(async () => undefined),
     persistFallback: vi.fn(async () => undefined),
   } satisfies NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>;
+}
+
+export function makeImageModel() {
+  return {
+    api: "openai-responses",
+    id: "gpt-4o",
+    input: ["text", "image"],
+    provider: "github-copilot",
+  };
 }
 
 export function makeCopilotModel(
@@ -130,6 +227,7 @@ function createFakeSession(id: string) {
       return () => off(eventType, handler);
     }),
     rpc: {
+      remote: { disable: vi.fn(async () => {}) },
       history: {
         cancelBackgroundCompaction: vi.fn(async () => ({ cancelled: true })),
       },

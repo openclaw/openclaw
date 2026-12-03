@@ -7,7 +7,8 @@ import {
   createSignal,
   createEffect,
   onSettled,
-  For, Show,
+  For,
+  Show,
   untrack,
 } from "solid-js";
 import { AgentPicker, DictationControl } from "../../components/host-components.tsx";
@@ -594,6 +595,7 @@ export function InlineText(props: InlineTextProps) {
             }
           } else if (
             event.key === "Enter" &&
+            props.field !== "labels" &&
             (event.target instanceof HTMLInputElement ||
               event.target instanceof HTMLTextAreaElement) &&
             (props.field !== "notes" || event.metaKey || event.ctrlKey)
@@ -622,9 +624,9 @@ export function InlineText(props: InlineTextProps) {
             aria-label={fieldLabel()}
             rows={props.field === "notes" ? 12 : undefined}
             ref={(element: HTMLInputElement | HTMLTextAreaElement) => {
-            bindValue(element);
-            editorInput = element;
-          }}
+              bindValue(element);
+              editorInput = element;
+            }}
             disabled={saving() || (disabled() && !props.readOnly)}
             readonly={props.readOnly}
             onInput={input}

@@ -121,12 +121,23 @@ function entrySearchText(entry: OfficialExternalPluginCatalogEntry): string {
     .toLocaleLowerCase("en-US");
 }
 
-function entryMatchesApp(entry: OfficialExternalPluginCatalogEntry, appLabel: string): boolean {
-  const appTokens = inventoryTokens(appLabel);
-  const entryTokens = inventoryTokens(entrySearchText(entry));
-  // Candidate generation must not offer unrelated products such as LINE for
-  // Linear; the model can choose relevance among whole-word catalog matches.
-  return appTokens.some((appToken) => entryTokens.includes(appToken));
+function entryMatch(
+  entry: OfficialExternalPluginCatalogEntry,
+  appTokens: string[],
+): "whole" | "partial" | undefined {
+  const searchText = entrySearchText(entry);
+  const entryTokens = inventoryTokens(searchText);
+  if (appTokens.some((token) => entryTokens.includes(token))) {
+    return "whole";
+  }
+  if (
+    appTokens.some(
+      (token) => searchText.includes(token) || entryTokens.some((name) => token.includes(name)),
+    )
+  ) {
+    return "partial";
+  }
+  return undefined;
 }
 
 function officialCandidate(
@@ -191,13 +202,19 @@ async function gatherSetupAppCandidates(
 
   return await Promise.all(
     apps.map(async (app): Promise<SetupAppCandidateGroup> => {
-      const official = officialEntries.flatMap(({ entry, source }) => {
-        if (!entryMatchesApp(entry, app.label)) {
-          return [];
+      const tokens = inventoryTokens(app.label);
+      const whole: SetupAppCandidate[] = [];
+      const partial: SetupAppCandidate[] = [];
+      for (const { entry, source } of officialEntries) {
+        const match = entryMatch(entry, tokens);
+        const candidate = match && officialCandidate(entry, source);
+        if (candidate) {
+          (match === "whole" ? whole : partial).push(candidate);
         }
-        const candidate = officialCandidate(entry, source);
-        return candidate ? [candidate] : [];
-      });
+      }
+      // Exact catalog matches exclude lookalikes, while a renamed app can still
+      // reach the matcher when the catalog has no exact match for it.
+      const official = whole.length ? whole : partial;
       const skills = await searchLimit(async () => {
         if (monotonicNow() >= searchDeadline) {
           return [];

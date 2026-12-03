@@ -93,9 +93,11 @@ it.each([false, true])("proves creator actions remotely with pin denied=%s", asy
     if (path.endsWith("/sync")) {
       return matrixSyncResponse(context.roomId, events);
     }
+    if (path.endsWith("/state/m.room.create") && url.searchParams.get("format") === "event") {
+      return Response.json({ sender: context.sutUserId, content: { room_version: "12" } });
+    }
     if (path.endsWith("/state/m.room.power_levels")) {
-      // Room v12 creators are privileged without an entry in power-level users.
-      return Response.json({ users: {}, users_default: 0, state_default: 50 });
+      return Response.json({ users: {}, state_default: 50 });
     }
     if (path.endsWith("/state/m.room.pinned_events")) {
       return Response.json({ pinned: ["$send"] });

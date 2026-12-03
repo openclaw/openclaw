@@ -178,7 +178,7 @@ export default definePluginEntry({
       id: "workboard",
       label: "Workboard",
       placement: "route:workboard",
-      icon: "kanban",
+      icon: "workboard",
       group: "control",
       requiredScopes: ["operator.read"],
     });
@@ -317,14 +317,13 @@ export default definePluginEntry({
               parameters: sessionsBoardMoveSchema,
               execute: async (_toolCallId, rawParams) => {
                 const record = asNonArrayRecord(rawParams);
-                return jsonResult(
-                  await sessionsBoard.move(
-                    await resolveBoardId(record),
-                    readStringParam(record, "sessionKey", { required: true }),
-                    readStringParam(record, "columnId", { required: true }),
-                    caller,
-                  ),
+                const { placement: _placement, ...snapshot } = await sessionsBoard.move(
+                  await resolveBoardId(record),
+                  readStringParam(record, "sessionKey", { required: true }),
+                  readStringParam(record, "columnId", { required: true }),
+                  caller,
                 );
+                return jsonResult(snapshot);
               },
             },
           ];

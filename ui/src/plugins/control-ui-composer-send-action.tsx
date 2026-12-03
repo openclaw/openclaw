@@ -77,7 +77,10 @@ function PluginComposerSendActionContent(props: PluginComposerSendActionProps) {
       followUpMode={delivery().followUpMode}
       submitDisabledReason={props.disabledReason}
       describedBy={props.describedBy}
-      onSend={() => void send()}
+      onSend={() => {
+        void send();
+        return true;
+      }}
     />
   );
 }

@@ -1029,7 +1029,7 @@ describe("SMS inbound MMS materialization", () => {
                 },
               }),
           },
-        },
+        } as never,
       });
 
       expect(result.media).toHaveLength(1);

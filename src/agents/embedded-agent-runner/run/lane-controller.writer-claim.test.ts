@@ -12,6 +12,9 @@ import * as sessionEntryWriter from "../../../config/sessions/session-accessor.s
 import { createMemorySessionActorOwner } from "../../../config/sessions/session-actor-memory.js";
 import { runWithSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "../../../config/sessions/session-actor-storage-result.js";
+import { admitCanonicalSessionEntry } from "../../../config/sessions/session-entry-json.js";
+import { projectPublicSessionEntry } from "../../../config/sessions/session-entry-projection.js";
+import { readSessionEntryInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { useTempSessionsFixture } from "../../../config/sessions/test-helpers.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../../config/sessions/transcript-write-context.js";
 import { appendExactAssistantMessageToSessionTranscript } from "../../../config/sessions/transcript.js";
@@ -32,7 +35,9 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agent-run-terminal-outcome.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { createStableSkillAuthoring } from "../../stable-skill-authoring.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../stream-message-shared.js";
+import { createSkillLibraryTool } from "../../tools/skill-library-tool.js";
 import { log } from "../logger.js";
 import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
@@ -146,6 +151,59 @@ describe("embedded run durable writer admission", () => {
     runsTesting.resetActiveEmbeddedRuns();
     resetAgentEventsForTest();
     vi.restoreAllMocks();
+  });
+
+  it("recovers the latest admitted human catalog without authorizing calls", async () => {
+    await seedWriter();
+    const human = {
+      target: "personal",
+      defaultTarget: "personal",
+      multipleProfiles: true,
+      bind: () => {},
+      invoke: async () => {
+        throw new Error("Recovery must not invoke the human grant");
+      },
+    } satisfies NonNullable<RunEmbeddedAgentParams["skillLibraryAuthoring"]>;
+    const earlier = { ...human, defaultTarget: "workspace" as const, multipleProfiles: false };
+    const first = await claimAgentSessionWriter(writerParams({ skillLibraryAuthoring: earlier }));
+    const latest = await claimAgentSessionWriter(
+      writerParams({ runId: "run-c", skillLibraryAuthoring: human }),
+    );
+    if (!first || !latest) {
+      throw new Error("Expected both admitted human turns");
+    }
+    const warm = createStableSkillAuthoring();
+    warm(sessionKey, human, latest.entry);
+    // Older whole-row bookkeeping and expired follow-ups must keep the latest human catalog.
+    const stale = { ...first.entry, activeWriterRunId: latest.expectedWriterRunId };
+    await replaceSessionEntry(writerScope(), { ...stale, archivedAt: Date.now() });
+    expect((await readSessionEntryInWorker(writerScope()))?.archivedAt).toBeDefined();
+    await replaceSessionEntry(writerScope(), stale);
+    await claimAgentSessionWriter(
+      writerParams({ runId: "followup", skillLibraryAuthoring: { ...earlier, expired: true } }),
+    );
+    const entry = await readSessionEntryInWorker(writerScope());
+    if (!entry) {
+      throw new Error("Expected the admitted session");
+    }
+    expect(projectPublicSessionEntry(entry)).not.toHaveProperty(
+      "skillLibraryAuthoringPresentation",
+    );
+    for (const resolve of [warm, createStableSkillAuthoring()]) {
+      const recovered = resolve(sessionKey, undefined, entry);
+      expect(recovered).toMatchObject({
+        defaultTarget: "personal",
+        multipleProfiles: true,
+        expired: true,
+      });
+      const tool = createSkillLibraryTool(recovered!);
+      expect(tool.description).toBe(createSkillLibraryTool(human).description);
+      await expect(tool.execute("recovered-list", { action: "list" })).rejects.toMatchObject({
+        code: "AUTHORITY_EXPIRED",
+      });
+    }
+    const reset = admitCanonicalSessionEntry({ ...entry, lifecycleRevision: "reset" });
+    expect(warm(sessionKey, undefined, reset)).toBeUndefined();
   });
 
   it("supersedes the live prior writer, claims the row, and rejects its late append", async () => {
@@ -461,7 +519,7 @@ describe("embedded run durable writer admission", () => {
         const claiming = claimAgentSessionWriter(writerParams({ admittedRunContext }));
         if (revoke) {
           await expect(claiming).rejects.toMatchObject({
-            message: "admitted run authority is no longer active",
+            message: "This agent run is no longer active. Start a new turn to retry.",
             cause: revoked,
           });
         } else {

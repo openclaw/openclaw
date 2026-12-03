@@ -9,7 +9,7 @@ import type { ProviderThinkingRegistry } from "../provider-thinking.types.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";
 
 // Rows that set compat.defaultThinkingLevel own their thinking profile; no provider hook runs.
-// Record each owned ladder and default independently of its manifest data.
+// Each expectation is the profile the deleted provider hook returned for that row.
 const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "deepseek/deepseek-flash": deepSeekV4(),
   "deepseek/deepseek-v4-flash": deepSeekV4(),
@@ -28,6 +28,10 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   },
   "openai/gpt-6.2-sol": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "openai/gpt-6.1-terra": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
   "particle/particle-ai/particle-1": deepSeekV4(),
@@ -58,6 +62,7 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "xai/grok-build-0.1": { levels: ["off"], defaultLevel: "off" },
   "xai/grok-4.3": { levels: ["off", "minimal", "low", "medium", "high"], defaultLevel: "low" },
   "xai/grok-4.20-0309-reasoning": { levels: ["off"], defaultLevel: "off" },
+  "zai/glm-5.4": { levels: ["off", "low", "high", "max"], defaultLevel: "max" },
 };
 
 function kimiK3(off: boolean) {

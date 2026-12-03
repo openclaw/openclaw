@@ -48,7 +48,7 @@ export async function withCronSessionPreparation<T>(
     storePath: string;
     sessionKey: string;
     signal?: AbortSignal;
-    onInterrupt: () => void;
+    onInterrupt: (reason?: unknown) => void;
     onLaneWait?: CronLaneWaitCallback;
   },
   run: (signal: AbortSignal) => Promise<T>,
@@ -84,6 +84,7 @@ export type MutableCronSession = ReturnType<typeof resolveCronSession> & {
 export type CronSessionRowWriter = (params: {
   operation: Extract<SessionEntryPatchOperation, { kind: "cron-session" }>;
   resetBoundary?: SessionResetBoundaryWrite;
+  storeAdmission?: object;
   sessionKey: string;
   storePath: string;
   assertCommitAllowed?: () => void;
@@ -93,6 +94,7 @@ export type CronSessionRowWriter = (params: {
 export type PersistCronSessionEntry = (
   assertCommitAllowed?: () => void,
   entry?: SessionEntry,
+  storeAdmission?: object,
 ) => Promise<void>;
 
 /** Hidden exact-run row retained while detached cron work can still resume. */
@@ -122,7 +124,7 @@ export async function beginCronPreparationEffect(params: {
   runSessionKey: string;
   usesDetachedRunSession: boolean;
   signal?: AbortSignal;
-  onInterrupt: () => void;
+  onInterrupt: (reason?: unknown) => void;
 }) {
   const { cronSession, agentSessionKey, runSessionKey } = params;
   const initialSessionEntry = cronSession.initialSessionEntry;
@@ -133,9 +135,9 @@ export async function beginCronPreparationEffect(params: {
       storeScope: cronSession.storePath,
       sessionKey: runSessionKey,
       incarnation: cronSession.sessionEntry.sessionId,
+      // The previous run can still own its session ID after the job starts a new one.
       aliases: [
         agentSessionKey,
-        initialSessionEntry?.sessionId,
         resolveCronLifecycleRevisionIdentity(cronSession.lifecycleRevision),
       ],
     }),
@@ -220,7 +222,8 @@ export function createPersistCronSessionEntry(params: {
   workspaceDir: string;
   persistSessionEntry: CronSessionRowWriter;
 }): PersistCronSessionEntry {
-  return async (assertCommitAllowed, liveEntry = params.cronSession.sessionEntry) => {
+  return async (assertCommitAllowed, entry, storeAdmission) => {
+    const liveEntry = entry ?? params.cronSession.sessionEntry;
     const resetBoundaryPending = params.cronSession.resetBoundaryPending !== undefined;
     // Reset admission completes before a CLI turn can own settlement.
     if (assertCommitAllowed && resetBoundaryPending) {
@@ -244,6 +247,7 @@ export function createPersistCronSessionEntry(params: {
       committedEntry = await params.persistSessionEntry({
         storePath: params.cronSession.storePath,
         sessionKey: params.agentSessionKey,
+        storeAdmission,
         operation: {
           kind: "cron-session",
           sessionKey: params.agentSessionKey,

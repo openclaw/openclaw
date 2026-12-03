@@ -122,12 +122,7 @@ afterEach(() => {
   resetAgentRunRegistryForTest();
   vi.unstubAllEnvs();
 });
-const config = {
-  agents: {
-    defaults: { sandbox: { workspaceRoot: "/fixture/sandboxes" } },
-    entries: { main: { workspace: "/fixture/project" } },
-  },
-};
+const config = { agents: { entries: { main: { workspace: "/fixture/project" } } } };
 
 it.each(["shared", "attachment", "library"])(
   "expires %s sandbox scratch only after queued work settles",

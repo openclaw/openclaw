@@ -1,5 +1,10 @@
+import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.ts";
 import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
-import type { NavigationRouteId, ShellNavigationIntent } from "../app-navigation.ts";
+import type {
+  NavigationRouteId,
+  ShellNavigationIntent,
+  SidebarNavigationView,
+} from "../app-navigation.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "../app/context.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import type { ThemeMode } from "../app/theme.ts";
@@ -29,6 +34,11 @@ export interface SidebarRouteView {
 }
 
 export interface SidebarMenusOwner extends SidebarRouteView {
+  prepareSessionNavigation(
+    sessionKey: string,
+    pathname: string,
+    profileRelation?: SessionCatalogProfileRelation,
+  ): void;
   sessionsGrouping: SidebarSessionsGrouping;
   sessionsShowCron: boolean;
   sessionsShowPreview: boolean;
@@ -44,7 +54,7 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   readonly onPairMobile?: () => void;
   readonly onRetryConnect?: () => void;
   sidebarAgentsMode: "chip" | "roster";
-  navigationView: "pages" | "sessions" | "online";
+  navigationView: SidebarNavigationView;
   readonly pinnedAgentIds: readonly string[];
   readonly selectedSessionKeys: ReadonlySet<string>;
   readonly sessionData: SessionDataOwner;
@@ -85,5 +95,8 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
   getSessionNavigationState(): { selectedAgentId: string };
   selectedVisibleSessions(): SidebarRecentSession[];
-  switchChipAgent(agentId: string): void;
+  switchChipAgent(
+    agentId: string,
+    resolveKey: typeof import("./sidebar-agent-menu-session-key.ts").resolveAgentMenuSessionKey,
+  ): void;
 }

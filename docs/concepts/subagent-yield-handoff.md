@@ -31,12 +31,6 @@ task alive: a new human message in that session needs its own continuation sourc
 The tool stays available because the turn can start children or background work
 later; its availability does not imply that a wait has been registered.
 
-Gateway maintenance settles older unreachable yielded session lifecycles with a
-recorded failure, including runs absent from the subagent registry. It preserves active
-execution, queued input, retained continuations and wake-armed process completion.
-Restart recovery reports the missing continuation without attributing its loss to
-the restart.
-
 An empty model stop after tool results is not intentional silence. A direct human
 turn in a kept child follows the ordinary human reply policy: an explicit
 `NO_REPLY` stays silent, while a missing answer receives the existing recovery or
@@ -57,6 +51,12 @@ the spawning turn for receipt cleanup does not claim a session-bound message wai
 only an explicit watched continuation binds that wait to requester completion.
 This does not claim that a channel received an answer: ambiguous outbound delivery
 keeps its separate outcome, and private child input stays private.
+
+Gateway maintenance settles older unreachable yielded session lifecycles with a
+recorded failure, including runs absent from the subagent registry. It preserves active
+execution, queued input, retained continuations and wake-armed process completion.
+Restart recovery reports the missing continuation without attributing its loss to
+the restart.
 
 ## Ownership through the handoff
 
@@ -85,6 +85,8 @@ yield awaits every wake-armed command that is still running in the session,
 including commands that an earlier run started. A command exit becomes an
 ordinary exec wake turn in the child session. Like a tool handoff result, the
 wake continues the task that is paused in that session, whichever run paused it.
+A hidden child's wake reply is not sent to the requester's chat; it reaches the
+requester through the child's completion.
 Without a paused task, the wake stays a separate follow-up, and a hidden child
 that did not yield gets only a passive notice.
 

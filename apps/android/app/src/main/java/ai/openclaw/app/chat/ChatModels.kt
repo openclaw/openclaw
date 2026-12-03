@@ -67,6 +67,7 @@ data class ChatMessage(
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
+  @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
 ) {
   // Synthetic mirrors and commentary borrow a transcript ID, not its canonical text.
   // Keep the ID for timeline actions, but never use it to recover or retain full text.
@@ -510,6 +511,8 @@ data class ChatSessionEntry(
   val hasActiveRunMetadata: Boolean = hasActiveRun != null || activeRunIds != null,
   val hasActiveRunIdsMetadata: Boolean = activeRunIds != null,
   val parentSessionKey: String? = null,
+  /** The Gateway keeps this row at the top level of navigation despite its parent link. */
+  val sidebarRoot: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
   val spawnDepth: Int? = null,
@@ -607,6 +610,21 @@ data class ChatInFlightRun(
   val text: String,
 )
 
+/** Gateway placement for nested task activity; the physical cursor never uses display order. */
+@Serializable
+data class ChatHistoryActivityPosition(
+  val afterRawSeq: Long?,
+  val scopeId: String,
+  val startOrder: Long,
+)
+
+@Serializable
+data class ChatHistoryPosition(
+  val source: String,
+  val rawSeq: Long,
+  val activity: ChatHistoryActivityPosition? = null,
+)
+
 /**
  * Snapshot of one chat session, including optional thinking level selected on the gateway.
  */
@@ -618,6 +636,24 @@ data class ChatHistory(
   val sessionInfo: ChatSessionEntry? = null,
   val inFlightRun: ChatInFlightRun? = null,
   val defaultModelRef: String? = null,
+  val deltaCursor: String? = null,
+  val olderCursor: String? = null,
+  val newerCursor: String? = null,
+  val activeLeafEntryId: String? = null,
+  val hasActiveLeafEntryId: Boolean = false,
+  val isDelta: Boolean = false,
+  val olderComplete: Boolean = false,
+) {
+  internal fun oldestPosition(): ChatHistoryPosition? = messages.asSequence().mapNotNull { it.displayPosition }.minByOrNull { it.rawSeq }
+}
+
+/** Paging is independent of initial hydration and never blocks the composer. */
+internal data class ChatHistoryPaging(
+  val hasOlder: Boolean = false,
+  val hasNewer: Boolean = false,
+  val loading: Boolean = false,
+  val failed: Boolean = false,
+  val olderComplete: Boolean = false,
 )
 
 /**

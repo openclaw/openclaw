@@ -158,7 +158,7 @@ describe("gateway wizard e2e", () => {
   );
 
   it(
-    "keeps admitted setup authority across reconnect and device revocation",
+    "lets the starting operator's admitted setup finish after revocation",
     { timeout: GATEWAY_E2E_TIMEOUT_MS },
     async () => {
       let gate = { entered: createDeferredCore(), resume: createDeferredCore() };
@@ -225,7 +225,7 @@ describe("gateway wizard e2e", () => {
             sessionId: start.sessionId,
           });
         } while (!result.done);
-        // A fresh login collects the outcome; revocation does not cancel admitted setup work.
+        // Reconnecting collects the already-admitted work's outcome after revocation.
         expect(result, label).toMatchObject({ status: "done" });
       }
     },

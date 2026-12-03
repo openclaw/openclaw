@@ -118,21 +118,11 @@ it("ignores an agent tap from a sender outside the allowlist", async () => {
 
 it.each([
   ["an unclaimed plugin control", buildTelegramOpaqueCallbackData("pick:a"), "all"],
-  ["a malformed legacy agent envelope", "tgac1:invalid", "all"],
-  ["a malformed legacy agent envelope with inline buttons off", "tgac1:invalid", "off"],
-  ["a legacy agent envelope with an invalid checksum", "tgac1:wrong:pick:a", "all"],
   ["an agent control with inline buttons off", AGENT_CALLBACK, "off"],
 ] as const)("expires %s", async (_name, data, inlineButtons) => {
   useConfig({ dmPolicy: "open", allowFrom: ["*"], capabilities: { inlineButtons } });
-  const handler = vi.fn(async () => ({ handled: true }));
-  registerPluginInteractiveHandler("reserved-owner", {
-    channel: "telegram",
-    namespace: "tgac1",
-    handler,
-  });
   await tap(data);
 
-  expect(handler).not.toHaveBeenCalled();
   expect(replySpy).not.toHaveBeenCalled();
   expect(sendMessageSpy).toHaveBeenCalledExactlyOnceWith(
     1234,

@@ -51,6 +51,26 @@ function writeDaemonRuntimePinMigrationReceipt(
   }
 }
 
+type LegacyPinRow = DaemonRuntimePinDatabase["daemon_runtime_pins"];
+
+/** A target row from an unknown writer that disagrees with its source keeps both stores. */
+function assertNoPinConflict(target: DatabaseSync, rows: readonly LegacyPinRow[]): void {
+  const existing = executeSqliteQuerySync(
+    target,
+    getNodeSqliteKysely<DaemonRuntimePinDatabase>(target)
+      .selectFrom("daemon_runtime_pins")
+      .selectAll(),
+  ).rows;
+  for (const saved of existing) {
+    const row = rows.find((candidate) => candidate.state_key === saved.state_key);
+    if (row && (saved.value_json !== row.value_json || saved.updated_at_ms !== row.updated_at_ms)) {
+      throw new Error(
+        `Daemon runtime pin migration conflict for ${row.state_key}; both stores were retained. Back up and reconcile the stores with OpenClaw stopped, then run openclaw doctor --fix.`,
+      );
+    }
+  }
+}
+
 /** Profile producers can finish the handoff without custody when no legacy pins exist. */
 export function initializeFreshDaemonRuntimePinMigration(env: NodeJS.ProcessEnv): void {
   if (isStatePostgres()) {
@@ -88,6 +108,42 @@ export function initializeFreshDaemonRuntimePinMigration(env: NodeJS.ProcessEnv)
   );
 }
 
+/**
+ * Copies legacy pins into the pin store without shared-state custody, so service owners can
+ * read and rewrite them while an older Gateway still serves (#203065). The copied store is
+ * authoritative; Doctor's migration deletes the source rows under custody.
+ */
+export function copyDaemonRuntimePins(env: NodeJS.ProcessEnv): void {
+  const sourceState = resolveOpenClawStateSqlitePath(env);
+  const rows =
+    withExistingOpenClawStateDatabaseCurrentReadOnly(
+      ({ db }) =>
+        getAdmittedSqliteSchemaFacts(db)?.tables.has("config_machine_state") === false
+          ? []
+          : executeSqliteQuerySync(
+              db,
+              getNodeSqliteKysely<Pick<DB, "config_machine_state">>(db)
+                .selectFrom("config_machine_state")
+                .select(["state_key", "value_json", "updated_at_ms"])
+                .where("state_key", "like", "daemon-runtime-pin:%"),
+            ).rows,
+      { env, allowNativeRead: true },
+    ) ?? [];
+  withDaemonRuntimePinStore(env, true, (db) => {
+    assertNoPinConflict(db, rows);
+    if (rows.length > 0) {
+      executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<DaemonRuntimePinDatabase>(db)
+          .insertInto("daemon_runtime_pins")
+          .values(rows)
+          .onConflict((conflict) => conflict.column("state_key").doNothing()),
+      );
+    }
+    writeDaemonRuntimePinMigrationReceipt(db, sourceState, rows.length > 0 ? "copied" : "complete");
+  });
+}
+
 export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<MigrationMessages> {
   if (await completeUnshippedDaemonRuntimePinMigrationAsync(env)) {
     return { changes: [], warnings: [] };
@@ -120,6 +176,11 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
       if (migrationComplete(lockedEnv)) {
         return { changes: [], warnings: [] };
       }
+      // Pins copied without custody stay authoritative; only their source rows remain.
+      const receipt = readDaemonRuntimePinMigrationReceipt(lockedEnv);
+      const copied =
+        receipt?.phase === "copied" &&
+        daemonRuntimePinMigrationSourcesMatch(receipt.source_state, sourceState);
       return withPreparedDaemonRuntimePinStore(lockedEnv, async (target) => {
         const sourceHandle = fs.existsSync(sourceState)
           ? openOpenClawStateDatabase({ env: lockedEnv })
@@ -150,27 +211,12 @@ export async function migrateDaemonRuntimePins(env: NodeJS.ProcessEnv): Promise<
                     }
                     runSqliteImmediateTransactionSync(target.database, () => {
                       writeDaemonRuntimePinMigrationReceipt(target.database, sourceState, "copied");
+                      if (!copied) {
+                        assertNoPinConflict(target.database, rows);
+                      }
                       const targetDb = getNodeSqliteKysely<DaemonRuntimePinDatabase>(
                         target.database,
                       );
-                      const existing = executeSqliteQuerySync(
-                        target.database,
-                        targetDb.selectFrom("daemon_runtime_pins").selectAll(),
-                      ).rows;
-                      for (const saved of existing) {
-                        const row = rows.find(
-                          (candidate) => candidate.state_key === saved.state_key,
-                        );
-                        if (
-                          row &&
-                          (saved.value_json !== row.value_json ||
-                            saved.updated_at_ms !== row.updated_at_ms)
-                        ) {
-                          throw new Error(
-                            `Daemon runtime pin migration conflict for ${row.state_key}; both stores were retained. Back up and reconcile the stores with OpenClaw stopped, then run openclaw doctor --fix.`,
-                          );
-                        }
-                      }
                       executeSqliteQuerySync(
                         target.database,
                         targetDb

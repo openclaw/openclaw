@@ -77,14 +77,20 @@ export function useBrowserFollowupFixture() {
       transientProjectionFailures?: number;
       persistDuringDispatch?: boolean;
       storage?: "durable" | "memory";
+      perAgentStore?: boolean;
     } = {},
   ) {
     if (options.deviceIdentity !== false) {
       await loadOrCreateProcessDeviceIdentityAsync();
     }
     const active = options.active !== false;
-    const storePath = path.join(temporaryDirs.make("openclaw-chat-custody-"), "sessions.json");
-    testState.sessionStorePath = storePath;
+    const root = temporaryDirs.make("openclaw-chat-custody-");
+    const storePath = options.perAgentStore
+      ? path.join(root, "main", "sessions", "sessions.json")
+      : path.join(root, "sessions.json");
+    testState.sessionStorePath = options.perAgentStore
+      ? path.join(root, "{agentId}", "sessions", "sessions.json")
+      : storePath;
     const memoryIncognito = options.storage === "memory";
     const scope = {
       agentId: "main",
@@ -102,6 +108,7 @@ export function useBrowserFollowupFixture() {
       ...(options.sandbox ? { sandbox: options.sandbox } : {}),
     };
     await writeSessionStore({
+      storePath,
       entries: {
         ...(!memoryIncognito ? { [scope.sessionKey]: entry } : {}),
         unrelated: {

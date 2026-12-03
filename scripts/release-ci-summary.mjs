@@ -2,8 +2,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  appendFileSync,
-  mkdirSync,
   closeSync,
   mkdtempSync,
   openSync,
@@ -34,13 +32,12 @@ import {
   evidenceReadRetryDelay,
   compareReleaseJobsByName,
   composeReleaseChildAttemptEvidence,
-  matchesReleaseChildAttemptEvidence,
   composeReleaseAttemptJobs,
   formatReleaseStateOutcome,
   isReleaseGhArtifactMissingError,
   isReleaseGhServerError,
   isSplitChangelogEvidenceDelta,
-  classifyReleaseEvidenceComparison,
+  classifyReleaseChangelogEvidenceComparison,
   SPLIT_CHANGELOG_EVIDENCE_REUSE_POLICY,
   MAX_RELEASE_ARTIFACT_BYTES,
   normalizeReleaseCoveragePolicy,
@@ -61,15 +58,9 @@ import {
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZip,
-  readBoundedRegularFile,
 } from "./lib/actions-artifact-archive.mjs";
 import { compareAscii, sortJsonValueKeys } from "./lib/canonical-json.mjs";
-import { releaseChildDispatchInputs } from "./lib/full-release-child-request.mjs";
 import { validateReusableReleaseChild } from "./lib/full-release-child-reuse.mjs";
-import {
-  buildReleaseValidationManifest,
-  manifestContextFromEnvironment,
-} from "./lib/full-release-manifest.mjs";
 import {
   accountGithubRequest,
   execGhRead,
@@ -77,33 +68,26 @@ import {
   plainGhAuthenticatedEnv,
   resolvePlainGhBin,
 } from "./lib/plain-gh.mjs";
-import {
-  BETA_FINAL_EVIDENCE_REUSE_POLICY,
-  promotionValidationInputs,
-  promotionSourceIdentity,
-  promotionSelection,
-} from "./lib/release-beta-promotion.mjs";
 import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import {
   RELEASE_EVIDENCE_FILE,
   normalizeSha,
   normalizeWorkflowPathRef,
   retainedPublicationArtifactSource,
-  releaseEvidenceProducerTuple,
   resolveTrustedWorkflowIdentity,
   resolveVerifierIdentity,
+  verifyReceiptRecoveryAuthority,
 } from "./lib/release-evidence-identity.mjs";
 import { resolveReleasePublishInputs } from "./lib/release-publish-inputs.mjs";
 import {
   evaluateReleaseChildPolicy,
-  isWaived,
   readReleaseValidationWaivers,
   readReleaseValidationWaiversAsync,
   RELEASE_VALIDATION_WAIVERS_PATH,
+  validateReleaseWaiverAggregates,
 } from "./lib/release-validation-waivers.mjs";
 import {
   revalidateQualificationAdmissionAuthority,
-  verifyReleaseRecoveryProducer,
   verifyQualificationAdmission,
   runQualificationAdmissionGh,
 } from "./release-qualification-admission.mjs";
@@ -174,7 +158,6 @@ class ReleaseEvidenceRefreshRequiredError extends Error {
 const EXACT_TARGET_EVIDENCE_REUSE_POLICY = "exact-target-full-validation-v1";
 const CHANGELOG_ONLY_EVIDENCE_REUSE_POLICY = "changelog-only-release-v1";
 const EVIDENCE_REUSE_POLICIES = new Set([
-  BETA_FINAL_EVIDENCE_REUSE_POLICY,
   EXACT_TARGET_EVIDENCE_REUSE_POLICY,
   CHANGELOG_ONLY_EVIDENCE_REUSE_POLICY,
   SPLIT_CHANGELOG_EVIDENCE_REUSE_POLICY,
@@ -702,12 +685,17 @@ function rate() {
   }
 }
 
-export function validateParentRunBinding(parentView, parentRest, expectedRunId) {
+export function validateParentRunBinding(
+  parentView,
+  parentRest,
+  expectedRunId,
+  expectedWorkflowPath = ".github/workflows/full-release-validation.yml",
+) {
   const boundWorkflowPath = String(parentRest.path ?? "").split("@", 1)[0];
   if (
     String(parentRest.id) !== String(expectedRunId) ||
     parentRest.event !== "workflow_dispatch" ||
-    boundWorkflowPath !== ".github/workflows/full-release-validation.yml" ||
+    boundWorkflowPath !== expectedWorkflowPath ||
     Number(parentRest.run_attempt) !== Number(parentView.attempt) ||
     parentRest.head_branch !== parentView.headBranch ||
     parentRest.head_sha !== parentView.headSha
@@ -1102,17 +1090,11 @@ function normalizeManifestChildEvidence(value) {
             throw new Error(`release validation child job attempt is invalid: ${key}`);
           }
           const name = String(job.name ?? "");
-          const firstIncompleteStep = job.firstIncompleteStep;
-          if (
-            !name ||
-            (firstIncompleteStep !== undefined &&
-              (typeof firstIncompleteStep !== "string" || !firstIncompleteStep))
-          ) {
+          if (!name) {
             throw new Error(`release validation child job identity is invalid: ${key}`);
           }
           return {
             acceptedRunAttempt,
-            ...(firstIncompleteStep === undefined ? {} : { firstIncompleteStep }),
             completedAt: String(job.completedAt ?? ""),
             conclusion: String(job.conclusion ?? ""),
             name,
@@ -1164,11 +1146,9 @@ function normalizeManifestChildEvidence(value) {
   );
 }
 
-function manifestEvidenceIdentity(manifest, promotion = false) {
+function manifestEvidenceIdentity(manifest) {
   return sortReleaseJsonValueKeys({
-    sourceAdmission: promotion
-      ? promotionSourceIdentity(publicationSourceReuseIdentity(manifest.sourceAdmission))
-      : (publicationSourceReuseIdentity(manifest.sourceAdmission) ?? null),
+    sourceAdmission: publicationSourceReuseIdentity(manifest.sourceAdmission) ?? null,
     ...(manifest.qualificationCoverage
       ? { qualificationCoverage: manifest.qualificationCoverage }
       : {}),
@@ -1178,20 +1158,13 @@ function manifestEvidenceIdentity(manifest, promotion = false) {
     releaseProfile: manifest.releaseProfile,
     rerunGroup: manifest.rerunGroup,
     runReleaseSoak: manifest.runReleaseSoak,
-    validationInputs: promotion
-      ? promotionValidationInputs(manifest.validationInputs)
-      : manifest.validationInputs,
+    validationInputs: manifest.validationInputs,
   });
 }
 
 export function validateParentManifest(value, expected) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("release validation manifest must be an object");
-  }
-  if (Object.hasOwn(value, "receiptRecovery")) {
-    throw new Error(
-      "Receipt-backed recovery is retired; run fresh Full Release Validation with an authenticated qualification admission.",
-    );
   }
   validateRetiredReleaseRetryFields(value);
   if (![2, 3, 4].includes(value.version) || value.workflowName !== "Full Release Validation") {
@@ -1256,8 +1229,7 @@ export function validateParentManifest(value, expected) {
   if (
     candidateBinding !== null &&
     (candidateBinding.request.targetSha !== targetSha ||
-      candidateBinding.request.toolingSha !==
-        (retainedPublicationArtifactSource(value)?.workflow.sha ?? workflowSha) ||
+      candidateBinding.request.toolingSha !== workflowSha ||
       candidateBinding.request.releaseProfile !== releaseProfile ||
       (expected.repository !== undefined &&
         candidateBinding.request.repository !== expected.repository))
@@ -1469,9 +1441,6 @@ export function validateParentManifest(value, expected) {
       ? { publicationAdmissionContract: value.publicationAdmissionContract, publicationAdmission }
       : {}),
     ...(publicationArtifacts ? { publicationArtifacts } : {}),
-    ...(value.publicationArtifactSource === undefined
-      ? {}
-      : { publicationArtifactSource: value.publicationArtifactSource }),
     ...(sourceAdmission
       ? {
           sourceAdmissionContract: value.sourceAdmissionContract,
@@ -1517,8 +1486,6 @@ export function validateEvidenceReuseChain(
   selectedManifest,
   rootManifest,
   compareCommits,
-  readSourceFile,
-  readSourceFiles,
 ) {
   const reuse = currentManifest.evidenceReuse;
   if (!reuse) {
@@ -1560,29 +1527,6 @@ export function validateEvidenceReuseChain(
     if (reuse.changedPaths.length !== 0 || currentManifest.targetSha !== reuse.evidenceSha) {
       throw new Error("exact-target release evidence reuse requires no changed paths");
     }
-  } else if (reuse.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY) {
-    const version = JSON.parse(readSourceFile(currentManifest.targetSha, "package.json")).version;
-    if (currentManifest.validationInputs.targetVersion !== version) {
-      throw new Error("beta-to-final evidence versions differ from their source packages");
-    }
-    const verified = classifyReleaseEvidenceComparison(
-      compareCommits(reuse.evidenceSha, currentManifest.targetSha),
-      {
-        baseSha: reuse.evidenceSha,
-        targetSha: currentManifest.targetSha,
-        version,
-        readSourceFile,
-        rootManifest,
-        targetCoveragePolicy: currentManifest.validationInputs.coveragePolicy,
-        readSourceFiles,
-      },
-    );
-    if (
-      verified.policy !== reuse.policy ||
-      !isDeepStrictEqual(verified.changedPaths, reuse.changedPaths)
-    ) {
-      throw new Error("beta-to-final changed paths differ from the authenticated comparison");
-    }
   } else if (
     reuse.policy === CHANGELOG_ONLY_EVIDENCE_REUSE_POLICY ||
     reuse.policy === SPLIT_CHANGELOG_EVIDENCE_REUSE_POLICY
@@ -1603,7 +1547,7 @@ export function validateEvidenceReuseChain(
       throw new Error("changelog-only release evidence reuse requires commit comparison");
     }
     const comparison = compareCommits(reuse.evidenceSha, currentManifest.targetSha);
-    const verified = classifyReleaseEvidenceComparison(comparison, {
+    const verified = classifyReleaseChangelogEvidenceComparison(comparison, {
       baseSha: reuse.evidenceSha,
       version,
     });
@@ -1618,18 +1562,12 @@ export function validateEvidenceReuseChain(
     throw new Error("release validation manifest evidence reuse policy is invalid");
   }
 
-  const rootIdentity = JSON.stringify(
-    manifestEvidenceIdentity(rootManifest, reuse.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY),
-  );
+  const rootIdentity = JSON.stringify(manifestEvidenceIdentity(rootManifest));
   for (const [label, manifest] of [
     ["selected", selectedManifest],
     ["current", currentManifest],
   ]) {
-    if (
-      JSON.stringify(
-        manifestEvidenceIdentity(manifest, reuse.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY),
-      ) !== rootIdentity
-    ) {
+    if (JSON.stringify(manifestEvidenceIdentity(manifest)) !== rootIdentity) {
       throw new Error(`evidence reuse ${label} manifest policy differs from the chain root`);
     }
   }
@@ -1649,8 +1587,6 @@ export function validateRequestedEvidenceReuse(
     expectedTargetSha,
   },
   compareCommits,
-  readSourceFile,
-  readSourceFiles,
 ) {
   if (
     !Array.isArray(expectedChangedPaths) ||
@@ -1686,21 +1622,10 @@ export function validateRequestedEvidenceReuse(
         ...currentManifest,
         evidenceReuse: { ...requested, publication: retainedRootPublication(rootManifest) },
         targetSha: expectedTarget,
-        ...(requested.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY
-          ? {
-              validationInputs: {
-                ...currentManifest.validationInputs,
-                targetVersion: JSON.parse(readSourceFile(expectedTarget, "package.json")).version,
-                coveragePolicy: "npm-stable-v1",
-              },
-            }
-          : {}),
       },
       selectedManifest,
       rootManifest,
       compareCommits,
-      readSourceFile,
-      readSourceFiles,
     );
     return;
   }
@@ -2204,8 +2129,14 @@ function validateManifestArtifactBinding(artifact, manifest, parentRun, runId) {
   }
 }
 
-function validateCompletedParentRun(parentView, parentRest, repository, runId) {
-  validateParentRunBinding(parentView, parentRest, runId);
+function validateCompletedParentRun(
+  parentView,
+  parentRest,
+  repository,
+  runId,
+  expectedWorkflowPath,
+) {
+  validateParentRunBinding(parentView, parentRest, runId, expectedWorkflowPath);
   if (
     parentView.status !== "completed" ||
     parentView.conclusion !== "success" ||
@@ -2227,84 +2158,13 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
       ? immutableReads.bytes(route, load)
       : immutableReads.text(route, load);
   };
-  function readImmutableSourceFile(sha, sourceWorkflowPath) {
-    const exactSha = normalizeSha(sha, "source admission workflow SHA");
-    const route = "contents/" + sourceWorkflowPath + "?ref=" + exactSha;
-    const load = () => runReleaseCiGh(githubRestArgs(route, normalizedRepository));
-    const payload = JSON.parse(immutableReads ? immutableReads.text(route, load) : load());
-    if (
-      payload?.type !== "file" ||
-      payload.encoding !== "base64" ||
-      payload.path !== sourceWorkflowPath ||
-      !Number.isSafeInteger(payload.size) ||
-      payload.size < 1 ||
-      payload.size > 1024 * 1024 ||
-      typeof payload.content !== "string" ||
-      payload.content.length > 2 * 1024 * 1024
-    ) {
-      throw new Error("invalid immutable source-admission workflow response");
-    }
-    const bytes = Buffer.from(payload.content, "base64");
-    const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-    if (bytes.length !== payload.size || blob !== payload.sha) {
-      throw new Error("source-admission workflow blob mismatch");
-    }
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  }
   return {
-    readWorkloadIdentity: readJson,
-    validateChildReuse(selection, request, { deadlineMs, waiverPolicy } = {}) {
+    validateChildReuse(selection, request, { deadlineMs } = {}) {
       return validateReusableReleaseChild(selection, request, {
         immutableReads,
         deadlineMs,
-        waiverPolicy,
+        getJobLog: (id) => parentJobLog(id, normalizedRepository, immutableReads),
       });
-    },
-    getSourceFiles(requests) {
-      const sources = new Map();
-      const [owner, name] = normalizedRepository.split("/");
-      // Bound GraphQL response size and request count for publication recovery:
-      // even 299 changed metadata paths use at most 19 batch requests, not 598.
-      for (let offset = 0; offset < requests.length; offset += 32) {
-        const batch = requests.slice(offset, offset + 32);
-        const fields = batch
-          .map(
-            ({ sha, path }, index) =>
-              `f${index}:object(expression:${JSON.stringify(sha + ":" + path)}){...on Blob{oid byteSize isBinary isTruncated text}}`,
-          )
-          .join(" ");
-        const query = `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields}}}`;
-        const response = JSON.parse(runReleaseCiGh(["api", "graphql", "-f", "query=" + query]));
-        if (response.errors?.length) {
-          throw new Error("immutable promotion source query failed");
-        }
-        for (const [index, request] of batch.entries()) {
-          const blob = response.data?.repository?.["f" + index];
-          if (
-            typeof blob?.text !== "string" ||
-            blob.isBinary !== false ||
-            blob.isTruncated !== false ||
-            !Number.isSafeInteger(blob.byteSize) ||
-            blob.byteSize < 1 ||
-            blob.byteSize > 1024 * 1024
-          ) {
-            throw new Error("invalid immutable promotion source blob");
-          }
-          const bytes = Buffer.from(blob.text, "utf8");
-          if (
-            bytes.length !== blob.byteSize ||
-            createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !==
-              blob.oid
-          ) {
-            throw new Error("immutable promotion source blob mismatch");
-          }
-          sources.set(request.sha + ":" + request.path, blob.text);
-        }
-      }
-      return sources;
-    },
-    getSourceFile(sha, sourceWorkflowPath) {
-      return readImmutableSourceFile(sha, sourceWorkflowPath);
     },
     getWorkflowSource(sha, sourceWorkflowPath = ".github/workflows/full-release-validation.yml") {
       if (
@@ -2312,6 +2172,8 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
           ".github/workflows/full-release-validation.yml",
           ".github/workflows/plugin-npm-release.yml",
           ".github/workflows/ci.yml",
+          ".github/workflows/full-release-receipt-recovery.yml",
+          ".github/workflows/openclaw-performance.yml",
           ".github/workflows/plugin-prerelease.yml",
           RELEASE_VALIDATION_WAIVERS_PATH,
           ".github/workflows/openclaw-release-checks.yml",
@@ -2319,7 +2181,28 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
       ) {
         throw new Error("Unsupported immutable release workflow path");
       }
-      return readImmutableSourceFile(sha, sourceWorkflowPath);
+      const exactSha = normalizeSha(sha, "source admission workflow SHA");
+      const route = "contents/" + sourceWorkflowPath + "?ref=" + exactSha;
+      const load = () => runReleaseCiGh(githubRestArgs(route, normalizedRepository));
+      const payload = JSON.parse(immutableReads ? immutableReads.text(route, load) : load());
+      if (
+        payload?.type !== "file" ||
+        payload.encoding !== "base64" ||
+        payload.path !== sourceWorkflowPath ||
+        !Number.isSafeInteger(payload.size) ||
+        payload.size < 1 ||
+        payload.size > 1024 * 1024 ||
+        typeof payload.content !== "string" ||
+        payload.content.length > 2 * 1024 * 1024
+      ) {
+        throw new Error("invalid immutable source-admission workflow response");
+      }
+      const bytes = Buffer.from(payload.content, "base64");
+      const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      if (bytes.length !== payload.size || blob !== payload.sha) {
+        throw new Error("source-admission workflow blob mismatch");
+      }
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     },
     compareCommitLineage(base, head) {
       return readJson(`compare/${base}...${head}?per_page=1&page=2`);
@@ -2358,14 +2241,17 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
         ...(immutableReads ? { runGh: runAdmissionGh, downloadArchive: runAdmissionGh } : {}),
       });
     },
-    async selectPublicationArtifactSource(selection, env) {
-      const { selectPublicationArtifactSource } = await import("./full-release-artifacts.mjs");
-      return selectPublicationArtifactSource(selection, env, this);
-    },
-    verifyReleaseRecoveryProducer(options) {
-      return verifyReleaseRecoveryProducer({
-        ...options,
-        ...(immutableReads ? { runGh: runAdmissionGh } : {}),
+    verifyReceiptRecoveryAuthority(producer) {
+      if (!immutableReads) {
+        return verifyReceiptRecoveryAuthority(normalizedRepository, producer);
+      }
+      return verifyReceiptRecoveryAuthority(normalizedRepository, producer, true, (args) => {
+        const query = args.indexOf("--jq");
+        const request = query < 0 ? args : [...args.slice(0, query), ...args.slice(query + 2)];
+        const route = request[1].replace("repos/" + normalizedRepository + "/", "");
+        // The raw comparison includes patches; use the existing full-response
+        // reader rather than the tooling reader's projected-response buffer.
+        return JSON.stringify(readJson(route));
       });
     },
     revalidateQualificationAdmissionAuthority(options) {
@@ -2438,443 +2324,6 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
   };
 }
 
-// This is an effective child projection, never a replacement immutable plan.
-// The only supported substitution is the normal CI from the explicitly retained
-// publication origin. C/Q, coverage, baselines and every other child stay fixed.
-async function recoveryChildProjection(plan, selection, client) {
-  if (selection === undefined) {
-    return { plan };
-  }
-  const source = plan.publicationArtifactSource;
-  if (
-    selection?.role !== "normalCi" ||
-    selection.sourceParentRunId !== source?.runId ||
-    selection.sourceParentAttempt !== Number(source?.runAttempt)
-  ) {
-    throw new Error("Recovery normal CI must come from the retained publication origin");
-  }
-  const original = client.loadExecutionPlanEvidence(source.runId);
-  const { plan: originPlan } = await restoreOriginalPublicationAdmission({
-    request: original.plan.sourceAdmission,
-    client,
-  });
-  const originalChild = originPlan.children.find((child) => child.key === "normalCi");
-  const currentChild = plan.children.find((child) => child.key === "normalCi");
-  if (
-    !currentChild?.selected ||
-    !currentChild.required ||
-    !originalChild?.selected ||
-    originalChild.source !== "fresh" ||
-    originalChild.runId !== selection.runId ||
-    originalChild.workflowSha !== selection.workflowSha ||
-    originalChild.workflowRef !== selection.workflowRef ||
-    originalChild.displayTitle !== selection.displayTitle ||
-    originPlan.targetSha !== plan.targetSha ||
-    !isDeepStrictEqual(originPlan.sourceAdmission, source)
-  ) {
-    throw new Error("Recovery normal CI differs from the immutable publication origin");
-  }
-  const scope =
-    plan.coveragePolicy === "npm-beta-v1"
-      ? "npm-beta"
-      : plan.coveragePolicy === "npm-stable-v1"
-        ? "npm-stable"
-        : "full";
-  const args = [
-    "-f",
-    "target_ref=" + plan.targetSha,
-    "-f",
-    "release_scope=" + scope,
-    "-f",
-    "include_android=" + String(scope === "full"),
-  ];
-  const context = plan.sourceAdmission.targetContextRef.replace(/^refs\/(?:heads|tags)\//u, "");
-  if (/^v[0-9]{4}\.[0-9]+\.[0-9]+((-(alpha|beta)\.[0-9]+)|(-[1-9][0-9]*))?$/u.test(context)) {
-    args.push("-f", "historical_target_tag=" + context);
-  } else if (
-    /^(release\/[0-9]{4}\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?|extended-stable\/[0-9]{4}\.[0-9]+\.33)$/u.test(
-      context,
-    )
-  ) {
-    args.push("-f", "target_context_ref=" + context);
-  }
-  if (plan.sourceAdmission.coverage.qualification_baselines_json) {
-    args.push(
-      "-f",
-      "qualification_baselines_json=" + plan.sourceAdmission.coverage.qualification_baselines_json,
-    );
-  }
-  const inputs = releaseChildDispatchInputs(
-    client.getWorkflowSource(plan.workflowSha, ".github/workflows/ci.yml"),
-    args,
-  );
-  const verified = await client.validateChildReuse(selection, {
-    repository: plan.repository,
-    targetSha: plan.targetSha,
-    workflowSha: plan.workflowSha,
-    role: "normalCi",
-    inputs,
-    policyTargetVersion: plan.targetVersion,
-  });
-  if (!isDeepStrictEqual(verified.selection, selection)) {
-    throw new Error("Recovery normal CI must pin its authenticated receipt digest");
-  }
-  return {
-    originPlan,
-    plan: {
-      ...plan,
-      children: plan.children.map((child) =>
-        child.key === "normalCi"
-          ? {
-              ...originalChild,
-              source: "reused",
-              sourceParentAttempt: selection.sourceParentAttempt,
-            }
-          : child,
-      ),
-      childReuse: { ...plan.childReuse, normalCi: selection },
-    },
-  };
-}
-
-// Sealing reuses this one observation of the original plan and child runs.
-// The full verifier still re-reads them before the manifest is written.
-async function resolveReleaseRecovery(sourceRunId, client, normalCiSelection) {
-  const runId = normalizeRequiredRunId(sourceRunId, "original qualification run");
-  const run = await client.getRun(runId);
-  const original = client.loadExecutionPlanEvidence(runId);
-  const { plan } = await restoreOriginalPublicationAdmission({
-    request: original.plan.sourceAdmission,
-    client,
-  });
-  if (
-    String(run.id) !== runId ||
-    run.status !== "completed" ||
-    plan.evidenceReuse.requested ||
-    !plan.sourceAdmission.coverage.publication_artifact_source_json
-  ) {
-    throw new Error(
-      "Recovery requires a terminal direct original plan with explicitly retained publication bytes",
-    );
-  }
-  const effective = await recoveryChildProjection(plan, normalCiSelection, client);
-  const childRuns = new Map();
-  const childAttempts = {};
-  for (const child of effective.plan.children.filter((entry) => entry.selected)) {
-    const observed = await client.getRun(child.runId);
-    validateReleaseChildRunProvenance(observed, {
-      ...child,
-      plannedRunAttempt: child.runAttempt,
-      repository: plan.sourceAdmission.repository,
-    });
-    if (String(observed.id) !== child.runId || observed.status !== "completed") {
-      throw new Error("Recovery source/child attempt changed or remains active: " + child.runId);
-    }
-    childRuns.set(child.runId, observed);
-    childAttempts[child.runId] = observed.run_attempt;
-  }
-  const request = {
-    sourceRunId: runId,
-    sourceRunAttempt: run.run_attempt,
-    sourceArtifact: normalizedManifestArtifact(original.artifact, run.run_attempt),
-    executionPlanSha256: plan.sha256,
-    ...(normalCiSelection === undefined ? {} : { normalCiSelection }),
-    childAttempts,
-  };
-  return { request, plan, effective, childRuns };
-}
-
-export async function prepareReleaseRecovery(
-  sourceRunId,
-  client = createReleaseEvidenceClient(),
-  { normalCiSelection } = {},
-) {
-  return (await resolveReleaseRecovery(sourceRunId, client, normalCiSelection)).request;
-}
-
-export async function sealReleaseRecovery(
-  { request, producer },
-  client = createReleaseEvidenceClient(producer.repository),
-) {
-  client.verifyReleaseRecoveryProducer({ producer, completed: false });
-  const current = await resolveReleaseRecovery(
-    request.sourceRunId,
-    client,
-    request.normalCiSelection,
-  );
-  if (!isDeepStrictEqual(current.request, request)) {
-    throw new Error("Recovery request changed: original plan, artifact or attempts");
-  }
-  const { plan, effective, childRuns } = current;
-  const selected = await client.selectPublicationArtifactSource(
-    JSON.parse(plan.sourceAdmission.coverage.publication_artifact_source_json),
-    {
-      GH_TOKEN: process.env.GH_TOKEN,
-      GITHUB_REPOSITORY: producer.repository,
-      GITHUB_RUN_ID: request.sourceRunId,
-      GITHUB_RUN_ATTEMPT: String(request.sourceRunAttempt),
-      TARGET_SHA: plan.targetSha,
-      PARENT_WORKFLOW_SHA: plan.workflowSha,
-      SOURCE_ADMISSION_JSON: JSON.stringify(plan.sourceAdmission),
-      CANDIDATE_REQUEST_JSON: JSON.stringify(plan.candidateRequest),
-      PLUGIN_NPM_REQUIRED: String(
-        plan.sourceAdmission.publicationSelection?.pluginPublishScope !== "none",
-      ),
-    },
-  );
-  if (
-    !isDeepStrictEqual(selected.source, plan.publicationArtifactSource) ||
-    !isDeepStrictEqual(selected.candidate, plan.candidate)
-  ) {
-    throw new Error("Recovery publication source or candidate changed");
-  }
-  const manifest = recoveryManifestFromPlan(
-    effective.plan,
-    request.sourceRunAttempt,
-    selected.publicationArtifacts,
-  );
-  const policy = await readReleaseValidationWaiversAsync((path) =>
-    client.getWorkflowSource(plan.workflowSha, path),
-  );
-  for (const child of effective.plan.children.filter((entry) => entry.selected)) {
-    const run = childRuns.get(child.runId);
-    const attempts = [];
-    for (
-      let attempt = child.runAttempt;
-      attempt <= request.childAttempts[child.runId];
-      attempt += 1
-    ) {
-      attempts.push({
-        runAttempt: attempt,
-        jobs: await client.getRunAttemptJobs(child.runId, attempt, { requireComplete: true }),
-      });
-    }
-    const evidence = composeReleaseChildAttemptEvidence({
-      attempts,
-      expected: { ...child, plannedRunAttempt: child.runAttempt, repository: producer.repository },
-      run,
-    });
-    manifest.childEvidence[child.key] = evidence;
-    const observation = {
-      key: child.key,
-      runId: child.runId,
-      runAttempt: run.run_attempt,
-      status: run.status,
-      conclusion: run.conclusion,
-      jobs: evidence.jobs,
-    };
-    const verdict = evaluateReleaseChildPolicy({
-      child: observation,
-      targetVersion: plan.targetVersion,
-      targetSha: plan.targetSha,
-      waiverPolicy: policy,
-    });
-    for (const waiver of verdict.waivers) {
-      manifest.waivers.push({ ...waiver, runId: child.runId, runAttempt: run.run_attempt });
-    }
-    manifest.advisoryJobs.push(...releaseChildAdvisories(observation));
-  }
-  manifest.recovery = { ...request, producer };
-  // Use the full publication verifier before writing a byte. This internal
-  // active-producer mode is not exposed by the verification CLI.
-  await validateReleaseRunEvidence(
-    {
-      repository: producer.repository,
-      runId: String(producer.runId),
-      trustedWorkflowRef: producer.workflowHeadBranch,
-      trustedWorkflowFullRef: producer.workflowFullRef,
-      trustedWorkflowSha: producer.workflowSha,
-      verifierSourceSha: producer.workflowSha,
-      verifierSourceContent: readFileSync(new URL("./release-ci-summary.mjs", import.meta.url)),
-    },
-    client,
-    { manifest },
-  );
-  return manifest;
-}
-
-async function assertRecoveryAttempts(recovery, client) {
-  for (const [id, attempt] of [
-    [recovery.sourceRunId, recovery.sourceRunAttempt],
-    ...Object.entries(recovery.childAttempts),
-  ]) {
-    const run = await client.getRun(id);
-    if (String(run.id) !== id || run.run_attempt !== attempt || run.status !== "completed") {
-      throw new Error("Recovery source/child attempt changed or remains active: " + id);
-    }
-  }
-}
-
-// Observations may advance; an authenticated normal-CI selection may substitute
-// that child only. Admission, input, artifact and immutable-plan fields stay fixed.
-function recoveryManifestFromPlan(plan, sourceRunAttempt, publicationArtifacts) {
-  return buildReleaseValidationManifest({
-    plan,
-    drain: {},
-    context: {
-      ...manifestContextFromEnvironment(plan.sourceAdmission, {
-        GITHUB_RUN_ID: plan.parentRunId,
-        GITHUB_RUN_ATTEMPT: String(sourceRunAttempt),
-        GITHUB_REF_NAME: plan.workflowRef,
-        GITHUB_SHA: plan.workflowSha,
-        GITHUB_REF: "refs/heads/" + plan.workflowRef,
-        GITHUB_REF_TYPE: "branch",
-        TARGET_REF: plan.targetSha,
-      }),
-      validationInputs: {
-        ...manifestContextFromEnvironment(plan.sourceAdmission, {}).validationInputs,
-        publicationArtifactSourceJson:
-          plan.sourceAdmission.coverage.publication_artifact_source_json,
-      },
-      publicationArtifacts,
-    },
-  });
-}
-
-function recoveryFixedManifest(manifest) {
-  const {
-    recovery: _recovery,
-    childEvidence: _childEvidence,
-    waivers: _waivers,
-    advisoryJobs: _advisoryJobs,
-    ...fixed
-  } = manifest;
-  return JSON.stringify(sortReleaseJsonValueKeys(fixed));
-}
-
-async function loadRecoveryEvidence({
-  client,
-  selectedRun,
-  runId,
-  repository,
-  manifestPath,
-  recoveryDraft,
-  expectedRunAttempts,
-  verifier,
-  trustedIdentity,
-}) {
-  const retained =
-    recoveryDraft ?? client.loadManifest(runId, selectedRun.run_attempt, manifestPath);
-  if (!retained?.manifest?.recovery) {
-    throw new Error("Recovery aggregate is missing");
-  }
-  const recovery = retained.manifest.recovery;
-  const producer = recovery.producer;
-  if (
-    String(producer?.runId) !== runId ||
-    producer.repository !== repository ||
-    producer.runAttempt !== selectedRun.run_attempt ||
-    producer.workflowSha !== selectedRun.head_sha ||
-    producer.workflowHeadBranch !== selectedRun.head_branch ||
-    producer.workflowPath !== workflowPath(selectedRun)
-  ) {
-    throw new Error("Recovery producer identity changed");
-  }
-  if (producer.workflowSha !== verifier.sourceSha) {
-    const lineage = client.compareCommitLineage(producer.workflowSha, verifier.sourceSha);
-    if (
-      !["ahead", "identical"].includes(lineage.status) ||
-      lineage.merge_base_commit?.sha !== producer.workflowSha
-    ) {
-      throw new Error("Recovery producer differs from selected verifier lineage");
-    }
-  }
-  if (
-    trustedIdentity.type === "tag" &&
-    client.getRef(trustedIdentity.fullRef)?.object?.sha !== trustedIdentity.sha
-  ) {
-    throw new Error("Protected publication tooling tag changed");
-  }
-  client.verifyReleaseRecoveryProducer({ producer, completed: !recoveryDraft });
-  consumeExpectedRunAttempt(expectedRunAttempts, runId, producer.runAttempt, "recovery producer");
-  if (!recoveryDraft) {
-    validateManifestArtifactBinding(retained.artifact, retained.manifest, selectedRun, runId);
-  }
-  const sourceId = normalizeRequiredRunId(recovery.sourceRunId, "original qualification run");
-  if (sourceId === runId) {
-    throw new Error("Recovery must retain a distinct original qualification");
-  }
-  const parentRun = await client.getRun(sourceId);
-  const parentView = await client.getRunView(sourceId);
-  validateParentRunBinding(parentView, parentRun, sourceId);
-  if (
-    parentRun.repository?.full_name !== repository ||
-    parentRun.status !== "completed" ||
-    parentRun.run_attempt !== recovery.sourceRunAttempt
-  ) {
-    throw new Error("Original qualification attempt changed");
-  }
-  const original = client.loadExecutionPlanEvidence(sourceId);
-  const plan = validateReleaseExecutionPlanArtifact(original?.plan, {
-    parentRunId: sourceId,
-    repository,
-    workflowSha: parentRun.head_sha,
-    workflowRef: parentRun.head_branch,
-  });
-  if (
-    plan.evidenceReuse.requested ||
-    !plan.sourceAdmission.coverage.publication_artifact_source_json
-  ) {
-    throw new Error(
-      "Recovery requires the original direct qualification plan with explicitly retained publication bytes",
-    );
-  }
-  const authenticated = await restoreOriginalPublicationAdmission({
-    request: plan.sourceAdmission,
-    client,
-  });
-  if (
-    !isDeepStrictEqual(authenticated.plan, plan) ||
-    plan.sha256 !== recovery.executionPlanSha256 ||
-    !isDeepStrictEqual(
-      normalizedManifestArtifact(original.artifact, recovery.sourceRunAttempt),
-      recovery.sourceArtifact,
-    )
-  ) {
-    throw new Error("Recovery changed original plan bytes or artifact identity");
-  }
-  const effective = await recoveryChildProjection(plan, recovery.normalCiSelection, client);
-  const projected = recoveryManifestFromPlan(
-    effective.plan,
-    recovery.sourceRunAttempt,
-    retained.manifest.publicationArtifacts,
-  );
-  if (
-    !isDeepStrictEqual(recoveryFixedManifest(projected), recoveryFixedManifest(retained.manifest))
-  ) {
-    throw new Error("Recovery changed original plan inputs, artifacts or admission");
-  }
-  const manifest = validateParentManifest(retained.manifest, {
-    runAttempt: recovery.sourceRunAttempt,
-    runId: sourceId,
-    deferWaiverPolicy: true,
-    workflowRef: parentRun.head_branch,
-    workflowSha: parentRun.head_sha,
-  });
-  const selected = Object.values(manifest.childEvidence ?? {})
-    .map((child) => child.runId)
-    .toSorted((a, b) => a.localeCompare(b));
-  if (
-    !isDeepStrictEqual(selected, Object.keys(recovery.childAttempts ?? {}).toSorted()) ||
-    Object.values(recovery.childAttempts).some(
-      (attempt) => !Number.isSafeInteger(attempt) || attempt < 1,
-    )
-  ) {
-    throw new Error("Recovery attempt selection differs from original children");
-  }
-  await assertRecoveryAttempts(recovery, client);
-  return {
-    artifact: retained.artifact,
-    manifest,
-    manifestJson: sortReleaseJsonValueKeys(retained.manifest),
-    parentRun,
-    parentView,
-    recoveryProducer: selectedRun,
-    recoveryChildPlan: effective.plan,
-    recoveryNormalCiOrigin: effective.originPlan,
-  };
-}
-
 async function loadValidatedParentEvidence({
   client,
   preloadedRun,
@@ -2890,7 +2339,15 @@ async function loadValidatedParentEvidence({
     `full release parent ${runId} run attempt`,
   );
   consumeExpectedRunAttempt(expectedRunAttempts, runId, parentRunAttempt, "parent");
-  validateCompletedParentRun(parentView, parentRun, repository, runId);
+  const recovery =
+    workflowPath(parentRun) === ".github/workflows/full-release-receipt-recovery.yml";
+  validateCompletedParentRun(
+    parentView,
+    parentRun,
+    repository,
+    runId,
+    recovery ? ".github/workflows/full-release-receipt-recovery.yml" : undefined,
+  );
 
   const manifestEvidence = client.loadManifest(runId, parentRunAttempt, manifestPath);
   if (!manifestEvidence) {
@@ -2898,16 +2355,15 @@ async function loadValidatedParentEvidence({
       `successful parent run is missing its release validation manifest: ${runId}`,
     );
   }
-  if (manifestEvidence.manifest.recovery) {
-    throw new Error("Recovery requires its authenticated P producer");
-  }
-  const manifest = validateParentManifest(manifestEvidence.manifest, {
-    runAttempt: parentRun.run_attempt,
-    runId,
-    deferWaiverPolicy: true,
-    workflowRef: parentRun.head_branch,
-    workflowSha: parentRun.head_sha,
-  });
+  const manifest = recovery
+    ? manifestEvidence.manifest
+    : validateParentManifest(manifestEvidence.manifest, {
+        runAttempt: parentRun.run_attempt,
+        runId,
+        deferWaiverPolicy: true,
+        workflowRef: parentRun.head_branch,
+        workflowSha: parentRun.head_sha,
+      });
   validateManifestArtifactBinding(manifestEvidence.artifact, manifest, parentRun, runId);
 
   return {
@@ -2921,31 +2377,10 @@ async function loadValidatedParentEvidence({
 
 function normalizedParentTuple(evidence, identity) {
   const { manifest, parentRun } = evidence;
-  if (evidence.recoveryProducer) {
-    const producer = releaseEvidenceProducerTuple(evidence.manifestJson);
-    const run = evidence.recoveryProducer;
-    return {
-      artifact: evidence.artifact
-        ? normalizedManifestArtifact(evidence.artifact, producer.runAttempt)
-        : null,
-      conclusion: run.conclusion,
-      status: run.status,
-      manifest: evidence.manifestJson,
-      manifestVersion: manifest.version,
-      runAttempt: producer.runAttempt,
-      runId: String(producer.runId),
-      targetSha: manifest.targetSha,
-      url: run.html_url,
-      workflowPath: producer.workflowPath,
-      workflowRef: producer.workflowHeadBranch,
-      workflowFullRef: producer.workflowFullRef,
-      workflowSha: producer.workflowSha,
-      workflowRefProof: "protected-p-recovery",
-      originalQualificationRunId: manifest.runId,
-    };
-  }
   return {
-    artifact: normalizedManifestArtifact(evidence.artifact, manifest.runAttempt),
+    artifact: evidence.artifact
+      ? normalizedManifestArtifact(evidence.artifact, manifest.runAttempt)
+      : null,
     conclusion: parentRun.conclusion,
     manifest: evidence.manifestJson,
     manifestVersion: manifest.version,
@@ -2970,7 +2405,6 @@ async function validateStrictChildRun({
   parentEvidence,
   parentJobs,
   plannedChild,
-  recoveryNormalCiOrigin,
   repository,
   runId,
   expectedRunAttempts,
@@ -2983,7 +2417,6 @@ async function validateStrictChildRun({
         role: child.manifestKey,
         targetSha: parentEvidence.manifest.targetSha,
         policyTargetVersion: parentEvidence.manifest.validationInputs?.targetVersion,
-        requiredJobs: child.requiredJobs,
         workflowSha: parentEvidence.manifest.workflowSha,
       })
     : undefined;
@@ -3010,36 +2443,19 @@ async function validateStrictChildRun({
   if (originAttempt === undefined) {
     throw new Error(`manifest child dispatch tuple mismatch: ${child.name}`);
   }
-  // P owns a substituted selection; its original parent's dispatch is the
-  // witness. Never pretend the retained Q parent dispatched the original CI.
-  const dispatchParent = recoveryNormalCiOrigin
-    ? {
-        runId: recoveryNormalCiOrigin.parentRunId,
-        runAttempt: recoveryNormalCiOrigin.parentRunAttempt,
-      }
-    : parentEvidence.manifest;
-  const dispatchJobs = recoveryNormalCiOrigin
-    ? await client.getParentJobs(dispatchParent.runId)
-    : parentJobs;
   const parentJob = selectManifestParentJob(
-    dispatchJobs,
+    parentJobs,
     child,
-    dispatchParent,
-    recoveryNormalCiOrigin
-      ? originAttempt
-      : reused
-        ? executionPlan.parentRunAttempt
-        : originAttempt,
+    parentEvidence.manifest,
+    reused ? executionPlan.parentRunAttempt : originAttempt,
     { requireSkippedCarryForward: plannedChild !== undefined },
   );
   const parentLog = await client.getJobLog(parentJob.id);
   if (reused) {
     validateReleaseChildDispatchBinding({
       child: plannedChild,
-      childReuse: recoveryNormalCiOrigin ? undefined : childReuse,
-      coveragePolicy:
-        recoveryNormalCiOrigin?.coveragePolicy ??
-        parentEvidence.manifest.validationInputs?.coveragePolicy,
+      childReuse,
+      coveragePolicy: parentEvidence.manifest.validationInputs?.coveragePolicy,
       log: parentLog,
       plannedRunAttempt: plannedChild.runAttempt,
       repository,
@@ -3060,8 +2476,7 @@ async function validateStrictChildRun({
   }
   let jobs;
   let composite;
-  const targetVersion = parentEvidence.manifest.validationInputs?.targetVersion;
-  const targetSha = parentEvidence.manifest.targetSha;
+  let rawJobs;
   if (plannedChild && childEvidence) {
     if (childEvidence.effectiveRunAttempt > effectiveRunAttempt) {
       throw new Error(`manifest child composite evidence mismatch: ${child.name}`);
@@ -3077,7 +2492,6 @@ async function validateStrictChildRun({
     }
     const evidence = composeReleaseChildAttemptEvidence({
       attempts,
-      recordedJobs: childEvidence.jobs,
       expected: {
         ...plannedChild,
         plannedRunAttempt: plannedChild.runAttempt,
@@ -3092,7 +2506,15 @@ async function validateStrictChildRun({
               triggering_actor: { login: childEvidence.triggeringActor },
             },
     });
-    if (!matchesReleaseChildAttemptEvidence(childEvidence, evidence)) {
+    rawJobs = evidence.jobs.map((job) =>
+      attempts
+        .find((attempt) => attempt.runAttempt === job.acceptedRunAttempt)
+        .jobs.find((raw) => raw.name === job.name),
+    );
+    if (
+      JSON.stringify(sortReleaseJsonValueKeys(childEvidence)) !==
+      JSON.stringify(sortReleaseJsonValueKeys(evidence))
+    ) {
       throw new Error(`manifest child composite evidence mismatch: ${child.name}`);
     }
     if (childEvidence.effectiveRunAttempt < effectiveRunAttempt) {
@@ -3104,7 +2526,7 @@ async function validateStrictChildRun({
       effectiveRunAttempt: evidence.effectiveRunAttempt,
       jobs: evidence.jobs,
       plannedRunAttempt: evidence.plannedRunAttempt,
-      sha256: childEvidence.compositeJobsSha256,
+      sha256: evidence.compositeJobsSha256,
     };
     jobs = evidence.jobs;
   } else {
@@ -3121,26 +2543,28 @@ async function validateStrictChildRun({
     runAttempt: effectiveRunAttempt,
     status: run.status,
   };
+  const targetVersion = parentEvidence.manifest.validationInputs?.targetVersion;
+  const targetSha = parentEvidence.manifest.targetSha;
   const policy = evaluateReleaseChildPolicy({
     child: policyChild,
     targetVersion,
     targetSha,
     waiverPolicy,
-    requiredJobs: child.requiredJobs,
   });
   if (
     run.repository?.full_name !== repository ||
-    run.head_sha !== (plannedChild?.workflowSha ?? parentEvidence.manifest.workflowSha)
+    run.head_sha !== (plannedChild?.workflowSha ?? parentEvidence.manifest.workflowSha) ||
+    !terminalPolicyPass(policyChild, targetVersion, targetSha, waiverPolicy)
   ) {
     throw new Error(`manifest child run does not pass release policy: ${child.name}`);
   }
+  await validateReleaseWaiverAggregates({
+    policy,
+    jobs: rawJobs ?? jobs,
+    getJobLog: (id) => client.getJobLog(id),
+  });
   if (child.requiredJobs) {
     validateQualificationJobs(jobs, child.requiredJobs, child.name, policy.waivedJobNames);
-  }
-  if (
-    !terminalPolicyPass(policyChild, targetVersion, targetSha, waiverPolicy, child.requiredJobs)
-  ) {
-    throw new Error(`manifest child run does not pass release policy: ${child.name}`);
   }
   if (child.manifestKey === "productPerformance") {
     // The authenticated composite selects the newest executed attempt per job,
@@ -3214,16 +2638,10 @@ function qualificationReuseIdentity(admission) {
   };
 }
 
-function qualificationReusePolicyIdentity(admission, promotion = false) {
+function qualificationReusePolicyIdentity(admission) {
   const identity = qualificationReuseIdentity(admission);
   const inputs = { ...identity.inputs };
   const envelope = JSON.parse(inputs.trusted_workflow_json);
-  if (promotion) {
-    // Discovery is dispatch control, not a measured qualification input. The
-    // authenticated source must already be a direct root with all groups.
-    delete inputs.reuse_evidence;
-    envelope.publicationSelection = promotionSelection(envelope.publicationSelection);
-  }
   // Changelog-only C descendants can advance their C-owned Q with C. An
   // independently selected Q is policy, not product identity, and stays exact.
   const qualificationSha =
@@ -3238,15 +2656,6 @@ function qualificationReusePolicyIdentity(admission, promotion = false) {
   );
   return {
     ...identity,
-    ...(promotion
-      ? {
-          baselinePolicy: {
-            ...identity.baselinePolicy,
-            candidateVersion: "<promoted-version>",
-            packageSourceDigest: "<versioned-package>",
-          },
-        }
-      : {}),
     candidateSha: "<candidate>",
     qualificationSha,
     inputs,
@@ -3295,7 +2704,6 @@ export async function validateReleaseRunEvidence(
     verifierSourceSha,
   },
   client,
-  recoveryDraft = null,
 ) {
   const normalizedRepository = normalizeRepository(repository);
   const normalizedRunId = normalizeRequiredRunId(runId, "full release run ID");
@@ -3313,45 +2721,68 @@ export async function validateReleaseRunEvidence(
   const verifier = resolveVerifierIdentity(verifierSourceSha, verifierSourceContent);
   const selectedRun = await evidenceClient.getRun(normalizedRunId);
   if (workflowPath(selectedRun) === ".github/workflows/full-release-receipt-recovery.yml") {
-    throw new Error(
-      "Receipt-backed recovery is retired; run fresh Full Release Validation with an authenticated qualification admission.",
-    );
-  }
-  const recovery = workflowPath(selectedRun) === ".github/workflows/openclaw-release-prepare.yml";
-  const currentEvidence = recovery
-    ? await loadRecoveryEvidence({
-        client: evidenceClient,
-        selectedRun,
-        runId: normalizedRunId,
-        repository: normalizedRepository,
-        manifestPath,
-        recoveryDraft,
-        expectedRunAttempts: remainingExpectedRunAttempts,
-        verifier,
-        trustedIdentity,
-      })
-    : await loadValidatedParentEvidence({
-        client: evidenceClient,
-        preloadedRun: selectedRun,
-        expectedRunAttempts: remainingExpectedRunAttempts,
-        manifestPath,
-        repository: normalizedRepository,
-        runId: normalizedRunId,
-      });
-  if (
-    recovery &&
-    (qualificationReuse ||
+    if (
+      qualificationReuse ||
       reuseRequest ||
-      expectedChangedPaths ||
-      expectedEvidencePolicy ||
-      expectedEvidenceSha ||
-      expectedRootRunId ||
-      expectedSelectedRunId)
-  ) {
-    throw new Error(
-      "Recovery is an explicit original-plan aggregate, not parent discovery or reuse",
+      hasRequestedEvidenceReuse({
+        expectedChangedPaths,
+        expectedEvidencePolicy,
+        expectedEvidenceSha,
+        expectedRootRunId,
+        expectedSelectedRunId,
+      })
+    ) {
+      throw new Error("Receipt recovery is an explicit aggregate, not historical parent reuse");
+    }
+    const retained = evidenceClient.loadManifest(
+      normalizedRunId,
+      selectedRun.run_attempt,
+      manifestPath,
     );
+    if (!retained) {
+      throw new Error("Receipt recovery aggregate artifact is missing");
+    }
+    validateManifestArtifactBinding(
+      retained.artifact,
+      retained.manifest,
+      selectedRun,
+      normalizedRunId,
+    );
+    if (expectedTargetSha !== undefined && retained.manifest.targetSha !== expectedTargetSha) {
+      throw new Error("Receipt recovery target differs from the consumer");
+    }
+    const lineage = evidenceClient.compareCommitLineage(selectedRun.head_sha, verifier.sourceSha);
+    if (
+      !["ahead", "identical"].includes(lineage.status) ||
+      lineage.merge_base_commit?.sha !== selectedRun.head_sha
+    ) {
+      throw new Error("Receipt recovery producer is not on the selected verifier lineage");
+    }
+    if (
+      trustedIdentity.type === "tag" &&
+      evidenceClient.getRef(trustedIdentity.fullRef)?.object?.sha !== trustedIdentity.sha
+    ) {
+      throw new Error("Protected publication tooling tag changed");
+    }
+    const { authenticateReceiptRecovery } = await import("./full-release-receipt-recovery.mjs");
+    const evidence = await authenticateReceiptRecovery({
+      manifest: retained.manifest,
+      artifact: retained.artifact,
+      run: selectedRun,
+      client: evidenceClient,
+      verifier,
+      expectedRunAttempts: remainingExpectedRunAttempts,
+    });
+    return { ...evidence, qualification: qualificationFacts(evidence) };
   }
+  const currentEvidence = await loadValidatedParentEvidence({
+    client: evidenceClient,
+    preloadedRun: selectedRun,
+    expectedRunAttempts: remainingExpectedRunAttempts,
+    manifestPath,
+    repository: normalizedRepository,
+    runId: normalizedRunId,
+  });
   const requestedReuse = {
     expectedChangedPaths,
     expectedEvidencePolicy,
@@ -3370,7 +2801,9 @@ export async function validateReleaseRunEvidence(
       manifest.evidenceReuse ||
       manifest.rerunGroup !== "all" ||
       manifest.releaseProfile !== reuseRequest.releaseProfile ||
-      manifest.runReleaseSoak !== reuseRequest.runReleaseSoak
+      manifest.runReleaseSoak !== reuseRequest.runReleaseSoak ||
+      JSON.stringify(sortReleaseJsonValueKeys(manifest.validationInputs)) !==
+        JSON.stringify(sortReleaseJsonValueKeys(reuseRequest.validationInputs))
     ) {
       throw new Error(
         "ineligible reuse candidate: requires a direct full run with matching profile, soak, and inputs",
@@ -3382,31 +2815,26 @@ export async function validateReleaseRunEvidence(
       : evidenceClient.compareCommits(manifest.targetSha, reuseRequest.targetSha);
     const delta = exactTarget
       ? { changedPaths: [], policy: EXACT_TARGET_EVIDENCE_REUSE_POLICY }
-      : classifyReleaseEvidenceComparison(comparison, {
+      : classifyReleaseChangelogEvidenceComparison(comparison, {
           baseSha: manifest.targetSha,
-          rootManifest: manifest,
-          targetCoveragePolicy: reuseRequest.validationInputs?.coveragePolicy,
-          readSourceFiles: (requests) => evidenceClient.getSourceFiles(requests),
-          targetSha: reuseRequest.targetSha,
-          readSourceFile: (sha, path) => evidenceClient.getSourceFile(sha, path),
           version:
-            reuseRequest.validationInputs?.targetVersion ??
-            manifest.validationInputs?.targetVersion,
+            manifest.candidateBinding?.package?.version ?? manifest.validationInputs?.targetVersion,
         });
-    const promotion = delta.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY;
-    if (
-      !isDeepStrictEqual(
-        promotion
-          ? promotionValidationInputs(manifest.validationInputs)
-          : manifest.validationInputs,
-        promotion
-          ? promotionValidationInputs(reuseRequest.validationInputs)
-          : reuseRequest.validationInputs,
-      )
-    ) {
-      throw new Error("ineligible reuse candidate: requires matching validation inputs");
-    }
     requestedReuseDelta = delta;
+    validateRequestedEvidenceReuse(
+      manifest,
+      manifest,
+      manifest,
+      {
+        expectedChangedPaths: delta.changedPaths,
+        expectedEvidencePolicy: delta.policy,
+        expectedEvidenceSha: manifest.targetSha,
+        expectedRootRunId: manifest.runId,
+        expectedSelectedRunId: manifest.runId,
+        expectedTargetSha: reuseRequest.targetSha,
+      },
+      () => comparison,
+    );
   }
   let validatedDirectRequestedReuse = false;
   let expectedReuseDescendant = false;
@@ -3421,8 +2849,6 @@ export async function validateReleaseRunEvidence(
       currentEvidence.manifest,
       requestedReuse,
       (base, head) => evidenceClient.compareCommits(base, head),
-      (sha, path) => evidenceClient.getSourceFile(sha, path),
-      (requests) => evidenceClient.getSourceFiles(requests),
     );
     validatedDirectRequestedReuse = true;
     expectedReuseDescendant =
@@ -3471,8 +2897,6 @@ export async function validateReleaseRunEvidence(
       admitted.request.inputs.trusted_workflow_json,
     );
     if (
-      (admittedIntent.laneInputs?.publication_artifact_source_json ?? "") !==
-        (manifest.sourceAdmission.coverage.publication_artifact_source_json ?? "") ||
       admittedIntent.validationPurpose !== manifest.sourceAdmission.validationPurpose ||
       !isDeepStrictEqual(
         admittedIntent.publicationSelection,
@@ -3531,16 +2955,8 @@ export async function validateReleaseRunEvidence(
           expectedTargetSha === requestedAdmission.request.candidateSha)) &&
       currentEvidence.manifest.targetSha === selectedAdmission.request.candidateSha &&
       isDeepStrictEqual(
-        qualificationReusePolicyIdentity(
-          selectedAdmission,
-          (requestedReuseDelta?.policy ?? expectedEvidencePolicy) ===
-            BETA_FINAL_EVIDENCE_REUSE_POLICY,
-        ),
-        qualificationReusePolicyIdentity(
-          requestedAdmission,
-          (requestedReuseDelta?.policy ?? expectedEvidencePolicy) ===
-            BETA_FINAL_EVIDENCE_REUSE_POLICY,
-        ),
+        qualificationReusePolicyIdentity(selectedAdmission),
+        qualificationReusePolicyIdentity(requestedAdmission),
       );
     if (
       (reuseRequest !== undefined &&
@@ -3580,8 +2996,6 @@ export async function validateReleaseRunEvidence(
       selectedEvidence.manifest,
       rootEvidence.manifest,
       (base, head) => evidenceClient.compareCommits(base, head),
-      (sha, path) => evidenceClient.getSourceFile(sha, path),
-      (requests) => evidenceClient.getSourceFiles(requests),
     );
   }
   if (hasRequestedEvidenceReuse(requestedReuse) && !validatedDirectRequestedReuse) {
@@ -3591,8 +3005,6 @@ export async function validateReleaseRunEvidence(
       rootEvidence.manifest,
       requestedReuse,
       (base, head) => evidenceClient.compareCommits(base, head),
-      (sha, path) => evidenceClient.getSourceFile(sha, path),
-      (requests) => evidenceClient.getSourceFiles(requests),
     );
   }
 
@@ -3668,49 +3080,11 @@ export async function validateReleaseRunEvidence(
       ) {
         throw new Error("publication admission manifest differs from its original execution plan");
       }
-      if (manifest.sourceAdmission.coverage.publication_artifact_source_json) {
-        const selected = await evidenceClient.selectPublicationArtifactSource(
-          JSON.parse(manifest.sourceAdmission.coverage.publication_artifact_source_json),
-          {
-            GH_TOKEN: process.env.GH_TOKEN,
-            GITHUB_REPOSITORY: normalizedRepository,
-            GITHUB_RUN_ID: manifest.runId,
-            GITHUB_RUN_ATTEMPT: manifest.runAttempt,
-            TARGET_SHA: manifest.targetSha,
-            PARENT_WORKFLOW_SHA: manifest.workflowSha,
-            SOURCE_ADMISSION_JSON: JSON.stringify(manifest.sourceAdmission),
-            CANDIDATE_REQUEST_JSON: JSON.stringify(plan.candidateRequest),
-            PLUGIN_NPM_REQUIRED: String(Boolean(manifest.publicationArtifacts?.pluginNpm)),
-          },
-        );
-        if (
-          !isDeepStrictEqual(selected.source, plan.publicationArtifactSource) ||
-          !isDeepStrictEqual(selected.source, manifest.publicationArtifactSource) ||
-          !isDeepStrictEqual(selected.candidate, plan.candidate) ||
-          !isDeepStrictEqual(selected.candidate, manifest.candidateBinding) ||
-          !isDeepStrictEqual(selected.publicationArtifacts, manifest.publicationArtifacts)
-        ) {
-          throw new Error(
-            "Selected publication bytes differ from the authenticated historical producers",
-          );
-        }
-      } else if (plan.publicationArtifactSource || manifest.publicationArtifactSource) {
-        throw new Error("Historical publication artifacts require explicit admitted selection");
-      }
       sourcePlans.set(manifest.runId, plan);
     }
   }
   const qualification = qualificationAdmissions.get(rootEvidence.manifest.runId);
   const currentQualification = qualificationAdmissions.get(currentEvidence.manifest.runId);
-  if (
-    reuse?.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY &&
-    !isDeepStrictEqual(
-      qualificationReusePolicyIdentity(currentQualification, true),
-      qualificationReusePolicyIdentity(qualification, true),
-    )
-  ) {
-    throw new Error("Beta promotion changed admitted qualification policy or lane inputs");
-  }
   if (reuse?.policy === EXACT_TARGET_EVIDENCE_REUSE_POLICY) {
     if (
       !qualification ||
@@ -3754,9 +3128,8 @@ export async function validateReleaseRunEvidence(
   ) {
     throw new Error("release manifest target version differs from its immutable plan");
   }
-  const childPlan = rootEvidence.recoveryChildPlan ?? executionPlan;
   const plannedByKey = new Map(
-    (childPlan?.children ?? []).map((plannedChild) => [plannedChild.key, plannedChild]),
+    (executionPlan?.children ?? []).map((plannedChild) => [plannedChild.key, plannedChild]),
   );
   if (executionPlan?.attemptEvidenceVersion !== undefined) {
     if (
@@ -3786,7 +3159,12 @@ export async function validateReleaseRunEvidence(
   }
   const expectedChildren = qualification.coverage.children.map((child) => {
     const plannedChild = plannedByKey.get(child.key);
-    if (!plannedChild?.selected || !plannedChild.required) {
+    if (
+      !plannedChild?.selected ||
+      !plannedChild.required ||
+      !plannedChild.runId ||
+      !plannedChild.runAttempt
+    ) {
       throw new Error("execution plan omits required child: " + child.name);
     }
     return Object.assign({}, child, {
@@ -3797,6 +3175,13 @@ export async function validateReleaseRunEvidence(
       plannedChild,
     });
   });
+  if (
+    executionPlan?.attemptEvidenceVersion !== undefined &&
+    JSON.stringify(Object.keys(rootEvidence.manifest.childEvidence).toSorted()) !==
+      JSON.stringify([...selectedKeys].toSorted(compareAscii))
+  ) {
+    throw new Error("release validation manifest composite child set is invalid");
+  }
   const dispatchEvidence = rootEvidence;
   const parentJobs = await evidenceClient.getParentJobs(dispatchEvidence.manifest.runId);
   const attempts = [];
@@ -3836,65 +3221,23 @@ export async function validateReleaseRunEvidence(
       sourcePath,
     ),
   );
-  const missingChildren = new Map();
-  for (const { child, runId: childRunId } of childEntries) {
-    const scope = {
-      childRole: child.manifestKey,
-      targetVersion: executionPlan.targetVersion,
-      targetSha: executionPlan.targetSha,
-    };
-    if (!isWaived(scope, waiverPolicy)) {
-      if (childRunId && child.plannedChild.runAttempt) {
-        continue;
-      }
-      throw new Error("execution plan omits required child: " + child.name);
-    }
-    if (
-      childRunId ||
-      child.plannedChild.runAttempt ||
-      executionPlan.childReuse?.[child.manifestKey] ||
-      rootEvidence.manifest.childEvidence?.[child.manifestKey] !== undefined
-    ) {
-      throw new Error("execution plan includes evidence for waived child: " + child.name);
-    }
-    missingChildren.set(child.manifestKey, {
-      conclusion: "missing",
-      role: child.manifestKey,
-      runId: "",
-      runAttempt: null,
-      waivers: waiverPolicy.filter((grant) => isWaived(scope, [grant])),
-    });
-  }
-  if (
-    executionPlan?.attemptEvidenceVersion !== undefined &&
-    JSON.stringify(Object.keys(rootEvidence.manifest.childEvidence).toSorted()) !==
-      JSON.stringify(
-        [...selectedKeys].filter((key) => !missingChildren.has(key)).toSorted(compareAscii),
-      )
-  ) {
-    throw new Error("release validation manifest composite child set is invalid");
-  }
   const childResults = await Promise.allSettled(
-    childEntries.map(
-      ({ child, runId: childRunId }) =>
-        missingChildren.get(child.manifestKey) ??
-        validateStrictChildRun({
-          child,
-          childEvidence: rootEvidence.manifest.childEvidence?.[child.manifestKey],
-          childReuse: childPlan?.childReuse?.[child.manifestKey],
-          recoveryNormalCiOrigin:
-            child.manifestKey === "normalCi" ? rootEvidence.recoveryNormalCiOrigin : undefined,
-          client: evidenceClient,
-          executionPlan,
-          parentEvidence: dispatchEvidence,
-          parentJobs,
-          plannedChild: child.plannedChild,
-          releaseProfile: rootEvidence.manifest.releaseProfile,
-          repository: normalizedRepository,
-          runId: childRunId,
-          expectedRunAttempts: remainingExpectedRunAttempts,
-          waiverPolicy,
-        }),
+    childEntries.map(({ child, runId: childRunId }) =>
+      validateStrictChildRun({
+        child,
+        childEvidence: rootEvidence.manifest.childEvidence?.[child.manifestKey],
+        childReuse: executionPlan?.childReuse?.[child.manifestKey],
+        client: evidenceClient,
+        executionPlan,
+        parentEvidence: dispatchEvidence,
+        parentJobs,
+        plannedChild: child.plannedChild,
+        releaseProfile: rootEvidence.manifest.releaseProfile,
+        repository: normalizedRepository,
+        runId: childRunId,
+        expectedRunAttempts: remainingExpectedRunAttempts,
+        waiverPolicy,
+      }),
     ),
   );
   const children = childResults.map((result) => {
@@ -3922,23 +3265,12 @@ export async function validateReleaseRunEvidence(
   if (waivers.some((waiver) => waiver.targetSha && waiver.targetSha !== destinationTargetSha)) {
     throw new Error("candidate-bound release waiver cannot qualify a different target SHA");
   }
-  const destinationVersion =
-    reuseRequest?.validationInputs?.targetVersion ??
-    (expectedEvidencePolicy === BETA_FINAL_EVIDENCE_REUSE_POLICY
-      ? JSON.parse(evidenceClient.getSourceFile(expectedTargetSha, "package.json")).version
-      : currentEvidence.manifest.validationInputs?.targetVersion);
-  if (waivers.some((waiver) => waiver.targetVersion !== destinationVersion)) {
-    throw new Error("version-bound release waiver cannot qualify a different target version");
-  }
   if (remainingExpectedRunAttempts?.size) {
     throw new Error(
       `expected run attempts contain unvalidated run IDs: ${[...remainingExpectedRunAttempts.keys()].join(", ")}`,
     );
   }
 
-  if (recovery) {
-    await assertRecoveryAttempts(currentEvidence.manifestJson.recovery, evidenceClient);
-  }
   const current = normalizedParentTuple(
     currentEvidence,
     producerIdentities.get(currentEvidence.manifest.runId),
@@ -3951,7 +3283,7 @@ export async function validateReleaseRunEvidence(
     children.map((child) => [child.role, child.conclusion]),
   );
   const evidence = sortReleaseJsonValueKeys({
-    children: children.filter((child) => !missingChildren.has(child.role)),
+    children,
     waivers,
     conclusions: {
       children: childConclusions,
@@ -3961,9 +3293,6 @@ export async function validateReleaseRunEvidence(
     controls: rootEvidence.manifest.controls,
     current,
     directRoot: !reuse,
-    ...(requestedReuseDelta
-      ? { reuseSelection: { ...requestedReuseDelta, targetSha: reuseRequest.targetSha } }
-      : {}),
     evidenceReuse: reuse
       ? {
           changedPaths: reuse.changedPaths,
@@ -4002,8 +3331,8 @@ export async function validateReleaseRunEvidence(
 function qualificationFacts(evidence) {
   const admission = evidence.qualificationAdmission;
   const manifest = evidence.current.manifest;
-  /** @type {"direct"} */
-  const kind = "direct";
+  /** @type {"direct" | "recovery"} */
+  const kind = manifest.receiptRecovery ? "recovery" : "direct";
   return {
     kind,
     candidateSha: evidence.current.targetSha,
@@ -4048,6 +3377,7 @@ function parseReleaseCiSummaryArgs(argv) {
     trustedWorkflowRef: "main",
     trustedWorkflowSha: undefined,
     validate: false,
+    acquirePublicationManifest: false,
     verifierSourceFile: undefined,
     verifierSourceSha: undefined,
     watch: false,
@@ -4056,6 +3386,9 @@ function parseReleaseCiSummaryArgs(argv) {
     const argument = argv[index];
     if (Object.hasOwn(stringFlags, argument)) {
       options[stringFlags[argument]] = argv[++index];
+    } else if (argument === "--acquire-publication-manifest") {
+      options.acquirePublicationManifest = true;
+      options.runId = argv[++index];
     } else if (argument === "--validate-run") {
       options.validate = true;
       options.runId = argv[++index];
@@ -4118,8 +3451,15 @@ function parseReleaseCiSummaryArgs(argv) {
   if (!options.validate && options.qualificationReuse !== undefined) {
     throw new Error("--qualification-reuse-json requires --validate-run");
   }
-  if (!options.validate && options.expectedRunAttempts !== undefined) {
+  if (
+    !options.validate &&
+    !options.acquirePublicationManifest &&
+    options.expectedRunAttempts !== undefined
+  ) {
     throw new Error("--expected-run-attempts-json requires --validate-run");
+  }
+  if (options.acquirePublicationManifest && (options.validate || options.watch)) {
+    throw new Error("publication acquisition cannot be combined with validation or watching");
   }
   if (options.validate && options.watch) {
     throw new Error("--watch cannot be combined with --validate-run");
@@ -4138,6 +3478,7 @@ function printUsage() {
     [
       "usage: release-ci-summary.mjs <full-release-run-id>",
       "       release-ci-summary.mjs <full-release-run-id> --watch [--interval seconds]",
+      "       release-ci-summary.mjs --acquire-publication-manifest <id> [--repo owner/name] [--expected-run-attempts-json json]",
       "       release-ci-summary.mjs --validate-run <id> [--repo owner/name] [--trusted-workflow-ref main --trusted-workflow-full-ref refs/heads/main] [--trusted-workflow-sha sha] [--manifest path] [--verifier-source-sha sha --verifier-source-file path] [--expected-target-sha sha --expected-evidence-sha sha --expected-evidence-policy policy --expected-root-run-id id --expected-selected-run-id id --expected-changed-paths-json json] [--expected-run-attempts-json json] [--reuse-request-json json] --json",
     ].join("\n"),
   );
@@ -4319,92 +3660,7 @@ function readSummaryEvidence(runId, repository, label) {
   };
 }
 
-// The recovery CLI has no dispatch capability: request preparation reads the
-// original plan; sealing runs only inside the authenticated P workflow.
-export async function runReleaseRecoveryCli(
-  args,
-  env = process.env,
-  client = createReleaseEvidenceClient(env.GITHUB_REPOSITORY),
-) {
-  if (args[0] === "--prepare-recovery") {
-    if (
-      args[2] !== "--output" ||
-      !(args.length === 4 || (args.length === 6 && args[4] === "--normal-ci-selection"))
-    ) {
-      throw new Error("Use --prepare-recovery RUN --output FILE [--normal-ci-selection FILE]");
-    }
-    const selection =
-      args.length === 6
-        ? JSON.parse(
-            readBoundedRegularFile(args[5], {
-              label: "recovery normal CI selection",
-              maxBytes: 64 * 1024,
-            }).toString("utf8"),
-          )
-        : undefined;
-    const request = await prepareReleaseRecovery(args[1], client, { normalCiSelection: selection });
-    writeFileSync(args[3], JSON.stringify(request) + "\n", { flag: "wx", mode: 0o600 });
-    return true;
-  }
-  if (args[0] !== "--seal-recovery") {
-    return false;
-  }
-  if (args.length !== 1) {
-    throw new Error("Use --seal-recovery inside the P recovery workflow");
-  }
-  const event = JSON.parse(
-    readBoundedRegularFile(env.GITHUB_EVENT_PATH, {
-      label: "recovery workflow event",
-      maxBytes: 256 * 1024,
-    }).toString("utf8"),
-  );
-  const inputs = event.inputs;
-  if (
-    inputs?.operation !== "recover-qualification" ||
-    inputs.publish_inputs ||
-    inputs.preparation_request ||
-    inputs.qualification_request
-  ) {
-    throw new Error("Recovery cannot admit, prepare or publish packages");
-  }
-  const producer = {
-    repository: env.GITHUB_REPOSITORY,
-    runId: Number(env.GITHUB_RUN_ID),
-    runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
-    workflowPath: ".github/workflows/openclaw-release-prepare.yml",
-    workflowEvent: env.GITHUB_EVENT_NAME,
-    workflowHeadBranch: env.GITHUB_REF_NAME,
-    workflowFullRef: env.GITHUB_REF,
-    workflowSha: env.GITHUB_WORKFLOW_SHA,
-  };
-  if (
-    env.GITHUB_WORKFLOW_REF !==
-    producer.repository + "/" + producer.workflowPath + "@" + producer.workflowFullRef
-  ) {
-    throw new Error("Wrong recovery workflow entry point");
-  }
-  const manifest = await sealReleaseRecovery(
-    { request: JSON.parse(inputs.recovery_request), producer },
-    client,
-  );
-  const directory = join(env.RUNNER_TEMP, "qualification-recovery");
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  writeFileSync(
-    join(directory, "full-release-validation-manifest.json"),
-    JSON.stringify(manifest) + "\n",
-    { flag: "wx", mode: 0o600 },
-  );
-  appendFileSync(
-    env.GITHUB_OUTPUT,
-    "artifact_name=" + manifestArtifactName(producer.runId, producer.runAttempt) + "\n",
-  );
-  return true;
-}
-
 async function main() {
-  if (await runReleaseRecoveryCli(process.argv.slice(2))) {
-    return;
-  }
   let options;
   try {
     options = parseReleaseCiSummaryArgs(process.argv.slice(2));
@@ -4414,6 +3670,19 @@ async function main() {
     process.exit(2);
   }
   const { repository, runId } = options;
+
+  if (options.acquirePublicationManifest) {
+    // Acquisition is not a qualification verdict. Every publisher still runs
+    // the strict validation owner and its existing approval/consumption gates.
+    const evidence = await loadValidatedParentEvidence({
+      client: createReleaseEvidenceClient(repository),
+      repository,
+      runId,
+      expectedRunAttempts: normalizeExpectedRunAttempts(options.expectedRunAttempts),
+    });
+    console.log(JSON.stringify(evidence.manifestJson, null, 2));
+    return;
+  }
 
   if (options.validate) {
     try {
@@ -4612,9 +3881,7 @@ async function main() {
 }
 
 if (process.argv[1]?.endsWith("release-ci-summary.mjs")) {
-  // Finish module evaluation before the artifact selector imports this module
-  // back into the active CLI. Awaiting main here deadlocks that import cycle.
-  void main().catch(
+  await main().catch(
     /** @param {unknown} error */ (error) => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exit(1);

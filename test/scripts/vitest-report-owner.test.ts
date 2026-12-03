@@ -112,7 +112,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   beforeAll(async () => {
     receipts = await openFixtureReceiptChannel();
     cacheRoot = cacheLifetime.createTempDir("oc-report-cache-");
-    // Compilation is setup, outside each report invocation’s settlement deadline.
+    // Compilation is setup, outside each report invocation's settlement deadline.
     workers = createVitestWorkerRun(
       testRunnerFixtureEnv(),
       undefined,
@@ -163,55 +163,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
       });
     },
   }).concurrent;
-
-  reportTest(
-    "replays file-backed Gateway phases, plugin loaders and named E2E together",
-    { timeout: 60000 },
-    async ({ expect, reports }) => {
-      const result = await reports.run("file-backed-suites");
-      expect(result.code, result.stderr).toBe(0);
-      expect(inventory(json(result.output))).toEqual([
-        ...expected,
-        ["delta/one", "passed"],
-        ["gamma/one", "passed"],
-      ]);
-      const index = json(path.join(result.reportSet!, "index.json"));
-      expect(index.complete).toBe(true);
-      expect(index.entries).toHaveLength(3);
-      const captures: VitestReportCapture[] = index.entries.map(
-        (entry: { attempts: { json: string }[] }) =>
-          json(entry.attempts.at(-1)!.json + ".capture.json"),
-      );
-      const replay: VitestReportCapture = json(
-        path.join(result.reportSet!, "aggregate.json.capture.json"),
-      );
-      expect(serialized(replay.projects)).toEqual(
-        serialized(captures.flatMap((capture) => capture.projects)),
-      );
-      expect(serialized(replay.modules)).toEqual(
-        serialized(captures.flatMap((capture) => capture.modules)),
-      );
-      expect(
-        replay.projects
-          .map((capturedProject) => {
-            if (typeof capturedProject.config !== "string") {
-              throw new Error("Expected a file-backed replay project");
-            }
-            return path.basename(capturedProject.config);
-          })
-          .toSorted(),
-      ).toEqual([
-        "vitest.e2e.config.ts",
-        "vitest.gateway-server-native.config.ts",
-        "vitest.plugins-native-loader.config.ts",
-        "vitest.plugins-source.config.ts",
-      ]);
-      expect(replay.projects.every((capturedProject) => capturedProject.name.length > 0)).toBe(
-        true,
-      );
-      expect(index.merge).toMatchObject({ code: 0, signal: null });
-    },
-  );
 
   reportTest.for([
     ["serial", "projects", false, "SIGABRT", 134],
@@ -403,6 +354,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         expect(serialized(replay.modules)).toEqual(serialized(modules));
       }
       if (mode === "batch-real-home") {
+        expect(result.stderr).not.toContain("[vitest-workers] prepared ");
         expect(result.signal).toBeNull();
         expect(index.merge).toMatchObject({ code: 0, signal: null });
         expect(text(root, "home/canary")).toBe("synthetic caller home\n");

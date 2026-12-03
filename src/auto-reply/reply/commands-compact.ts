@@ -88,7 +88,6 @@ export async function handleCompactCommand(
     return unauthorized;
   }
   const operatorAuthority = params.opts?.operatorAuthority;
-  operatorAuthority?.assertCurrent();
   const targetSessionEntry = params.commandInvocationSignal
     ? params.compactionSessionEntry
     : (params.sessionStore?.[params.sessionKey] ?? params.sessionEntry);
@@ -154,9 +153,7 @@ export async function handleCompactCommand(
   let compactionAccepted = false;
   let ingressAdopted = false;
   const assertOwnerBeforeAcceptance = () => {
-    operatorAuthority?.assertCurrent();
     if (!compactionAccepted) {
-      params.command.assertOwnerCurrent?.();
       assertOwnerCurrent?.();
     }
   };
@@ -345,9 +342,7 @@ export async function handleCompactCommand(
             toolOverrides: expectedSession.toolOverrides,
             provider: params.provider,
             model: params.model,
-            authProfileId:
-              compactionCliTarget.cliSessionBinding?.authProfileId ??
-              expectedSession.authProfileOverride,
+            authProfileId: expectedSession.authProfileOverride,
             authProfileIdSource: resolveCollapsedSessionAuthPinSource(expectedSession),
             contextTokenBudget,
             agentHarnessId: compactionCliTarget.agentHarnessId,

@@ -36,13 +36,11 @@ extensions/codex/src/conversation-binding.test.ts
 extensions/codex/src/migration/provider.test.ts
 extensions/codex/src/supervision-tools.ts
 extensions/copilot/harness.test.ts
-extensions/copilot/harness.ts
 extensions/copilot/src/attempt.test.ts
 extensions/crabbox/src/crabbox-worker-provider.test.ts
 extensions/diagnostics-otel/src/service.test.ts
 extensions/discord/src/actions/runtime.test.ts
 extensions/discord/src/monitor/message-handler.preflight.test.ts
-extensions/discord/src/monitor/message-handler.preflight.ts
 extensions/discord/src/monitor/model-picker.test.ts
 extensions/feishu/src/bot.test.ts
 extensions/feishu/src/bot.ts
@@ -87,7 +85,6 @@ extensions/ollama/src/stream.runtime.ts
 extensions/openai/image-generation-provider.ts
 extensions/openai/openai-provider.test.ts
 extensions/openshell/src/backend.ts
-extensions/openshell/src/openshell-core.test.ts
 extensions/policy/src/doctor/register.base.test-utils.ts
 extensions/policy/src/doctor/register.gateway-data-and-approvals.test-utils.ts
 extensions/policy/src/doctor/register.ingress-and-secrets.test-utils.ts
@@ -224,7 +221,6 @@ src/cli/daemon-cli/status.gather.test.ts
 src/cli/devices-cli.runtime.ts
 src/cli/exec-approvals-cli.ts
 src/cli/gateway-cli/run-loop.test.ts
-src/cli/gateway-cli/run-loop.ts
 src/cli/gateway-cli/run.option-collisions.test.ts
 src/cli/gateway-cli/run.ts
 src/cli/mcp-cli.ts
@@ -292,7 +288,6 @@ src/gateway/server-methods/cron.validation.test.ts
 src/gateway/server-methods/models.test.ts
 src/gateway/server-methods/nodes.invoke-wake.test.ts
 src/gateway/server-methods/send.test.ts
-src/gateway/server-methods/send.ts
 src/gateway/server-methods/server-methods.test.ts
 src/gateway/server-node-events.ts
 src/gateway/server-plugins.test.ts
@@ -380,7 +375,6 @@ src/tui/tui-session-actions.test.ts
 src/tui/tui.ts
 src/wizard/setup.finalize.test.ts
 src/wizard/setup.finalize.ts
-src/wizard/setup.test.ts
 src/worker/worker.runtime.test.ts
 ui/src/api/gateway.node.test.ts
 ui/src/pages/chat/chat-gateway.test.ts

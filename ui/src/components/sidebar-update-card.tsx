@@ -305,7 +305,8 @@ export function SidebarUpdateCard(
     if (run) {
       const view = projectUpdateRun(run, props.connected ?? true);
       return {
-        title: view.headline,
+        // The Inbox row already renders a status icon. The report keeps its own mark.
+        title: view.headline.replace(/^[✅⚠ℹ↩⬆]\uFE0F? /u, ""),
         detail:
           props.statusBanner?.source === "read"
             ? props.statusBanner.text
@@ -374,6 +375,11 @@ export function SidebarUpdateCard(
           <SidebarNotificationCard
             title={current().title}
             detail={checkingTarget() ? t("updates.sidebar.checking") : current().detail}
+            detailRole={
+              !props.refreshRequired && leadingRun() && props.statusBanner?.source === "read"
+                ? "alert"
+                : undefined
+            }
             timestampMs={current().timestampMs}
             icon={current().icon}
             severity={current().severity}
@@ -384,7 +390,20 @@ export function SidebarUpdateCard(
               }
             }}
             onDismiss={props.onDismiss}
-            body={<CompactDetails />}
+            body={
+              <Show when={leadingRun() && !props.refreshRequired} fallback={<CompactDetails />}>
+                <div class="sidebar-issues-panel__actions">
+                  <button
+                    ref={sidebarAttentionFocusRef()}
+                    class="sidebar-issues-panel__action"
+                    type="button"
+                    onClick={openRun}
+                  >
+                    {t("updates.run.toast.details")}
+                  </button>
+                </div>
+              </Show>
+            }
             bodyClass="sidebar-update-issue__body"
           />
         )}
@@ -453,6 +472,8 @@ export function SidebarUpdateCard(
 
   function RefreshCard() {
     const problem = () => (refreshInFlight() ? undefined : refreshProblem());
+    const title = () => t("connection.workspace.reload.title");
+    // Progress and problems replace the title; the pill keeps one line.
     const detail = () =>
       refreshInFlight()
         ? t("common.refreshing")
@@ -460,7 +481,7 @@ export function SidebarUpdateCard(
           ? t("updates.refreshUnreachable")
           : problem() === "blocked"
             ? t("updates.refreshBlocked")
-            : t("chat.sidebar.serverUpdatedRefresh");
+            : undefined;
     return (
       <div class="refresh-notice" role="status" aria-live="polite">
         {renderStatus()}
@@ -471,20 +492,26 @@ export function SidebarUpdateCard(
             { "refresh-notice__surface--warn": problem() === "unreachable" },
           ]}
           data-problem={problem() ?? undefined}
-          aria-label={`${t("chat.sidebar.serverUpdatedTitle")}: ${detail()}`}
+          aria-label={`${title()}: ${detail() ?? t("connection.workspace.reload.description")}`}
           type="button"
           disabled={refreshInFlight()}
           aria-busy={refreshInFlight() ? "true" : "false"}
           onClick={() => void refreshControlUi()}
         >
-          {/* Phones replace the title with a following detail. */}
-          <Show when={refreshInFlight() || problem()}>
-            <span class="sidebar-update-card__subtitle refresh-notice__detail">{detail()}</span>
-          </Show>
-          <span class="sidebar-update-card__title">{t("chat.sidebar.serverUpdatedTitle")}</span>
+          <span class="refresh-notice__icon" aria-hidden="true">
+            <Show
+              when={!refreshInFlight()}
+              fallback={<span class="btn__spinner refresh-notice__spinner" />}
+            >
+              <Icon name={problem() === "unreachable" ? "alertTriangle" : "refresh"} />
+            </Show>
+          </span>
+          <span class="refresh-notice__label">{detail() ?? title()}</span>
           <Show when={!refreshInFlight()}>
-            <span class="sidebar-update-card__hold refresh-notice__action" aria-hidden="true">
-              {problem() === "unreachable" ? t("common.retry") : t("common.refresh")}
+            <span class="refresh-notice__action" aria-hidden="true">
+              {problem() === "unreachable"
+                ? t("common.retry")
+                : t("connection.workspace.reloadAction")}
             </span>
           </Show>
         </button>

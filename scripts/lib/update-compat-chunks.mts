@@ -572,9 +572,9 @@ export function listUpdateCompatibilityChunkPaths(
   ].toSorted();
 }
 
-/** The recorded immutable updater predates leased handoffs and always denied authority.
+/** The 2026.9.37 immutable updater predates leased handoffs and always denied authority.
  * This export is emitted inline, not imported from the current runtime. Remove it when
- * that updater leaves the supported first-hop upgrade window.
+ * 2026.9.37 leaves the supported first-hop upgrade window.
  */
 export function isInlineUpdateCompatibilityExport(origin: UpdateCompatibilityOrigin): boolean {
   return (
@@ -601,9 +601,9 @@ export function resolveUpdateCompatibilityOrigin(
   if (info.imports.has(origin.symbol) || info.exports.has(origin.symbol)) {
     throw new Error(`Cannot resolve current source binding ${origin.module}:${origin.symbol}`);
   }
-  // The published 9.36 lease dispatcher moved in 5b4fdfcb22cf without a runtime
-  // re-export, to keep storage independent of dispatch. Preserve its recorded ABI
-  // only while 9.36 remains in the supported first-hop inventory.
+  // The published 9.36 dispatcher moved in 5b4fdfcb22cf without a runtime
+  // re-export, keeping storage independent of dispatch. Remove this relocation
+  // when 9.36 leaves the supported first-hop inventory.
   if (
     origin.module === "src/state/openclaw-state-lease-worker-storage.ts" &&
     origin.symbol === "runWithOpenClawStateLeaseWorker"

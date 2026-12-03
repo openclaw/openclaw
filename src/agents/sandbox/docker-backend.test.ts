@@ -459,7 +459,7 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
   );
   expect(execSpec.argv.slice(0, 6)).toEqual(["podman", ...podmanTarget.globalArgs, "exec"]);
   expect(execSpec.stdinMode).toBe("pipe-closed");
-  expect(execSpec.argv.at(-1)).toBe('mkdir -p -- "$TMPDIR" || exit; true');
+  expect(execSpec.argv.at(-1)).toMatch(/mkdir -p -- "\$TMPDIR" \|\| exit; true$/u);
   expect(fs.readFileSync(envFile(execSpec), "utf8")).not.toContain("OPENCLAW_PREPEND_PATH=");
   await finalize(backend, execSpec.finalizeToken);
 });
@@ -490,8 +490,15 @@ it.skipIf(process.platform === "win32").each(["docker", "podman"] as const)(
       usePty: false,
     });
     try {
+      const staged = Object.fromEntries(
+        fs
+          .readFileSync(envFile(spec), "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.split("=")),
+      );
       const child = spawnSync("/bin/sh", ["-c", spec.argv.at(-1)!], {
-        env: { PATH: "/usr/bin:/bin", ...backend.env },
+        env: { PATH: "/usr/bin:/bin", ...staged },
         encoding: "utf8",
       });
       expect(child.stderr).toBe("");
@@ -508,14 +515,19 @@ it.skipIf(process.platform === "win32").each(["docker", "podman"] as const)(
   },
 );
 
-it.skipIf(process.platform === "win32").each([undefined, "/requested/tools"])(
-  "prepares native Git behind the executable mount (requested PATH=%s)",
-  async (requestedPath) => {
+it.skipIf(process.platform === "win32").each([
+  { workspaceAccess: "rw", requestedPath: undefined },
+  { workspaceAccess: "ro", requestedPath: "/requested/tools" },
+] as const)(
+  "prepares native Git behind the executable mount (workspace=$workspaceAccess)",
+  async ({ workspaceAccess, requestedPath }) => {
     provision();
     const cfg = resolveSandboxConfigForAgent();
+    cfg.workspaceAccess = workspaceAccess;
     cfg.docker.workdir = tempDirs.make("sandbox-shell-workspace-");
     const hostBin = tempDirs.make("sandbox-host-git-");
     const preparedBin = tempDirs.make("sandbox-prepared-git-");
+    const temporaryDir = tempDirs.make("sandbox-noexec-tmp-");
     const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(hostBin)], {
       encoding: "utf8",
     });
@@ -547,7 +559,7 @@ it.skipIf(process.platform === "win32").each([undefined, "/requested/tools"])(
     );
     const spec = await backend.buildExecSpec({
       command:
-        'printf "%s\\n" "$PATH"; command -v git; git --version && mktemp -d "$TMPDIR/proof.XXXXXXXX"',
+        'printf "%s\\n" "$PATH"; mktemp -d "$TMPDIR/proof.XXXXXXXX"; command -v git; git --version',
       env: requestedPath ? { PATH: requestedPath } : {},
       usePty: false,
     });
@@ -564,16 +576,21 @@ it.skipIf(process.platform === "win32").each([undefined, "/requested/tools"])(
           PATH: "/usr/bin:/bin",
           ...staged,
           OPENCLAW_PREPEND_PATH: translate(staged.OPENCLAW_PREPEND_PATH!),
+          ...(workspaceAccess === "ro" ? { TMPDIR: temporaryDir } : {}),
         },
         encoding: "utf8",
       });
       expect(child.status).toBe(0);
-      const [toolPath, gitCommand, gitVersion, temporary] = child.stdout.trim().split("\n");
+      const [toolPath, temporary, gitCommand, gitVersion] = child.stdout.trim().split("\n");
+      const containerTemp =
+        workspaceAccess === "ro" ? "/tmp" : path.join(cfg.docker.workdir, ".openclaw/tmp");
+      expect(path.dirname(temporary!)).toBe(
+        workspaceAccess === "ro" ? temporaryDir : containerTemp,
+      );
       expect(gitCommand).toBe(launcher);
       expect(gitVersion).toMatch(/^git version /);
-      expect(path.dirname(temporary!)).toBe(path.join(cfg.docker.workdir, ".openclaw/tmp"));
-      expect(staged.TMP).toBe(path.dirname(temporary!));
-      expect(staged.TEMP).toBe(path.dirname(temporary!));
+      expect(staged.TMP).toBe(containerTemp);
+      expect(staged.TEMP).toBe(containerTemp);
       expect(toolPath).toBe(
         `${hostBin}/container:${requestedPath ? `${requestedPath}:` : ""}/usr/bin:/bin`,
       );
@@ -689,8 +706,13 @@ process.stdout.write(JSON.stringify({
       expect(delivered.args).not.toContain("-e");
       expect(delivered.args).toEqual(expect.arrayContaining(["-t", "-w", "/workspace/project"]));
       expect(delivered.args.slice(-4, -1)).toEqual([containerId, "/bin/sh", "-lc"]);
-      expect(delivered.args.at(-1)).toBe(
-        'export PATH="${OPENCLAW_PREPEND_PATH}:$PATH"; unset OPENCLAW_PREPEND_PATH; mkdir -p -- "$TMPDIR" || exit; printf \'%s\' \'$HOME space "quotes" ${HOME}\'',
+      expect(delivered.args.at(-1)).toMatch(
+        /^export PATH="\$\{OPENCLAW_PREPEND_PATH\}:\$PATH"; unset OPENCLAW_PREPEND_PATH; /u,
+      );
+      expect(delivered.args.at(-1)).toEqual(
+        expect.stringContaining(
+          "mkdir -p -- \"$TMPDIR\" || exit; printf '%s' '$HOME space \"quotes\" ${HOME}'",
+        ),
       );
       expect(delivered.args.slice(delivered.args.indexOf("--env-file") + 2, -4)).toEqual(
         ["GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "GITHUB_ENTERPRISE_TOKEN"].flatMap(

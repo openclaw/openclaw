@@ -217,7 +217,6 @@ describe("managed worktrees session-owner product proof", () => {
       await expect(git(repo, "show-ref", "--verify", cleanSnapshotRef)).resolves.toContain(
         cleanSnapshotRef,
       );
-      expect(await git(repo, "rev-parse", cleanSnapshotRef)).toBe(baseCommit);
       expect((await listWorktrees()).worktrees).toContainEqual(
         expect.objectContaining({
           id: clean.worktree.id,

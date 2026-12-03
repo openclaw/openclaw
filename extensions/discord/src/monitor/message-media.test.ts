@@ -50,12 +50,12 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async () => {
   };
 });
 
-let resolveForwardedMediaList: typeof import("./message-media.js").resolveForwardedMediaList;
+let resolveDiscordMessageBatchMedia: typeof import("./message-media.js").resolveDiscordMessageBatchMedia;
 let resolveMediaList: typeof import("./message-media.js").resolveMediaList;
 const DISCORD_API_URL_ENV = "DISCORD_API_URL";
 
 beforeAll(async () => {
-  ({ resolveForwardedMediaList, resolveMediaList } = await import("./message-media.js"));
+  ({ resolveDiscordMessageBatchMedia, resolveMediaList } = await import("./message-media.js"));
 });
 
 afterEach(() => {
@@ -186,15 +186,15 @@ function asReferencedForwardMessage(attachments: AttachmentFixture[]) {
   });
 }
 
-describe("resolveForwardedMediaList", () => {
+describe("resolveDiscordMessageBatchMedia forwarded media", () => {
   it("downloads forwarded attachments", async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const attachment = attachmentFixture("att-1", "image.png");
     mockDownload("/tmp/image.png");
     const snapshot = { message: { attachments: [attachment] } };
 
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
       { fetchImpl, readIdleTimeoutMs: 60_000 },
     );
@@ -214,8 +214,8 @@ describe("resolveForwardedMediaList", () => {
     mockDownload("/tmp/sticker.png", { buffer: "sticker" });
     const snapshot = { message: { sticker_items: [sticker] } };
 
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
       { readIdleTimeoutMs: 60_000 },
     );
@@ -231,7 +231,7 @@ describe("resolveForwardedMediaList", () => {
   });
 
   it("returns empty when no snapshots are present", async () => {
-    const result = await resolveForwardedMediaList(asMessage({}), 512);
+    const result = await resolveDiscordMessageBatchMedia([asMessage({})], 512, {});
 
     expect(result).toStrictEqual([]);
     expect(readRemoteMediaBuffer).not.toHaveBeenCalled();
@@ -241,7 +241,11 @@ describe("resolveForwardedMediaList", () => {
     const attachment = attachmentFixture("att-ref-1", "ref-image.png");
     mockDownload("/tmp/ref-image.png");
 
-    const result = await resolveForwardedMediaList(asReferencedForwardMessage([attachment]), 512);
+    const result = await resolveDiscordMessageBatchMedia(
+      [asReferencedForwardMessage([attachment])],
+      512,
+      {},
+    );
 
     expectSinglePngDownload({
       result,
@@ -253,9 +257,10 @@ describe("resolveForwardedMediaList", () => {
 
   it("skips snapshots without attachments", async () => {
     const snapshot = { message: { content: "hello" } };
-    const result = await resolveForwardedMediaList(
-      asMessage({ rawData: { message_snapshots: [snapshot] } }),
+    const result = await resolveDiscordMessageBatchMedia(
+      [asMessage({ rawData: { message_snapshots: [snapshot] } })],
       512,
+      {},
     );
 
     expect(result).toStrictEqual([]);

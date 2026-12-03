@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,37 @@ const extended = (version) => {
   const parsed = parseReleaseVersion(version);
   return parsed !== null && classifyReleaseTrain(parsed) === "extended-stable";
 };
+
+/** Validate the CLI result against the durable status and resolve the installed tree. */
+export function verifyPublishedDriverUpdate({ result, recorded, version, packageRoot, state }) {
+  assert(recorded, "Update omitted its durable run");
+  const legacy = result.status === "ok";
+  if (!legacy) {
+    assert.equal(result.status, "succeeded");
+    assert.equal(result.phase, "finished");
+  }
+  const runId = legacy ? result.run?.runId : result.runId;
+  assert(runId, "Update omitted its run ID");
+  assert.equal(recorded.runId, runId, "Status read a different update run");
+  assert.equal(recorded.phase, "finished");
+  assert.equal(recorded.status, "succeeded");
+  assert.equal(result.after?.version, version);
+  if (!legacy) {
+    const serving = recorded.verification;
+    assert(
+      serving?.booted && serving.serviceRunning && serving.coreReady && serving.versionMatch,
+      "Resident update did not verify the managed Gateway",
+    );
+    assert.equal(serving.runningVersion, version, "Resident update verified the wrong version");
+    assert(
+      result.after.buildId && serving.runningBuildId === result.after.buildId,
+      "Resident update did not verify the candidate serving build",
+    );
+  }
+  // The original npm package remains as a frontend after conversion. The budget
+  // walker also rejects symlink roots, so pass the actual selected directory.
+  return fs.realpathSync(legacy ? packageRoot : path.join(state, "git-install/openclaw"));
+}
 
 export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
   const comparison = compareReleaseVersions(candidateVersion, driverVersion);

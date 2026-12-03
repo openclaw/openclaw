@@ -70,12 +70,14 @@ afterEach(() => {
   vi.mocked(spawnSync).mockImplementation(originalChildProcess.spawnSync);
 });
 
-it.each(["2026.9.4", "2026.9.6"])(
+it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
   "seeds native run rows only through the %s CLI",
   async (version) => {
     const root = dirs.make("survivor-cron-reader-seed-");
     const baselinePath = path.join(root, "legacy-operator-baseline.json");
     writeJson(baselinePath, {});
+    const config = path.join(root, "openclaw.json");
+    writeJson(config, { agents: { ownership: "explicit", entries: { main: {}, ops: {} } } });
     const ran = new Set<string>();
     mockOpenClaw((args) => {
       if (args[1] === "add") {
@@ -105,6 +107,11 @@ it.each(["2026.9.4", "2026.9.6"])(
         );
         return reply({ ok: true });
       }
+      if (args[1] === "list") {
+        expect(version).toBe("2026.12.1");
+        expect(args).toEqual(["cron", "list", "--all", "--json"]);
+        return reply({ jobs: [{ ...jobs[0], effectiveAgentId: null }, jobs[1]] });
+      }
       expect(args[1]).toBe("runs");
       const id = args[args.indexOf("--id") + 1];
       assert(id, "missing Cron history job ID");
@@ -115,6 +122,7 @@ it.each(["2026.9.4", "2026.9.6"])(
       {
         OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
         OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION: version,
+        OPENCLAW_CONFIG_PATH: config,
       },
       async () => {
         seedLegacyOperatorDefaultCron();
@@ -123,6 +131,11 @@ it.each(["2026.9.4", "2026.9.6"])(
     );
     const saved = readJson(baselinePath);
     expect(saved.jobs).toHaveLength(2);
+    if (version === "2026.12.1") {
+      expect(saved.defaultCronOwner).toBeNull();
+    } else {
+      expect(saved).not.toHaveProperty("defaultCronOwner");
+    }
     if (version === "2026.9.6") {
       expect([...ran]).toEqual(["main-job", "ops-job"]);
       expect(saved.jobs.flatMap((job: { history: unknown[] }) => job.history)).toEqual(entries);

@@ -194,7 +194,8 @@ export function selectSessionActorMemoryConversations(
         const associationIsCurrent = Boolean(
           entry && window.hot.entry?.sessionId === entry.sessionId,
         );
-        if (query.deliveryAddress && !associationIsCurrent) {
+        // Matches the durable reader: only chat sessions (recorded chat type) answer for an address.
+        if (query.deliveryAddress && (!associationIsCurrent || !entry?.chatType)) {
           continue;
         }
         if (

@@ -1,3 +1,4 @@
+import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
@@ -6,6 +7,26 @@ const enUsage = {
   usage: {
     lowerBound:
       "≥ marks a lower bound: some responses ended before their final usage arrived, so their tokens and cost are partly counted.",
+    common: {
+      unknown: "unknown",
+    },
+    loading: {
+      badge: "Loading usage…",
+    },
+    metrics: {
+      tokens: "Tokens",
+      cost: "Cost",
+    },
+    heatmap: {
+      cellTokens: "{tokens} tokens",
+      less: "Less",
+      more: "More",
+    },
+    breakdown: {
+      total: "Total",
+      tokensByType: "Tokens by type",
+      costByType: "Cost by type",
+    },
     moreActions: "More actions",
     partialShort: "Partial results",
     presets: {
@@ -244,12 +265,6 @@ const enUsage = {
   },
 } satisfies TranslationMap;
 
-export const registerUsageEnglish = Object.assign(
-  () => {
-    const { details, overview, ...sections } = enUsage.usage;
-    Object.assign(en.usage, sections);
-    Object.assign(en.usage.details, details);
-    Object.assign(en.usage.overview, overview);
-  },
-  { catalog: enUsage },
-);
+export const registerUsageEnglish = Object.assign(() => mergeCatalog(en.usage, enUsage.usage), {
+  catalog: enUsage,
+});

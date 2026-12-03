@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { readDatabase } from "./observations.mjs";
 
@@ -91,9 +92,23 @@ export function assertPackageRecoveryEvidence(value) {
   }
 }
 
-function main([command, artifacts, ...args]) {
+async function main([command, artifacts, ...args]) {
   const file = path.join(artifacts, "package-activation-recovery.json");
   const faultFile = path.join(artifacts, "package-activation-fault.json");
+  const nextResult = () => {
+    assert.equal(Number(args[0]), 0, "a distinct subsequent update must actually install");
+    const output = fs.readFileSync(path.join(artifacts, "next-update.json"), "utf8");
+    const result = JSON.parse(output.slice(output.indexOf("{")));
+    if (result.status === "running") {
+      assert.equal(result.phase, "activating", "next update did not finish preparation");
+      assert(result.runId, "prepared next update has no run ID");
+    }
+    return result;
+  };
+  if (command === "next-route") {
+    process.stdout.write(nextResult().status === "running" ? "resident" : "in-place");
+    return;
+  }
   if (command === "setup") {
     const [installRoot, candidateTarball, cut, configPath] = args;
     const root = fs.realpathSync(installRoot);
@@ -280,25 +295,75 @@ function main([command, artifacts, ...args]) {
     assertCandidate();
     value.repeatRepair = { exitCode: 0, settingsPreserved: assertSettings() };
   } else if (command === "next") {
-    assert.equal(Number(args[0]), 0, "a distinct subsequent update must actually install");
+    const result = nextResult();
     const future = args[1];
+    const resident = result.status === "running";
+    let manifestBytes = execFileSync("tar", ["-xOf", future, "package/package.json"]);
+    const manifest = JSON.parse(manifestBytes.toString("utf8"));
+    if (resident) {
+      // Match src/update/prepare-package.ts. The trusted harness mounts scripts/
+      // only. Delete in place to preserve key order, and don't rewrite a no-op.
+      let changed =
+        Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
+      delete manifest.devDependencies;
+      delete manifest.workspaces;
+      for (const hook of ["prepublish", "preprepare", "prepare", "postprepare"]) {
+        if (manifest.scripts && Object.hasOwn(manifest.scripts, hook)) {
+          delete manifest.scripts[hook];
+          changed = true;
+        }
+      }
+      if (changed) {
+        manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+      }
+    }
     const expected = {
-      version: JSON.parse(
-        execFileSync("tar", ["-xOf", future, "package/package.json"], { encoding: "utf8" }),
-      ).version,
+      version: manifest.version,
       build: JSON.parse(
         execFileSync("tar", ["-xOf", future, "package/dist/build-info.json"], { encoding: "utf8" }),
       ),
-      manifest: createHash("sha256")
-        .update(execFileSync("tar", ["-xOf", future, "package/package.json"]))
-        .digest("hex"),
+      manifest: createHash("sha256").update(manifestBytes).digest("hex"),
     };
+    let activeRoot = value.root;
+    let activation;
+    if (resident) {
+      assert.equal(result.after?.version, expected.version, "wrong release prepared");
+      const launcher = fs.readFileSync(path.join(value.root, ".openclaw-launcher"), "utf8").trim();
+      const database = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
+      const activationTimeoutMs = 180_000;
+      const deadline = performance.now() + activationTimeoutMs;
+      let row;
+      do {
+        row = readDatabase(database, (db) =>
+          db
+            .prepare("SELECT status, reason, verification_json FROM update_runs WHERE run_id = ?")
+            .get(result.runId),
+        );
+        if (row && row.status !== "running") {
+          break;
+        }
+        await sleep(500);
+      } while (performance.now() < deadline);
+      const status = row?.status ?? "missing";
+      const detail =
+        !row || status === "running"
+          ? `did not settle within ${activationTimeoutMs}ms (last status: ${status})`
+          : (row.reason ?? "terminal update did not succeed");
+      assert.equal(status, "succeeded", `next Gateway activation ${result.runId}: ${detail}`);
+      const verification = JSON.parse(row.verification_json);
+      assert.equal(verification.runningVersion, expected.version);
+      assert.equal(verification.runningBuildId, expected.build.buildId);
+      assert.equal(verification.booted, true);
+      activeRoot = fs.realpathSync(path.join(path.dirname(launcher), "openclaw"));
+      activation = { runId: result.runId, verification };
+    }
     value.nextUpdate = {
       exitCode: 0,
       expected,
-      installed: packageIdentity(value.root),
+      installed: packageIdentity(activeRoot),
       retainedBytesPreserved: preserved(),
       settingsPreserved: assertSettings(),
+      ...(activation ? { activation } : {}),
     };
     value.status = "passed";
     assertPackageRecoveryEvidence(value);
@@ -309,5 +374,5 @@ function main([command, artifacts, ...args]) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }

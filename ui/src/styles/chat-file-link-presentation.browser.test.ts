@@ -1,5 +1,6 @@
 import type { Locator, Page } from "playwright";
 import { beforeAll, expect, it } from "vitest";
+import { readStyleSheet } from "../../../test/helpers/ui-style-fixtures.js";
 import { readStyles, styleDocument, styleFixture } from "./style-fixture.test-support.ts";
 
 const fixture = styleFixture("chat-file-link-presentation-");
@@ -18,15 +19,24 @@ const CHIP_PROPERTIES = [
   "color",
 ] as const;
 
-// Match styles/chat.ts: sidebar-markdown must load after chat/text.
+// Match styles/chat.ts: sidebar-markdown must load after chat/text. This file://
+// fixture has no Vite asset server, so embed the same SVGs as the relative URLs.
+const chatStyles = readStyles(
+  "styles/base",
+  "styles/chat/startup-layout",
+  "styles/chat/text",
+  "styles/sidebar-markdown",
+).replaceAll(
+  /url\("\.\.\/\.\.\/assets\/markdown-masks\/([\w-]+\.svg)\?no-inline"\)/gu,
+  (_, file: string) => {
+    const svg = readStyleSheet("ui/src/assets/markdown-masks/" + file);
+    return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
+  },
+);
+
 function chatDocument(body: string, theme: "dark" | "light") {
   return styleDocument(
-    readStyles(
-      "styles/base",
-      "styles/chat/startup-layout",
-      "styles/chat/text",
-      "styles/sidebar-markdown",
-    ),
+    chatStyles,
     body,
     theme === "light" ? 'data-theme="light" data-theme-mode="light"' : 'data-theme="dark"',
   );

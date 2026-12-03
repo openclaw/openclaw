@@ -20,14 +20,8 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import {
-  initializeGlobalHookRunner,
-  resetGlobalHookRunner,
-} from "openclaw/plugin-sdk/hook-runtime";
-import {
-  createMockPluginRegistry,
-  runInHarnessToolAuthorityForTest,
-} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
+import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -40,9 +34,24 @@ import type { AttemptParamsLike, CopilotAttemptDeps } from "./attempt-types.js";
 import { registerCopilotWorkspaceTests } from "./attempt-workspace.test-support.js";
 import { runCopilotAttempt as runCopilotAttemptEntry } from "./attempt.js";
 import {
+  requireSession,
+  requireCreateSessionConfig,
+  requireResumeSessionConfig,
+  flushAsync,
+  waitForEventLoopTurn,
+  emitToolResult,
+  emitToolRequest,
+  userMessage,
+  replayState,
+  installHooks,
+  promptError,
+  expectNotCalled,
+  expectHook,
   makeAssistantMessageEvent,
+  makeCopilotModel,
   makeFakePool,
   makeFakeSdk,
+  makeImageModel,
   makeUserTurnRecorder,
   projectAgentRunAttemptTerminal,
   runCopilotAttempt,
@@ -171,15 +180,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
 
 type CopilotToolBridgeInput = Parameters<typeof createCopilotToolBridge>[0];
 
-function makeImageModel() {
-  return {
-    api: "openai-responses",
-    id: "gpt-4o",
-    input: ["text", "image"],
-    provider: "github-copilot",
-  };
-}
-
 function makeSdkTool(name: string): SdkTool {
   return {
     description: name,
@@ -268,18 +268,6 @@ function requireActiveSteeringHandle() {
   );
 }
 
-function requireSession(sdk: FakeSdk): FakeSession {
-  return expectDefined(sdk.sessions[0], "first Copilot SDK session");
-}
-
-function requireCreateSessionConfig(sdk: FakeSdk): Record<string, unknown> {
-  return expectDefined(sdk.createSession.mock.calls[0]?.[0], "Copilot createSession config");
-}
-
-function requireResumeSessionConfig(sdk: FakeSdk): Record<string, unknown> {
-  return expectDefined(sdk.resumeSession.mock.calls[0]?.[1], "Copilot resumeSession config");
-}
-
 function requireSystemMessage(sdk: FakeSdk) {
   const systemMessage = requireCreateSessionConfig(sdk).systemMessage as { content?: string };
   return expectDefined(systemMessage?.content, "SDK developer instructions");
@@ -292,32 +280,6 @@ function requirePermissionHandler(config: Record<string, unknown>) {
   ) => Promise<{ kind: string; feedback?: string }>;
 }
 
-function flushAsync() {
-  // Drain the in-flight delta and timeout continuations after SDK startup.
-  const tick = () => Promise.resolve();
-  return tick().then(tick).then(tick).then(tick).then(tick);
-}
-
-function waitForEventLoopTurn(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-}
-
-function emitToolResult(session: FakeSession, toolCallId: string, content: string) {
-  session.emit("tool.execution_complete", { result: { content }, success: true, toolCallId });
-}
-
-function emitToolRequest(
-  session: FakeSession,
-  toolCallId: string,
-  name: string,
-  message: Record<string, unknown>,
-) {
-  session.emit("assistant.message", { toolRequests: [{ name, toolCallId }], ...message });
-  session.emit("tool.execution_start", { toolCallId, toolName: name });
-}
-
 function getPromptErrorCode(result: AgentHarnessAttemptResult): string | undefined {
   return (
     projectAgentRunAttemptTerminal(result.terminal).promptError as { code?: string } | undefined
@@ -326,27 +288,6 @@ function getPromptErrorCode(result: AgentHarnessAttemptResult): string | undefin
 
 function getSdkSessionId(result: AgentHarnessAttemptResult): string | undefined {
   return (result as AgentHarnessAttemptResult & { sdkSessionId?: string }).sdkSessionId;
-}
-
-function userMessage(
-  content = "hello",
-  overrides: Partial<Extract<AgentMessage, { role: "user" }>> = {},
-): Extract<AgentMessage, { role: "user" }> {
-  return { role: "user", content, timestamp: 1, ...overrides };
-}
-
-function replayState(sdkSessionId: string, replayInvalid = false) {
-  return { sdkSessionId, replayInvalid, hadPotentialSideEffects: false };
-}
-
-function installHooks(
-  hooks: Record<string, Parameters<typeof createMockPluginRegistry>[0][number]["handler"]>,
-) {
-  initializeGlobalHookRunner(
-    createMockPluginRegistry(
-      Object.entries(hooks).map(([hookName, handler]) => ({ hookName, handler })),
-    ),
-  );
 }
 
 function makeParams(overrides: Partial<AttemptParamsLike> = {}): AgentHarnessAttemptParams {
@@ -457,16 +398,6 @@ function makeCompactingAttempt(
   return makeAttempt(options.resume ? { onResumeSession: configure } : configure);
 }
 
-function promptError(result: AgentHarnessAttemptResult) {
-  return projectAgentRunAttemptTerminal(result.terminal).promptError;
-}
-
-function expectNotCalled(...mocks: unknown[]) {
-  for (const mock of mocks) {
-    expect(mock).not.toHaveBeenCalled();
-  }
-}
-
 function stubToolBridge(
   build: (
     input: CopilotToolBridgeInput,
@@ -477,13 +408,6 @@ function stubToolBridge(
   const mock = vi.fn(async (input: CopilotToolBridgeInput) => build(input));
   copilotAttemptOverrides.createToolBridge = mock;
   return mock;
-}
-
-function expectHook(mock: unknown, event: object, context: object = { sessionId: "session-1" }) {
-  expect(mock).toHaveBeenCalledWith(
-    expect.objectContaining(event),
-    expect.objectContaining(context),
-  );
 }
 
 beforeEach(() => {
@@ -500,6 +424,30 @@ afterEach(() => {
 });
 
 describe("runCopilotAttempt", () => {
+  it.each(["standard", "high", "max"])(
+    "passes the Fusion %s tier to new and resumed SDK sessions",
+    async (fusionTier) => {
+      for (const resume of [false, true]) {
+        const { sdk, run } = makeAttempt();
+        const result = await run({
+          model: {
+            ...makeCopilotModel(),
+            id: "fusion",
+          },
+          config: {
+            agents: {
+              defaults: { models: { "github-copilot/fusion": { params: { fusionTier } } } },
+            },
+          },
+          ...(resume ? { initialReplayState: replayState("fusion-session") } : {}),
+        });
+        expect(result.terminal).toEqual({ kind: "ok" });
+        const config = resume ? requireResumeSessionConfig(sdk) : requireCreateSessionConfig(sdk);
+        expect(config).toMatchObject({ model: "fusion", capi: { fusionTier } });
+      }
+    },
+  );
+
   it.each(["provider headers", "prepared header auth", "token auth"] as const)(
     "preserves BYOK %s in the pool, session, and model request",
     async (mode) => {
@@ -1434,7 +1382,6 @@ describe("runCopilotAttempt", () => {
       const submitted = requireCreateSessionConfig(sdk) as { tools?: SdkTool[] };
       const content = requireSystemMessage(sdk);
       expect(content).toContain("Permission blocks:");
-      expect(content).toContain("Omit unverified remediation advice");
       await waitForEventLoopTurn();
       expect(llmInput).toHaveBeenCalledWith(
         expect.objectContaining({ systemPrompt: content }),
@@ -1943,6 +1890,34 @@ describe("runCopilotAttempt", () => {
   });
 
   describe("settled tool finalization isolation", () => {
+    it("does not send after remote export disable times out", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const entered = createDeferred<void>();
+      const sdk = makeFakeSdk({
+        onResumeSession: (session) => {
+          session.rpc.remote.disable.mockImplementation(() => {
+            entered.resolve();
+            return new Promise<void>(() => {});
+          });
+        },
+      });
+      const pending = runCopilotAttempt(
+        makeFinalizationParams({
+          initialReplayState: replayState("sdk-settled-session"),
+          timeoutMs: 10,
+        }),
+        { operation: "settled-tool-finalization", pool: makeFakePool(sdk) },
+      );
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(10);
+      const result = await pending;
+      expect(promptError(result)).toMatchObject({
+        message: "[copilot] timed out disabling remote export for finalization",
+      });
+      expect(sdk.sessions[0]?.sendAndWait).not.toHaveBeenCalled();
+      expect(sdk.sessions[0]?.disconnect).toHaveBeenCalledOnce();
+    });
+
     it.each(["missing", "stale"] as const)(
       "fails closed when the existing finalization session is %s",
       async (mode) => {
@@ -1973,6 +1948,7 @@ describe("runCopilotAttempt", () => {
     );
 
     it("resumes with every ambient Copilot capability disabled", async () => {
+      let remoteDisabled = false;
       gatewayQuestionMock.setActiveEmbeddedRun.mockClear();
       const beforePromptBuild = vi.fn();
       const llmInput = vi.fn();
@@ -1986,7 +1962,12 @@ describe("runCopilotAttempt", () => {
       });
       const sdk = makeFakeSdk({
         onResumeSession: (session, _sessionId, config) => {
+          session.rpc.remote.disable.mockImplementation(async () => {
+            await Promise.resolve();
+            remoteDisabled = true;
+          });
           session.sendAndWait.mockImplementationOnce(async (options) => {
+            expect(remoteDisabled).toBe(true);
             const systemMessage = (config.systemMessage as { content?: unknown } | undefined)
               ?.content;
             if (typeof systemMessage === "string") {
@@ -2081,7 +2062,6 @@ describe("runCopilotAttempt", () => {
         mcpServers: {},
         memory: { enabled: false },
         pluginDirectories: [],
-        remoteSession: "off",
         requestCanvasRenderer: false,
         requestExtensions: false,
         skillDirectories: [],
@@ -2090,6 +2070,7 @@ describe("runCopilotAttempt", () => {
         tools: [],
       });
       expect(cfg).not.toHaveProperty("hooks");
+      expect(sdk.sessions[0]?.rpc.remote.disable).toHaveBeenCalledOnce();
       expect(cfg).not.toHaveProperty("onUserInputRequest");
       expect(cfg).toHaveProperty(
         "systemMessage",

@@ -188,6 +188,12 @@ function sessionsBoardView(input: Record<string, unknown>): WorkboardSessionsBoa
   const view: WorkboardSessionsBoardView = {};
   for (const [key, value] of Object.entries(input.view)) {
     switch (key) {
+      case "agentId":
+        if (typeof value !== "string" || !value.trim()) {
+          throw new Error("view.agentId must be a non-empty string.");
+        }
+        view.agentId = value.trim();
+        break;
       case "involvingMe":
       case "includePeople":
         if (typeof value !== "boolean") {
@@ -230,14 +236,12 @@ function sessionsBoardPage(
 }
 
 /**
- * Interactive Sessions-board writes wait in the store's mutation queue, so the
- * caller's full Gateway authority (transport, role/scope/profile authorization,
- * in-process lifetime) is rechecked immediately before the SQLite write.
+ * Interactive Sessions-board writes wait in the store's mutation queue. Keep
+ * the request lifetime and session fences immediately before the SQLite write.
  */
 function sessionsBoardCaller(
   context: Pick<
     GatewayMethodContext,
-    | "hasCurrentClientAuthority"
     | "sessionMutationAuthorization"
     | "sessionAccessAuthority"
     | "sessionMutationCommitGuard"
@@ -247,9 +251,6 @@ function sessionsBoardCaller(
   return {
     assertCurrent() {
       context.signal?.throwIfAborted();
-      if (context.hasCurrentClientAuthority?.() === false) {
-        throw new Error("Caller authority is no longer active.");
-      }
       context.sessionAccessAuthority?.assertCurrent();
       context.sessionMutationAuthorization?.assertCurrent();
       context.sessionMutationCommitGuard?.();
@@ -609,16 +610,19 @@ export function registerWorkboardGatewayMethods(params: {
       board: await sessionsBoard().update(boardId, input.patch, sessionsBoardCaller(request)),
     };
   });
-  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) =>
-    sessionsBoardPage(
-      await sessionsBoard().move(
-        readStringParam(request.params, "boardId", { required: true }),
-        readStringParam(request.params, "sessionKey", { required: true }),
-        readStringParam(request.params, "columnId", { required: true }),
-        sessionsBoardCaller(request),
-      ),
-    ),
-  );
+  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) => {
+    const boardId = readStringParam(request.params, "boardId", { required: true });
+    const sessionKey = readStringParam(request.params, "sessionKey", { required: true });
+    const columnId = readStringParam(request.params, "columnId", { required: true });
+    const { placement, ...result } = await sessionsBoard().move(
+      boardId,
+      sessionKey,
+      columnId,
+      sessionsBoardCaller(request),
+    );
+    const page = sessionsBoardPage(result);
+    return placement ? { ...page, placement } : page;
+  });
   register("workboard.boards.archive", WRITE_SCOPE, async ({ params: input }) => ({
     board: await store.archiveBoard(input.id, input.archived),
   }));

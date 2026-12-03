@@ -367,10 +367,11 @@ syncBuiltinESMExports();
     }
   });
 
-  it("explains how to recover when a shallow checkout cannot resolve the beta merge base", () => {
+  it.each([false, true])("explains shallow history recovery (%s)", (canonicalMain) => {
     const origin = tempDirs.make("openclaw-shallow-release-origin-");
     git(origin, ["init", "-q", "-b", "main"]);
     git(origin, ["config", "commit.gpgsign", "false"]);
+    writeFileSync(join(origin, "CHANGELOG.md"), createReleaseNotesFixtureLines().join("\n"));
     commitAll(origin, "chore: baseline");
     git(origin, ["tag", "--no-sign", "v2026.7.1"]);
     commitAll(origin, "chore: candidate");
@@ -381,10 +382,10 @@ syncBuiltinESMExports();
     git(cwd, ["fetch", "-q", "--depth=1", "origin", "tag", "v2026.7.1"]);
 
     const result = runVerifier(cwd, {
-      base: "v2026.7.1",
+      base: canonicalMain ? "HEAD" : "v2026.7.1",
       target: "HEAD",
-      version: "2026.7.2-beta.1",
-      mainRef: null,
+      version: canonicalMain ? "2026.7.1" : "2026.7.2-beta.1",
+      mainRef: canonicalMain ? "v2026.7.1" : null,
       write: false,
     });
 
@@ -608,7 +609,6 @@ syncBuiltinESMExports();
       "Copilot",
       "copilot",
       "COPILOT",
-      "release-helper[api]",
     ]) {
       expect(isEligibleHandle(handle)).toBe(false);
     }
@@ -709,7 +709,6 @@ process.exitCode = errors.length ? 1 : 0;
     "cumulative-wrong-record",
     "cumulative-conflicting-origin",
     "proxy",
-    "cli-multiline",
     "mixed-transport",
     "unrelated",
     "no-evidence",
@@ -843,7 +842,6 @@ process.exitCode = errors.length ? 1 : 0;
         '  if (mode === "transport") { errors.length = 0; console.error("authentication failed"); process.exitCode = 1; }',
         "}",
         'if (mode === "proxy" && errors.length) { console.error("octopool: graphql delegated to personal token"); console.error("error: GraphQL request failed"); }',
-        'if (mode === "cli-multiline" && errors.length) { console.error("gh: Missing issue"); console.error("Missing issue"); }',
         'if (mode === "mixed-transport" && errors.length) console.error("ECONNRESET");',
         "console.log(JSON.stringify({ data, errors }));",
         "process.exitCode ||= errors.length ? 1 : 0;",
@@ -880,17 +878,7 @@ process.exitCode = errors.length ? 1 : 0;
       env: { RECOVERY_CASE: mode, PATH: cwd + ":" + process.env.PATH },
     });
     expect(readFileSync(evidencePath, "utf8")).toBe(evidenceBytes);
-    if (
-      ![
-        "source",
-        "late",
-        "adaptation",
-        "cumulative",
-        "proxy",
-        "cli-multiline",
-        "unrelated",
-      ].includes(mode)
-    ) {
+    if (!["source", "late", "adaptation", "cumulative", "proxy", "unrelated"].includes(mode)) {
       expect(result.status, result.stderr).not.toBe(0);
       return;
     }
@@ -2533,13 +2521,13 @@ console.log(JSON.stringify({ data }));
     expect(JSON.parse(readFileSync(manifest, "utf8")).source.directCommits).toBe(0);
   });
 
-  it.each(["missing", "mixed", "wrong-path", "non-null"])(
+  it.each(["missing", "mixed", "wrong-path", "non-null", "auth-diagnostic"])(
     "preserves optional missing-user semantics at the CLI boundary: %s",
     (mode) => {
       const { cwd, base } = seedRepository("openclaw-release-optional-user-", "main");
       const target = commitAll(
         cwd,
-        "chore: source\n\nCo-authored-by: Former <123+former-user@users.noreply.github.com>\nCo-authored-by: Verified <456+verified-user@users.noreply.github.com>",
+        "chore: source\n\nCo-authored-by: Former <123+former-user@users.noreply.github.com>\nCo-authored-by: Former Again <234+former-again@users.noreply.github.com>\nCo-authored-by: Verified <456+verified-user@users.noreply.github.com>",
       );
       const gh = join(cwd, "gh");
       writeFileSync(
@@ -2550,12 +2538,17 @@ const mode = ${JSON.stringify(mode)};
 const data = {}, errors = [];
 for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) data[alias] = { object: { associatedPullRequests: { nodes: [], pageInfo: { hasNextPage: false } }, author: { user: { login: "steipete" } } } };
 for (const [, alias, login] of query.matchAll(/(u\\d+): user\\(login: "([^"]+)"\\)/g)) {
-  data[alias] = login === "former-user" && mode !== "non-null" ? null : { __typename: "User", login };
-  if (login === "former-user") errors.push({ type: "NOT_FOUND", path: mode === "wrong-path" ? [alias, "login"] : [alias], message: "Could not resolve to a User" });
+  const missing = login === "former-user" || login === "former-again";
+  data[alias] = missing && mode !== "non-null" ? null : { __typename: "User", login };
+  if (missing) errors.push({ type: "NOT_FOUND", path: mode === "wrong-path" ? [alias, "login"] : [alias], message: "Could not resolve to a User with the login of '" + login + "'." });
 }
 if (errors.length && mode === "mixed") errors.push({ type: "FORBIDDEN", path: ["unrelated"], message: "Resource not accessible" });
 console.log(JSON.stringify({ data, ...(errors.length ? { errors } : {}) }));
-if (errors.length) { for (const error of errors) console.error("gh: " + error.message); process.exitCode = 1; }
+if (errors.length) {
+  console.error("gh: " + errors.map(error => error.message).join("\\n"));
+  if (mode === "auth-diagnostic") console.error("gh: Bad credentials (HTTP 401)");
+  process.exitCode = 1;
+}
 `,
       );
       chmodSync(gh, 0o755);
@@ -2570,13 +2563,16 @@ if (errors.length) { for (const error of errors) console.error("gh: " + error.me
       });
       if (mode !== "missing") {
         expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("GitHub GraphQL errors");
+        expect(result.stderr).toContain(
+          mode === "auth-diagnostic" ? "Bad credentials (HTTP 401)" : "GitHub GraphQL errors",
+        );
         expect(readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8")).toBe(before);
       } else {
         expect(result.status, result.stderr).toBe(0);
         const output = readFileSync(manifest, "utf8");
         expect(output).toContain("verified-user");
         expect(output).not.toContain('"former-user"');
+        expect(output).not.toContain('"former-again"');
         expect(JSON.parse(result.stdout).errors).toEqual([]);
       }
     },

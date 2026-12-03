@@ -1,5 +1,4 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { streamSimple } from "openclaw/plugin-sdk/llm";
 import {
   definePluginEntry,
@@ -24,15 +23,23 @@ import {
   normalizeModelCompat,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
-import { streamWithPayloadPatch } from "openclaw/plugin-sdk/provider-stream-shared";
+import {
+  streamWithPayloadPatch,
+  wrapProviderPayloadHook,
+} from "openclaw/plugin-sdk/provider-stream-shared";
 import { fetchMinimaxUsage } from "openclaw/plugin-sdk/provider-usage";
-import { normalizeOptionalString, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  normalizeOptionalString,
+  isRecord,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isMiniMaxModernModelId,
   MINIMAX_DEFAULT_MODEL_ID,
   MINIMAX_TEXT_MODEL_ORDER,
 } from "./api.js";
 import { buildMinimaxImageGenerationProvider } from "./image-generation-provider.js";
+import { buildMinimaxModelDiscovery } from "./live-model-discovery.js";
 import {
   buildMinimaxApiModelDefinition,
   MINIMAX_API_BASE_URL,
@@ -41,11 +48,7 @@ import {
 import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
-import {
-  buildMinimaxModelDiscovery,
-  buildMinimaxProvider,
-  resolveMinimaxCatalogBaseUrl,
-} from "./provider-catalog.js";
+import { buildMinimaxProvider, resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
 import {
   createMinimaxPortalProvider,
   createMinimaxProvider,
@@ -55,6 +58,7 @@ import { buildMinimaxSpeechProvider } from "./speech-provider-factory.js";
 import { createMiniMaxWebSearchProvider } from "./src/minimax-web-search-provider.js";
 import {
   isMinimaxM31ModelId,
+  isMinimaxLegacyThinkingModel,
   MINIMAX_M31_MODEL_ID,
   MINIMAX_M31_THINKING_LEVELS,
 } from "./thinking.js";
@@ -66,7 +70,34 @@ const M31_MAX_TOKENS = buildMinimaxApiModelDefinition(MINIMAX_M31_MODEL_ID).maxT
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const underlying = FAST_MODE_HOOKS.wrapStreamFn?.(ctx) ?? ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
-    if ((ctx.sourceApi ?? model.api) !== "anthropic-messages" || !isMinimaxM31ModelId(model.id)) {
+    if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
+      return underlying(model, context, options);
+    }
+    if (
+      !isMinimaxLegacyThinkingModel(model.id) &&
+      ((ctx.thinkingLevel === undefined && options?.reasoning === undefined) ||
+        (ctx.thinkingLevel === "adaptive" &&
+          asOptionalRecord(model.compat)?.defaultThinkingLevel === "adaptive" &&
+          (options?.reasoning === undefined || options.reasoning === "high")))
+    ) {
+      // The host lowers adaptive to high; this provider default means no wire control.
+      // Remove the SDK's implicit disabled field before explicit caller payload hooks.
+      return underlying(model, context, {
+        ...options,
+        reasoning: undefined,
+        onPayload: wrapProviderPayloadHook(
+          options?.onPayload,
+          (_body, result) => result,
+          (body) => {
+            if (isRecord(body) && isRecord(body.thinking) && body.thinking.type === "disabled") {
+              delete body.thinking;
+            }
+          },
+          true,
+        ),
+      });
+    }
+    if (!isMinimaxM31ModelId(model.id)) {
       return underlying(model, context, options);
     }
     const requested = options?.reasoning ?? ctx.thinkingLevel;
@@ -149,10 +180,16 @@ function resolveMinimaxDynamicModel(params: {
   });
 }
 
-async function resolveApiCatalog(ctx: ProviderCatalogContext) {
+async function resolveApiCatalog(ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> {
   const auth = ctx.resolveProviderApiKey(API_PROVIDER_ID);
   if (!auth.apiKey) {
     return null;
+  }
+  if (!normalizeOptionalString(auth.discoveryApiKey) && isNonSecretApiKeyMarker(auth.apiKey)) {
+    return {
+      providers: {},
+      outcomes: [{ provider: API_PROVIDER_ID, profileId: auth.profileId, status: "unavailable" }],
+    };
   }
   const defaults = buildMinimaxProvider(ctx.env);
   const providerConfig = {
@@ -243,7 +280,7 @@ function createOAuthHandler(region: MiniMaxRegion) {
   return async (ctx: ProviderAuthContext): Promise<ProviderAuthResult> => {
     const progress = ctx.prompter.progress(`Starting MiniMax OAuth (${regionLabel})…`);
     try {
-      const { loginMiniMaxPortalOAuth } = await import("./oauth.runtime.js");
+      const { loginMiniMaxPortalOAuth } = await import("./oauth.js");
       const result = await loginMiniMaxPortalOAuth({
         openUrl: ctx.openUrl,
         note: (message, title) => ctx.prompter.note(message, title),
@@ -255,10 +292,6 @@ function createOAuthHandler(region: MiniMaxRegion) {
       });
 
       progress.stop("MiniMax OAuth complete");
-
-      if (result.notification_message) {
-        await ctx.prompter.note(result.notification_message, "MiniMax OAuth");
-      }
 
       const baseUrl = result.resourceUrl || defaultBaseUrl;
 
@@ -289,18 +322,13 @@ function createOAuthHandler(region: MiniMaxRegion) {
           },
         },
         notes: [
-          "MiniMax OAuth tokens auto-refresh. Re-run login if refresh fails or access is revoked.",
+          "MiniMax OAuth tokens auto-refresh.",
           `Base URL defaults to ${defaultBaseUrl}. Override models.providers.${PORTAL_PROVIDER_ID}.baseUrl if needed.`,
           ...(result.notification_message ? [result.notification_message] : []),
         ],
       });
     } catch (err) {
-      const errorMsg = formatErrorMessage(err);
-      progress.stop(`MiniMax OAuth failed: ${errorMsg}`);
-      await ctx.prompter.note(
-        "If OAuth fails, verify your MiniMax account has portal access and try again.",
-        "MiniMax OAuth",
-      );
+      progress.stop();
       throw err;
     }
   };
@@ -385,7 +413,7 @@ export default definePluginEntry({
       },
       auth: [createMinimaxOAuthMethod("global"), createMinimaxOAuthMethod("cn")],
       refreshOAuth: async (credential, config) => {
-        const { refreshMiniMaxPortalOAuthCredential } = await import("./oauth.runtime.js");
+        const { refreshMiniMaxPortalOAuthCredential } = await import("./oauth.js");
         return await refreshMiniMaxPortalOAuthCredential(
           credential,
           config === undefined

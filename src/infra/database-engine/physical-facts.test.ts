@@ -4,6 +4,7 @@ import { getEnvironmentData, threadId } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { readAgentDatabaseSchemaVersion } from "../../state/openclaw-agent-db-schema-read.js";
+import { requireStatePostgresPhysicalFacts } from "../../state/openclaw-state-db-schema-version.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import {
   beginPostgresReadOnlyTransaction,
@@ -17,11 +18,7 @@ import {
   physicalFactsTestEntrypoint,
   type PhysicalFactsTestResult,
 } from "./physical-facts-runtime.test-support.js";
-import {
-  admitPostgresPhysicalFacts,
-  getPostgresPhysicalFacts,
-  requireNativeDatabaseFile,
-} from "./physical-facts.js";
+import { admitPostgresPhysicalFacts, requireNativeDatabaseFile } from "./physical-facts.js";
 import { assertPostgresCatalog, readPostgresCatalog } from "./postgres-catalog.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
@@ -116,8 +113,9 @@ it.each([
           true,
         );
       } else {
-        // This release reads state admission directly; the retained facts must stay absent.
-        expect(getPostgresPhysicalFacts(db)).toBeUndefined();
+        expect(() => requireStatePostgresPhysicalFacts(db)).toThrow(
+          "Missing PostgreSQL physical schema admission",
+        );
       }
       expect(getSqliteReadOperationRevision(db)).toBeUndefined();
     };
@@ -195,10 +193,10 @@ describe.skipIf(!connection)("PostgreSQL physical admission", () => {
       expect(result).toMatchObject({
         catalogReads: [1, 1, 2, 3],
         nativeHasParents: false,
-        facts: { engine: "postgres", namespace, storeId, version: 7 },
+        facts: { engine: "postgres", namespace, storeId, version: 7, minReader: 7 },
         writtenName: "written",
         reusedAdmissionId: result.facts.admissionId,
-        versionError: expect.stringContaining("metadata identity or version mismatch"),
+        versionError: expect.stringContaining("requires minimum reader 8"),
         missingError: expect.stringContaining("restore the matching PostgreSQL schema and anchor"),
       });
       const partial = (kind: string, value: object) =>

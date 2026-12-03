@@ -9,11 +9,8 @@ import { getRuntimeConfig } from "../../../config/io.js";
 import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
 import { upsertPresence } from "../../../infra/system-presence.js";
-import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
-import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../../../shared/operator-scope-compat.js";
-import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../../skills/runtime/remote.js";
 import { classifyTailscaleLogin } from "../../../state/user-profiles-tailscale-login.js";
 import {
   isBrowserCopilotClient,
@@ -34,11 +31,10 @@ import {
   prepareGatewayLocalUserIngress,
 } from "../../local-user-ingress.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
-import { serializeEventPayload } from "../../node-registry.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
-import { openclawIdTunnelRolePolicy } from "../../openclaw-id/tunnel-principal.js";
+import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
-import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
+import { operatorRoleSubject } from "../../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../../operator-role-policy.js";
 import {
   buildPluginNodeCapabilityScopedHostUrl,
@@ -58,14 +54,16 @@ import {
   resolveEffectiveConnectionScopes,
   resolveGatewayConnectPolicyFailure,
 } from "./connect-admission.js";
+import { completeGatewayConnectDeviceTokens } from "./connect-device-tokens.js";
 import { sendGatewayHello } from "./connect-hello.js";
-import { prepareGatewayNodeConnect } from "./connect-node-session.js";
+import { prepareGatewayNodeConnect, registerGatewayNodeSession } from "./connect-node-session.js";
 import {
   bindGatewayConnectOperatorAccess,
   prepareGatewayConnectOperatorAccess,
   prepareGatewayConnectOperatorDeviceSource,
   rejectGatewayConnectOperatorAccess,
 } from "./connect-operator-access.js";
+import { attachPublicationTransport } from "./connect-publication-transport.js";
 import {
   createGatewayConnectProfileLifecycle,
   resolveGatewayConnectProfileAdmission,
@@ -86,13 +84,16 @@ export async function attachAuthenticatedGatewayConnect(
   context: GatewayConnectPhaseContext,
   state: DeviceAuthorizedGatewayConnect,
 ): Promise<void> {
+  if (state.publicationTransport) {
+    await attachPublicationTransport(context, state);
+    return;
+  }
   const {
     socket,
     connId,
     remoteAddr,
     pluginSurfaceBaseUrl,
     pluginNodeCapabilities = [],
-    buildRequestContext,
     close,
     isClosed,
     clearHandshakeTimer,
@@ -213,7 +214,7 @@ export async function attachAuthenticatedGatewayConnect(
     assertCurrent: profileLifecycle.assertCurrent,
     recordTiming: context.recordAttachTiming,
   });
-  const rolesConfigured = isNamedOperatorRoleEnforcementEnabled(context.configSnapshot);
+  const rolesConfigured = Boolean(context.configSnapshot.gateway?.roles?.default);
   // Only an owner-bound ingress grant receives the shared owner role bypass;
   // an OpenClaw ID owner device is the Gateway owner.
   const openclawIdPrincipal =
@@ -246,6 +247,17 @@ export async function attachAuthenticatedGatewayConnect(
       rolesConfigured,
       openclawIdOwner: openclawIdPrincipal?.kind === "owner" && !linkedOwnerProfile,
     });
+  const effectiveScopes = remoteIngressPrincipal
+    ? deviceScopes
+    : authResult.delegation
+      ? [...authResult.delegation.scopes]
+      : resolveEffectiveConnectionScopes({
+          role,
+          deviceScopes,
+          verifiedIdentity: state.authPolicy.verifiedIdentity,
+          identityScopes: context.configSnapshot.gateway?.auth?.identityScopes,
+          upgradeReq: context.handler.upgradeReq,
+        });
   const identityStartedAt = performance.now();
   const profileAdmission = remoteIngressPrincipal
     ? { ok: true as const, prepared: undefined }
@@ -253,6 +265,7 @@ export async function attachAuthenticatedGatewayConnect(
         context,
         state,
         ownerProfileExpected,
+        connectionScopes: effectiveScopes,
         linkedOwnerProfile,
         authenticatedUserId,
         requestHeaders: context.handler.upgradeReq.headers,
@@ -265,37 +278,25 @@ export async function attachAuthenticatedGatewayConnect(
   }
   context.setConnectPhase?.("registration");
   const preparedProfile = profileAdmission.prepared;
+  await completeGatewayConnectDeviceTokens(state, preparedProfile?.authority);
   const authenticatedUserProfile =
     remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
   // Identity-derived scopes must be capped only after their durable profile is known.
   // Configured roles fail closed if profile storage or provider verification is unavailable.
   const scopesStartedAt = performance.now();
-  const effectiveScopes = remoteIngressPrincipal
-    ? deviceScopes
-    : authResult.delegation
-      ? [...authResult.delegation.scopes]
-      : resolveEffectiveConnectionScopes({
-          role,
-          deviceScopes,
-          verifiedIdentity: state.authPolicy.verifiedIdentity,
-          identityScopes: context.configSnapshot.gateway?.auth?.identityScopes,
-          upgradeReq: context.handler.upgradeReq,
-        });
-  // OpenClaw ID members are capped by their membership role, whatever the device requested.
-  const openclawIdRolePolicy =
-    role === "operator" ? openclawIdTunnelRolePolicy(openclawIdPrincipal) : undefined;
   const rolePolicy = remoteIngressPrincipal
     ? remoteIngressPrincipal.operatorRolePolicy
-    : openclawIdRolePolicy
-      ? openclawIdRolePolicy
-      : role === "operator" && !operatorOwner
-        ? resolveOperatorRolePolicyForAssignment(
+    : role === "operator" && !operatorOwner
+      ? openclawIdSubjectRolePolicy(openclawIdPrincipal, () =>
+          resolveOperatorRolePolicyForAssignment(
             authenticatedUserProfile?.profileId,
             preparedProfile?.authority.role ?? null,
             context.configSnapshot,
             preparedProfile?.authority.githubLogin ?? null,
-          )
-        : undefined;
+            operatorRoleSubject(preparedProfile?.authority),
+          ),
+        )
+      : undefined;
   const scopes = rolePolicy
     ? intersectOperatorScopes(effectiveScopes, rolePolicy.scopes)
     : effectiveScopes;
@@ -401,7 +402,7 @@ export async function attachAuthenticatedGatewayConnect(
     ...(context.handler.ingressAttribution.kind === "openclaw-id-tunnel"
       ? { openclawIdPeerKey: context.handler.ingressAttribution.peerKey }
       : {}),
-    ...(openclawIdPrincipal ? { openclawIdPrincipal, openclawIdRolePolicy } : {}),
+    ...(openclawIdPrincipal ? { openclawIdPrincipal } : {}),
     ...(authenticatedOperator ? { authenticatedOperator: true as const } : {}),
     ...(authenticatedControlUi ? { authenticatedControlUi: true as const } : {}),
     ...(controlUiAdmin ? { controlUiAdmin: true as const } : {}),
@@ -424,6 +425,7 @@ export async function attachAuthenticatedGatewayConnect(
       return;
     }
     internal.operatorDeviceTokenIdentity = source;
+    internal.operatorDeviceScopeCeiling = device ? Object.freeze([...deviceScopes]) : undefined;
     registrationStartedAt += performance.now() - sourceStartedAt;
   }
   const prepareLocalUserIngress = (profile = authenticatedUserProfile) =>
@@ -645,79 +647,7 @@ export async function attachAuthenticatedGatewayConnect(
     );
   }
   if (admittedNodePairing) {
-    const pairingGeneration = admittedNodePairing.generation?.key;
-    const requestContext = buildRequestContext();
-    const nodeSession = requestContext.nodeRegistry.register(nextClient, {
-      remoteIp: reportedClientIp,
-      pairingIdentity: admittedNodePairing.identity.key,
-      approvedSurface: admittedNodePairing.approvedSurface,
-      ...(pairingGeneration ? { pairingGeneration } : {}),
-    });
-    recordRemoteNodeInfo({
-      nodeId: nodeSession.nodeId,
-      connId: nodeSession.connId,
-      displayName: nodeSession.displayName,
-      platform: nodeSession.platform,
-      deviceFamily: nodeSession.deviceFamily,
-      commands: nodeSession.commands,
-      remoteIp: nodeSession.remoteIp,
-      pairingGeneration: nodeSession.pairingGeneration,
-    });
-    runDetachedConnectWork(
-      async () => {
-        await refreshRemoteNodeBins({
-          nodeId: nodeSession.nodeId,
-          platform: nodeSession.platform,
-          deviceFamily: nodeSession.deviceFamily,
-          commands: nodeSession.commands,
-          cfg: getRuntimeConfig(),
-          // The node socket is registered before macOS app command handlers finish warming.
-          // Delay only the connect-time probe; later skill refreshes use the live session.
-          readinessDelayMs: 5_000,
-          readinessSignal: context.handler.connectionWork.signal,
-        });
-      },
-      (err) =>
-        logGateway.warn(`remote bin check failed for ${nodeSession.nodeId}: ${formatForLog(err)}`),
-    );
-    const sendConnectSnapshot = async (event: string, payload: unknown) => {
-      if (pairingGeneration) {
-        await requestContext.nodeRegistry.sendEventRawForPairingGeneration(
-          nodeSession.nodeId,
-          pairingGeneration,
-          event,
-          serializeEventPayload(payload),
-        );
-        return;
-      }
-      await requestContext.nodeRegistry.sendEventForPairingIdentity({
-        nodeId: nodeSession.nodeId,
-        connId: nodeSession.connId,
-        pairingIdentity: admittedNodePairing.identity.key,
-        event,
-        payload,
-      });
-    };
-    runDetachedConnectWork(
-      async () => {
-        const cfg = await loadVoiceWakeConfig();
-        await sendConnectSnapshot("voicewake.changed", { triggers: cfg.triggers });
-      },
-      (err) =>
-        logGateway.warn(
-          `voicewake snapshot failed for ${nodeSession.nodeId}: ${formatForLog(err)}`,
-        ),
-    );
-    runDetachedConnectWork(
-      async () => {
-        const routing = await loadVoiceWakeRoutingConfig();
-        await sendConnectSnapshot("voicewake.routing.changed", { config: routing });
-      },
-      (err) =>
-        logGateway.warn(
-          `voicewake routing snapshot failed for ${nodeSession.nodeId}: ${formatForLog(err)}`,
-        ),
-    );
+    registerGatewayNodeSession(context, nextClient, admittedNodePairing);
   }
 
   await sendGatewayHello(context, state, pluginSurfaceUrls, authenticatedUserProfile?.profileId);

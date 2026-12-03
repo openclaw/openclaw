@@ -175,19 +175,28 @@ describe("Slack monitor dispatch", () => {
     expect(replyMock.mock.calls[0]?.[0]).toMatchObject({ WasMentioned: true });
   });
 
-  it("treats replies to bot threads as implicit mentions", async () => {
-    configure({ channels: { C1: { requireMention: true } } });
-    replyMock.mockResolvedValue({ text: "hi" });
-    await run({
-      text: "following up",
-      ts: "124",
-      thread_ts: "123",
-      parent_user_id: "bot-user",
-      channel_type: "channel",
-    });
-    expect(replyMock).toHaveBeenCalledTimes(1);
-    expect(replyMock.mock.calls[0]?.[0]).toMatchObject({ WasMentioned: true });
-  });
+  it.each([
+    ["ordinary", { parent_user_id: "bot-user" }],
+    ["broadcast", { subtype: "thread_broadcast", root: { user: "bot-user", ts: "123" } }],
+  ] as const)(
+    "treats an unmentioned %s reply to the bot as an implicit mention",
+    async (_, parent) => {
+      configure({
+        groupPolicy: "allowlist",
+        channels: { C1: { requireMention: true } },
+        implicitMentions: { replyToBot: true, threadParticipation: false },
+      });
+      await run(
+        { ...parent, text: "following up", ts: "124", thread_ts: "123", channel_type: "channel" },
+        true,
+      );
+      expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(replyMock.mock.calls[0]?.[0]).toMatchObject({
+        WasMentioned: true,
+        ImplicitMentionKinds: ["reply_to_bot"],
+      });
+    },
+  );
 
   it("keeps always-on message-tool-only turns private", async () => {
     configure(

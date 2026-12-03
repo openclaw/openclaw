@@ -95,10 +95,6 @@ export {
   retireSharedCodexAppServerClientIfCurrent,
   retainSharedCodexAppServerClientByInstanceId,
 } from "./shared-client-lifecycle.js";
-// Keep disposal preloaded and build-scoped: a prepared model registry can open
-// a client without a Codex harness in the Gateway registry that closes.
-const SHARED_CLIENT_DISPOSER = codexBuildSymbol("openclaw.codexAppServerClientDisposer");
-
 type CodexAppServerClientStartupOptions = Omit<
   Awaited<ReturnType<typeof resolveCodexAppServerClientStartContext>>,
   "usesNativeAuth" | "authProfileId"
@@ -1070,8 +1066,10 @@ export async function clearSharedCodexAppServerClientAndWait(
   }
 }
 
+// Keep the harness retirement callback build-scoped, and let Gateway shutdown
+// drain clients even when no Codex harness was registered.
 resolveGlobalSingleton(
-  SHARED_CLIENT_DISPOSER,
+  codexBuildSymbol("openclaw.codexAppServerClientDisposer"),
   () => clearSharedCodexAppServerClientAndWait,
   (dispose) => dispose(),
 );

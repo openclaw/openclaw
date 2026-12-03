@@ -92,9 +92,11 @@ export function controlUiStableChunkName(id: string): string | undefined {
   }
 
   switch (controlUiBootManifestKey(id)) {
+    case "ui/src/components/solid/registry-category-icon.tsx":
     case "ui/src/pages/plugins/catalog-grid.tsx":
     case "ui/src/pages/plugins/plugin-card.tsx":
-      // Catalogs already load both; a lazy skill reader must not split their first visit.
+    case "ui/src/pages/plugins/catalog-skeleton.tsx":
+      // Catalogs load these together; shared category icons must not pull in either page.
       return "plugin-catalog-runtime";
     case "ui/src/components/sandbox-host.ts":
     case "ui/src/lib/widget-sandbox-host.ts":
@@ -125,8 +127,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-composer-plus-menu-content";
     case "ui/src/pages/chat/chat-composer-capability-host.tsx":
     case "ui/src/pages/chat/composer-library-session.ts":
-      // Opened composer controls share the preloaded interaction runtime.
-      return "chat-interaction-runtime";
+      // The composer loads its capability dialogs on demand.
+      return "chat-composer-capabilities-runtime";
     case "ui/src/pages/chat/components/chat-ci-automation-control.tsx":
     case "ui/src/pages/chat/components/chat-ci-automation.tsx":
     case "ui/src/pages/chat/components/chat-ci-details.tsx":
@@ -156,9 +158,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "template-creator-runtime";
     case "ui/src/pages/templates/draft-navigation.ts":
     case "ui/src/i18n/locales/en-agents-home.ts":
-    case "ui/src/pages/labs/labs-feature-state.ts":
-    case "ui/src/pages/labs/templates-lab-feature.ts":
-      // Draft navigation and its Labs gate belong to the optional template flow.
+      // Draft navigation belongs to the optional template flow.
       return "template-draft-runtime";
     case "src/shared/dedupe-by-key.ts":
       // Config search shares this helper without loading optional session UI.
@@ -173,7 +173,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/session-git-diff.tsx":
     case "ui/src/lib/sessions/usage.ts":
     case "src/shared/weak-owner-map.ts":
-    case "src/shared/assistant-display-content.ts":
     case "src/shared/agent-run-status.ts":
     case "ui/src/app/assistant-media.ts":
     case "ui/src/lib/image-download.ts":
@@ -313,7 +312,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/chat-message-attachment-availability.ts":
     case "ui/src/pages/chat/components/chat-media-playback.ts":
     case "ui/src/pages/chat/components/chat-message-image-loading.ts":
-      return "chat-message-media-runtime";
+      return "chat-transcript-runtime";
     case "ui/src/pages/chat/chat-provider-review-controller.tsx":
       return "chat-provider-review";
     // Keep optional compression groups separate from code evaluated by text-only Chat.
@@ -341,12 +340,14 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/nodes/device-signing.noble.ts":
     case "ui/src/lib/nodes/device-signing.runtime.ts":
       return "device-signing-runtime";
+    case "src/shared/assistant-display-content.ts":
     case "ui/src/pages/chat/chat-live-events.runtime.ts":
     case "ui/src/pages/chat/chat-gateway.ts":
     case "ui/src/pages/chat/tool-stream.ts":
     case "ui/src/pages/chat/tool-stream-status.ts":
     case "ui/src/pages/chat/tool-stream-preamble.ts":
-      return "chat-live-events-runtime";
+      // Chat loads events and media together; keep both out of the route entry.
+      return "chat-transcript-runtime";
     case "ui/src/pages/chat/chat-mobile-host.runtime.tsx":
     case "ui/src/pages/chat/chat-mobile-scroll-fades.runtime.ts":
     case "ui/src/pages/chat/components/chat-mobile-people-grid.tsx":
@@ -384,6 +385,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/emoji-search-panel.tsx":
     case "ui/src/styles/emoji-search-panel.css":
       return "emoji-search-panel";
+    case "ui/src/i18n/locales/en-chat-composer.ts":
     case "ui/src/pages/chat/components/chat-composer-emoji-options.tsx":
     case "ui/src/pages/chat/components/chat-composer-emoji-engine.ts":
     case "ui/src/pages/chat/components/chat-composer-mention-menu-engine.ts":
@@ -413,9 +415,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "command-discovery-english";
     case "ui/src/i18n/locales/en-model-accounts.ts":
       return "model-account-settings-english";
-    case "ui/src/i18n/locales/en-session-organization-shared.ts":
-      // Settings, New Session, and Chat share this English copy.
-      return "chat-english";
     case "ui/src/i18n/locales/en-session-organization.ts":
       // Slash commands use shared labels; management copy loads with its own consumers.
       return "session-management-english";
@@ -423,6 +422,20 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "devices-page";
     case "ui/src/pages/plugins/plugins-page.tsx":
       return "plugins-page";
+    case "ui/src/lib/skills-shared.ts":
+    case "ui/src/lib/skills-grouping.ts":
+    case "ui/src/lib/skills/index.ts":
+    case "ui/src/i18n/locales/en-skill-library.ts":
+    case "ui/src/i18n/locales/en-skills-browser.ts":
+    case "ui/src/pages/skills/skill-status.tsx":
+      // Skills and Agents already load this presentation and its shared dependencies together.
+      return "skills-shared";
+    case "ui/src/pages/skills/skills-page.tsx":
+    case "ui/src/pages/skills/view.tsx":
+    case "ui/src/pages/skills/discovery-view.tsx":
+    case "ui/src/pages/skills/skill-page-boundary.tsx":
+      // Lists already load these together; skill detail pages keep their lazy imports.
+      return "skills-page";
     case "src/config/cron-limits.ts":
     case "src/cron/store/delivery-codec.ts":
     case "src/cron/stagger.ts":
@@ -440,8 +453,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/cron/webhook-url.ts":
       // These shared Cron owners already load together in Cron and Agents.
       return "cron-domain";
-    case "ui/src/lib/cron/model-suggestions.ts":
-    case "packages/model-catalog-core/src/configured-model-refs.ts":
     case "ui/src/styles/cron.css":
     case "ui/src/pages/cron/cron-page.tsx":
     case "ui/src/pages/cron/cron-page-state.ts":
@@ -451,13 +462,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/cron/event-source.ts":
     case "ui/src/pages/cron/human-owner.ts":
     case "ui/src/pages/cron/route-model.ts":
-    case "ui/src/pages/cron/run-transcript.tsx":
-    case "ui/src/pages/cron/suggestions.ts":
     case "ui/src/pages/cron/view-props.ts":
     case "ui/src/pages/cron/view-controls.tsx":
     case "ui/src/pages/cron/view-job-status.tsx":
-    case "ui/src/pages/cron/view-jobs-filter.tsx":
-    case "ui/src/pages/cron/view-list.tsx":
     case "ui/src/pages/cron/view-runs.tsx":
     case "ui/src/pages/cron/view.tsx":
     case "src/cron/run-link.ts":
@@ -512,7 +519,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/markdown-live.ts":
     case "ui/src/components/markdown-streaming.ts":
     case "ui/src/components/markdown-tokens.ts":
-      return "markdown-streaming-runtime";
+      // Only live Chat uses these; static Markdown still loads its own parser.
+      return "chat-transcript-runtime";
     case "ui/src/styles/session-panel-rail.css":
       // Inline consumers keep their text; the raw sheet shares the cross-route style group.
       return /[?&]inline(?:[=&]|$)/u.test(id) ? "session-panel-rail-inline" : undefined;
@@ -551,7 +559,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     return "markdown-highlight-runtime";
   }
   if (moduleIdIncludesPackage(id, "remend")) {
-    return "markdown-streaming-runtime";
+    return "chat-transcript-runtime";
   }
   if (
     moduleIdIncludesPackage(id, "dompurify") ||
@@ -643,6 +651,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 // Cross-route labels must not pull the New Session or Chat renderers.
                 modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
                 modules.add("ui/src/i18n/locales/en-session-people.ts");
+                modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 // Placement and delivery share retries without importing either route's bundle.
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 // Chat sends and New Session creation quote selections identically.

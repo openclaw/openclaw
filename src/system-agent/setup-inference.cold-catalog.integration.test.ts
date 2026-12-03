@@ -25,15 +25,7 @@ it.each([
   { name: "cancelled account listing", pinned: true, listing: "cancelled", succeeds: false },
 ] as const)("checks setup against a cold catalog: $name", async ({ pinned, listing, succeeds }) => {
   await withOpenClawTestState(
-    {
-      label: "setup-cold-catalog",
-      env: {
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        // The synthetic provider is local, not a request through the host proxy.
-        NO_PROXY: "127.0.0.1,localhost",
-        no_proxy: "127.0.0.1,localhost",
-      },
-    },
+    { label: "setup-cold-catalog", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
     async (state) => {
       const requests: string[] = [];
       const credentials: Array<string | undefined> = [];
@@ -199,7 +191,7 @@ it.each([
             runtime,
           );
           if (succeeds) {
-            expect(exits, JSON.stringify({ lines, requests, inferenceBodies })).not.toContain(1);
+            expect(exits, lines.join("\n")).not.toContain(1);
           } else {
             expect(exits).toContain(1);
             expect(lines.join("\n")).toContain("Unknown model: setup-provider/account-only-model");

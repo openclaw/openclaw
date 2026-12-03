@@ -52,6 +52,8 @@ Once session stores are admitted, authorization for direct session targets prepa
 
 `sessions.describe` and `sessions.get` are connection-bound observations. Disconnecting cancels further row-preparation retries, including preparation during authorization, after in-flight preparation settles. Reconnect and issue a new read to obtain a current result. Accepted session mutations retain their existing completion lifetime.
 
+Session rows include `modelDisplayName` when the Gateway already has the selected model's catalog name. Clients can show it before loading the model catalog. The name does not grant model access or identify the model serving a run.
+
 Changing a session's model or native runtime consent can wait for runtime preparation. During that wait, other sessions can still be created or updated. Changes to the same session remain ordered, and a prepared change is rejected if its captured session state changed before commit.
 
 Model-catalog reads in `sessions.create`, `sessions.patch`, `sessions.patchMany`, and Gateway copies through `sessions.catalog.continue` share a 20-second budget per request. A stalled catalog or canceled caller returns retryable `UNAVAILABLE` before the affected session change commits. `sessions.patchMany` retains ordered per-target outcomes; independent successful targets remain committed.
@@ -115,7 +117,7 @@ a terminal result no longer blocks a new request.
 - `sessions.files.assets` accepts `{ sessionKey, agentId?, path, refs }`, where `path` is the HTML file's returned `workspacePath` or `path`, and `refs` contains relative asset URLs resolved from its folder. It uses the same current session read boundary as `sessions.files.get`. Each call accepts at most 64 references of at most 4,096 characters, with a 1 MiB per-asset and 4 MiB aggregate byte cap before base64 encoding. Cloud repository inspection retains its stricter 256 KiB per-file preview cap and stopped-repository artifact availability. It returns `{ assets }`, with each entry either `{ ref, mimeType, content }` containing base64 bytes or `{ ref, error }`, where `error` is `not_found`, `too_large`, `outside_session_boundary`, or `unsupported`. Scheme, protocol-relative, and fragment-only references are unsupported. `canvas.document.preview` accepts session read access for caller-provided HTML and isolated sandbox metadata; it does not read session data.
 - `sessions.steer` is a deprecated alias for `chat.send` with `queueMode: "interrupt"`; removal follows the protocol deprecation policy.
 - `chat.abort` accepts an optional `sessionId` together with an exact `runId`. Use the physical session ID observed when selecting that run to reject a stale cancellation after the conversation is replaced. The fence must match both the current session and the selected local or worker run; it does not grant permission to cancel another caller's work. Omitting `sessionId` preserves existing exact-run and session-wide Stop behavior.
-- `sessions.abort` aborts active work for a session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies. Session-scoped `chat.abort { sessionKey }` covers those runs too, without cascading to children. When that run has a known run ID, `chat.abort` returns it in `runIds` and `sessions.abort` returns it as `abortedRunId`. Pass `key` plus optional `runId`, or `runId` alone for active runs the gateway can resolve to a session. Supplying `runId` keeps cancellation scoped to that run. When the selected run has already finished and no matching work remains, the call succeeds with `status: "no-active-run"` and `abortedRunId: null`. Set `clearQueued: true` on a key-only non-global request to also discard followup and lane queues owned by that session. Existing callers that omit `clearQueued` preserve those queues. The literal `global` key keeps the existing agent-qualified `chat.abort` ownership rules and does not perform non-global followup or lane cleanup.
+- `sessions.abort` aborts active work for a session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies. Session-scoped `chat.abort { sessionKey }` covers those runs too and cancels the children of the runs it stops; `sessions.abort` additionally stops children of earlier turns. When that run has a known run ID, `chat.abort` returns it in `runIds` and `sessions.abort` returns it as `abortedRunId`. Pass `key` plus optional `runId`, or `runId` alone for active runs the gateway can resolve to a session. Supplying `runId` keeps cancellation scoped to that run. When the selected run has already finished and no matching work remains, the call succeeds with `status: "no-active-run"` and `abortedRunId: null`. Set `clearQueued: true` on a key-only non-global request to also discard followup and lane queues owned by that session. Existing callers that omit `clearQueued` preserve those queues. The literal `global` key keeps the existing agent-qualified `chat.abort` ownership rules and does not perform non-global followup or lane cleanup.
 - `sessions.patch` updates session metadata/overrides and reports the normalized model ID plus effective `agentRuntime`. `contextWindow` accepts only an id advertised by the selected model's `contextWindows` array; `null` restores `contextWindowDefault`. Session organization fields and the per-session `model`, `thinkingLevel`, and `fastMode` overrides require `operator.write`, including clearing an override with `null`. The same field policy applies to `sessions.patchMany`. Context-window, verbose, trace, reasoning-visibility, tool, and other privileged overrides still require `operator.admin`; combining them with write-scoped fields does not lower that requirement. Only an admin model selection can persist as the configured agent default. On multi-user gateways, archive and restore additionally require the session creator or `operator.admin`; membership and assigned ownership do not grant archive access. Archive, restore, snooze, and wake patches require the caller-observed `sessionId` from `sessions.list` or `sessions.describe` as `expectedSessionId`; missing or changed targets fail without materializing or mutating a replacement. With `archived: true`, the Gateway protects agent main sessions (including `global` when global scope is configured) and the `unknown` sentinel; for every other real session it first fences new admission, cancels exact-session active, pending, queued, reply, embedded, and worker work, and waits for admission and runtime terminal-persistence drains before committing `archivedAt`. A cancellation, drain, or persistence failure returns retryable `UNAVAILABLE` and leaves the session unarchived. `sessions.patchMany` carries `expectedSessionId` per target, prepares archive targets in input order inside the same batch lifecycle fence, and returns ordered per-target outcomes. Spawn lineage (`spawnedBy`, `spawnedWorkspaceDir`, `spawnedCwd`, `spawnDepth`, `subagentRole`, `subagentControlScope`) is no longer publicly patchable; those facts are written once by trusted creation paths, and requests that still send them are rejected.
 - The `sessions.patch` receipt includes session metadata and resolved model/runtime facts. Its `entry` omits the saved `skillsSnapshot` and `systemPromptReport`; both snapshots remain persisted unchanged by display-metadata patches.
 - Automatic read acknowledgements use `unread: false` with `expectedMarkedUnreadAt` (`null` asserts no manual marker). `sessions.patchMany` carries this expectation on each target; a newer manual unread marker makes that target a successful no-op. A guarded acknowledgement cannot include another mutation.
@@ -124,7 +126,7 @@ a terminal result no longer blocks a new request.
 - `sessions.reset`, `sessions.delete`, and `sessions.compact` perform session maintenance. Explicit `agentId` values that cannot identify an agent are rejected before reset cleanup or mutation; they never fall back to the default agent. Manual transcript trimming streams stored events, retaining the requested tail and any background-result payloads it references rather than loading the entire transcript into memory. `sessions.reset` accepts an optional `expectedSessionId` from `sessions.list` or `sessions.describe`. If that session ID is no longer current when the reset enters its lifecycle fence, the Gateway rejects the request before interrupting work with `INVALID_REQUEST` and `error.details.reason: "session-changed"`; re-read the session before deciding whether to retry. Omitting the field preserves unconditional reset behavior. The guard does not reject changes that keep the same session ID, including metadata edits or another reset-in-place.
 - `sessions.delete` with `archivedOnly: true` requires an existing session to be archived, including when deletion enters its lifecycle fence. For an otherwise deletable key, a missing session succeeds with `deleted: false`, just as deletion without `archivedOnly` does. Explicit `expectedSessionId`, `expectedLifecycleRevision`, or `expectedSessionUpdatedAt` preconditions still reject a missing or changed session with `INVALID_REQUEST` and `error.details.reason: "session-changed"`; re-read the session before retrying.
 - `sessions.get` returns `{ messages }` containing recent messages from the OpenClaw-owned stored transcript for the selected session. It does not import external CLI transcripts. Use `sessions.describe` for session metadata and `chat.history` for the display-normalized conversation.
-- Chat execution still uses `chat.history`, `chat.send`, `chat.abort`, and `chat.inject`. Its `sessionInfo` uses the same aggregate `hasActiveRun` and optional complete-exact `activeRunIds` semantics as `sessions.list`. `chat.history` is display-normalized for UI clients: inline directive tags, plain-text tool-call XML payloads (`<tool_call>...</tool_call>`, `<function_call>...</function_call>`, `<tool_calls>...</tool_calls>`, `<function_calls>...</function_calls>`, and truncated tool-call blocks), and leaked ASCII/full-width model control tokens are stripped. Stored assistant visibility honors display, phase, and final-source facts first, then omits raw assistant text that trims to uppercase `NO_REPLY`; lowercase and wrapped forms remain visible. User text is never classified as silence. Oversized rows can be replaced with placeholders.
+- Chat execution still uses `chat.history`, `chat.send`, `chat.abort`, and `chat.inject`. Its `sessionInfo` uses the same aggregate `hasActiveRun` and optional complete-exact `activeRunIds` semantics as `sessions.list`. `chat.history` is display-normalized for UI clients: inline directive tags, plain-text tool-call XML payloads (`<tool_call>...</tool_call>`, `<function_call>...</function_call>`, `<tool_calls>...</tool_calls>`, `<function_calls>...</function_calls>`, and truncated tool-call blocks), and leaked ASCII/full-width model control tokens are stripped. Stored assistant history honors explicit visibility, phase, and delivery facts first. Otherwise, an answer consisting solely of `NO_REPLY` is hidden regardless of casing, including inside `<final>` tags with or without preceding inline reasoning. User text is never classified as silence. Oversized rows can be replaced with placeholders.
   For eligible Claude CLI bindings, `chat.history` merges external transcript messages with local messages. These merged snapshots remain byte-bounded; a terminal snapshot does not guarantee complete conversation history.
   Tail responses can include an opaque `deltaCursor`. Pass it back as `cursor` to `chat.history` or `chat.startup` instead of `offset` or `messageId`. A successful catch-up returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; replay each `messages` entry through the same reducer as a live `session.message` payload, then reconcile the optional bounded `inFlightRun` snapshot just like a normal tail response. Unchanged history returns an empty `messages` array with current session metadata and requested input receipts. `{ kind: "reset" }` means the cursor is invalid, stale, belongs to another session, crossed a reset, compaction, or branch selection, or is too far behind; fetch a normal tail page. Catch-up never returns a partial page or continuation: more than 200 raw events or its byte budget resets to a tail fetch. All history pages use a 512 KiB message budget; `maxBytes` can lower it. Oversized source rows, including indivisible display groups, become references with their original `__openclaw.id` and `truncated: true`. Read them through `chat.message.get`; stored transcript bytes stay unchanged.
   Tail, numeric-offset, and anchored `messageId` reads can return opaque `olderCursor` and `newerCursor` values. Pass either back as `cursor` with the same `sessionKey` and optional `agentId` to continue in that direction. These responses use the full-page shape, not the delta shape. Continue through empty pages while the directional cursor is present; hidden rows still advance the cursor. Cursors retain the selected physical session and transcript source; `windowReset: true` means that source is no longer available and the caller must reopen the history window. The response budget does not shorten error-recovery lookahead. Anchored reads and their continuations require current sharing access. After deletion removes the logical session entry but retains its transcript, direct history reads require `operator.admin`. `cron.history` separately validates access to its recorded automation run and transcript. Access is checked before loading history and again before publishing it.
@@ -137,7 +139,7 @@ a terminal result no longer blocks a new request.
 - `chat.pendingInputs.dismiss` (`operator.write`, or `operator.sessions.write` for the caller's own session, the same gate as `chat.predict`) hides retained pending inputs that ended `cancelled`. Pass `sessionKey`, optional `agentId`, the `sessionId` from `chat.history`, and `inputIds` (1 to 100). Nothing is deleted: like a queued-input withdrawal, each input stays retained as `cancelled` with its content and attachments, `chat.history` returns it as a content-less `display: false` row, and its `inputReceipts` entry reports `cancelled: true`, so clients retire their copies instead of resending them. Legacy interrupted rows are inert and excluded from this presentation. Queued inputs and inputs held by a settling turn are never touched: the request then changes nothing and returns `INVALID_REQUEST` with `details.code: "PENDING_INPUT_NOT_RETIRED"` and the affected `inputIds`. A replaced session returns `INVALID_REQUEST` without changing anything. Success returns `{ dismissedIds, runIds, missingIds }`: `runIds` lists the submission run IDs of every dismissed input (including ones dismissed earlier, so a retry is safe) for retiring local copies, and `missingIds` lists requested inputs that are no longer retained, which callers treat as already gone. Incognito sessions are rejected.
   Run-admission failures emit a terminal `chat` error only for classified storage failures or unknown persistence outcomes. All other admission failures return an RPC error without publishing a failed-turn terminal. Transcript-write failures continue through the normal terminal error lifecycle. A committed `sessions.create` still returns its session key, with `runStarted: false` and `runError` when the initial turn could not start. A disk-full error asks the operator to free space; an unknown write outcome does not attest that the message was saved.
 
-- `sessions.create` with `fork: true` checks the parent transcript against the child's selected runtime capacity and authored model caps. Native runtimes do not borrow the same model's API capacity. When the selected runtime has no known or configured capacity, the existing 100,000-token fork limit applies; oversized parents return `INVALID_REQUEST` before copying history.
+- An explicit chat fork (`sessions.create` with `fork: true`) on the built-in OpenClaw API runner copies the selected history into an independent child. The copied history remains searchable in the child even when it exceeds the model window. The child budgets its working context when it makes a model request; it does not shorten the parent transcript. Spawned forks and native runtimes keep their existing fork-size checks. For those checks, native runtimes do not borrow API capacity, and an unknown capacity falls back to 100,000 tokens.
 - `sessions.create.fastMode` accepts `true`, `false`, or `"auto"` and persists that speed override before the initial turn starts.
 - `sessions.create.idempotencyKey` binds one creation request to its authenticated principal or device in the selected agent store for five minutes after commit. Retries with the same parameters replay the original session, including after a Gateway restart; changed parameters are rejected. Replay checks current access and refuses a deleted or reset session incarnation, even when reset retained its session ID. Renaming the original label does not change this binding. Replay does not prepare a workspace, allocate a worker, or send the initial message again. A restarted Gateway returns `creationReplayed: true` and `runStarted: false`: this means the replay started no new turn, not that the original turn never started. Inspect the returned session before retrying its work; worker recovery uses the existing dispatch/recovery operations. Incognito remains memory-only. After retention expires, reuse is a new request; retries should retain their original agent/store selection.
 - `sessions.create.label` claims an explicit label within the physical session store, including archived sessions. Labels are trimmed and case-sensitive. Concurrent creations with distinct keys cannot claim the same label: the losing request receives `INVALID_REQUEST` with `label already in use: <label>` and must choose another label. A rejected fork does not retain copied history. Agents configured to share a store share its label namespace; separate stores do not.
@@ -146,6 +148,82 @@ a terminal result no longer blocks a new request.
 - `sessions.create.titleSource` optionally supplies up to 1,000 characters of the submitted topic when the first turn will be sent separately, such as after cloud dispatch. On a new interactive session without an initial turn, it starts ordinary background title generation without delaying creation or starting a task. Existing names keep precedence; incognito sessions and adoption of an existing session ignore this input. Completion emits `sessions.changed` with reason `chat.title`.
 
 - `sessions.create.surface` optionally accepts `"plugin-dock"` for an operator-created conversation owned by a plugin dock. It persists the immutable `createdSurface` marker; `createdVia`, the authenticated human creator, sharing, and sandbox policies retain their ordinary operator behavior. Omitting it keeps the existing creation behavior. Trusted spawn and other internal creation contracts cannot be replaced by this option. Adopting an existing session preserves its original creation surface and provenance.
+
+### Active-only human steering
+
+This surface is disabled by default. Set `gateway.sessionControl.steeringEnabled`
+to `true` to admit authenticated human steering. Publication-reader access does
+not enable it. The opt-in is checked when each request starts. Disabling the
+setting denies new requests; it does not revoke a request already admitted.
+Retries pass through the same admission check and retain the original message ID.
+
+If a hook redacts accepted input and no keyed request fingerprint is available,
+the original delivery cannot be established. Keep the original message ID; a
+new ID could deliver the correction twice.
+
+`sessions.steerTarget` accepts `{ sessionKey, agentId? }` under the same genuine
+person and current session-write policy as steering. It returns
+`{ target: { sessionId, runId } }` for the exact steerable physical backend, or
+`{ target: null }` when none is available. Catalog status and projected activity
+are not target identities. Discovery does not reserve a run: submit both returned
+IDs to `sessions.steerActive`, which rejects a replaced target rather than
+retargeting a successor.
+
+`sessions.steerActive` accepts
+`{ sessionKey, agentId?, sessionId, runId, message, idempotencyKey }`.
+It requires a source-authenticated personal operator with current session write
+access, through a registered connection or a host-bound person ingress grant.
+Agent callers, synthetic attribution, shared-owner fallback, and read-only
+Session Share reader credentials do not qualify.
+
+Use the exact physical `sessionId` and the active backend `runId`, not another
+input's submission ID. The Gateway captures that backend once. Idle, replaced,
+unsupported, and unauthorized targets do not start a turn, enqueue a follow-up,
+interrupt an existing run, or retarget a successor. `message` is literal human
+text, including a leading slash; it is not executed as a chat command.
+
+The result is `{ inputId, runId, status, receiptPersisted, messageSeq?, reason? }`.
+`inputId` identifies this submission; `runId` remains the requested target.
+`accepted` means native delivery was confirmed, not that the run completed.
+`rejected` means no delivery was accepted. `indeterminate` means acceptance
+cannot be established safely; `in_flight` means the original input still has a
+live owner. `messageSeq` is present only for a committed transcript row.
+`receiptPersisted` reports a durable delivery outcome, not merely saved text.
+
+After a lost response, retry the same request with the same idempotency key.
+The retained request binds the person, physical session, target run, and text;
+changed requests conflict. A retained active-only input is never injected again,
+even when its native outcome is unknown or the Gateway restarted. This guarantee
+lasts while its source or receipt remains in that session. Reconciliation still
+requires current access. Original text comparison uses the existing keyed request
+fingerprint without retaining a plaintext copy that could undo message-hook
+redaction. If that fingerprint is unavailable, reconciliation requires retained
+proof that the approved text was unchanged and an exact text match; otherwise the
+retry fails closed. Do not generate a new key to recover an uncertain result.
+This host method does not add remote writer authentication or grant write access
+to a Session Share reader.
+
+### Restricted Session Share writer transport
+
+A separately approved paired device with the exact singleton scope
+`operator.session-share.steer` can connect as a restricted writer transport.
+It is not a human identity, an upgrade of `operator.session-share.read`, or an
+`operator.write` grant. Mixed scopes, role changes, shared-token impersonation,
+and omission of the stored restricted scope are rejected.
+
+Like a publication reader, this connection receives only a minimal hello and
+transport ticks. The only eligible methods are `session-share.steer.target` and
+`session-share.steer.send`, registered by the Session Share plugin with the exact
+writer scope and independent-profile policy. Without those source handlers,
+neither method is advertised or admitted. In particular, the device cannot call
+`sessions.steerTarget`, `sessions.steerActive`, ordinary chat, or administration.
+Token replacement, revocation, and issuer rotation retire the transport through
+the existing device lifecycle.
+
+This transport does not implement source grants or remote steering. Future source
+handlers must supply a source-approved genuine person grant through ingress v2
+and enforce current publication selection before calling the host operations.
+A device ID, catalog row, or display identity does not supply that authority.
 
 ### Chat input reconciliation
 
@@ -210,3 +288,26 @@ can only be reused with its original device and canonical folder. A required
 cloud-worker profile cannot be combined with a device folder. If the device is
 offline or its folder consent changes, reconnect or restore consent; no local
 fallback is permitted.
+
+### Restricted writer opt-in
+
+`gateway.sessionControl.publicationWriteEnabled` defaults to off. Enable it to
+admit a paired singleton `operator.session-share.steer` transport. This switch
+does not enable host steering or publication reads; each has its own opt-in.
+Source plugins must separately enable their writer handlers and grant access.
+The switch is checked at each request admission. Disabling denies new requests
+but does not revoke admitted work, which may still deliver. Retries pass admission
+and keep their original message ID.
+
+Session Share keeps the legacy list/read contracts unchanged. Optional node
+catalog commands are `openclaw.sessions.catalog.list.v1` and
+`openclaw.sessions.catalog.read.v1`, explicitly allowed on the receiver and
+advertised/approved on the source. Node list accepts `profileRelation` and
+`includeOriginalPath`; read accepts `profileRelation`. The only source target is
+`{ type: "github-account", id: "123" }`, with relationship `owned` or `involving`.
+The outbound Gateway pair is `session-share.catalog.list/read`, advertised in
+`features.methods`. Its list accepts `profileRelation`, but never `includeOriginalPath`;
+Gateway sources cannot supply original links. Receivers use the advertised catalog
+pair for every list/read, and the legacy pair only when the catalog pair is absent.
+These selectors narrow publication, not reader authority.
+See [Session Share](/plugins/session-share) for numbered setup and disclosure.

@@ -669,6 +669,16 @@ describe("large read cache evidence", () => {
       status: "pass",
     });
   });
+
+  it("accepts the shared result bound's omission marker", async () => {
+    await expect(checkCacheEvidence("[... 19346 chars omitted]")).resolves.toMatchObject({
+      status: "pass",
+    });
+  });
+
+  it("rejects read evidence without a truncation marker", async () => {
+    await expect(checkCacheEvidence("")).rejects.toThrow("large capped read cache evidence");
+  });
 });
 
 function splitModelRef(ref: string) {

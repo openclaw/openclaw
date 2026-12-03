@@ -89,7 +89,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   const snapshot = reporter.withRefreshStatus({
     entries: [openaiModel],
@@ -152,7 +151,6 @@ it("omits endpoint-shaped acquisition identifiers even from the all view", async
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   reporter.failed(new Error("private error"), ["https://private.invalid/account"], "native");
   const context = createModelsListTestContext({
@@ -177,7 +175,6 @@ it.each([false, true])("preserves rejection on refresh failure=%s", async (unava
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   const providerOutcomes = [
     rejected("openai:chatgpt"),
@@ -282,7 +279,7 @@ it("does not apply one profile rejection to a different selected profile", () =>
   });
 });
 
-it("keeps a routed model's reset time off sibling ClawRouter models", async () => {
+it("keeps a routed model's timeout off sibling ClawRouter models", async () => {
   const limited = "anthropic/limited";
   const sibling = "openai/healthy";
   const catalog = [limited, sibling].map((id) => ({ id, name: id, provider: "clawrouter" }));
@@ -298,7 +295,8 @@ it("keeps a routed model's reset time off sibling ClawRouter models", async () =
         profiles: { shared: { provider: "clawrouter", type: "api_key", key: "fixture" } },
         usageStats: {
           shared: {
-            cooldownReason: "rate_limit",
+            // ClawRouter owns rate-limit recovery; timeouts remain locally enforced.
+            cooldownReason: "timeout",
             cooldownModel: limited,
             cooldownUntil: until,
             disabledReason: "billing",

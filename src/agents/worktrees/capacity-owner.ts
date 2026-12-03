@@ -11,6 +11,7 @@ import { WorktreePendingContentionError } from "./errors.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { indexWorktreeEvictionDependencies } from "./gc-dependencies.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
+import type { ManagedWorktreeGcParams } from "./gc-removal.js";
 import type {
   GitWorktreeOperations,
   WorktreeEvictionCandidate,
@@ -22,10 +23,14 @@ import {
   readWorktreeCleanupState,
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
+import { worktreeCleanupProtection } from "./registry-retirement.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
-import type { CreateManagedWorktreeParams, ManagedWorktreeRecord } from "./types.js";
+import type { ManagedWorktreeRecord } from "./types.js";
 
-type WorktreeCapacityGuard = Pick<CreateManagedWorktreeParams, "signal" | "commitGuard">;
+type WorktreeCapacityGuard = Pick<
+  ManagedWorktreeGcParams,
+  "signal" | "commitGuard" | "retryDeferred"
+>;
 type RepositoryInventory =
   GitWorktreeOperations["worktree.eviction-repositories"]["output"][number];
 const DEFAULT_WORKTREE_MAX_COUNT = 4096;
@@ -76,15 +81,21 @@ export function createWorktreeCapacityOwner({
       ({ state }) => state === "pending",
     );
     const progress = new WorktreeGcProgress();
-    const ranked = new Map<string, WorktreeEvictionCandidate>();
-    const repositories = new Map<string, RepositoryInventory>();
-    let more: boolean;
+    // Create-time eviction runs inside the creator's source custody and session
+    // lifecycle: oldest idle first, no Git ranking (gc keeps it), and another
+    // pass only after one freed a slot, so refused candidates cannot hold it.
+    let removed: string[];
     do {
-      ({ more } = await enforce(maxCount - 1, progress, guard, ranked, repositories));
-    } while (progress.result.limitsSatisfied !== true && more);
+      ({ removed } = await enforce(maxCount - 1, progress, guard, new Map(), new Map()));
+    } while (progress.result.limitsSatisfied !== true && removed.length > 0);
     if (progress.result.limitsSatisfied !== true) {
-      if (pending) {
-        throw new WorktreePendingContentionError(pending.record.id);
+      // A concurrent creator that evicted our candidate now holds that slot pending:
+      // wait for it and retry instead of reporting the cap as exhausted.
+      const contended =
+        pending ??
+        (await readPendingWorktrees(env ?? process.env)).find(({ state }) => state === "pending");
+      if (contended) {
+        throw new WorktreePendingContentionError(contended.record.id);
       }
       const { records: remainingRecords, leases } = await readWorktreeCleanupState(
         env ?? process.env,
@@ -144,6 +155,7 @@ export function createWorktreeCapacityOwner({
     const idle: ManagedWorktreeRecord[] = [];
     const leased = new Set<string>();
     for (const record of records) {
+      const protection = worktreeCleanupProtection(record, Date.now(), guard.retryDeferred);
       if (live.has(worktreeRunLeaseScope(record.id))) {
         leased.add(record.id);
         if (progress.start(record.id)) {
@@ -151,6 +163,8 @@ export function createWorktreeCapacityOwner({
           progress.protect("limits", record.id, "live-refused", `${owner} has an active run lease`);
           log.info(`Worktree eviction live-refused: ${record.id}; owner ${owner}`);
         }
+      } else if (protection) {
+        progress.protect("limits", record.id, protection);
       } else {
         idle.push(record);
       }
@@ -178,9 +192,7 @@ export function createWorktreeCapacityOwner({
       return false;
     };
     const reasons = new Map(
-      (await cached(ranked, (missing) => classify(missing, guard, repositories))(idle)).map(
-        ({ id, reason }) => [id, reason],
-      ),
+      idle.map((record) => [record.id, ranked.get(record.id + worktreeGcRevision(record))?.reason]),
     );
     const rank = (record: ManagedWorktreeRecord) => {
       const reason = reasons.get(record.id);
@@ -216,6 +228,7 @@ export function createWorktreeCapacityOwner({
                 env: env ?? process.env,
                 record,
                 reason: reasons.get(record.id) ?? "idle-age",
+                retryDeferred: guard.retryDeferred,
                 guard: checkout,
                 getConfig,
               }),

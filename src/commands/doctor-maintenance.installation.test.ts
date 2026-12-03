@@ -188,6 +188,7 @@ async function runInstallationCase(params: {
   mode: "maintenance" | "direct";
   bun?: boolean;
   launcherOverride?: boolean;
+  windowsStartupEntry?: boolean;
   installFails?: boolean;
   stopFailsWithPairedDevice?: boolean;
   tokenRecovery?: "success" | "writer-unavailable" | "no-consent";
@@ -274,6 +275,9 @@ async function runInstallationCase(params: {
       }
       let command: GatewayServiceCommandConfig = {
         ...(sourcePath ? { sourcePath } : {}),
+        ...(params.windowsStartupEntry
+          ? { startupEntryPaths: [path.join(home, "Startup", "OpenClaw Gateway.vbs")] }
+          : {}),
         programArguments: [
           mocks.runtimePath,
           path.join(oldRoot, "dist/index.js"),
@@ -465,6 +469,9 @@ async function runInstallationCase(params: {
           return { outcome: "completed" };
         },
       });
+      if (params.windowsStartupEntry) {
+        service.isEnabled = vi.fn().mockRejectedValue(new Error("Scheduled Task not found"));
+      }
       mocks.service.mockReturnValue(service);
       const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
       if (params.mode === "direct") {
@@ -620,8 +627,8 @@ async function runInstallationCase(params: {
       const maintenance = await admission;
       if (params.inspectionScenario) {
         vi.spyOn(performance, "now").mockImplementation(() => inspectionClock);
-        // Charge both fresh byte validation and fallback snapshots: reusing decoded
-        // rows does not remove the fresh read at each native authority boundary.
+        // Charge every update-ledger read (fresh byte validation and fallback
+        // snapshots) made while native inspection runs.
         const readVersion = sqliteSnapshotSource.readSqliteSourceContentVersionSync;
         vi.spyOn(sqliteSnapshotSource, "readSqliteSourceContentVersionSync").mockImplementation(
           (pathname) => {
@@ -805,11 +812,10 @@ async function runInstallationCase(params: {
           return;
         }
         if (params.inspectionScenario === "slow-admission") {
+          // Slow update-ledger reads stay out of native inspection: admission is
+          // reread before each native mutation, not at every inspection boundary.
           expect(installationInspectionElapsedMs.length).toBeGreaterThan(0);
-          for (const elapsed of installationInspectionElapsedMs) {
-            expect(elapsed).toBeGreaterThan(0);
-            expect(elapsed).toBeLessThan(5000);
-          }
+          expect(installationInspectionElapsedMs.every((elapsed) => elapsed === 0)).toBe(true);
         }
         if (initiallyStopped) {
           expectInstallation(["repair-state"]);
@@ -886,6 +892,7 @@ it.each<InstallationCase>([
   { platform: "linux", stopFailsWithPairedDevice: true },
   { platform: "linux", inspectionScenario: "competing-update" },
   { platform: "win32", installFails: true, releaseStateBeforeFinish: true },
+  { platform: "win32", definitionRepair: "not-needed", windowsStartupEntry: true },
   { platform: "linux", revoked: "unchanged" },
   { platform: "linux", revoked: "restored" },
   { platform: "linux", revoked: "unclassified" },

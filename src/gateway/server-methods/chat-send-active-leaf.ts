@@ -8,7 +8,6 @@ export const ACTIVE_LEAF_CHANGED_ERROR_REASON = "active-leaf-changed";
  * What a sender saw must be a prefix of the active path: its leaf, or an ancestor that later
  * appends extended. An empty view is a prefix of every path. A rewind, branch switch or reset
  * away from the leaf leaves it off the path and refuses the send.
-
  */
 export function assertExpectedLeafActive(
   session: Pick<GatewaySessionEntryRead, "canonicalKey" | "entry" | "storePath"> & {
@@ -18,7 +17,7 @@ export function assertExpectedLeafActive(
 ) {
   const onActivePath =
     expectedLeafEntryId === null ||
-    (session.entry?.sessionId ? session.transcript?.onActivePath : expectedLeafEntryId === null);
+    (session.entry?.sessionId ? session.transcript?.onActivePath : false);
   if (onActivePath === undefined) {
     throw new Error("Chat admission omitted its worker-prepared active path");
   }

@@ -432,7 +432,7 @@ it("keeps actor release during input preparation a terminal custody refusal", as
       });
       expect(f.events()).toEqual([]);
     } finally {
-      pending.finish("interrupted");
+      pending.finish("interrupted", "failed");
       await pending.settled?.();
       await input.actor.release();
     }
@@ -514,7 +514,7 @@ it("retains actor-bound recorder custody through a durable worker publication fa
       expect(published).toHaveBeenCalledOnce();
     } finally {
       try {
-        recorder.finishPendingInput?.("interrupted");
+        recorder.finishPendingInput?.("interrupted", "failed");
         await recorder.waitForPendingInputSettlement?.();
       } finally {
         await input.actor.release();

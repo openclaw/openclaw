@@ -239,6 +239,33 @@ describe("resolvePluginProviders", () => {
     expect(setupLoader).not.toHaveBeenCalled();
   });
 
+  it("resolves the shipped device-code method alias to the declared personal device-code sign-in", async () => {
+    const { resolvePersonalAccountAuthMethod } = await import("./personal-account-auth.js");
+    const bundled = manifest("personal-provider");
+    bundled.providerAuthChoices = [
+      {
+        provider: "personal-provider",
+        method: "oauth",
+        choiceId: "personal-code",
+        personalAccount: true,
+        appGuidedAuth: "device-code",
+      },
+    ];
+    setManifestPlugins([bundled]);
+    const oauth = {
+      id: "oauth",
+      label: "Code sign-in",
+      kind: "device_code" as const,
+      run: vi.fn(),
+    };
+    setupLoader.mockReturnValue(
+      providerRegistry({ id: "personal-provider", label: "Personal", auth: [oauth] }),
+    );
+    expect(await resolvePersonalAccountAuthMethod({}, "personal-provider", "device-code")).toBe(
+      oauth,
+    );
+  });
+
   it.each([true, false])(
     "resolves installed owners with prepared manifest metadata: %s",
     (prepared) => {
@@ -374,36 +401,6 @@ describe("resolvePluginProviders", () => {
     expect(owners.resolveCatalogHookProviderPluginIds({ config: {}, env: {} })).toEqual([
       "runtime-bundled",
     ]);
-  });
-
-  it("reuses prepared catalog manifests for policy aliases without rescanning", () => {
-    const plugins = [
-      manifest("catalog-owner", {
-        providers: ["catalog-alias"],
-        origin: "global",
-        enabledByDefault: true,
-      }),
-    ];
-    setManifestPlugins(plugins);
-    indexLoader.mockReturnValue(createProviderRegistrySnapshotFixture());
-    const metadataSnapshot = { manifestRegistry: { plugins, diagnostics: [] } };
-    manifestLoader.mockClear();
-
-    expect(
-      owners.resolveCatalogHookProviderPluginIds({
-        config: { plugins: { allow: ["catalog-alias"] } },
-        env: {},
-        metadataSnapshot,
-      }),
-    ).toEqual(["catalog-owner"]);
-    expect(
-      owners.resolveCatalogHookProviderPluginIds({
-        config: { plugins: { deny: ["catalog-alias"] } },
-        env: {},
-        metadataSnapshot,
-      }),
-    ).toEqual([]);
-    expect(manifestLoader).not.toHaveBeenCalled();
   });
 
   it("resolves external auth hook plugin ids from manifest contracts without runtime loading", () => {

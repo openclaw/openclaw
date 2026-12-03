@@ -22,7 +22,10 @@ import {
   isControlUiVersionedPublicAsset,
 } from "../src/gateway/control-ui-root-assets.ts";
 import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
-import { shouldPrecompressControlUiAsset } from "./config/control-ui-asset-compression.ts";
+import {
+  gzipControlUiAsset,
+  shouldPrecompressControlUiAsset,
+} from "./config/control-ui-asset-compression.ts";
 import {
   collectControlUiBootAssets,
   controlUiBootPreloadsPlugin,
@@ -39,6 +42,7 @@ import { controlUiPluginDistributionsPlugin } from "./config/control-ui-plugin-d
 import { controlUiSocialCardPlugin } from "./config/control-ui-social-card.ts";
 import { controlUiSolidPlugin } from "./config/control-ui-solid.ts";
 import { extractControlUiStartupAssetPaths } from "./config/control-ui-startup-assets.ts";
+import { inlineControlUiStatusSidebar } from "./config/control-ui-status-sidebar.ts";
 import { controlUiUpdateCachePlugins } from "./config/control-ui-update-cache.ts";
 import { DEFAULT_THEME_TYPEFACE } from "./src/app/default-typeface.ts";
 import { normalizeControlUiBuildInfo } from "./src/build-info-normalizers.ts";
@@ -105,16 +109,6 @@ export async function createControlUiPrecompressedAssetVariants(
   if (!shouldPrecompressControlUiAsset(fileName, body.byteLength, bootAssets.has(fileName))) {
     return [];
   }
-  let compressedGzip = gzip(body, 12);
-  if (bootAssets.has(fileName)) {
-    // Compression levels are not monotonic. Keep the smallest first-load encoding.
-    for (const level of [10, 11]) {
-      const candidate = gzip(body, level);
-      if (candidate.byteLength < compressedGzip.byteLength) {
-        compressedGzip = candidate;
-      }
-    }
-  }
   const variants = [
     {
       fileName: `${fileName}.br`,
@@ -128,9 +122,7 @@ export async function createControlUiPrecompressedAssetVariants(
     },
     {
       fileName: `${fileName}.gz`,
-      // Pinned WASM keeps gzip bytes independent of the host zlib and CPU.
-      // Deferred assets use maximum effort; boot assets keep their smallest encoding.
-      source: Buffer.from(compressedGzip),
+      source: Buffer.from(gzipControlUiAsset(body, bootAssets.has(fileName))),
     },
   ];
   return variants.filter((variant) => variant.source.byteLength < body.byteLength);
@@ -1024,6 +1016,10 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
+      {
+        name: "control-ui-status-sidebar",
+        transformIndexHtml: { order: "pre", handler: inlineControlUiStatusSidebar },
+      },
       controlUiBuildOutputPlugin(buildInfo, copiedInputs),
       ...controlUiUpdateCachePlugins(),
       {

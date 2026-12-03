@@ -193,7 +193,7 @@ export const WORKBOARD_DRAFT_DEFAULTS = {
   draftNotes: "",
   draftStatus: "todo",
   draftPriority: "normal",
-  draftLabels: "",
+  draftLabels: [],
   draftAgentId: "",
   draftSessionKey: "",
   draftTemplateId: "",
@@ -230,7 +230,7 @@ export function applyWorkboardCardDraft(
     state.draftPriority = draft.priority;
   }
   if (draft.labels?.length) {
-    state.draftLabels = draft.labels.join(", ");
+    state.draftLabels = [...draft.labels];
   }
   if (draft.agentId) {
     // The form spells the default agent as "", like openCreateModal.
@@ -248,7 +248,7 @@ export function draftPayload(state: WorkboardUiState) {
     notes: state.draftNotes,
     status: state.draftStatus,
     priority: state.draftPriority,
-    labels: normalizeDraftLabels(state.draftLabels),
+    labels: normalizeUniqueTrimmedStringList(state.draftLabels).slice(0, 12),
     agentId: state.draftAgentId,
     sessionKey: state.draftSessionKey,
     ...(state.draftTemplateId ? { templateId: state.draftTemplateId } : {}),
@@ -303,7 +303,7 @@ export function rebaseWorkboardDraft(state: WorkboardUiState, current: Workboard
     state.draftPriority = next.priority;
   }
   if (!changed.has("labels")) {
-    state.draftLabels = next.labels.join(", ");
+    state.draftLabels = [...next.labels];
   }
   if (!changed.has("agentId")) {
     state.draftAgentId = next.agentId;

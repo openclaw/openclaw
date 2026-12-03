@@ -1,3 +1,4 @@
+import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { runOutsideRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
@@ -15,7 +16,12 @@ export class PreparedModelRuntimePublicationQueue {
 
   enqueue(task: () => Promise<void>, release?: Promise<void>): Promise<void> {
     const previous = this.#tail;
-    const publication = this.track(previous.then(() => runOutsideRemoteModelCatalogSnapshot(task)));
+    // Queued publication owns its reads and outlives the caller's temporary SQLite reader scope.
+    const publication = this.track(
+      readOnlyWorkerScope.exit(() =>
+        previous.then(() => runOutsideRemoteModelCatalogSnapshot(task)),
+      ),
+    );
     this.#tail = (
       release ? previous.then(() => Promise.race([publication, release])) : publication
     ).then(

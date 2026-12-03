@@ -48,6 +48,9 @@ const scenarioMinimumBaselines = new Map([
 // These black-box scenarios are implemented entirely by the current trusted
 // release harness and treat the selected tree only as the package under test.
 const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
+  "git-release",
+  "pnpm-first-hop",
+  "release-update",
   "mobile-pairing-reconnect",
   "abandoned-update",
   "projects-doctor",
@@ -70,6 +73,9 @@ export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
 const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
   (scenario) =>
     scenario !== "abandoned-update" &&
+    scenario !== "git-release" &&
+    scenario !== "pnpm-first-hop" &&
+    scenario !== "release-update" &&
     scenario !== "backup-schedule" &&
     scenario !== "session-share" &&
     scenario !== "missing-configured-plugin-migration" &&
@@ -237,6 +243,14 @@ function comparePublishedReleaseVersion(a, b) {
 }
 
 export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec) {
+  if (scenario === "git-release") {
+    return baselineSpec === "openclaw@2026.11.12" || baselineSpec === "openclaw@2026.12.1-beta.2";
+  }
+  if (scenario === "pnpm-first-hop") {
+    return ["openclaw@2026.11.5", "openclaw@2026.11.12", "openclaw@2026.12.1-beta.2"].includes(
+      baselineSpec,
+    );
+  }
   if (isPackageRecoveryScenario(scenario)) {
     return packageRecoveryBaselines(scenario).includes(baselineSpec);
   }

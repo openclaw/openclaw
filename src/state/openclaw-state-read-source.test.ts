@@ -2,25 +2,19 @@
 // oxfmt-ignore
 import { emptyReply, mock, queueTask, source } from "./openclaw-state-read-worker.test-harness.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import fs from "node:fs";
-import path from "node:path";
 import { expect, it, vi } from "vitest";
 import * as processRole from "../infra/database-engine/admission-scope.js";
-import {
-  readGatewayLockProcessNamespace,
-  type LockPayload,
-} from "../infra/gateway-lock-payload.js";
-import {
-  StateDatabaseAdmissionPendingError,
-  StateDatabaseOfflineMaintenanceError,
-} from "../infra/gateway-state-owner-record.js";
-import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { withRuntimeWorkerGeneration } from "../infra/runtime-worker-generation.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import { getSessionStateVersions } from "../sessions/session-state-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runOpenClawAgentWriteAdmission } from "./openclaw-agent-write-admission.js";
-import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
+import {
+  executeExistingOpenClawStateRead,
+  withOpenClawStateDatabaseReadSnapshot,
+} from "./openclaw-state-db-readonly.js";
+import * as snapshotSource from "./openclaw-state-read-snapshot-source.js";
 import {
   captureOpenClawStateReadSource,
   retireIdleOpenClawStateReadWorkers,
@@ -28,6 +22,50 @@ import {
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 
 const backupRead = { type: "backup.runs" } as const;
+
+it("captures borrowed session selectors before snapshot preparation and queued dispatch", async () => {
+  const { options } = source();
+  const preparation = createDeferredCore();
+  const dispatch = createDeferredCore();
+  const prepare = snapshotSource.prepareOpenClawStateReadSnapshotSource;
+  vi.spyOn(snapshotSource, "prepareOpenClawStateReadSnapshotSource").mockImplementation(
+    async (params) => ({
+      ...(await prepare(params)),
+      prepareSource: () => preparation.promise,
+      readSource: () => ({ location: params.pathname }),
+    }),
+  );
+  const task = queueTask(dispatch.promise);
+  const refs = [{ sessionKey: "agent:synthetic:original", agentId: "synthetic" }];
+  const versions = { synthetic: { "agent:synthetic:original": 7 } };
+  await withOpenClawStateDatabaseReadSnapshot(
+    async () => {
+      const reading = getSessionStateVersions(refs, options);
+      refs[0]!.sessionKey = "changed during preparation";
+      refs.push({ sessionKey: "added", agentId: "synthetic" });
+      preparation.resolve();
+      await task.submitted;
+      refs[0]!.agentId = "changed while queued";
+      dispatch.resolve();
+      try {
+        expect((await task.captured).command).toEqual({
+          type: "sessionState.versions",
+          input: [{ sessionKey: "agent:synthetic:original", agentId: "synthetic" }],
+        });
+      } finally {
+        task.result.resolve({
+          ok: true,
+          type: "sessionState.versions",
+          sourceAdmitted: true,
+          versions,
+        });
+        await expect(reading).resolves.toEqual(versions);
+      }
+    },
+    { ...options, lazy: true },
+  );
+});
+
 function readyTask() {
   const task = queueTask();
   task.result.resolve(emptyReply);
@@ -60,105 +98,9 @@ function readFixture() {
         checkFreshAdmission: false,
       };
     },
-    authority: {
-      signal: new AbortController().signal,
-      assertCurrent: () => {},
-      acquire: <T>(operation: () => T) => operation(),
-    },
+    authority: { signal: new AbortController().signal, assertCurrent: () => {} },
   };
 }
-
-it.each(["release", "offline", "exhausted", "cancelled"] as const)(
-  "settles queued shared-state admission without dispatch or replay: %s",
-  async (outcome) => {
-    const { options, pathname } = source();
-    const ownerPath = resolveGatewayStateOwnerPath(pathname);
-    const dispatch = createDeferredCore();
-    const task = queueTask(dispatch.promise);
-    const dispatched = vi.fn();
-    void task.captured.then(dispatched, () => {});
-    const controller = new AbortController();
-    const cancelled = new Error("read cancelled while awaiting foreign schema owner");
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const reading = executeExistingOpenClawStateRead(options, backupRead, {
-      signal: controller.signal,
-    });
-    let settled = false;
-    const result = reading.then(
-      (value) => {
-        settled = true;
-        return { value };
-      },
-      (error: unknown) => {
-        settled = true;
-        return { error };
-      },
-    );
-    try {
-      await task.submitted;
-      // The real persisted-owner classifier sees a live foreign process, not a mocked error.
-      fs.mkdirSync(path.dirname(ownerPath), { recursive: true });
-      fs.writeFileSync(
-        ownerPath,
-        JSON.stringify({
-          pid: process.ppid,
-          createdAt: new Date().toISOString(),
-          configPath: path.join(path.dirname(pathname), "openclaw.json"),
-          processNamespace: readGatewayLockProcessNamespace(),
-          role: "sqlite-maintenance",
-          ...(outcome === "offline" ? {} : { stateOwnerKind: "schema" }),
-        } satisfies LockPayload),
-      );
-      dispatch.resolve();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(dispatched).not.toHaveBeenCalled();
-      if (outcome === "release") {
-        await vi.advanceTimersByTimeAsync(30);
-        expect(settled).toBe(false);
-        fs.unlinkSync(ownerPath);
-        await vi.advanceTimersByTimeAsync(10);
-        await task.captured;
-        task.result.resolve(emptyReply);
-        expect(await result).toEqual({ value: emptyReply });
-        expect(dispatched).toHaveBeenCalledOnce();
-      } else {
-        if (outcome === "exhausted") {
-          await vi.advanceTimersByTimeAsync(4_999);
-          expect(settled).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-        } else if (outcome === "cancelled") {
-          expect(settled).toBe(false);
-          controller.abort(cancelled);
-        }
-        const settledResult = await result;
-        if (outcome === "cancelled") {
-          expect("error" in settledResult && settledResult.error).toBe(cancelled);
-        } else {
-          expect(settledResult).toMatchObject({
-            error: expect.any(
-              outcome === "offline"
-                ? StateDatabaseOfflineMaintenanceError
-                : StateDatabaseAdmissionPendingError,
-            ),
-          });
-        }
-      }
-      if (outcome !== "release") {
-        expect(dispatched).not.toHaveBeenCalled();
-      }
-      expect(mock.runTask).toHaveBeenCalledOnce();
-      expect(task.close).toHaveBeenCalledOnce();
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      fs.rmSync(ownerPath, { force: true });
-      controller.abort(cancelled);
-      dispatch.resolve();
-      task.result.resolve(emptyReply);
-      await result;
-      vi.useRealTimers();
-    }
-  },
-);
 
 it.each(["gateway", "cli-oneshot", undefined] as const)(
   "uses the %s process lifetime for early awaited reads",
@@ -179,15 +121,63 @@ it.each(["gateway", "cli-oneshot", undefined] as const)(
         });
         await transport.startClose();
         expect(task.close).toHaveBeenCalledExactlyOnceWith(
-          awaitedOnly && role !== "gateway" ? { retire: true } : undefined,
+          role === "cli-oneshot" || (awaitedOnly && role !== "gateway")
+            ? { retire: true }
+            : undefined,
         );
       }
-      expect(mock.create).toHaveBeenCalledTimes(role === "gateway" ? 1 : 2);
+      expect(mock.create).toHaveBeenCalledTimes(role === undefined ? 2 : 1);
     } finally {
       roleSpy.mockRestore();
     }
   },
 );
+
+it("joins successful CLI reader exit for ordinary and later awaited reads", async () => {
+  const roleSpy = vi.spyOn(processRole, "getDatabaseProcessRole").mockReturnValue("cli-oneshot");
+  const { location, authority } = readFixture();
+  try {
+    for (const awaitedOnly of [false, true, false, true]) {
+      const transport = captureOpenClawStateReadSource().createTransport(
+        backupRead,
+        undefined,
+        undefined,
+        awaitedOnly,
+      );
+      // Admission must finish without retiring the worker needed by the actual query.
+      const admission = readyTask();
+      await transport.startValidateFresh(location.context, authority);
+      expect(admission.close).toHaveBeenCalledExactlyOnceWith(undefined);
+      const task = queueTask();
+      const stopping = createDeferredCore<"stopping">();
+      const stopped = createDeferredCore();
+      task.close.mockImplementationOnce(() => {
+        stopping.resolve("stopping");
+        return stopped.promise;
+      });
+      const result = transport.startRead(location, authority);
+      let settled = false;
+      void result.then(() => {
+        settled = true;
+      });
+      try {
+        await task.captured;
+        task.result.resolve(emptyReply);
+        const first = await Promise.race([stopping.promise, result.then(() => "returned")]);
+        expect(first).toBe("stopping");
+        expect(task.close).toHaveBeenCalledExactlyOnceWith({ retire: true });
+        expect(settled).toBe(false);
+      } finally {
+        stopped.resolve();
+        await expect(result).resolves.toEqual({ value: emptyReply });
+        await transport.startClose();
+      }
+    }
+    expect(mock.create).toHaveBeenCalledOnce();
+  } finally {
+    roleSpy.mockRestore();
+  }
+});
 
 it("shares read setup methods while each read retains independent task custody", async () => {
   const { location, authority } = readFixture();
@@ -264,6 +254,7 @@ it.each([true, false])(
 );
 
 it("keeps lazy reads with their captured generation when another generation dispatches them", async () => {
+  using _ = vi.spyOn(processRole, "getDatabaseProcessRole").mockReturnValue("gateway");
   const { location, authority } = readFixture();
   const firstUrl = new URL("file:///synthetic/first/state-reader.mjs");
   const secondUrl = new URL("file:///synthetic/second/state-reader.mjs");

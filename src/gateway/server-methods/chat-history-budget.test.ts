@@ -26,8 +26,8 @@ describe("replaceOversizedChatHistoryMessages", () => {
       timestamp: 1,
       content: [{ type: "text", text: "y".repeat(4000) }],
       __openclaw: {
-        id: "abc",
-        seq: 7,
+        id: "row",
+        seq: 9,
         runId: "run",
         turnBoundary: true,
         transcriptPosition,
@@ -38,7 +38,15 @@ describe("replaceOversizedChatHistoryMessages", () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
       content: [{ text: expect.stringContaining("chat.history omitted: message too large") }],
-      __openclaw: { turnBoundary: true, transcriptPosition, runId: "run", transport },
+      timestamp: 1,
+      __openclaw: {
+        id: "row",
+        seq: 9,
+        turnBoundary: true,
+        transcriptPosition,
+        runId: "run",
+        transport,
+      },
     });
     expect(messages[0]).not.toBe(last);
   });

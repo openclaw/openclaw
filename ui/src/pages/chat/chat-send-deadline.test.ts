@@ -8,7 +8,6 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { readQueuedMessageById, removeQueuedMessage } from "./chat-queue.ts";
 import { requestChatSend } from "./chat-send-request.ts";
@@ -55,15 +54,12 @@ function requestFixture(
       ? pending.request(wire, method, params, options)
       : Promise.resolve({ messages: [], status: "aborted" });
   });
-  const host = makeChatHost({ client, currentSessionId: "deadline-session" });
-  // A visible pane retains its outbox owner throughout delivery and discard.
-  const unsubscribe = chatOutboxOwner(host).subscribe(host);
-  onTestFinished(() => {
-    // A retired fixture must not drain the next test's outbox through its old client.
-    host.connected = false;
-    unsubscribe();
-  });
-  return { pending, wire, issued, host };
+  return {
+    pending,
+    wire,
+    issued,
+    host: makeChatHost({ client, currentSessionId: "deadline-session" }),
+  };
 }
 
 it.each(["send", "send-consumed"] as const)("bounds %s without a client deadline", async (kind) => {

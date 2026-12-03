@@ -171,7 +171,7 @@ it("stages input from published entry facts without fetching a full actor snapsh
       expect(read).not.toHaveBeenCalled();
     } finally {
       read.mockRestore();
-      recorder.finishPendingInput?.("interrupted");
+      recorder.finishPendingInput?.("interrupted", "failed");
       await recorder.waitForPendingInputSettlement?.();
       await input.actor.release();
     }
@@ -243,7 +243,7 @@ it.each(["before", "after"] as const)(
         expect(await listSessionPendingInputs(f.scope)).toEqual({ items: [], total: 0 });
       } finally {
         competingWrite.mockRestore();
-        recorder.finishPendingInput?.("interrupted");
+        recorder.finishPendingInput?.("interrupted", "failed");
         await recorder.waitForPendingInputSettlement?.();
         await input.actor.release();
       }
@@ -337,7 +337,7 @@ it.each(["stage", "acceptInput", "adoptRun"] as const)(
           } finally {
             try {
               await participantSettlement;
-              recorder.finishPendingInput?.("interrupted");
+              recorder.finishPendingInput?.("interrupted", "failed");
               await recorder.waitForPendingInputSettlement?.();
             } finally {
               await input.actor.release();

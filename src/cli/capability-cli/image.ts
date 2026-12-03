@@ -10,9 +10,9 @@ import { throwExpectedCliError } from "../expected-cli-error.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { collectOption } from "../program/helpers.js";
 import { isMissingMediaUnderstandingProvider } from "./media-understanding-result.js";
-import type { CapabilityEnvelope } from "./metadata.js";
 import { formatEnvelopeForText, providerSummaryText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
+import type { CapabilityEnvelope } from "./result-types.js";
 
 const IMAGE_OUTPUT_FORMATS = ["png", "jpeg", "webp"] as const;
 const IMAGE_BACKGROUNDS = ["transparent", "opaque", "auto"] as const;
@@ -187,6 +187,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             model: result.model,
             attempts: result.attempts,
             outputs,
+            normalization: result.normalization,
             ignoredOverrides: result.ignoredOverrides,
           } satisfies CapabilityEnvelope;
         }),

@@ -1,12 +1,5 @@
 import { expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
-import { createDirectChatContext } from "../../../gateway/server-chat.agent-events.test-helpers.js";
-import {
-  claimAgentRunContext,
-  hasLiveAgentRunContext,
-  releaseAgentRunContext,
-} from "../../../infra/agent-run-registry.js";
-import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
@@ -16,18 +9,19 @@ import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
-import { terminateLiveSubagentsForShutdown } from "./subagent-registry.js";
-import { resetSubagentRegistryForTests, testing } from "./subagent-registry.test-helpers.js";
+import {
+  markSubagentRunTerminated,
+  resetSubagentRegistryForTests,
+  testing,
+} from "./subagent-registry.test-helpers.js";
 
-it.each(["recorded failure", "shutdown"] as const)(
+it.each(["crash", "shutdown"] as const)(
   "collects recorded child outcomes after %s",
   async (restart) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       await resetSubagentRegistryForTests({ persist: false });
       await captureRuntimeConfigAsyncReader()();
-      // Restoration finalizes recorded terminal outcomes; it does not reconstruct
-      // execution after a crash (the intentionally lossy #185730 contract).
-      const startedAt = Date.now() - 1000;
+      const startedAt = Math.floor(performance.timeOrigin) - 1000;
       const entries = ["captured", "interrupted-1", "interrupted-2"].map((runId) =>
         createSubagentRunRecord({
           runId,
@@ -43,14 +37,7 @@ it.each(["recorded failure", "shutdown"] as const)(
           execution:
             runId === "captured"
               ? { status: "terminal", startedAt, endedAt: startedAt + 1, outcome: { status: "ok" } }
-              : restart === "recorded failure"
-                ? {
-                    status: "terminal",
-                    startedAt,
-                    endedAt: startedAt + 1,
-                    outcome: { status: "error", error: "child execution failed" },
-                  }
-                : { status: "running", startedAt },
+              : { status: "running", startedAt },
           ...(runId === "captured"
             ? {
                 completion: {
@@ -69,33 +56,17 @@ it.each(["recorded failure", "shutdown"] as const)(
           ensureListener() {},
           warn() {},
         }).activate();
-      const executionClaims: Array<{ runId: string; claim: string | undefined }> = [];
       try {
         saveSubagentRegistryToSqlite(new Map(entries.map((entry) => [entry.runId, entry])));
         await restore();
         if (restart === "shutdown") {
-          const gateway = createDirectChatContext();
-          const resolveGatewayContext = () => gateway;
-          for (const entry of subagentRuns.values()) {
-            bindGatewayContextResolver(entry, resolveGatewayContext);
-            if (entry.execution.status === "running") {
-              const claim = claimAgentRunContext(
-                entry.runId,
-                { sessionKey: entry.childSessionKey },
-                { trackOwner: true, ownsContext: true },
-              );
-              executionClaims.push({ runId: entry.runId, claim });
-              expect(hasLiveAgentRunContext(entry.runId)).toBe(true);
-            }
-          }
-          await terminateLiveSubagentsForShutdown(resolveGatewayContext);
-          for (const { runId, claim } of executionClaims) {
-            expect(subagentRuns.get(runId)?.execution).toMatchObject({
-              status: "terminal",
-              outcome: { status: "error", error: "Gateway stopped" },
+          for (const entry of entries.slice(1)) {
+            await markSubagentRunTerminated({
+              runId: entry.runId,
+              reason: "Gateway stopped",
+              suppressTaskDelivery: true,
+              suppressSessionEffects: true,
             });
-            expect(subagentRuns.get(runId)?.killReconciliation).toBeUndefined();
-            releaseAgentRunContext(runId, claim);
           }
           await resetSubagentRegistryForTests({ persist: false });
           await restore();
@@ -114,8 +85,8 @@ it.each(["recorded failure", "shutdown"] as const)(
             { runId: "captured", status: "done", result: "saved result" },
             ...entries.slice(1).map((entry) => ({
               runId: entry.runId,
-              status: "failed",
-              error: expect.stringMatching(/child execution failed|Gateway stopped/),
+              status: restart === "shutdown" ? "killed" : "interrupted",
+              error: expect.stringMatching(/restart|Gateway stopped/),
             })),
           ],
           pending: [],
@@ -129,9 +100,6 @@ it.each(["recorded failure", "shutdown"] as const)(
           );
         }
       } finally {
-        for (const { runId, claim } of executionClaims) {
-          releaseAgentRunContext(runId, claim);
-        }
         await resetSubagentRegistryForTests({ persist: false });
       }
     });

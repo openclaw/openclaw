@@ -18,6 +18,7 @@ it("keeps ask_user native-control requirements visible to the model", () => {
   expect(description).toContain("Put every selectable choice in `options`");
   expect(description).toContain("Use `multiSelect` only");
   expect(description).toContain("observed external prerequisite");
+  expect(description).toContain("try supported recovery within current permissions before asking");
   expect(description).toContain("Do not invent approval or manual prerequisites");
   expect(description).toContain("not the current user-requested turn");
   expect(description).toContain("finish the turn first");
@@ -52,6 +53,14 @@ it.each([describeSessionsListTool, describeSessionsHistoryTool, describeSessions
     );
   },
 );
+
+it("describes the dashboard filter and distinguishes absence from unknown", () => {
+  const description = describeSessionsListTool();
+  expect(description).toContain("hasBoard, kind/agent/activity/archive");
+  expect(description).toContain(
+    "hasBoard reports saved dashboard presence without content; omitted means unknown, not empty.",
+  );
+});
 
 it("distinguishes sessions_send local context selection from exact external addressing", () => {
   const description = describeSessionsSendTool();

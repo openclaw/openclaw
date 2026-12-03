@@ -10,6 +10,8 @@ import {
 } from "../../lib/session-method-access.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import { sessionPlacementDispatchParams } from "../../lib/sessions/session-placement-startup.ts";
+import type { ChatAttachmentReadLifecycle } from "../chat/components/chat-attachment-reads.ts";
+import { isPastedTextAttachment } from "../chat/pasted-text-card.ts";
 import * as catalog from "./catalog-target.ts";
 import { isWorktreeNameValid, type NewSessionVisibility } from "./create-params.ts";
 import type { DraftRepositoryState } from "./discovery.ts";
@@ -140,19 +142,18 @@ export function requiresNewSessionModelSetup(options: {
   if (!gateway.placementPolicyReady) {
     return false;
   }
-  const selectedAgent = place.selectedAgent();
-  const agents = snapshot.context?.agents.state;
   return place.modelControl.requiresModelSetup({
     catalog:
       catalog.isTarget(snapshot.data) ||
       place.remotePlacement ||
       Boolean(pendingPlacement.sessionKey),
     connected: gateway.connected,
-    agentsLoaded: Boolean(agents?.agentsList),
-    selectedAgentFound: selectedAgent !== undefined,
-    agentModel: selectedAgent?.model?.primary,
+    selectedAgent: place.selectedAgent(),
   });
 }
+
+// Pasted-text cards submit as message text, so placements without file transfer accept them.
+const uploadsFile = (attachment: ChatAttachment) => !isPastedTextAttachment(attachment);
 
 // The flow consumes these gates; keep their read contract independent of its class.
 type SubmitGateDraft = {
@@ -162,7 +163,7 @@ type SubmitGateDraft = {
   readonly mentions: readonly HumanMention[];
   readonly visibility: NewSessionVisibility;
   readonly attachmentDraft: {
-    readonly reads: { readonly pendingReads: number };
+    readonly reads: Pick<ChatAttachmentReadLifecycle, "pendingReads" | "videoPreparationStatus">;
     readonly attachments: readonly ChatAttachment[];
   };
   readonly capabilities: { readonly toolOverrides: SessionToolOverrides | null };
@@ -186,12 +187,17 @@ export function resolveNewSessionSubmitBlock(
   ) {
     return { gate: "mentions-unsupported", reason: t("chat.mentions.unsupported") };
   }
-  if (
-    gateway.preferenceLoading ||
-    (kind === "session" && place.modelControl.isRestoringPreference()) ||
-    !place.placementPreferenceReady
-  ) {
-    return { gate: "preference-restore", reason: t("newSession.restoringPreferences") };
+  const restoringPreferences =
+    gateway.preferenceLoading || (kind === "session" && place.modelControl.isRestoringPreference());
+  if (restoringPreferences || !place.placementPreferenceReady) {
+    return {
+      gate: "preference-restore",
+      reason: t(
+        !restoringPreferences && place.savedProjectLookupFailed
+          ? "newSession.savedProjectLookupFailed"
+          : "newSession.restoringPreferences",
+      ),
+    };
   }
   const agents = snapshot.context?.agents.state;
   const rosterBlock = (): NewSessionSubmitBlock => ({
@@ -222,7 +228,12 @@ export function resolveNewSessionSubmitBlock(
     return { gate: "route-pending", reason: t("newSession.catalogUnavailable") };
   }
   if (draft.attachmentDraft.reads.pendingReads > 0) {
-    return { gate: "attachment-reads", reason: t("newSession.readingAttachment") };
+    return {
+      gate: "attachment-reads",
+      reason:
+        draft.attachmentDraft.reads.videoPreparationStatus?.message ??
+        t("newSession.readingAttachment"),
+    };
   }
   if (!pendingPlacementActive && draft.submissionOutcomeUnknown) {
     return {
@@ -269,7 +280,7 @@ export function resolveNewSessionSubmitBlock(
     ) {
       return { gate: "device", reason: t("newSession.terminalHostUnavailable") };
     }
-    if (draft.attachmentDraft.attachments.length > 0) {
+    if (draft.attachmentDraft.attachments.some(uploadsFile)) {
       return {
         gate: "terminal-capabilities",
         reason: t("newSession.terminalAttachmentsUnsupported"),
@@ -318,7 +329,7 @@ export function resolveNewSessionSubmitBlock(
         ),
     };
   }
-  if (place.deviceFolder && draft.attachmentDraft.attachments.length > 0) {
+  if (place.deviceFolder && draft.attachmentDraft.attachments.some(uploadsFile)) {
     return { gate: "folder", reason: t("newSession.deviceFolderAttachmentsUnsupported") };
   }
   if (!agents?.agentsList) {

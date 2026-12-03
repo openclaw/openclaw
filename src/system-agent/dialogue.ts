@@ -125,38 +125,46 @@ export function formatSystemAgentTurnInput(
   }`;
 }
 
-/** Translate host directives into replies; Template review failures never stage a write. */
+/** Host-applied directives report only the host outcome; model text predates it. */
 export async function applyTurnDirective(params: {
-  loopReply: { text: string; directive?: SystemAgentTurnDirective };
+  loopReply: {
+    text: string;
+    directive?: SystemAgentTurnDirective;
+    stagedProposal?: SystemAgentOperation;
+  };
   runOperation: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
   applyApproved: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
 }): Promise<SystemAgentChatReply> {
   const { loopReply, runOperation, applyApproved } = params;
   const directive = loopReply.directive;
   if (!directive) {
-    return { text: loopReply.text, action: "none" };
+    // The user answers a newly staged proposal against the host description, not the model's.
+    const staged = loopReply.stagedProposal;
+    return {
+      text: staged ? `${loopReply.text}\n\n${approvalQuestion(staged)}` : loopReply.text,
+      action: "none",
+    };
   }
-  let reply: SystemAgentChatReply;
+  if (directive.kind === "approved-operation") {
+    return await applyApproved(directive.operation);
+  }
   if (directive.kind === "template-operation") {
+    // Template review failures never stage a write.
     try {
-      reply = await runOperation(directive.operation);
+      return await runOperation(directive.operation);
     } catch (error) {
       if (isSystemAgentInferenceUnavailableError(error)) {
         throw error;
       }
-      reply = {
+      return {
         text:
           "That did not go through: " + (error instanceof Error ? error.message : String(error)),
         action: "none",
         applied: false,
       };
     }
-  } else {
-    reply =
-      directive.kind === "approved-operation"
-        ? await applyApproved(directive.operation)
-        : await runOperation(directive);
   }
+  const reply = await runOperation(directive);
   return {
     ...reply,
     text:
@@ -296,6 +304,7 @@ export function createCaptureRuntime(): CaptureRuntime {
   };
 }
 
+/** Only the terminal chat uses /openclaw for navigation; web chat stays in place. */
 export function agentHandoffReturnHint(surface?: "cli" | "gateway"): string {
   return surface === "gateway"
     ? "You can return through Settings → Ask OpenClaw."

@@ -5,7 +5,6 @@ import type { WebSocket } from "ws";
 import type { GatewayOperatorRolesConfig } from "../config/types.gateway.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import {
   BROWSER_ORIGIN,
@@ -95,7 +94,6 @@ test("a session-scoped browser starts the main conversation without broader acce
   await configure();
   await withGatewayServer(async ({ port }) => {
     const { ws } = await connect(port, IDENTITY);
-    const execution = await observeGatewayRunExecution();
     try {
       const subscribed = await rpcReq(ws, "sessions.messages.subscribe", {
         key: MAIN,
@@ -133,11 +131,7 @@ test("a session-scoped browser starts the main conversation without broader acce
         error: { code: "FORBIDDEN", details: { missingScope: "operator.read" } },
       });
     } finally {
-      try {
-        await execution.restore();
-      } finally {
-        ws.close();
-      }
+      ws.close();
     }
   });
 });
@@ -149,16 +143,18 @@ test("an admitted subscriber to absent main receives only what it may currently 
     const member = await connect(port, MEMBER);
     // The owner may also change sharing.
     const owner = await connect(port, OWNER, "operator.read,operator.write");
-    const execution = await observeGatewayRunExecution();
     let turns = 0;
     // The member's main-session frames written while the owner runs one turn.
     const ownerTurn = async (open = true) => {
       member.frames.length = 0;
       const turn = { sessionKey: MAIN, message: "private", idempotencyKey: `turn-${++turns}` };
       const saw = onceMessage(owner.ws, (frame) => frame.event === "session.message");
-      const sent = await rpcReq(owner.ws, "chat.send", turn);
-      expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
-      await saw;
+      await Promise.all([
+        saw,
+        rpcReq(owner.ws, "chat.send", turn).then((sent) => {
+          expect(sent.ok, JSON.stringify(sent.error)).toBe(true);
+        }),
+      ]);
       if (open) {
         await flush(member.ws);
       }
@@ -189,12 +185,8 @@ test("an admitted subscriber to absent main receives only what it may currently 
       expect(await waitForWsClose(member.ws, 5_000)).toBe(true);
       expect(await ownerTurn(false)).toEqual([]);
     } finally {
-      try {
-        await execution.restore();
-      } finally {
-        member.ws.close();
-        owner.ws.close();
-      }
+      member.ws.close();
+      owner.ws.close();
     }
   });
 });

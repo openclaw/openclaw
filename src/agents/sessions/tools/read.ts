@@ -1,4 +1,4 @@
-import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
+import { stat as fsStat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import type { Component, Keybinding, Text } from "@earendil-works/pi-tui";
@@ -6,7 +6,6 @@ import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classif
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { hasErrnoCode, toErrorObject } from "../../../infra/errors.js";
 import { shortenPathWithHome } from "../../../infra/home-display.js";
-import { decodeWindowsTextFileBuffer } from "../../../infra/windows-encoding.js";
 import type { ImageContent, TextContent } from "../../../llm/types.js";
 import {
   classifyMediaReferenceSource,
@@ -14,7 +13,6 @@ import {
   resolveMediaReferenceLocalPath,
 } from "../../../media/media-reference.js";
 import { normalizeNativePathSeparators } from "../../../shared/ignore-rules.js";
-import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import {
   getLanguageFromPath,
   highlightCode,
@@ -45,7 +43,12 @@ import {
 } from "./path-utils.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
 import { createBoundedReadTextPage } from "./read-page.js";
-import { createReadTextCapture, type ReadTextCapture } from "./read-text-capture.js";
+import { suggestLocalReadPaths } from "./read-suggestions.js";
+import {
+  createReadTextCapture,
+  decodeReadTextBuffer,
+  type ReadTextCapture,
+} from "./read-text-capture.js";
 import type { ReadToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { readToolInputSchema, readToolOutputSchema } from "./tool-schemas.js";
@@ -114,34 +117,6 @@ async function assertLocalReadableFile(filePath: string): Promise<void> {
   }
 }
 
-async function suggestLocalReadPaths(filePath: string): Promise<string[]> {
-  let entries: string[];
-  try {
-    entries = await fsReaddir(dirname(filePath));
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
-      return [];
-    }
-    throw error;
-  }
-  const filename = basename(filePath);
-  const requested = filename.toLowerCase();
-  let maxDistance = Math.max(1, Math.floor(requested.length * 0.4));
-  const matches: { entry: string; distance: number }[] = [];
-  for (const entry of entries) {
-    const distance = levenshteinDistance(requested, entry.toLowerCase(), maxDistance);
-    if (entry !== filename && distance !== null) {
-      matches.push({ entry, distance });
-      matches.sort(
-        (left, right) => left.distance - right.distance || left.entry.localeCompare(right.entry),
-      );
-      matches.length = Math.min(matches.length, 3);
-      maxDistance = matches[2]?.distance ?? maxDistance;
-    }
-  }
-  return matches.map(({ entry }) => entry);
-}
-
 interface CompactReadClassification {
   kind: "docs" | "resource" | "skill";
   label: string;
@@ -165,8 +140,8 @@ interface ReadOperations {
    * variant search rewrites (typographic quotes, Unicode spaces) cannot slip past a caller's guard.
    */
   assertAdmissible?: (absolutePath: string) => void;
-  /** Decode text bytes for this backend. Custom backends default to UTF-8. */
-  decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string;
+  /** Decode backend text, or retain complete UTF-8 bytes for range selection. */
+  decodeText?: (params: { buffer: Buffer; absolutePath: string }) => string | Buffer;
   readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
   /** Check if file is readable (throw if not) */
   access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
@@ -179,7 +154,7 @@ interface ReadOperations {
 
 const defaultReadOperations: ReadOperations = {
   resolvePath: resolveLocalReadPath,
-  decodeText: ({ buffer }) => decodeWindowsTextFileBuffer({ buffer }),
+  decodeText: decodeReadTextBuffer,
   readFile: readLocalFile,
   access: assertLocalReadableFile,
 };
@@ -352,15 +327,15 @@ async function resolveReadToolPathFromAbsolute(
       };
     }
 
-    // A suggestion list is only useful for the local backend; the admission rule filters it after.
-    // The check is on the local reader, not on object identity, because a caller may wrap the default
-    // operations to add a rule and the suggestions must survive that.
-    const suggestions = (
+    // A suggestion list is only useful for the local backend; the admission rule filters it inside
+    // suggestLocalReadPaths. The check is on the local reader, not on object identity, because a
+    // caller may wrap the default operations to add a rule and the suggestions must survive that.
+    const suggestion =
       ops.readFile === defaultReadOperations.readFile
-        ? await suggestLocalReadPaths(absolutePath)
-        : []
-    ).filter((candidate) => isAdmissibleSuggestion(ops, candidate));
-    const suggestion = suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : "";
+        ? await suggestLocalReadPaths(absolutePath, (candidate) =>
+            isAdmissibleSuggestion(ops, candidate),
+          )
+        : "";
     throw Object.assign(
       new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: error }),
       {
@@ -610,8 +585,7 @@ export function createReadToolDefinition(
               const requestedLines =
                 limit === undefined ? undefined : normalizePositiveLimit(limit, DEFAULT_MAX_LINES);
               if (!capturedText) {
-                const decodedText =
-                  ops.decodeText?.({ buffer, absolutePath }) ?? buffer.toString("utf8");
+                const decodedText = ops.decodeText?.({ buffer, absolutePath }) ?? buffer;
                 const selected = createReadTextCapture({
                   offset: startLineDisplay,
                   cursor,
@@ -619,7 +593,9 @@ export function createReadToolDefinition(
                   maxChars: Math.min(DEFAULT_MAX_BYTES, maxBytes) + 2,
                 });
                 selected.write(
-                  decodedText.startsWith("\uFEFF") ? decodedText.slice(1) : decodedText,
+                  typeof decodedText === "string" && decodedText.startsWith("\uFEFF")
+                    ? decodedText.slice(1)
+                    : decodedText,
                 );
                 capturedText = selected.finish();
               }

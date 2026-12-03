@@ -117,6 +117,10 @@ it("keeps project search live through catalog reads and retires invalidated rows
   await waitForSolid(() => expect(rows()).toHaveLength(1));
   const alphaRow = rows()[0];
   expect(alphaRow?.textContent).toContain("Alpha project");
+  // Rows request the project's own icon by id and keep folder-git-2 until it loads.
+  const alphaIcon = alphaRow?.querySelector("openclaw-workspace-icon");
+  expect(alphaIcon?.routeUrl).toMatch(/\/__openclaw__\/project-icon\/alpha$/);
+  expect(alphaIcon?.querySelector(".workspace-icon-fallback svg")).not.toBeNull();
   expect(view.container.querySelector('input[type="search"]')).toBe(input);
   expect(document.activeElement).toBe(input);
   type("");
@@ -134,7 +138,8 @@ it("keeps project search live through catalog reads and retires invalidated rows
   type("worksp");
   expect(view.container.querySelector('[data-value="workspace"]')).not.toBeNull();
   type("alpha");
-  expect(rows()).toEqual([alphaRow]);
+  // Filtering to zero rows retired the original row; its replacement names the same project.
+  expect(rows().map((row) => row.dataset.value)).toEqual(["project:alpha"]);
   const refresh = browser.refreshProjects();
   nativeTerminal = true;
   changed();
@@ -273,4 +278,32 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
   expect(rows()).toHaveLength(1);
   expect(rows()[0]?.textContent).toContain("Cafe");
   view.unmount();
+});
+
+it("distinguishes saved checkouts of the same repository when selecting a project", async () => {
+  const fixture = createRepositoryFixture();
+  const { browser, request } = fixture;
+  const projects = ["primary", "release"].map((id) => ({
+    id,
+    displayName: "atlas",
+    repositoryIdentity: "acme/atlas",
+    repoRoot: `/checkouts/${id}/atlas`,
+    source: "registered" as const,
+  }));
+  request.mockResolvedValue({ projects });
+  prepareCatalog(fixture, true);
+  const view = mountProjectChip(fixture, () => ({
+    folder: "",
+    workspace: "/workspace",
+    projectId: browser.projectId,
+    selectedRemoteProject: browser.remoteProject,
+    projects: browser.projects,
+    recents: [],
+    projectQuery: browser.projectQuery,
+  }));
+  await waitForSolid(() =>
+    expect(view.getByText("acme/atlas · /checkouts/primary/atlas")).not.toBeNull(),
+  );
+  view.getByRole("button", { name: /release\/atlas/ }).click();
+  expect(browser.projectId).toBe("release");
 });

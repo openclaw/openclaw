@@ -26,6 +26,8 @@ that session. Global, agent, provider, allow/deny, owner, filesystem, sandbox, a
 execution restrictions still apply. A catalog entry does not mean a tool or plugin
 is configured, connected, or authorized in the current session.
 
+In **Agents → Tools**, tools blocked by global settings have no switch. When you grant an agent its first extra tool, its own list starts with the tools it already inherits. Later changes to global grants don't change that list. Turning a tool off doesn't stop the agent from inheriting grants.
+
 The agent's **Tools** settings include run-dependent tools such as
 `github_identity_status`, `github_publish`, and `transcripts`, so **Disable All**
 also adds explicit denies for them. Their catalog rows do not bypass the GitHub

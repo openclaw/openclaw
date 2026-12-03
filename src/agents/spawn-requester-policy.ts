@@ -140,7 +140,9 @@ function resolveEffectiveModel(
   // The agent's own default model, not the subagent selection: the latter prefers a configured
   // `subagents.model`, which would make a restricted requester look unrestricted and let the spawn
   // through. The spawn's own model is resolved separately, for the child side of the comparison.
-  return resolveDefaultModelForAgent({ cfg, agentId });
+  // A model that is not configured resolves to no provider/model: the caller then finds no
+  // requester-scoped path rules and the spawn carries nothing away.
+  return resolveDefaultModelForAgent({ cfg, agentId }) ?? { provider: "", model: "" };
 }
 
 /** Split a `provider/model` ref, tolerating a bare id. */

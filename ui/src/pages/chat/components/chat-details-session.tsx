@@ -13,12 +13,14 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createScrollPosition } from "../../../lib/reactive/scroll-state.ts";
 import { scopedSessionArtifactKey } from "../../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
+import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import { ProcessesPanelData } from "../processes-panel-data.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "../session-cache.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 import { ChatDetailsBackground } from "./chat-details-background.tsx";
 import { ChatDetailsDesktopSection } from "./chat-details-desktop-section.tsx";
 import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
+import { ChatDetailsDesktopLoading } from "./chat-details-loading.tsx";
 import "../../../styles/chat/details-desktop.css";
 import { ChatDetailsPeopleSummary } from "./chat-details-people.tsx";
 import { ChatDetailsProcesses } from "./chat-details-processes.tsx";
@@ -207,11 +209,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
               ? props.props?.desktopDisclosures?.expanded["pull-requests"]
               : undefined) ?? pullRequestsOpen();
           const active = () => props.presented;
-          const session = createMemo(() => {
-            const selected = props.props?.selectedSession;
-            const cached = !props.props?.sessionFactsReady && props.props?.cachedDetails?.session;
-            return selected && cached ? { ...selected, ...cached } : selected;
-          });
+          const session = createMemo(() => resolveDetailsSession(props.props));
           const creatorName = () => session()?.createdActor?.label || session()?.createdActor?.id;
           const owner = () => session()?.owner?.actor;
           const OwnerAttribution = () => (
@@ -345,6 +343,8 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
               compact: true,
             };
           });
+          const publishedRequests = () =>
+            props.props?.displayPullRequests ?? props.props?.pullRequests ?? [];
           const outputsCount = () => {
             const data = outputs();
             return data ? getChatOutputsCount(data) : null;
@@ -516,7 +516,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                   {(requests) => (
                     <Show
                       when={
-                        requests().pullRequests.length > 0 ||
+                        publishedRequests().length > 0 ||
                         requests().publication?.result?.status === "published"
                       }
                     >
@@ -537,7 +537,11 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                                 );
                               }}
                             >
-                              <ChatPullRequests {...requests()} publishedOnly />
+                              <ChatPullRequests
+                                {...requests()}
+                                pullRequests={publishedRequests()}
+                                publishedOnly
+                              />
                             </ChatDetailsDesktopSection>
                           }
                         >
@@ -552,10 +556,14 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                           >
                             <summary class="chat-details__caption">
                               {t("chat.sessionDetails.pullRequests")}
-                              <span>{props.props?.pullRequests?.length || null}</span>
+                              <span>{publishedRequests().length || null}</span>
                               <Icon name="chevronDown" />
                             </summary>
-                            <ChatPullRequests {...requests()} publishedOnly />
+                            <ChatPullRequests
+                              {...requests()}
+                              pullRequests={publishedRequests()}
+                              publishedOnly
+                            />
                           </details>
                         </Show>
                       </div>
@@ -644,14 +652,17 @@ export type ChatDetailsDesktopCompositionProps = Omit<Props, "desktop"> & {
   /** The native host keeps ownership of top-layer menus and Undo/focus behavior. */
   progressMenuRef?: (menu: MenuHandle) => void;
   onHideProgress?: () => void;
-  onReady?: () => void;
 };
 
 /** Desktop entry point: one scroll body and the native Progress owner after Outputs. */
 export function ChatDetailsDesktopComposition(props: ChatDetailsDesktopCompositionProps) {
-  onSettled(() => props.onReady?.());
   return (
     <>
+      <Show
+        when={props.props?.sessionFactsReady === false && !props.props.cachedDetails?.environment}
+      >
+        <ChatDetailsDesktopLoading />
+      </Show>
       <ChatDetailsSession
         props={props.props}
         presented={props.presented}
@@ -675,6 +686,7 @@ export function ChatDetailsDesktopComposition(props: ChatDetailsDesktopCompositi
       </Show>
       {/* Keep the automation slot after Progress while its inventory revalidates. */}
       <DetailsAutomations props={props.props} presented={props.presented} desktop />
+      <p class="chat-details-desktop-empty">{t("chat.sessionDetails.empty")}</p>
     </>
   );
 }

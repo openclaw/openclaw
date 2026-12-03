@@ -56,6 +56,7 @@ import { VERSION } from "../version.js";
 import { t } from "../wizard/i18n/index.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
+import { confirmLocalPluginFallback } from "./onboarding-plugin-install-fallback.js";
 import type {
   OnboardingPluginInstallEntry,
   OnboardingPluginInstallOptions,
@@ -911,14 +912,12 @@ export async function ensureOnboardingPluginInstalled(
       );
     }
     await notePluginInstallFailure(params, installedSource.spec, result.error);
-    if (localPath && isUnavailablePluginSource(installedSource.source, result)) {
-      const fallback = await prompter.confirm({
-        message: t("wizard.plugins.useLocalPluginPathInstead", {
-          path: sanitizeTerminalText(localPath),
-        }),
-        initialValue: true,
-      });
-      if (fallback) {
+    if (
+      localPath &&
+      params.promptLocalFallback !== false &&
+      isUnavailablePluginSource(installedSource.source, result)
+    ) {
+      if (await confirmLocalPluginFallback(prompter, localPath)) {
         return await installLocal(localPath);
       }
     }

@@ -20,7 +20,7 @@ import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-co
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   isOpenClawAutomationResultMessage,
-  isTranscriptOnlyOpenClawAssistantMessage,
+  isExcludedFromModelReplay,
 } from "../../shared/transcript-only-openclaw-assistant.js";
 import { stripStaleAssistantUsageBeforeLatestCompaction } from "../compaction-usage.js";
 import type { sanitizeSessionMessagesImages } from "../embedded-agent-helpers/images.js";
@@ -162,7 +162,7 @@ export function isBareDeliveryMirrorCandidate(next: AssistantReplayMessage): boo
 function normalizeAssistantReplayMessage(
   message: AssistantReplayMessage,
 ): AssistantReplayMessage | null {
-  if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+  if (isExcludedFromModelReplay(message)) {
     // Drop from the in-memory replay copy; the persisted JSONL keeps the
     // entry so user-facing transcript surfaces are unchanged.
     return null;
@@ -438,8 +438,7 @@ function ensureAssistantUsageSnapshots(messages: AgentMessage[]): AgentMessage[]
     out[i] = {
       ...message,
       // Do not synthesize billing evidence for sparse legacy usage.
-      // SAFETY: Token fields are canonical; replay consumers accept missing cost via normalizeUsage.
-      usage: normalizedUsage as AssistantUsageSnapshot,
+      usage: normalizedUsage,
     };
     touched = true;
   }

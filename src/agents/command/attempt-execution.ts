@@ -30,7 +30,7 @@ import { resolveCliRuntimeToolsAllow } from "../cli-runner/tool-policy.js";
 import {
   clearCliSessionInStore,
   buildCliSessionForkRunParams,
-  restoreCliSessionForkInStore,
+  armCliSessionForkInStore,
 } from "../cli-session-store.js";
 import {
   getCliSessionBinding,
@@ -76,7 +76,7 @@ import {
   rebaseExecApprovalContinuationPromptRange,
 } from "./attempt-execution.helpers.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
-import { buildCommonCommandRunParams } from "./attempt-run-params.js";
+import { buildCommonCommandRunParams, publishCliStartOnExecution } from "./attempt-run-params.js";
 import { assertSandboxedDelegatedChildNotCli } from "./attempt-sandbox-cli-admission.js";
 import { buildCommandAttemptToolContext } from "./attempt-tool-context.js";
 
@@ -413,6 +413,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                 assertCommitAllowed: assertSettlementCurrent,
               }
             : undefined;
+        const applyBindingUpdate = (entry: AgentAttemptParams["sessionEntry"]) => {
+          params.sessionEntry = entry ?? params.sessionEntry;
+          return Boolean(entry);
+        };
         const clearCliBinding = async (expectedCliSessionId?: string) => {
           if (!mutableCliSessionStore) {
             return false;
@@ -422,8 +426,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             ...(expectedCliSessionId !== undefined ? { expectedCliSessionId } : {}),
             ...mutableCliSessionStore,
           });
-          params.sessionEntry = cleared ?? params.sessionEntry;
-          return Boolean(cleared);
+          return applyBindingUpdate(cleared);
         };
         const prepareCliSessionBinding = async () => {
           if (!isClaudeCliProvider(cliExecutionProvider) || !cliSessionBinding?.sessionId) {
@@ -484,6 +487,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               bootstrapPromptWarningSignaturesSeen,
             }),
             diagnosticOwner,
+            publishContext: turn.publishContext,
             sessionEntry: params.sessionEntry,
             storePath: params.storePath,
             persistAssistantTranscript:
@@ -498,7 +502,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
               ? params.opts.trustedInternalHandoff
               : undefined,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
-            onExecutionStarted: params.opts.onExecutionStarted,
+            onExecutionStarted: publishCliStartOnExecution(params, assertSettlementCurrent),
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
@@ -522,9 +526,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                     assertCommitAllowed: assertSettlementCurrent,
                     abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
                   },
-                  (entry) => {
-                    params.sessionEntry = entry;
-                  },
+                  applyBindingUpdate,
                 )
               : {}),
             authProfileId: cliAuthProfileId,
@@ -566,9 +568,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                       `CLI session stalled, arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
                     );
 
-                    const armed = await restoreCliSessionForkInStore(forkStoreParams);
-                    params.sessionEntry = armed ?? params.sessionEntry;
-                    return Boolean(armed);
+                    return applyBindingUpdate(await armCliSessionForkInStore(forkStoreParams));
                   },
                 }
               : {}),

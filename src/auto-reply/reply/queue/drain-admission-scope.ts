@@ -1,17 +1,15 @@
-// Detached queue work re-admits on the generation current at execution time.
+// Detached queue work re-admits under the turn and generation current at execution time.
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../../agents/prepared-model-runtime-generation-scope.js";
 import { runWithAgentWorkspaceReadiness } from "../../../agents/workspace-readiness.js";
-import { pluginInstanceInvocation } from "../../../plugins/plugin-instance-invocation.js";
-import { pluginInvocationContext } from "../../../plugins/plugin-instance-scope.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
 
-/** Re-admit detached work without inheriting finite custody from the preceding turn. */
+/**
+ * Drop the inherited generations and the starting turn's workspace gate without
+ * dropping the original Gateway caller. A background exit callback runs in the async
+ * context of the turn that started it; that turn's gate fails once it ends.
+ */
 export function runOutsideAdmittedTurnScopes<T>(run: () => Promise<T>): Promise<T> {
   return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-    runOutsidePluginRuntimeGenerationScope(() =>
-      pluginInvocationContext.exit(() =>
-        pluginInstanceInvocation.exit(() => runWithAgentWorkspaceReadiness(undefined, run)),
-      ),
-    ),
+    runOutsidePluginRuntimeGenerationScope(() => runWithAgentWorkspaceReadiness(undefined, run)),
   );
 }

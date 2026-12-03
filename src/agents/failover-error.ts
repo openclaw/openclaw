@@ -72,6 +72,8 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "SessionEntryChangedDuringReadError",
   "SessionTranscriptReadFenceError",
   "SqliteWorkerError",
+  "SqliteSessionMutationConflictError",
+  "SessionEntryLifecycleUpsertConflictError",
   "SessionCapabilityMetadataChangedError",
   "SessionDeliveryGenerationUnavailableError",
   "SessionDeliveryGenerationRevokedError",
@@ -650,6 +652,7 @@ export function coerceToFailoverError(
           authMode: err.authMode ?? context?.authMode,
           status,
           code: err.code,
+          userMessage: err.userMessage,
           rawError:
             err.rawError ??
             (context?.rateLimitRetriesExhausted !== undefined ? message : undefined),
@@ -663,6 +666,7 @@ export function coerceToFailoverError(
           cliTimeout: err.cliTimeout,
           timeout: err.timeout ?? context?.timeout,
           attempts: err.attempts,
+          requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
           rateLimitResetAt: err.rateLimitResetAt,
         },

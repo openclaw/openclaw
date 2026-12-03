@@ -12,10 +12,6 @@ import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/a
 import { createAssistantOutput } from "../../../../packages/ai/src/transports/assistant-output.js";
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
-import {
-  selectBoundedModelRequests,
-  type ModelContextRequest,
-} from "../../../config/sessions/session-model-context-window.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import {
@@ -25,6 +21,7 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { buildInitialContext } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
@@ -35,7 +32,7 @@ import { createPromptCacheRequestObserver } from "../prompt-cache-request-observ
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
-import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+import { boundForkWorkingContext } from "./fork-working-context.js";
 
 // mock-isolation: Count repeated history hashing while preserving native digests.
 vi.mock("node:crypto", { spy: true });
@@ -152,6 +149,76 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
+it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
+  "budgets only a copied prefix in a %s child without rewriting its transcript",
+  async (via) => {
+    const fixture = createFixture();
+    fixture.input.attempt.sessionKey =
+      via === "channel" ? "agent:main:fork:channel" : "agent:main:dashboard:child";
+    const reply = createAssistantOutput(model);
+    reply.content = [{ type: "text", text: "Blue was chosen." }];
+    const original = [
+      { role: "user" as const, content: "Archived ledger. ".repeat(2_000), timestamp: 1 },
+      { role: "user" as const, content: "Choose blue.", timestamp: 2 },
+      reply,
+      { role: "user" as const, content: "Child-only follow-up", timestamp: 2 },
+    ];
+    const id = fixture.entry.sessionId;
+    const manager = SessionManager.fromEntries([
+      {
+        type: "session",
+        version: 3,
+        id,
+        parentSession: "parent",
+        inheritedThrough: ["r2"],
+        cwd: "/synthetic",
+      },
+      ...original.map((message, index) => ({
+        type: "message",
+        id: "r" + index,
+        parentId: index ? "r" + (index - 1) : null,
+        message,
+      })),
+    ]);
+    if (via === "reset") {
+      await manager.appendResetBoundaryAsync("reset", "r3");
+    }
+    const before = JSON.stringify(manager.getPersistedEntries());
+    fixture.agent.state.messages = (await manager[sessionManagerReadInitialContext]()).messages;
+    Object.assign(fixture.input.prepared.sessionRuntime, { sessionManager: manager });
+    mocks.readEntry.mockResolvedValue({
+      sessionId: id,
+      updatedAt: 1,
+      forkSource: {
+        sessionId: "p",
+        sessionKey: "parent",
+        ...(via === "rewind" ? { entryId: "cut" } : {}),
+      },
+      createdVia: via === "reset" || via === "rewind" ? "operator" : via,
+    });
+    const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    const budget = createCompactionRequestBudget({
+      contextWindow: 2_048,
+      reserveTokens: 0,
+      systemPrompt: "Instructions",
+      pendingPrompt: "Continue",
+      tools: [{ name: "read", description: "Read", parameters: {} }],
+    });
+    const history = prepared.explicitChatFork
+      ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
+      : fixture.agent.state.messages;
+    if (via === "spawn" || via === "rewind") {
+      expect(history).toHaveLength(4);
+    } else if (via === "reset") {
+      expect(prepared.explicitChatFork).toBeUndefined();
+      expect(history).toMatchObject([original[3]]);
+    } else {
+      expect(history).toMatchObject(original.slice(1));
+    }
+    expect(JSON.stringify(manager.getPersistedEntries())).toBe(before);
+  },
+);
+
 it("publishes restored assistant history without rehashing it on later model requests", async () => {
   const fixture = createFixture();
   mocks.readEntry.mockResolvedValue(undefined);
@@ -165,7 +232,7 @@ it("publishes restored assistant history without rehashing it on later model req
     },
   ];
   fixture.messages.push(restored);
-  const wire = (message: typeof restored) =>
+  const wire = (message: Extract<AgentMessage, { role: "assistant" }>) =>
     JSON.stringify(convertResponsesMessages(model, { messages: [message] }, new Set()));
   const before = wire(restored);
   await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
@@ -444,55 +511,12 @@ it.each([
   },
 );
 
-it("keeps the history prefix beyond the old token-derived hydration cut", () => {
-  const messages: AgentMessage[] = Array.from({ length: 40 }, (_, index) => ({
-    role: "user",
-    content: "turn-" + index + ":" + "x".repeat(32_768),
-    timestamp: index + 1,
-  }));
-  const requests: ModelContextRequest[] = messages.map((message, index) => ({
-    entry: {
-      type: "message",
-      id: String(index),
-      parentId: index ? String(index - 1) : null,
-      timestamp: new Date(index + 1).toISOString(),
-      message,
-      seq: index,
-    },
-    omitCheckpoint: false,
-  }));
-  const read = (rows: ModelContextRequest[]) =>
-    selectBoundedModelRequests(
-      rows,
-      (selected) =>
-        new Map(selected.map((row) => [row.entry, Buffer.byteLength(JSON.stringify(row.entry))])),
-      resolveEmbeddedSessionContextLimits({}),
-    ).map((row) => (row.entry.type === "message" ? row.entry.message : undefined));
-  const first = read(requests);
-  expect(first).toEqual(messages);
-  const next: ModelContextRequest = {
-    entry: {
-      type: "message",
-      id: "40",
-      parentId: "39",
-      timestamp: new Date(41).toISOString(),
-      message: { role: "user", content: "next", timestamp: 41 },
-      seq: 40,
-    },
-    omitCheckpoint: false,
-  };
-  expect(read([...requests, next]).slice(0, first.length)).toEqual(first);
-  expect(
-    resolveEmbeddedSessionContextLimits({ operation: "settled-tool-finalization" })
-      .toolResultOverflow,
-  ).toBe("omit");
-});
 it.each([
-  { toolResultBytes: 2048, omitted: false },
-  { toolResultBytes: 16 * 1024 * 1024, omitted: true },
+  { budget: undefined, omitted: false },
+  { budget: 128, omitted: true },
 ])(
-  "bounds settled finalization context without message timestamps (tool result bytes $toolResultBytes)",
-  async ({ toolResultBytes, omitted }) => {
+  "bounds settled finalization context without message timestamps (budget $budget)",
+  async ({ budget, omitted }) => {
     const fixture = createFixture();
     const call = createAssistantOutput(model);
     call.content = [{ type: "toolCall", id: "call_1", name: "exec", arguments: { cmd: "ls" } }];
@@ -506,7 +530,7 @@ it.each([
         role: "toolResult" as const,
         toolCallId: "call_1",
         toolName: "exec",
-        content: [{ type: "text" as const, text: "x".repeat(toolResultBytes) }],
+        content: [{ type: "text" as const, text: "x".repeat(2048) }],
         isError: false,
         timestamp: 3,
       },
@@ -515,6 +539,7 @@ it.each([
       operation: "settled-tool-finalization",
       sessionPersistence: "detached",
       settledTurnFinalizationMessages: settled,
+      contextTokenBudget: budget,
     });
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const published = fixture.agent.state.messages;

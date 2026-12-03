@@ -17,6 +17,16 @@ const enOpenClawIdDialogs = {
     runsTools: "Runs tools",
     revokeNode: "Its node goes too: {device} stops running tools for your claw.",
     approvalDeny: "They do not match",
+    approvalMemberRequest: "They are asking to add a browser to their access.",
+    approvalMemberApprove: "Approve browser",
+    approvalMemberDeny: "Deny request",
+    approvalMemberCompare:
+      "Approve only if {member} reads you the code over a channel you trust. If you were not expecting this, deny.",
+    approvalMemberUncertain:
+      "Could not confirm the approval. In Access, check {member}’s device list. If this browser has access, use Remove before starting a new request.",
+    approvalMemberDevices: "Member devices in Access",
+    approvalMemberCode: "Enter the code the member reads to you",
+    approvalReportedLocation: "Location reported by OpenClaw ID: {location}",
     approvalApprove: "The numbers match",
     approvalEmpty:
       "No new devices are waiting for approval. Start “Approve from another device” on the new device.",
@@ -100,8 +110,9 @@ const enOpenClawIdDialogs = {
     step_reserve: "Setting up {host}",
     step_relay: "Connecting {name}",
     stepRelayOffline: "Remote access is not connected yet. This claw will keep trying.",
-    stepProfileNotLinked:
-      "Your OpenClaw ID isn't linked to your profile yet. Link it in Settings → Profile.",
+    stepProfileNotLinked: "Your OpenClaw ID isn't linked to your profile yet.",
+    stepProfileLinkSteps:
+      "Your OpenClaw ID isn't linked to your profile yet. It links on its own only when OpenClaw ID has verified its email and it's the email you signed in with. To link it, open Remote access in an approved owner browser, choose Invite someone, enter this OpenClaw ID's email, pick your profile under Existing person on this claw, set Role to the role you have now and choose Create invite link. Open that invite link and sign in with this OpenClaw ID. Then choose Approve on the request in People in the owner browser.",
     profileLinkSignIn:
       "Your OpenClaw ID isn't linked to your profile yet. Sign in again to link it.",
     linkProfile: "Link your profile",
@@ -136,6 +147,28 @@ const enOpenClawIdDialogs = {
     moveKeysDone: "This claw now uses new keys.",
     moveKeysFollowUpFailed:
       "Follow-up setup failed. Run {command} to check remote access. Do not move to new keys again.",
+    unlinkTitle: "Unlink {host} from OpenClaw ID?",
+    unlinkLoading: "Checking who has access…",
+    unlinkLosesAccess:
+      "{people} and {devices} lose access now. Every member is removed; linking again starts with no one.",
+    unlinkPeopleOne: "1 person",
+    unlinkPeopleMany: "{count} people",
+    unlinkDevicesOne: "1 device",
+    unlinkDevicesMany: "{count} devices",
+    unlinkAddressStops: "https://{host} stops working at once.",
+    unlinkNameRetired:
+      "The name “{name}” can never be used again, by any account, including yours.",
+    unlinkLocalStays:
+      "Conversations and everything else on this computer stay. You can link it again later as a new claw.",
+    unlinkConfirm: "Unlink",
+    unlinkDone: "{host} is unlinked from OpenClaw ID.",
+    unlinkLocalOnly: "OpenClaw ID never registered this claw, so it had no address to retire.",
+    unlinkPending:
+      "OpenClaw ID couldn't be reached. This computer sends the unlink as soon as it can.",
+    unlinkRefused:
+      "OpenClaw ID refused the unlink, so the address may still be listed. This computer no longer lets anyone in through it.",
+    unlinkFollowUpFailed:
+      "The claw is unlinked. Restart the Gateway to finish closing remote sessions.",
     regenExpiry: "End this device's owner access after (days)",
     regenExpiryHint: "Leave empty for no expiry.",
     deviceSignInTitle: "Sign in with OpenClaw ID",

@@ -1,14 +1,12 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
-import type {
-  WorkboardSessionsBoard,
-  WorkboardSessionsBoardRead,
-} from "@openclaw/workboard-contract";
+import type { WorkboardSessionsBoardRead } from "@openclaw/workboard-contract";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ControlUiAgentPickerProps, ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadMessages } from "../../i18n/locales.ts";
 import { pressVoiceGate } from "../../test/voice-gate.ts";
+import { button, sessionsPage } from "./workboard-page-sessions.test-support.ts";
 import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {
@@ -16,99 +14,6 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => vi.useRealTimers());
-
-function sessionsPage(options: { boardId?: string; gatewayId?: string; profileId?: string } = {}) {
-  const board: WorkboardSessionsBoard = {
-    id: options.boardId ?? "sessions",
-    name: "Team sessions",
-    kind: "sessions",
-    createdAt: 1,
-    updatedAt: 1,
-    sessions: {
-      columns: [
-        {
-          id: "working",
-          label: "Working",
-          description: "Active work",
-          color: "blue",
-          match: { run: ["active"] },
-        },
-        { id: "done", label: "Done", description: "Completed work", fallback: true },
-      ],
-    },
-  };
-  const result: WorkboardSessionsBoardRead = {
-    board,
-    columns: board.sessions.columns,
-    people: [
-      { identity: { type: "profile", id: "viewer" }, label: "Viewer", sessionCount: 2 },
-      { identity: { type: "profile", id: "ada" }, label: "Ada", sessionCount: 1 },
-      { identity: { type: "profile", id: "grace" }, sessionCount: 1 },
-    ],
-    sessions: [
-      {
-        key: "agent:main:working",
-        sessionId: "working-id",
-        agentId: "main",
-        label: "Fix retries",
-        run: "active",
-        observerDigest: { health: "on-track", headline: "Checking reconnects", revision: 2 },
-        pullRequests: [{ number: 42, state: "open" }],
-        archived: false,
-        lastActivityAt: Date.now() - 120_000,
-        columnId: "working",
-        source: "state",
-        reason: "Active run",
-      },
-      {
-        key: "agent:writer:done",
-        sessionId: "done-id",
-        agentId: "writer",
-        derivedTitle: "Write release guide",
-        run: "idle",
-        pullRequests: [{ number: 43, state: "merged" }],
-        archived: false,
-        lastActivityAt: Date.now() - 60_000,
-        columnId: "done",
-        source: "operator",
-        reason: "Reviewed",
-      },
-    ],
-    warning:
-      "Session facts are unavailable for 2 sessions: Gateway disconnected. Showing the last known placement.",
-  };
-  const page = mountPage({ boardId: board.id });
-  const request = expectDefined(page.request.getMockImplementation(), "request");
-  page.request.mockImplementation(async (method, params) => {
-    if (method === "gateway.identity.get") {
-      return { deviceId: options.gatewayId ?? "gateway-one" };
-    }
-    if (method === "users.self") {
-      return { profile: { id: options.profileId ?? "viewer" } };
-    }
-    if (method === "workboard.cards.list") {
-      return { cards: [], boards: [{ ...board, total: 0, active: 0, archived: 0, byStatus: {} }] };
-    }
-    if (method === "workboard.sessionsBoard.read") {
-      return structuredClone(result);
-    }
-    return request(method, params);
-  });
-  return {
-    ...page,
-    board,
-    result,
-    async connect() {
-      page.fixture.connection.connected = true;
-      page.fixture.notify();
-      await vi.advanceTimersByTimeAsync(0);
-    },
-    reads() {
-      return page.request.mock.calls.filter(([method]) => method === "workboard.sessionsBoard.read")
-        .length;
-    },
-  };
-}
 
 function peoplePicker(page: ReturnType<typeof mountPage>) {
   return expectDefined(
@@ -395,15 +300,6 @@ it.each(["people", "cards"] as const)(
   },
 );
 
-function button(page: ReturnType<typeof mountPage>, label: string) {
-  return expectDefined(
-    [...page.container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
-    ),
-    label,
-  );
-}
-
 it("loads the next Sessions board page and refreshes the loaded window after a write receipt", async () => {
   const page = sessionsPage();
   const all = [...page.result.sessions];
@@ -424,7 +320,7 @@ it("loads the next Sessions board page and refreshes the loaded window after a w
   });
   await page.connect();
   expect(page.container.querySelectorAll(".workboard-session-tile")).toHaveLength(1);
-  expect(page.container.textContent).toContain("1 of 2 sessions loaded");
+  expect(page.container.textContent).toContain("Showing 1 of 2 sessions");
   button(page, "Load more sessions").click();
   await vi.advanceTimersByTimeAsync(0);
   expect(page.request).toHaveBeenCalledWith("workboard.sessionsBoard.read", {

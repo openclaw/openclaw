@@ -9,6 +9,7 @@ import {
   SUBAGENT_ENDED_OUTCOME_KILLED,
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
   type SubagentLifecycleEndedReason,
 } from "./subagent-lifecycle-events.js";
 import {
@@ -274,7 +275,7 @@ export function createSubagentRegistryContextCleanup(config: {
         // cannot claim the exactly-once hook with a superseded timeout or error.
         const reason = entry.endedReason ?? params.reason ?? SUBAGENT_ENDED_REASON_COMPLETE;
         const outcome =
-          reason === SUBAGENT_ENDED_REASON_KILLED
+          subagentWorkerOutcomeStatus(reason, entry.execution.outcome) === "killed"
             ? SUBAGENT_ENDED_OUTCOME_KILLED
             : resolveLifecycleOutcomeFromRunOutcome(entry.execution.outcome);
         const error =

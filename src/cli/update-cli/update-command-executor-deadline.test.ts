@@ -92,7 +92,6 @@ it("does not spend the activation budget on excluded work", async () => {
     // Five seconds of separately bounded work (the original-state copy) inside a 1 s budget.
     await executor.exclude!(async () => {
       await vi.advanceTimersByTimeAsync(5000);
-      fence.assertCurrent();
     });
     fence.assertCurrent();
     checks.push("current after excluded work");

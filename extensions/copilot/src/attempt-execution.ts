@@ -31,7 +31,11 @@ import {
 } from "./attempt-config.js";
 import { completeCopilotAttempt } from "./attempt-finalize.js";
 import { resolveCopilotAttemptSandbox } from "./attempt-prepare.js";
-import { createCopilotSessionSetup } from "./attempt-session-setup.js";
+import {
+  createCopilotSessionSetup,
+  disableCopilotFinalizationRemoteExport,
+  requireCopilotSdkSessionId,
+} from "./attempt-session-setup.js";
 import {
   createAttemptTranscriptJournal,
   type AttemptTranscriptJournal,
@@ -395,16 +399,13 @@ export async function runCopilotExecution(context: {
       nativeSessionHistoryValidated = true;
     }
     sessionRef.current = session;
-    sdkSessionId =
-      readNonEmptyString(session.sessionId) ??
-      readNonEmptyString(session.id) ??
-      (resumeFailureRecovered ? undefined : resumeSessionId);
-    if (!sdkSessionId) {
-      throw createPromptError(
-        "transcript_persistence_failed",
-        "[copilot-attempt] saved transcript persistence requires the Copilot SDK session id",
-      );
+    if (settledToolFinalization) {
+      await disableCopilotFinalizationRemoteExport(session, input.timeoutMs, params.abortSignal);
     }
+    sdkSessionId = requireCopilotSdkSessionId(
+      session,
+      resumeFailureRecovered ? undefined : resumeSessionId,
+    );
     if (deps.onSessionEstablished && !settledToolFinalization) {
       try {
         await deps.onSessionEstablished({

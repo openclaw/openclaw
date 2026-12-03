@@ -84,7 +84,7 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
       );
 
     it.each([false, true])(
-      "fences transferred readers without revoking an admitted action at native COMMIT (rollback=%s)",
+      "keeps admitted actions current while fencing role readers at native COMMIT (rollback=%s)",
       async (rollback) => {
         const person = profile(`native-fence-${rollback}`);
         const action = await prepareAction(person);
@@ -112,7 +112,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
             commits++;
             expect([bound(), readBound(), readSettled()]).toEqual([false, "pending", "pending"]);
             expect(() => authority.assertSettled(person.id)).toThrow("has not settled");
-            // Role edits fence fresh authority reads, not an already-admitted request.
             expect(action.assertCurrent).not.toThrow();
             if (rollback) {
               throw new Error("synthetic native COMMIT refusal");
@@ -129,10 +128,11 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           );
         if (rollback) {
           expect(mutate).toThrow("synthetic native COMMIT refusal");
+          await expect(perform(false)).resolves.toMatchObject({ ok: true });
         } else {
           mutate();
+          await expect(perform(false)).resolves.toMatchObject({ ok: true });
         }
-        await expect(perform(false)).resolves.toMatchObject({ ok: true });
         expect(commits).toBe(1);
         expect([bound(), readBound(), readSettled()]).toEqual([
           rollback,
@@ -225,7 +225,7 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
     });
 
     it.runIf(engine === "postgres")(
-      "keeps transferred authority closed after losing a real COMMIT reply",
+      "keeps admitted actions current while role authority is uncertain after a lost COMMIT reply",
       async () => {
         const person = profile("lost-role-commit");
         const action = await prepareAction(person);

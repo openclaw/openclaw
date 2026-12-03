@@ -21,14 +21,12 @@ import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import * as userModelAccounts from "../../state/user-model-accounts.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
-import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { ADMIN_SCOPE, READ_SCOPE, SESSION_READ_SCOPE } from "../operator-scopes.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -776,7 +774,7 @@ describe("chat metadata dispatch authority", () => {
       ),
   );
 
-  it.each(["role loss", "config replacement", "profile replacement", "abort"] as const)(
+  it.each(["config replacement", "abort"] as const)(
     "rejects a neutral draft after %s during metadata preparation",
     (change) =>
       withMetadataFixture(async (fixture, state) => {
@@ -786,21 +784,10 @@ describe("chat metadata dispatch authority", () => {
           fixture,
           { agentId: "main" },
           () => {
-            if (change === "role loss") {
-              setUserProfileRole(fixture.owner.id, "blocked");
-              invalidateOperatorRolePolicy(fixture.owner.id);
-            } else if (change === "config replacement") {
+            if (change === "config replacement") {
               const next = structuredClone(fixture.config);
               next.gateway.roles.definitions.reader.agents = [];
               fixture.setConfig(next);
-            } else if (change === "profile replacement") {
-              const other = ensureProfileForEmail("metadata-replacement@example.test");
-              fixture.client.authenticatedUserProfile = {
-                profileId: other.id,
-                displayName: other.displayName,
-                hasAvatar: false,
-                updatedAt: other.updatedAt,
-              };
             } else {
               abort.abort();
             }

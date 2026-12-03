@@ -68,9 +68,28 @@ live(
       output,
     );
     const serialized = JSON.stringify(saved);
+    const storedIds: string[] = [];
     try {
-      // Exercise our stateless replay contract, not whether the provider still
-      // rejects a separate stored replay of the same checkpoint.
+      // Store the checkpoint once before proving stateless replay; repeated storage may succeed.
+      const wireOutput = compact.output;
+      if (!wireOutput.every((item) => item.type === "message" || item.type === "compaction")) {
+        throw new Error("Unexpected compact endpoint output item");
+      }
+      const input = [...wireOutput, { role: "user" as const, content: "Reply exactly ACK." }];
+      const stream = await client.responses.create({
+        model: model.id,
+        input,
+        store: true,
+        stream: true,
+        reasoning: { effort: "low" },
+        max_output_tokens: 256,
+      });
+      for await (const event of stream) {
+        if (event.type === "response.completed") {
+          storedIds.push(event.response.id);
+        }
+      }
+      expect(storedIds).toHaveLength(1);
       for (let reload = 0; reload < 3; reload++) {
         const forceStoredReplay = reload === 2;
         cleanupSessionResources();
@@ -150,6 +169,9 @@ live(
       }
     } finally {
       cleanupSessionResources();
+      for (const id of storedIds) {
+        await client.responses.delete(id);
+      }
     }
   },
   180_000,

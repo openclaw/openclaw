@@ -4,20 +4,22 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { recordDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-execution-liveness.js";
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import * as childAdapter from "../process/supervisor/adapters/child.js";
 import * as processSupervisor from "../process/supervisor/index.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
+import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { SESSION_WATCHDOG_QUIET_TOOL_MS } from "../sessions/session-controller.watchdog-state.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
-import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { CodeModeExecutorId } from "./code-mode-executor-types.js";
@@ -34,11 +36,13 @@ import {
   waitUntilCompleted,
 } from "./code-mode.test-support.js";
 import { countActiveToolExecutions } from "./embedded-agent-subscribe.handlers.tools.start.js";
+import { installSessionPlacementAdmissionProvider } from "./session-placement-admission.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "./timeout.js";
 import { addClientToolsToToolCatalog } from "./tool-search-catalog.js";
+import * as toolSearchScheduling from "./tool-search-scheduling.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
@@ -129,158 +133,290 @@ describe("Code Mode subscribed bridge lifecycle", () => {
     clearRuntimeConfigSnapshot();
   });
 
+  it.each([undefined, 1_800_000])(
+    "preserves an off-VM wait when stop recovery aborts and drains exec (deadline=%s)",
+    async (deadline) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(0);
+      const harness = createHarness({ name: "await-diagnostic", timeoutMs: 2_000 });
+      const operation = harness.replyOperation;
+      operation.setPhase("running");
+      operation.attachBackend({
+        kind: "embedded",
+        runId: harness.runId,
+        cancel: () => {
+          harness.runAbortController.abort();
+          operation.complete();
+        },
+      });
+      const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
+      const started = createDeferred();
+      const target = tool(
+        "stalled",
+        "Wait for an external operation",
+        async (_id, _args, signal) => {
+          recordDiagnosticToolExecutionDeadline(deadline);
+          started.resolve();
+          await new Promise<void>((resolve) => {
+            signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return jsonResult({ done: true });
+        },
+      );
+      const surface = applyCodeModeCatalog({
+        ...harness,
+        tools: [...harness.tools, target],
+        toolHookContext: { runId: harness.runId, watchdogAttempt },
+      });
+      const exec = expectDefined(
+        surface.tools.find((entry) => entry.name === "exec"),
+        "exec",
+      );
+      const execution = exec
+        .execute(
+          "await-cell",
+          { code: "return await stalled({});", awaitResults: true },
+          harness.runAbortController.signal,
+        )
+        .catch((error: unknown) => error);
+      let releasePlacement: (() => void) | undefined;
+      try {
+        await started.promise;
+        // The host can dispatch before the worker publishes its parked frontier.
+        await vi.waitFor(() =>
+          expect(
+            readSessionWatchdogFailure(operation.watchdog.describeStop().error)?.pendingTools[0]
+              ?.awaiting,
+          ).toHaveLength(1),
+        );
+        const stoppedAtMs = (deadline ?? 0) + SESSION_WATCHDOG_QUIET_TOOL_MS + 1;
+        releasePlacement = installSessionPlacementAdmissionProvider({
+          assertCompactionSuccessorAllowed() {},
+          executeLocalTurn: async (_claim, runLocal) => await runLocal(),
+          executeTurn: async (_claim, _params, runLocal) => await runLocal(),
+          recoverTerminalTurn: async (_session, assertCurrent) => {
+            assertCurrent?.();
+            harness.runAbortController.abort();
+            await execution;
+            expect(operation.watchdog.snapshot().tools).toEqual([]);
+            vi.setSystemTime(stoppedAtMs + 150);
+            return undefined;
+          },
+        });
+        vi.setSystemTime(stoppedAtMs);
+        await operation.watchdog.tick(Date.now());
+        await vi.waitFor(() => expect(operation.abortSignal.aborted).toBe(true));
+        expect(readSessionWatchdogFailure(operation.abortSignal.reason)?.pendingTools).toEqual([
+          {
+            toolName: "exec",
+            toolCallId: "await-cell",
+            elapsedMs: stoppedAtMs,
+            explicitDeadline: false,
+            awaiting: [
+              {
+                kind: "bridge",
+                method: "callValue",
+                deadlineAtMs: deadline ?? null,
+                elapsedMs: stoppedAtMs,
+              },
+            ],
+          },
+          {
+            toolName: "stalled",
+            toolCallId: expect.any(String),
+            elapsedMs: stoppedAtMs,
+            explicitDeadline: deadline !== undefined,
+          },
+        ]);
+      } finally {
+        releasePlacement?.();
+        harness.runAbortController.abort();
+        await execution;
+      }
+    },
+  );
+
   it.each([
-    { name: "default timeout", args: {}, stopPhase: undefined },
+    { name: "default timeout", args: {}, deadlineSource: "default", stopPhase: undefined },
     {
       name: "explicit timeout",
       args: { timeoutSeconds: 1800 },
+      deadlineSource: "explicit",
       stopPhase: undefined,
     },
     {
       name: "disabled timeout during preparation",
       args: { timeoutSeconds: 0 },
+      deadlineSource: "none",
       stopPhase: "preparing",
     },
     {
       name: "disabled timeout after spawn",
       args: { timeoutSeconds: 0 },
+      deadlineSource: "none",
       stopPhase: "running",
     },
     {
       name: "service preparation",
       args: { background: true },
+      deadlineSource: "none",
       stopPhase: "preparing",
     },
-  ] as const)("attributes sandbox exec liveness: $name", async ({ args, stopPhase }) => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    vi.setSystemTime(10);
-    const supervisor = createProcessSupervisor();
-    vi.spyOn(processSupervisor, "getProcessSupervisor").mockReturnValue(supervisor);
-    const completed = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
-    const kill = vi.fn((signal?: NodeJS.Signals) => {
-      completed.resolve({ code: null, signal: signal ?? "SIGTERM" });
-    });
-    const adapter: Awaited<ReturnType<typeof childAdapter.createChildAdapter>>["adapter"] = {
-      supportsRawOutput: true,
-      onStdout: () => undefined,
-      onStderr: () => undefined,
-      onExit: () => undefined,
-      onError: () => undefined,
-      wait: () => completed.promise,
-      kill,
-      dispose: () => undefined,
-    };
-    const preparing = createDeferred();
-    const preparation = createDeferred();
-    const spawned = createDeferred();
-    let processStartedAt = 0;
-    vi.spyOn(childAdapter, "createChildAdapter").mockImplementation(async () => {
-      processStartedAt = Date.now();
-      spawned.resolve();
-      return { adapter, ready: Promise.resolve() };
-    });
-    const harness = createHarness({ name: "real-exec-deadline", timeoutMs: 2_000 });
-    const operation = harness.replyOperation;
-    operation.setPhase("running");
-    const cancel = vi.fn(() => {
-      harness.runAbortController.abort();
-      operation.complete();
-    });
-    operation.attachBackend({ kind: "embedded", runId: harness.runId, cancel });
-    const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
-    const target = createExecTool({
-      host: "sandbox",
-      allowBackground: true,
-      notifyOnExit: false,
-      preparedStoreEnvironment: { env: {} },
-      preparedSubagentExecution: false,
-      sandbox: {
-        containerName: "synthetic-sandbox",
-        workspaceDir: process.cwd(),
-        containerWorkdir: "/workspace",
-        buildExecSpec: async () => {
-          preparing.resolve();
-          await preparation.promise;
-          return {
-            argv: ["synthetic-sandbox", "sleep", "3600"],
-            env: {},
-            cwd: process.cwd(),
-            stdinMode: "pipe-closed",
-            prepareCurrent: async () => {},
-          };
+  ] as const)(
+    "attributes sandbox exec liveness: $name",
+    async ({ args, deadlineSource, stopPhase }) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(10);
+      const supervisor = createProcessSupervisor();
+      vi.spyOn(processSupervisor, "getProcessSupervisor").mockReturnValue(supervisor);
+      const completed = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
+      const kill = vi.fn((signal?: NodeJS.Signals) => {
+        completed.resolve({ code: null, signal: signal ?? "SIGTERM" });
+      });
+      const adapter: Awaited<ReturnType<typeof childAdapter.createChildAdapter>>["adapter"] = {
+        supportsRawOutput: true,
+        onStdout: () => undefined,
+        onStderr: () => undefined,
+        onExit: () => undefined,
+        onError: () => undefined,
+        wait: () => completed.promise,
+        kill,
+        dispose: () => undefined,
+      };
+      const preparing = createDeferred();
+      const preparation = createDeferred();
+      const spawned = createDeferred();
+      let processStartedAt = 0;
+      vi.spyOn(childAdapter, "createChildAdapter").mockImplementation(async () => {
+        processStartedAt = Date.now();
+        spawned.resolve();
+        return { adapter, ready: Promise.resolve() };
+      });
+      const harness = createHarness({ name: "real-exec-deadline", timeoutMs: 2_000 });
+      const operation = harness.replyOperation;
+      operation.setPhase("running");
+      const cancel = vi.fn(() => {
+        harness.runAbortController.abort();
+        operation.complete();
+      });
+      operation.attachBackend({ kind: "embedded", runId: harness.runId, cancel });
+      const watchdogAttempt = operation.watchdog.attachAttempt({ assertCurrent() {} });
+      const target = createExecTool({
+        host: "sandbox",
+        allowBackground: true,
+        notifyOnExit: false,
+        preparedStoreEnvironment: { env: {} },
+        preparedSubagentExecution: false,
+        sandbox: {
+          containerName: "synthetic-sandbox",
+          workspaceDir: process.cwd(),
+          containerWorkdir: "/workspace",
+          buildExecSpec: async () => {
+            preparing.resolve();
+            await preparation.promise;
+            return {
+              argv: ["synthetic-sandbox", "sleep", "3600"],
+              env: {},
+              cwd: process.cwd(),
+              stdinMode: "pipe-closed",
+              prepareCurrent: async () => {},
+            };
+          },
         },
-      },
-    });
-    const surface = applyCodeModeCatalog({
-      ...harness,
-      tools: [...harness.tools, wrapToolWithBeforeToolCallHook(target, { runId: harness.runId })],
-      toolHookContext: { runId: harness.runId, sessionKey: harness.sessionKey, watchdogAttempt },
-    });
-    const outer = expectDefined(
-      surface.tools.find((entry) => entry.name === "exec"),
-      "exec",
-    );
-    const execution = outer.execute(
-      "real-deadline-cell",
-      {
-        code: `return await exec(${JSON.stringify({ command: "sleep 3600", ...args })});`,
-        awaitResults: true,
-      },
-      harness.runAbortController.signal,
-    );
-    const settled = execution.catch((error: unknown) => error);
-    try {
-      await preparing.promise;
-      if (stopPhase !== "running") {
-        await vi.advanceTimersByTimeAsync(900_001);
-        await operation.watchdog.tick(Date.now());
-        // Stop recovery includes asynchronous persistence; keep the same outcome assertion
-        // without imposing the default one-second filesystem scheduling deadline.
-        await vi.waitFor(
-          () => expect(operation.watchdog.snapshot().recovery?.status).not.toBe("pending"),
-          { timeout: 5_000 },
+      });
+      const surface = applyCodeModeCatalog({
+        ...harness,
+        tools: [...harness.tools, wrapToolWithBeforeToolCallHook(target, { runId: harness.runId })],
+        toolHookContext: { runId: harness.runId, sessionKey: harness.sessionKey, watchdogAttempt },
+      });
+      const outer = expectDefined(
+        surface.tools.find((entry) => entry.name === "exec"),
+        "exec",
+      );
+      const execution = outer.execute(
+        "real-deadline-cell",
+        {
+          code: `return await exec(${JSON.stringify({ command: "sleep 3600", ...args })});`,
+          awaitResults: true,
+        },
+        harness.runAbortController.signal,
+      );
+      const settled = execution.catch((error: unknown) => error);
+      const pendingExec = (error = operation.watchdog.describeStop().error) =>
+        expectDefined(
+          readSessionWatchdogFailure(error)?.pendingTools.find(
+            ({ toolCallId }) => toolCallId !== "real-deadline-cell",
+          ),
+          "nested exec diagnostic",
         );
-      }
-      if (stopPhase === "preparing") {
-        await vi.waitFor(() => expect(operation.abortSignal.aborted).toBe(true));
-      } else {
-        expect(operation.abortSignal.reason).toBeUndefined();
-        if (!stopPhase) {
-          await vi.advanceTimersByTimeAsync(99_999);
-        }
-        preparation.resolve();
-        await spawned.promise;
-        await vi.advanceTimersByTimeAsync(0);
-        if (stopPhase === "running") {
+      const expectedAwaiting = (phase: "preparing" | "running") => [
+        { kind: "exec", phase, deadlineSource },
+      ];
+      try {
+        await preparing.promise;
+        expect(pendingExec()).toMatchObject({
+          explicitDeadline: deadlineSource !== "none",
+          awaiting: expectedAwaiting("preparing"),
+        });
+        if (stopPhase !== "running") {
           await vi.advanceTimersByTimeAsync(900_001);
           await operation.watchdog.tick(Date.now());
+          await vi.waitFor(() =>
+            expect(operation.watchdog.snapshot().recovery?.status).not.toBe("pending"),
+          );
+        }
+        if (stopPhase === "preparing") {
           await vi.waitFor(() => expect(operation.abortSignal.aborted).toBe(true));
         } else {
-          // Cross the dispatch allowance too: spawn must publish its later enforced deadline.
-          await vi.advanceTimersByTimeAsync(processStartedAt + 1_800_000 - 1 - Date.now());
-          await operation.watchdog.tick(Date.now());
           expect(operation.abortSignal.reason).toBeUndefined();
-          expect(kill).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(2);
-          const result = resultDetails(await execution);
-          expect(result, JSON.stringify(result)).toMatchObject({
-            status: "completed",
-            value: { status: "failed", failureKind: "overall-timeout" },
-          });
-          expect(kill).toHaveBeenCalledWith("SIGTERM");
-          expect(cancel).not.toHaveBeenCalled();
+          if (!stopPhase) {
+            await vi.advanceTimersByTimeAsync(99_999);
+          }
+          preparation.resolve();
+          await spawned.promise;
+          await vi.waitFor(() =>
+            expect(pendingExec().awaiting).toEqual(expectedAwaiting("running")),
+          );
+          if (stopPhase === "running") {
+            await vi.advanceTimersByTimeAsync(900_001);
+            await operation.watchdog.tick(Date.now());
+            await vi.waitFor(() => expect(operation.abortSignal.aborted).toBe(true));
+          } else {
+            // Cross the dispatch allowance too: spawn must publish its later enforced deadline.
+            await vi.advanceTimersByTimeAsync(processStartedAt + 1_800_000 - 1 - Date.now());
+            await operation.watchdog.tick(Date.now());
+            expect(operation.abortSignal.reason).toBeUndefined();
+            expect(kill).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(2);
+            const result = resultDetails(await execution);
+            expect(result, JSON.stringify(result)).toMatchObject({
+              status: "completed",
+              value: { status: "failed", failureKind: "overall-timeout" },
+            });
+            expect(kill).toHaveBeenCalledWith("SIGTERM");
+            expect(cancel).not.toHaveBeenCalled();
+          }
         }
+        if (stopPhase) {
+          expect(pendingExec(operation.abortSignal.reason)).toEqual({
+            toolName: "exec",
+            toolCallId: expect.any(String),
+            elapsedMs: expect.any(Number),
+            explicitDeadline: false,
+            awaiting: expectedAwaiting(stopPhase),
+          });
+        }
+      } finally {
+        harness.runAbortController.abort();
+        preparation.resolve();
+        completed.resolve({ code: null, signal: "SIGTERM" });
+        await settled;
+        await supervisor.shutdown();
+        resetProcessRegistryForTests();
+        vi.restoreAllMocks();
       }
-    } finally {
-      harness.runAbortController.abort();
-      preparation.resolve();
-      completed.resolve({ code: null, signal: "SIGTERM" });
-      await settled;
-      await supervisor.shutdown();
-      resetProcessRegistryForTests();
-      vi.restoreAllMocks();
-    }
-  });
+    },
+  );
 
   it.each(["finite", "unlimited"] as const)(
     "keeps quiet nested Auto Review alive within its %s parent allowance, then reaps a hang",
@@ -368,7 +504,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         vi.setSystemTime(bound + SESSION_WATCHDOG_QUIET_TOOL_MS + 1);
         await operation.watchdog.tick(Date.now());
         await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
-        expect(operation.abortSignal.reason).toMatchObject({ code: "OPENCLAW_SESSION_WATCHDOG" });
+        expect(operation.abortSignal.reason).toMatchObject({ staleReason: "no_activity" });
         await settled;
       } finally {
         harness.runAbortController.abort();
@@ -695,7 +831,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
   it.each(executors)(
     "%s does not return a closed snapshot when owner abort races the wait deadline",
     async (executor) => {
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const owner = createHarness({
         name: "abort-wait-deadline",
         executor,
@@ -707,10 +843,21 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         started.resolve();
         return await new Promise<never>(() => {});
       });
-      owner.add(stalled);
+      const watchdogAttempt = owner.replyOperation.watchdog.attachAttempt({ assertCurrent() {} });
+      owner.add(wrapToolWithBeforeToolCallHook(stalled, { watchdogAttempt, runId: owner.runId }));
       try {
         const execution = owner.run("return await stalled({});", undefined, "deadline-exec");
-        await started.promise;
+        await awaitGateBeforeSettlement(
+          started.promise,
+          execution,
+          "exec settled before stalled started",
+        );
+        expect(owner.replyOperation.watchdog.snapshot().tools).toMatchObject([
+          {
+            toolName: "stalled",
+            toolCallId: expect.stringMatching(/^tool_call:deadline-exec:[^:]+:stalled:1$/),
+          },
+        ]);
         await vi.advanceTimersByTimeAsync(1_500);
         const parked = await execution;
         expect(parked.status).toBe("waiting");
@@ -732,6 +879,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
   it.each(executors)(
     "%s keeps sequential exclusion after cell cancellation until implementation rejection",
     async (executor) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       const harness = createHarness({
         name: "sequential-cancel-reject",
         executor,
@@ -763,18 +911,33 @@ describe("Code Mode subscribed bridge lifecycle", () => {
           controller.signal,
           "cancelled-cell",
         );
-        await started.promise;
+        await awaitGateBeforeSettlement(
+          started.promise,
+          first,
+          "exec settled before the first write started",
+        );
         controller.abort();
         expect(await first).toMatchObject({ status: "failed", code: "aborted" });
         expect(harness.runAbortController.signal.aborted).toBe(false);
         expect(events).toEqual(["1:start"]);
 
-        // The first write outlives its observer; await the worker's real monotonic deadline.
-        const following = await harness.run(
-          "return await ordered_target({});",
-          undefined,
-          "following-cell",
+        // Advance the observer deadline only once the second write reaches the real FIFO.
+        const queued = createDeferred();
+        const schedule = toolSearchScheduling.runScheduledToolSearchCall;
+        using scheduleSpy = vi.spyOn(toolSearchScheduling, "runScheduledToolSearchCall");
+        scheduleSpy.mockImplementationOnce((params) => {
+          const result = schedule(params);
+          queued.resolve();
+          return result;
+        });
+        const second = harness.run("return await ordered_target({});", undefined, "following-cell");
+        await awaitGateBeforeSettlement(
+          queued.promise,
+          second,
+          "exec settled before the second write queued",
         );
+        await vi.advanceTimersByTimeAsync(2_000);
+        const following = await second;
         expect(following.status).toBe("waiting");
         expect(events).toEqual(["1:start"]);
 

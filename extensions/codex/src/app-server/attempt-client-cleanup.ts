@@ -19,6 +19,33 @@ import { getCodexAppServerTurnRouter } from "./turn-router.js";
 
 export const CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS = 5_000;
 export const CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS = 5_000;
+export const CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS = {
+  exitTimeoutMs: 6_000,
+  // A clean Codex shutdown can spend several seconds flushing its state database
+  // after stdin closes under release-path load. Preserve a bounded grace period
+  // so that work is not converted into a forced, uncertain cleanup receipt.
+  forceKillDelayMs: 5_000,
+} as const;
+
+export async function closeCodexIsolatedAttemptClient(
+  client: CodexAppServerClient | undefined,
+  releaseLease: () => void,
+  oneShotCliRun: boolean | undefined,
+): Promise<void> {
+  // Releasing an isolated lease calls close(). Start shutdown with the
+  // one-shot policy while this run still owns the first close.
+  const oneShotClose = oneShotCliRun
+    ? client?.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS)
+    : undefined;
+  releaseLease();
+  if (client) {
+    const result = await (oneShotClose ?? client.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS));
+    if (oneShotCliRun && result.cleanup === "uncertain") {
+      throw new Error("Codex isolated client cleanup could not be confirmed");
+    }
+  }
+}
+
 const CODEX_NO_ACTIVE_TURN_ERROR_CODE = -32_600;
 const CODEX_NO_ACTIVE_TURN_ERROR_MESSAGE = "no active turn to interrupt";
 

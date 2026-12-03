@@ -14,7 +14,10 @@ import {
 import { compareAscii, sortJsonValueKeys } from "./lib/canonical-json.mjs";
 import { hasRequiredCrossOsSuites } from "./lib/cross-os-release-checks/suite-filter.mjs";
 import { candidateArtifactJsonFromBinding } from "./lib/full-release-candidate-reuse.mjs";
-import { releaseChildReuseSha256 } from "./lib/full-release-child-request.mjs";
+import {
+  releaseChildDispatchInputs,
+  releaseChildReuseSha256,
+} from "./lib/full-release-child-request.mjs";
 import {
   FULL_RELEASE_CHILD_EVIDENCE_JOB,
   MAX_RELEASE_ARTIFACT_BYTES,
@@ -24,22 +27,15 @@ import {
   buildReleaseValidationManifest,
   releaseManifestChildEvidence,
 } from "./lib/full-release-manifest.mjs";
-import {
-  BETA_FINAL_EVIDENCE_REUSE_POLICY,
-  classifyBetaPromotionComparison,
-  isBetaPromotionPath,
-} from "./lib/release-beta-promotion.mjs";
 import { changelogEntryPath, isReleaseChangelogPath } from "./lib/release-changelog.mjs";
-import { retainedPublicationArtifactSource } from "./lib/release-evidence-identity.mjs";
+import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import { validateQualificationBaselines } from "./lib/release-upgrade-baseline.mjs";
 import {
   evaluateReleaseChildPolicy,
-  firstIncompleteReleaseStep,
   isFailedReleaseJob as isFailedJob,
   releaseChildAdvisories,
 } from "./lib/release-validation-waivers.mjs";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
-import { sameJobExecution } from "./npm-prepared-bundle.mjs";
 import { parseGithubResponse } from "./pr-lib/gh-api-preflight.mjs";
 import { validateQualificationCoverage } from "./release-qualification-coverage.mjs";
 
@@ -52,7 +48,7 @@ export {
 
 function validateReleaseAdvisoryJobs(value, expected = []) {
   const recorded = value === undefined ? [] : value;
-  if (!Array.isArray(recorded) || jsonSha256(recorded) !== jsonSha256(expected)) {
+  if (!isDeepStrictEqual(recorded, expected)) {
     throw new Error("Release advisory jobs differ from the release policy evidence");
   }
   return expected;
@@ -108,7 +104,7 @@ const CHANGELOG_ONLY_EVIDENCE_REUSE_POLICY = "changelog-only-release-v1";
 export const SPLIT_CHANGELOG_EVIDENCE_REUSE_POLICY = "split-changelog-release-v1";
 // GitHub can leave runnerless same-name copies after any rerun request; they never settle.
 export const GHOST_JOBS_ADVICE =
-  "conflicting job identities; inspect the exact executions before another targeted retry";
+  "GitHub ghost jobs detected; stop rerunning, cancel that attempt, and start a fresh all-group FRV";
 
 export function assertReleasePublicationKnownBudget(plan, context, reusedManifest) {
   serializeReleaseArtifact(plan);
@@ -179,29 +175,7 @@ export function isSplitChangelogEvidenceDelta(paths, version) {
   }
 }
 
-export function classifyReleaseEvidenceComparison(
-  comparison,
-  {
-    baseSha,
-    targetSha,
-    version,
-    readSourceFile,
-    readSourceFiles,
-    rootManifest,
-    targetCoveragePolicy,
-  },
-) {
-  if (comparison?.files?.some((file) => file.filename === "package.json")) {
-    return classifyBetaPromotionComparison(comparison, {
-      baseSha,
-      targetSha,
-      version,
-      readSourceFile,
-      readSourceFiles,
-      rootManifest,
-      targetCoveragePolicy,
-    });
-  }
+export function classifyReleaseChangelogEvidenceComparison(comparison, { baseSha, version }) {
   const files = Array.isArray(comparison?.files) ? comparison.files : [];
   const changedPaths = files.map((file) => file.filename);
   const legacy = changedPaths.length === 1 && changedPaths[0] === "CHANGELOG.md";
@@ -560,6 +534,54 @@ function booleanValue(value) {
   return value === true || value === "true";
 }
 
+// Qualification and receipt recovery must derive the same scope from the
+// original version/context, not confuse a validation profile with a track.
+export function resolveReleaseQualificationScope(input) {
+  const version = parseReleaseVersion(input.targetVersion);
+  if (!version) {
+    throw new Error("Invalid release package version.");
+  }
+  const train = classifyReleaseTrain(version);
+  if (train === "unsupported-extended-stable-correction") {
+    throw new Error("Extended-stable releases do not allow correction suffixes.");
+  }
+  if (train === "alpha") {
+    throw new Error("Alpha releases are retired; use a beta prerelease.");
+  }
+  const context = resolveReleaseContextIdentity(input.targetContextRef || "", version.version);
+  const releaseContext = ["release branch", "release tag"].includes(context?.kind);
+  const beta =
+    input.releaseProfile === "beta" &&
+    !booleanValue(input.runReleaseSoak) &&
+    input.rerunGroup === "all";
+  const stable =
+    input.releaseProfile === "stable" &&
+    booleanValue(input.runReleaseSoak) &&
+    input.rerunGroup === "all";
+  const coveragePolicy = normalizeReleaseCoveragePolicy({
+    ...input,
+    coveragePolicy:
+      releaseContext && beta && train === "beta"
+        ? "npm-beta-v1"
+        : releaseContext && stable && train === "stable"
+          ? "npm-stable-v1"
+          : undefined,
+  });
+  return {
+    coveragePolicy,
+    ciReleaseScope:
+      coveragePolicy === "npm-beta-v1"
+        ? "npm-beta"
+        : coveragePolicy === "npm-stable-v1"
+          ? "npm-stable"
+          : "full",
+    skipPackageTelegramE2e: beta || booleanValue(input.skipPackageTelegramE2e),
+    npmDistTag: train === "stable" ? "beta" : train,
+    releaseCandidateBranch:
+      train === "extended-stable" ? `extended-stable/${version.year}.${version.month}.33` : "",
+  };
+}
+
 // Omission retains the historical full inventory. Reduced coverage is an
 // explicit release decision, bound to the exact version and sealed plan.
 export function normalizeReleaseCoveragePolicy({
@@ -639,10 +661,8 @@ function normalizedAttemptJob(job, runAttempt) {
   if (!name) {
     throw new Error(`release child attempt ${runAttempt} contains an unnamed job`);
   }
-  const step = isFailedJob(job) && firstIncompleteReleaseStep(job.steps);
   return {
     acceptedRunAttempt: runAttempt,
-    ...(step ? { firstIncompleteStep: step } : {}),
     completedAt: stringValue(job?.completed_at ?? job?.completedAt),
     conclusion: boundedString(job?.conclusion, MAX_LABEL_LENGTH),
     name,
@@ -699,76 +719,6 @@ export function releaseCompositeJobsSha256(value) {
   return jsonSha256(sortJsonValueKeys({ effectiveRunAttempt, jobs, plannedRunAttempt }));
 }
 
-// A frozen v1 producer may have sealed the same complete job inventory before
-// it carried step evidence. Accept that exact projection without changing the
-// original hash, and keep using the live jobs for policy evaluation.
-export function matchesReleaseChildAttemptEvidence(sealed, live) {
-  const matches = (candidate) =>
-    Object.entries(candidate).every(([key, value]) =>
-      isDeepStrictEqual(sortJsonValueKeys(sealed[key]), sortJsonValueKeys(value)),
-    );
-  if (matches(live)) {
-    return true;
-  }
-  if (!live.jobs.some((job) => job.firstIncompleteStep)) {
-    return false;
-  }
-  const legacy = {
-    ...live,
-    jobs: live.jobs.map(({ firstIncompleteStep: _step, ...job }) => job),
-  };
-  legacy.compositeJobsSha256 = releaseCompositeJobsSha256(legacy);
-  return matches(legacy);
-}
-
-// GitHub may expose runnerless queued projections beside a single real execution.
-// Only that unambiguous execution can replace prior evidence; queued-only sets and
-// two actual executions are still conflicts, regardless of their conclusions.
-export function resolveReleaseAttemptJobs(jobs, runAttempt, { allowRunning = false } = {}) {
-  const groups = new Map();
-  for (const job of jobs) {
-    if (job?.status === "completed" && job?.conclusion === "skipped") {
-      continue;
-    }
-    const name = boundedString(job?.name, MAX_LABEL_LENGTH);
-    if (!name) {
-      throw new Error(`release child attempt ${runAttempt} contains an unnamed job`);
-    }
-    const group = groups.get(name) ?? [];
-    group.push(job);
-    groups.set(name, group);
-  }
-  return [...groups.entries()].map(([name, group]) => {
-    if (group.length === 1) {
-      return group[0];
-    }
-    const executions = group.filter(
-      (job) =>
-        !(
-          job.status === "queued" &&
-          !job.conclusion &&
-          !job.completed_at &&
-          !job.runner_id &&
-          !job.runner_name
-        ),
-    );
-    const [execution] = executions;
-    if (
-      executions.length === 1 &&
-      (execution.runner_id || execution.runner_name) &&
-      (execution.status === "completed" || (allowRunning && execution.status === "in_progress"))
-    ) {
-      return execution;
-    }
-    throw Object.assign(
-      new Error(
-        `release child attempt ${runAttempt} is unsealable due to duplicate job identity: ${name}; ${GHOST_JOBS_ADVICE}`,
-      ),
-      { code: "FRV_DUPLICATE_JOB_IDENTITY", runAttempt, jobNames: [name] },
-    );
-  });
-}
-
 export function composeReleaseAttemptJobs(attempts, expected = {}) {
   const plannedRunAttempt = positiveInteger(expected.plannedRunAttempt);
   const effectiveRunAttempt = positiveInteger(expected.effectiveRunAttempt);
@@ -798,56 +748,69 @@ export function composeReleaseAttemptJobs(attempts, expected = {}) {
     if (attempt.runAttempt !== expectedAttempt || attempt.jobs.length === 0) {
       throw new Error("release child attempt evidence is gapped");
     }
-    const allowRunning =
-      expectedAttempt === effectiveRunAttempt &&
-      ["queued", "in_progress"].includes(expected.effectiveRunStatus);
-    for (const rawJob of resolveReleaseAttemptJobs(attempt.jobs, expectedAttempt, {
-      allowRunning,
-    })) {
-      const prior = accepted.get(rawJob.name);
-      // A rerun listing re-IDs retained jobs. Keep the authenticated execution's
-      // original URL/attempt, not the later API projection of identical work.
-      if (prior && sameJobExecution(prior.rawJob, rawJob)) {
+    const identityNames = new Set();
+    for (const job of attempt.jobs) {
+      if (job?.status === "completed" && job?.conclusion === "skipped") {
         continue;
       }
-      accepted.set(rawJob.name, { rawJob, job: normalizedAttemptJob(rawJob, expectedAttempt) });
+      const name = boundedString(job?.name, MAX_LABEL_LENGTH);
+      if (!name) {
+        throw new Error(`release child attempt ${expectedAttempt} contains an unnamed job`);
+      }
+      if (identityNames.has(name)) {
+        throw Object.assign(
+          new Error(
+            `release child attempt ${expectedAttempt} is unsealable due to duplicate job identity: ${name || "(unnamed)"}; ${GHOST_JOBS_ADVICE}`,
+          ),
+          { code: "FRV_DUPLICATE_JOB_IDENTITY", runAttempt: expectedAttempt },
+        );
+      }
+      identityNames.add(name);
+    }
+    const names = new Set();
+    const completedNames = new Set(
+      attempt.jobs.filter((job) => job?.status === "completed").map((job) => job.name),
+    );
+    const runningNames = new Set(
+      ["queued", "in_progress"].includes(expected.effectiveRunStatus) &&
+        expectedAttempt === effectiveRunAttempt &&
+        effectiveRunAttempt > plannedRunAttempt
+        ? attempt.jobs
+            .filter((job) => job?.status === "in_progress" && (job.runner_id || job.runner_name))
+            .map((job) => job.name)
+        : [],
+    );
+    for (const rawJob of attempt.jobs) {
+      const job = normalizedAttemptJob(rawJob, expectedAttempt);
+      // GitHub's runnerless queued copies can outlive the real rerun job. While
+      // the latest rerun is active, retain its running job so collection stays
+      // pending even when the aggregate run status still says queued. Terminal
+      // evidence still requires the completed sibling. Mirrored steps do not
+      // identify a real runner.
+      const ghost = job.status === "queued" && !rawJob.runner_id && !rawJob.runner_name;
+      const skipped = job.status === "completed" && job.conclusion === "skipped";
+      if (skipped || (ghost && (completedNames.has(job.name) || runningNames.has(job.name)))) {
+        continue;
+      }
+      names.add(job.name);
+      accepted.set(job.name, job);
     }
   }
 
-  // Existing sealed receipts can name a later API projection of the same execution.
-  // Preserve that exact authenticated identity only after matching every recorded
-  // field and the execution timestamps/steps; never substitute another execution.
-  for (const recorded of expected.recordedJobs ?? []) {
-    const selected = accepted.get(recorded.name);
-    const attempt = normalizedAttempts.find(
-      (entry) => entry.runAttempt === recorded.acceptedRunAttempt,
-    );
-    const raw = attempt?.jobs.find((job) => {
-      const normalized = normalizedAttemptJob(job, attempt.runAttempt);
-      return Object.entries(normalized).every(([key, value]) => recorded[key] === value);
-    });
-    if (selected && raw && sameJobExecution(selected.rawJob, raw)) {
-      accepted.set(recorded.name, {
-        rawJob: raw,
-        job: normalizedAttemptJob(raw, attempt.runAttempt),
-      });
-    }
-  }
   const composite = {
     effectiveRunAttempt,
-    jobs: [...accepted.values()].map(({ job }) => job).toSorted(compareReleaseJobsByName),
+    jobs: [...accepted.values()].toSorted(compareReleaseJobsByName),
     plannedRunAttempt,
   };
   return { ...composite, sha256: releaseCompositeJobsSha256(composite) };
 }
 
-export function composeReleaseChildAttemptEvidence({ attempts, expected, run, recordedJobs }) {
+export function composeReleaseChildAttemptEvidence({ attempts, expected, run }) {
   const provenance = validateReleaseChildRunProvenance(run, expected);
   const composite = composeReleaseAttemptJobs(attempts, {
     effectiveRunAttempt: provenance.effectiveRunAttempt,
     effectiveRunStatus: run.status,
     plannedRunAttempt: expected.plannedRunAttempt,
-    recordedJobs,
   });
   return {
     compositeJobsSha256: composite.sha256,
@@ -1171,9 +1134,6 @@ function validEvidenceReuseIdentity(evidenceReuse, targetVersion, allowPendingAr
     return true;
   }
   const validChangedPaths =
-    (evidenceReuse.policy === BETA_FINAL_EVIDENCE_REUSE_POLICY &&
-      evidenceReuse.changedPaths.includes("package.json") &&
-      evidenceReuse.changedPaths.every((path) => isBetaPromotionPath(path, targetVersion))) ||
     (evidenceReuse.policy === EXACT_TARGET_EVIDENCE_REUSE_POLICY &&
       evidenceReuse.changedPaths.length === 0) ||
     (evidenceReuse.policy === CHANGELOG_ONLY_EVIDENCE_REUSE_POLICY &&
@@ -1238,7 +1198,6 @@ function releaseExecutionPlanShape(payload) {
       ...basePlanKeys,
       ...(Object.hasOwn(payload, "knownFlakyJobs") ? ["knownFlakyJobs"] : []),
       ...(Object.hasOwn(payload, "childReuse") ? ["childReuse"] : []),
-      ...(Object.hasOwn(payload, "publicationArtifactSource") ? ["publicationArtifactSource"] : []),
       ...(Object.hasOwn(payload, "qualificationCoverage")
         ? ["qualificationCoverage", "qualificationInputs"]
         : []),
@@ -1301,9 +1260,6 @@ function executionPlanDigestPayload(plan) {
               }
             : {}),
           ...(plan.childReuse !== undefined ? { childReuse: plan.childReuse } : {}),
-          ...(plan.publicationArtifactSource !== undefined
-            ? { publicationArtifactSource: plan.publicationArtifactSource }
-            : {}),
           ...(Object.hasOwn(plan, "knownFlakyJobs") ? { knownFlakyJobs: plan.knownFlakyJobs } : {}),
           attemptEvidenceVersion: plan.attemptEvidenceVersion,
           ...(Object.hasOwn(plan, "sealParentRunAttempt")
@@ -1353,7 +1309,6 @@ export function buildReleaseExecutionPlanArtifact({
   sourceAdmission,
   publicationAdmissionContract,
   publicationAdmission,
-  publicationArtifactSource,
   pendingEvidenceReuse = false,
   qualificationCoverage,
   qualificationInputs,
@@ -1433,7 +1388,6 @@ export function buildReleaseExecutionPlanArtifact({
     }
   }
   const basePlan = {
-    ...(publicationArtifactSource === undefined ? {} : { publicationArtifactSource }),
     ...(frozenCoverage ? { qualificationCoverage: frozenCoverage, qualificationInputs } : {}),
     ...(sourceAdmissionContract !== undefined ? { sourceAdmissionContract, sourceAdmission } : {}),
     ...(publicationAdmissionContract !== undefined
@@ -1582,11 +1536,7 @@ function validateCandidatePlanBinding(plan, expectedCandidateRequest) {
   if (plan.candidate !== null) {
     const candidate = validateFullReleaseCandidateBinding(plan.candidate);
     if (
-      JSON.stringify(candidate.request) !==
-        JSON.stringify({
-          ...request,
-          toolingSha: retainedPublicationArtifactSource(plan)?.workflow.sha ?? request.toolingSha,
-        }) ||
+      JSON.stringify(candidate.request) !== JSON.stringify(request) ||
       // Historical strict plans omitted targetVersion; absence grants no waiver.
       (Object.hasOwn(plan, "targetVersion") && plan.targetVersion !== candidate.package.version)
     ) {
@@ -1716,30 +1666,16 @@ function blockerIndex(issues) {
   return issues.map((issue) => jsonSha256(blockerEvidence(issue))).toSorted();
 }
 
-export function terminalPolicyPass(child, targetVersion, targetSha, waiverPolicy, requiredJobs) {
-  return terminalChildPass(
-    child,
-    evaluateReleaseChildPolicy({ child, targetVersion, targetSha, waiverPolicy, requiredJobs }),
-  );
-}
-
-function terminalChildPass(child, policy) {
-  if (policy.workflowWaived) {
-    return true;
-  }
-  if (child.status !== "completed") {
-    return false;
-  }
-  const permittedConclusion =
-    child.conclusion === "success" ||
-    (child.conclusion === "failure" && policy.advisoryJobs.some(isFailedJob)) ||
-    policy.waivedWorkDidNotPass;
+export function terminalPolicyPass(child, targetVersion, targetSha, waiverPolicy) {
+  const policy = evaluateReleaseChildPolicy({ child, targetVersion, targetSha, waiverPolicy });
   return (
-    permittedConclusion &&
-    child.jobs.every((job) => job.status === "completed" || policy.waivedJobNames.has(job.name)) &&
+    child.status === "completed" &&
+    child.jobs.every((job) => job.status === "completed") &&
+    (child.conclusion === "success" ||
+      (child.conclusion === "failure" &&
+        (policy.waivers.length > 0 || policy.advisoryJobs.some(isFailedJob)))) &&
     policy.advisoryFailureAllowed &&
-    policy.blockingJobs.length === 0 &&
-    policy.missingRequiredJobs.length === 0
+    policy.blockingJobs.length === 0
   );
 }
 
@@ -1826,67 +1762,44 @@ function releaseState(cancelled, activeRunIds, blockers, errors) {
   );
 }
 
-function releaseChildBlockers(selected, policies) {
-  return selected.flatMap((child) => {
-    const policy = policies.get(child.key);
-    const binding = { child: child.key, runId: child.runId, url: child.url };
-    const blockers = policy.blockingJobs.map((job) =>
-      Object.assign({}, binding, {
-        conclusion: job.conclusion,
-        job: job.name,
-        kind: "job_failure",
-        message: `${child.key} job failed policy`,
-        primaryAt: stringValue(
-          job.completed_at ?? job.completedAt ?? job.started_at ?? job.startedAt,
-        ),
-        url: job.html_url ?? job.url ?? child.url,
-      }),
-    );
-    for (const job of policy.missingRequiredJobs) {
-      blockers.push({
-        ...binding,
-        conclusion: "missing",
-        job,
-        kind: "job_missing",
-        message: "Required release job is missing: " + job,
-        primaryAt: "",
-      });
-    }
-    if (
-      !blockers.length &&
-      child.runId &&
-      child.runAttempt &&
-      child.status === "completed" &&
-      !terminalChildPass(child, policy)
-    ) {
-      blockers.push({
-        ...binding,
-        conclusion: child.conclusion,
-        job: "<workflow>",
-        kind: "workflow_failure",
-        message: `${child.key} workflow failed release policy`,
-        primaryAt: stringValue(child.updatedAt ?? child.createdAt),
-      });
-    }
-    return blockers;
-  });
-}
-
-function releaseSnapshotPolicies(children, { targetVersion, targetSha, qualificationCoverage }) {
-  const requiredJobsByChild = new Map(
-    qualificationCoverage?.children.map(({ key, requiredJobs }) => [key, requiredJobs]),
+function releaseChildBlockers(selected, targetVersion, targetSha) {
+  const childJobBlockers = selected.flatMap((child) =>
+    evaluateReleaseChildPolicy({ child, targetVersion, targetSha }).blockingJobs.map((job) => ({
+      child: child.key,
+      conclusion: job.conclusion,
+      job: job.name,
+      kind: "job_failure",
+      message: `${child.key} job failed policy`,
+      primaryAt: stringValue(
+        job.completed_at ?? job.completedAt ?? job.started_at ?? job.startedAt,
+      ),
+      runId: child.runId,
+      url: job.html_url ?? job.url ?? child.url,
+    })),
   );
-  return new Map(
-    children.map((child) => [
-      child.key,
-      evaluateReleaseChildPolicy({
-        child,
-        targetVersion,
-        targetSha,
-        requiredJobs: requiredJobsByChild.get(child.key),
-      }),
-    ]),
+  const childJobBlockerKeys = new Set(
+    childJobBlockers.map((blocker) => `${blocker.child}:${blocker.runId}`),
   );
+  const terminalBlockers = selected
+    .filter(
+      (child) =>
+        child.runId &&
+        child.runAttempt &&
+        child.status === "completed" &&
+        !terminalPolicyPass(child, targetVersion, targetSha) &&
+        !childJobBlockerKeys.has(`${child.key}:${child.runId}`),
+    )
+    .map((child) => ({
+      child: child.key,
+      conclusion: child.conclusion,
+      job: "<workflow>",
+      kind: "workflow_failure",
+      message: `${child.key} workflow failed release policy`,
+      primaryAt: stringValue(child.updatedAt ?? child.createdAt),
+      runId: child.runId,
+      url: child.url,
+    }));
+  return [...childJobBlockers, ...terminalBlockers];
 }
 
 export function classifyReleaseSnapshot({
@@ -1897,29 +1810,19 @@ export function classifyReleaseSnapshot({
   localFailures = [],
   targetVersion,
   targetSha,
-  qualificationCoverage,
 }) {
   const selected = children.filter((child) => child.selected);
-  const policies = releaseSnapshotPolicies(selected, {
-    targetVersion,
-    targetSha,
-    qualificationCoverage,
-  });
   const active = selected.filter(
-    (child) =>
-      !policies.get(child.key).workflowWaived &&
-      child.runId &&
-      child.runAttempt &&
-      child.status !== "completed",
+    (child) => child.runId && child.runAttempt && child.status !== "completed",
   );
   const childErrors = selected.flatMap((child) =>
     (child.errors ?? []).filter((error) => error.kind !== "dispatch_missing"),
   );
-  const childBlockers = releaseChildBlockers(selected, policies);
+  const childBlockers = releaseChildBlockers(selected, targetVersion, targetSha);
   const rawBlockers = [
     ...localFailures,
     ...extraBlockers,
-    ...dispatchBlockers(selected).filter((issue) => !policies.get(issue.child).workflowWaived),
+    ...dispatchBlockers(selected),
     ...childBlockers,
   ];
   const blockers = normalizeIssues(rawBlockers, "release_blocker");
@@ -1933,11 +1836,9 @@ export function classifyReleaseSnapshot({
     activeRunIds,
     advisoryJobs: selected.flatMap(releaseChildAdvisories),
     waivers: selected.flatMap((child) =>
-      policies
-        .get(child.key)
-        .waivers.map((waiver) =>
-          Object.assign({}, waiver, { runId: child.runId, runAttempt: child.runAttempt }),
-        ),
+      evaluateReleaseChildPolicy({ child, targetVersion, targetSha }).waivers.map((waiver) =>
+        Object.assign({}, waiver, { runId: child.runId, runAttempt: child.runAttempt }),
+      ),
     ),
     blockerCount: rawBlockers.length,
     blockerIndex: blockerIndex(rawBlockers),
@@ -1964,7 +1865,6 @@ function childTiming(child) {
       return {
         acceptedRunAttempt: positiveInteger(job.acceptedRunAttempt),
         completedAt,
-        ...(job.firstIncompleteStep ? { firstIncompleteStep: job.firstIncompleteStep } : {}),
         conclusion: stringValue(job.conclusion),
         durationMinutes:
           Number.isFinite(jobStarted) && Number.isFinite(jobCompleted)
@@ -2445,9 +2345,6 @@ export function validateReleaseStateArtifact(payload, expected, expectedMode) {
             const timingJobs = child.timing.jobs.map((job) => ({
               acceptedRunAttempt: positiveInteger(job?.acceptedRunAttempt),
               completedAt: stringValue(job?.completedAt),
-              ...(typeof job?.firstIncompleteStep === "string" && job.firstIncompleteStep
-                ? { firstIncompleteStep: job.firstIncompleteStep }
-                : {}),
               conclusion: stringValue(job?.conclusion),
               durationMinutes:
                 typeof job?.durationMinutes === "number" ? job.durationMinutes : null,
@@ -2573,17 +2470,13 @@ function effectiveStateGates(executionPlan, expected) {
 
 function verifyStateStructure(state, executionPlan, label, effectiveGates) {
   const selected = executionPlan.children.filter((entry) => entry.selected);
-  const expectedKeys = selected
-    .filter((child) => child.runId && child.runAttempt)
-    .map((child) => child.key)
-    .toSorted();
+  const expectedKeys = selected.map((child) => child.key).toSorted();
   if (JSON.stringify(Object.keys(state.children).toSorted()) !== JSON.stringify(expectedKeys)) {
     throw new Error(`${label} child set differs from the immutable execution plan`);
   }
   const snapshots = selected.map((child) => {
     if (!child.runId || !child.runAttempt) {
-      // No child evidence exists; re-evaluate the sealed dispatch slot.
-      return Object.assign({}, child, { jobs: [], status: "missing" });
+      throw new Error(`selected release child omitted exact identity: ${child.key}`);
     }
     const snapshot = state.children[child.key];
     if (
@@ -2627,7 +2520,6 @@ function verifyStateStructure(state, executionPlan, label, effectiveGates) {
           return {
             acceptedRunAttempt,
             completedAt: job.completedAt,
-            ...(job.firstIncompleteStep ? { firstIncompleteStep: job.firstIncompleteStep } : {}),
             conclusion: job.conclusion,
             name: job.name,
             startedAt: job.startedAt,
@@ -2648,7 +2540,6 @@ function verifyStateStructure(state, executionPlan, label, effectiveGates) {
       jobs: snapshot.timing.jobs.map((job) => ({
         acceptedRunAttempt: job.acceptedRunAttempt,
         conclusion: job.conclusion,
-        firstIncompleteStep: job.firstIncompleteStep,
         html_url: job.url,
         name: job.name,
         status: job.status,
@@ -2675,7 +2566,6 @@ function verifyStateStructure(state, executionPlan, label, effectiveGates) {
     localFailures: releasePlanGateFailures(effectiveGates),
     targetVersion: executionPlan.targetVersion,
     targetSha: executionPlan.targetSha,
-    qualificationCoverage: executionPlan.qualificationCoverage,
   });
   if (!isDeepStrictEqual(state.waivers, baseline.waivers)) {
     throw new Error(`${label} waivers differ from checked-in release tooling policy`);
@@ -2749,17 +2639,16 @@ function verifyStateTransition(decision, drain, executionPlan) {
   if (decision.state.startsWith("blocked_") && drain.state === "blocked_complete") {
     // Display rows are capped and can shift as earlier-sorted jobs finish. The
     // complete index owns retention; child evidence owns permitted replacements.
-    const transitionBlockers = (state) => {
-      const children = Object.entries(state.children).map(([key, child]) =>
-        Object.assign({}, child, { key, jobs: child.timing.jobs }),
-      );
-      return [
-        ...state.blockers,
-        ...releaseChildBlockers(children, releaseSnapshotPolicies(children, executionPlan)).map(
-          (issue) => normalizeIssue(issue, "release_blocker"),
+    const transitionBlockers = (state) => [
+      ...state.blockers,
+      ...releaseChildBlockers(
+        Object.entries(state.children).map(([key, child]) =>
+          Object.assign({}, child, { key, jobs: child.timing.jobs }),
         ),
-      ];
-    };
+        executionPlan.targetVersion,
+        executionPlan.targetSha,
+      ).map((issue) => normalizeIssue(issue, "release_blocker")),
+    ];
     const previous = new Map(
       transitionBlockers(decision).map((blocker) => [blockerIndex([blocker])[0], blocker]),
     );
@@ -2834,9 +2723,7 @@ export function verifyReleaseStateArtifacts(plan, decision, drain, expected = {}
     const outcome = verified.drain.state === "passed" ? verified.decision : verified.drain;
     throw new Error(formatReleaseStateOutcome(outcome));
   }
-  for (const child of verified.executionPlan.children.filter(
-    (entry) => entry.selected && entry.runId && entry.runAttempt,
-  )) {
+  for (const child of verified.executionPlan.children.filter((entry) => entry.selected)) {
     if (
       JSON.stringify(releaseStateChildEvidence(verified.decision.children[child.key])) !==
       JSON.stringify(releaseStateChildEvidence(verified.drain.children[child.key]))
@@ -2919,7 +2806,7 @@ function releaseStateDetailLines(payload, maxItems = MAX_SUMMARY_ISSUES) {
   }
   for (const waiver of payload.waivers ?? []) {
     lines.push(
-      `- Waived (not a test pass): ${waiver.childRole} / ${waiver.jobName ?? "whole child"}; ${waiver.reason}`,
+      `- Waived (not a test pass): ${waiver.childRole} / ${waiver.jobName}; ${waiver.reason}`,
     );
   }
   const omitted =
@@ -2959,4 +2846,105 @@ export function affectedActiveRunIds(children, blockers, cancelledRunIds = new S
         !cancelledRunIds.has(String(child.runId)),
     )
     .map((child) => String(child.runId));
+}
+
+export function resolveAdmittedQualificationScope(admission) {
+  const input = admission.request.inputs;
+  const releaseProfile = input.release_profile;
+  const runReleaseSoak =
+    input.run_release_soak === "true" || ["stable", "full"].includes(releaseProfile);
+  return {
+    releaseProfile,
+    runReleaseSoak,
+    ...resolveReleaseQualificationScope({
+      releaseProfile,
+      runReleaseSoak,
+      rerunGroup: input.rerun_group,
+      targetVersion: admission.baselinePolicy.candidateVersion,
+      targetContextRef: input.target_context_ref || input.ref,
+      crossOsSuiteFilter: input.cross_os_suite_filter,
+      skipPackageTelegramE2e: input.skip_package_telegram_e2e,
+    }),
+  };
+}
+
+// Derive operands from the independently admitted request, not caller-supplied
+// receipt.inputs. The immutable Q workflow supplies all unsupplied defaults.
+export function qualificationChildDispatchInputs(role, admission, binding, workflowSource) {
+  const input = admission.request.inputs;
+  const lane = JSON.parse(input.trusted_workflow_json).laneInputs ?? {};
+  const target = admission.request.candidateSha;
+  const context = input.target_context_ref || "";
+  const scope = resolveAdmittedQualificationScope(admission);
+  const args = [];
+  const add = (key, value) => args.push("-f", key + "=" + String(value));
+  const optional = (key, value) => {
+    if (value) {
+      add(key, value);
+    }
+  };
+  if (role === "normalCi") {
+    add("target_ref", target);
+    add("release_scope", scope.ciReleaseScope);
+    add("include_android", scope.ciReleaseScope === "full");
+    const ref = (context || input.ref).replace(/^refs\/(?:heads|tags)\//u, "");
+    if (/^v[0-9]{4}\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+|-[1-9][0-9]*)?$/u.test(ref)) {
+      add("historical_target_tag", ref);
+    } else if (
+      /^(?:release\/[0-9]{4}\.[0-9]+\.[0-9]+(?:-[1-9][0-9]*)?|extended-stable\/[0-9]{4}\.[0-9]+\.33)$/u.test(
+        ref,
+      )
+    ) {
+      add("target_context_ref", ref);
+    }
+  } else if (role === "productPerformance") {
+    add("target_ref", target);
+    add("profile", "release");
+    add("repeat", 3);
+    add("deep_profile", false);
+    add("live_openai_candidate", false);
+    add("fail_on_regression", scope.releaseProfile !== "beta");
+    add("publish_reports", false);
+    return releaseChildDispatchInputs(workflowSource, args);
+  } else {
+    const phase = role.endsWith("Independent") ? "independent" : "candidate";
+    if (role.startsWith("pluginPrerelease")) {
+      add("target_ref", target);
+      add("expected_sha", target);
+      add("full_release_validation", true);
+      add("phase", phase);
+      add("node_test_exclude_patterns_json", input.plugin_prerelease_node_exclude_patterns_json);
+      add(
+        "extension_test_exclude_patterns_json",
+        lane.extension_test_exclude_patterns_json ?? "[]",
+      );
+    } else {
+      add("ref", target);
+      add("expected_sha", target);
+      add("provider", input.provider);
+      add("mode", input.mode);
+      add("release_profile", scope.releaseProfile);
+      add("run_release_soak", scope.runReleaseSoak);
+      add("fail_fast", input.fail_fast);
+      add("phase", phase);
+      add("allow_unreleased_changelog", input.allow_unreleased_changelog);
+      add("skip_package_telegram_e2e", scope.skipPackageTelegramE2e);
+      add("rerun_group", "all");
+      for (const key of [
+        "live_suite_filter",
+        "cross_os_suite_filter",
+        "release_package_spec",
+        "package_acceptance_package_spec",
+        "codex_plugin_spec",
+      ]) {
+        optional(key, input[key]);
+      }
+    }
+    optional("target_context_ref", context);
+    if (phase === "candidate") {
+      add("candidate_artifact_json", candidateArtifactJsonFromBinding(binding));
+    }
+  }
+  optional("qualification_baselines_json", lane.qualification_baselines_json);
+  return releaseChildDispatchInputs(workflowSource, args);
 }

@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   copyInternalToolResultState,
+  readAutomationToolCreation,
   runWithAsyncWorkResources,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -380,24 +381,28 @@ export function toCodexDynamicToolProtocolResponse(
 export function toCodexDynamicToolProgressResponse(
   response: CodexDynamicToolRuntimeResponse,
   protocolResponse: CodexDynamicToolCallResponse,
-): CodexDynamicToolCallResponse & {
-  details?: { async: true; status: "started" } | { mcpAppPreview: unknown };
-} {
+  toolName: string,
+) {
   const transcriptDetails = isJsonObject(response.transcriptDetails)
     ? response.transcriptDetails
     : undefined;
   const mcpAppPreview = isJsonObject(transcriptDetails?.mcpAppPreview)
     ? transcriptDetails.mcpAppPreview
     : undefined;
-  if (response.asyncStarted !== true && !mcpAppPreview) {
+  const automationCreation =
+    protocolResponse.success && !response.asyncStarted
+      ? readAutomationToolCreation(toolName, transcriptDetails)
+      : undefined;
+  if (response.asyncStarted !== true && !mcpAppPreview && !automationCreation) {
     return protocolResponse;
   }
   return {
     ...protocolResponse,
-    details:
-      response.asyncStarted === true
-        ? { ...(mcpAppPreview ? { mcpAppPreview } : {}), async: true, status: "started" }
-        : { mcpAppPreview },
+    details: {
+      ...(mcpAppPreview ? { mcpAppPreview } : {}),
+      ...(response.asyncStarted ? { async: true, status: "started" } : {}),
+      ...(automationCreation ? { automationCreation } : {}),
+    },
   };
 }
 
@@ -451,6 +456,15 @@ export function resolveDynamicToolCallTimeoutMs(params: {
   }
   if (params.call.tool === "computer") {
     return clampDynamicToolTimeoutMs(readComputerToolTimeoutMs(params.call.arguments));
+  }
+  // The browser tool's `timeoutMs` is its own navigation or action wait, and its
+  // request adds transport slack. The watchdog must let that wait return its result.
+  const browserTimeoutMs =
+    params.call.tool === "browser" ? readPositiveFiniteTimeoutMs(args?.timeoutMs) : undefined;
+  if (browserTimeoutMs !== undefined) {
+    return clampDynamicToolTimeoutMs(
+      browserTimeoutMs + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+    );
   }
   // The message tool's `timeoutMs` is a Gateway transport budget. Its outer
   // watchdog must also cover bounded same-key reconciliation after that timer.

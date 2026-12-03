@@ -76,6 +76,7 @@ async function createControlsFixture(
     requestHandlers: {
       "sessions.patch": { ok: true, key: selectedSession.key, entry: selectedSession },
       "sessions.list": sessionsResult,
+      "users.listModelAccounts": { accounts: [], links: [], profileId: "viewer" },
     },
   });
   const context = createInitializationContext();
@@ -153,6 +154,12 @@ describe("chat pane model-setting permissions", () => {
     expect(controls.composerControls.model.snapshot).toBeDefined();
     expect(controls.permissionPicker).toMatchObject({ mode: "workspace", disabled: false });
   });
+  it("lists model accounts on picker open only when the connection can read them", async () => {
+    const sessionOnly = await createControlsFixture("operator.sessions.write");
+    expect(sessionOnly.state.request).not.toHaveBeenCalledWith("users.listModelAccounts", {});
+    const reader = await createControlsFixture("operator.write");
+    expect(reader.state.request).toHaveBeenCalledExactlyOnceWith("users.listModelAccounts", {});
+  });
   it("persists an explicit Standard choice over inherited speed", async () => {
     const { state, selectedSession, container } =
       await createControlsFixture("operator.sessions.write");
@@ -162,7 +169,6 @@ describe("chat pane model-setting permissions", () => {
     const standard = container.querySelector<HTMLButtonElement>('[data-chat-speed-option="off"]')!;
     expect(standard.getAttribute("aria-checked")).toBe("true");
     expect(standard.disabled).toBe(false);
-    expect(state.request).not.toHaveBeenCalled();
     state.request.mockImplementation(async (method, params) => {
       if (method === "sessions.patch") {
         if (
@@ -417,7 +423,9 @@ describe("chat pane model-setting permissions", () => {
       container.querySelector<HTMLButtonElement>('[data-chat-speed-option="on"]')!.click();
       await controls.permissionPicker.onSelect("guarded");
       await getPendingChatPickerPatch(state, state.sessionKey);
-      expect(state.request).not.toHaveBeenCalled();
+      expect(state.request.mock.calls.filter(([method]) => method === "sessions.patch")).toEqual(
+        [],
+      );
     },
   );
 });

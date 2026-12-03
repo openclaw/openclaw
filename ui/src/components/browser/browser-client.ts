@@ -373,13 +373,24 @@ export async function requestBrowserScreencast(
   return wsPath;
 }
 
-export function isBrowserScreencastUnsupportedError(error: unknown): boolean {
+function hasBrowserErrorCode(error: unknown, code: string): boolean {
   const record = asRecord(error);
   const details = asRecord(record?.details);
   return (
-    details?.code === "SCREENCAST_UNSUPPORTED" ||
-    asRecord(details?.body)?.code === "SCREENCAST_UNSUPPORTED" ||
-    asRecord(record?.body)?.code === "SCREENCAST_UNSUPPORTED"
+    details?.code === code ||
+    asRecord(details?.body)?.code === code ||
+    asRecord(record?.body)?.code === code
+  );
+}
+
+export function isBrowserCapabilityUnsupportedError(error: unknown): boolean {
+  return hasBrowserErrorCode(error, "BROWSER_CAPABILITY_UNSUPPORTED");
+}
+
+export function isBrowserScreencastUnsupportedError(error: unknown): boolean {
+  return (
+    hasBrowserErrorCode(error, "SCREENCAST_UNSUPPORTED") ||
+    isBrowserCapabilityUnsupportedError(error)
   );
 }
 
@@ -450,7 +461,10 @@ export function isBrowserOperatorInputUnsupportedError(error: unknown): boolean 
 }
 
 // Transport errors can echo request bodies containing pasted passwords.
-function redactOperatorInputError(error: unknown, inputs: BrowserOperatorInput[]): unknown {
+function redactOperatorInputError(
+  error: unknown,
+  inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[],
+): unknown {
   return isBrowserOperatorInputUnsupportedError(error) ||
     !inputs.some((input) => input.kind === "insertText")
     ? error
@@ -460,7 +474,7 @@ function redactOperatorInputError(error: unknown, inputs: BrowserOperatorInput[]
 /** Send one ordered burst of operator input; reports whether a navigation withheld the rest. */
 export async function sendBrowserOperatorInput(
   client: BrowserRequestClient,
-  params: { targetId: string; inputs: BrowserOperatorInput[] },
+  params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
 ): Promise<{ sent: number; navigated: boolean; blockedByDialog: boolean }> {
   const result = asRecord(
     await browserRequest(client, {

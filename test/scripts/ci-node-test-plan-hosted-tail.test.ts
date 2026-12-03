@@ -6,7 +6,6 @@ import {
   createNodeTestShards,
   isRuntimeTestFileIncluded,
 } from "../../scripts/lib/ci-node-test-plan.mts";
-import { resolveVitestPretestBuildMode } from "../../scripts/lib/vitest-build-prerequisites.mts";
 
 const options = {
   compact: true,
@@ -27,6 +26,9 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   const full = mode === "full";
   vi.stubEnv("CI", "true");
   vi.stubEnv("OPENCLAW_CI_TEST_TIMINGS", "1");
+  // Preflight plans before assigning a runtime to each shard. An enclosing
+  // dual-runtime job must not switch this fixture to runtime-specific weights.
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", undefined);
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", full ? "dual-all" : "bun-all");
   const selectedOptions = full
     ? {
@@ -156,10 +158,8 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   );
   expect(updateGroups).toHaveLength(1);
   if (full) {
-    // Full inventory keeps the updater with its stripe, not necessarily a runtime consumer.
-    expect(updateGroups[0]!.pretestBuildMode).toBe(
-      resolveVitestPretestBuildMode([{ includePatterns: updateGroups[0]!.includePatterns }]),
-    );
+    // Ordinary updater tests do not inherit packaged-runtime consumers' build.
+    expect(updateGroups[0]!.pretestBuildMode).toBeUndefined();
     expect(updateGroups[0]!.includePatterns!.length).toBeGreaterThan(1);
   } else {
     expect(updateGroups[0]!.includePatterns).toEqual(["src/cli/update-cli.test.ts"]);

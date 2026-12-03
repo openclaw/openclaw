@@ -36,7 +36,6 @@ import {
   POSITION_STEP,
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
-import { normalizeWithoutEvidence, withStoredEvidence } from "./store-evidence.js";
 import type {
   WorkboardCardPatch,
   WorkboardCommentInput,
@@ -72,6 +71,7 @@ import { readCards } from "./store-read.js";
 import { reviewWrittenInPatch } from "./store-review.js";
 import { resolveLifecycleStatusWrite, settleManualStatusTransition } from "./store-status-write.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
+import { normalizeWithoutVerifications, withStoredVerifications } from "./store-verification.js";
 
 export class WorkboardCoreStore extends WorkboardBoardStore {
   private lastNotificationSequence = 0;
@@ -134,11 +134,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (!ownedPatch) {
       return { card: current, updated: false };
     }
-    const { ownedLaunch, ownedEvidence, ...patch } = ownedPatch;
+    const { ownedLaunch, ...patch } = ownedPatch;
     const card = await this.updateCard(current, patch, {
       ...options,
       automationLaunch: ownedLaunch,
-      automationEvidence: ownedEvidence,
       expectedUpdatedAt: current.updatedAt,
     });
     return { card, updated: card.updatedAt !== current.updatedAt };
@@ -405,7 +404,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         templateId: normalizeTemplateId(input.templateId),
         ...(childAutomation ? { automation: childAutomation } : {}),
       },
-      { allowMetadataDependencyLinks: false, allowArchivedAt: false },
+      { allowDependencyLinks: false, allowArchivedAt: false },
     );
     const syncedMetadata = trimMetadataToBudget(
       syncExecutionAttemptMetadata(metadata, execution, now),
@@ -593,7 +592,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           ? existing.execution
           : syncExecutionSessionKey(existing.execution, sessionKey)
         : normalizeExecution(effectivePatch.execution);
-    let metadata = normalizeWithoutEvidence(effectivePatch.metadata, existing, options);
+    let metadata = normalizeWithoutVerifications(effectivePatch.metadata, existing, options);
     // The guard has to hold for the whole write, not only where the patch was normalized:
     // `normalizeMetadata` is the *first* of several metadata trims this write runs through,
     // and the ones below add card data of their own (the interaction stamp, the automation
@@ -711,7 +710,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       ...(startedAt ? { startedAt } : {}),
       ...(completedAt ? { completedAt } : {}),
     });
-    next.metadata = withStoredEvidence(
+    next.metadata = withStoredVerifications(
       syncExecutionAttemptMetadata(next.metadata ?? {}, execution, now),
       existing,
       metadataWriteOptions,

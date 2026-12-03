@@ -9,6 +9,7 @@ import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
   resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
   tryResolveAmbientOwnerAgentId,
 } from "./agent-scope.js";
 import {
@@ -21,6 +22,7 @@ import { findModelInCatalog } from "./model-catalog-lookup.js";
 import { PREPARED_MODEL_CATALOG_WORKER_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
+import { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolvePublishedModelCatalogOwner } from "./prepared-model-catalog-owner.js";
 import { PreparedModelCatalogConfigReplacedError } from "./prepared-model-catalog.errors.js";
@@ -400,8 +402,12 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
     ...params,
     readOnly: params.readOnly ?? params.refreshFullCatalog !== true,
   };
+  // Published readers accept the owner after a config republish, so they must also find it here;
+  // an exact lookup would miss it and leave them with configured rows instead of its inventory.
   const publishedReadOnlyOwner = request.readOnly
-    ? getPreparedModelCatalogOwnerSnapshot(request)
+    ? configPolicy === "published"
+      ? getPublishedPreparedModelCatalogOwnerSnapshot(request)
+      : getPreparedModelCatalogOwnerSnapshot(request)
     : undefined;
   const { snapshot, run, release, refreshed } =
     await resolvePreparedModelCatalogOwnerSnapshotWithPolicy(
@@ -632,13 +638,23 @@ export async function prewarmDefaultNativeModelCatalog(config: OpenClawConfig): 
   if (!agentId) {
     return;
   }
-  const { provider, model } = resolveDefaultModelForAgent({ cfg: config, agentId });
+  const defaultModel = resolveDefaultModelForAgent({ cfg: config, agentId });
+  if (!defaultModel) {
+    return;
+  }
+  const { provider, model } = defaultModel;
+  const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ config, agentId });
+  // A built-in fallback is not startup demand. Keep warmup for configured models/runtimes and
+  // signed-in defaults, without probing native auth or starting discovery to decide.
+  if (
+    !resolveNativeModelPrimary(config, agentId) &&
+    !owner?.authModes[provider] &&
+    !resolveModelRuntimePolicy({ config, agentId, provider, modelId: model }).policy
+  ) {
+    return;
+  }
   // The turn chooses its runtime from the published row's transport; match it.
-  const selected = findModelInCatalog(
-    getPublishedPreparedModelCatalogOwnerSnapshot({ config, agentId })?.modelCatalog.entries ?? [],
-    provider,
-    model,
-  );
+  const selected = findModelInCatalog(owner?.modelCatalog.entries ?? [], provider, model);
   const agentRuntime = resolveEffectiveAgentRuntime({
     cfg: config,
     provider,

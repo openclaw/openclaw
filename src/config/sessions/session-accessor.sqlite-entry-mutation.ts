@@ -11,7 +11,6 @@ import {
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
-import { assertSessionEntryPatchCliHistory } from "./session-entry-patch-guard.js";
 import type { SessionEntryPatchGuard } from "./session-entry-patch.types.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -57,7 +56,10 @@ export function applySessionEntryPatchInDatabase(
     options: Pick<
       SessionEntryPatchOptions,
       "consumePendingReset" | "assertCommitAllowed" | "providerReviewMutation"
-    > & { workerGuard?: Pick<SessionEntryPatchGuard, "cliHistory" | "conversation"> };
+    > & {
+      authoringPresentationMutation?: boolean;
+      workerGuard?: Pick<SessionEntryPatchGuard, "conversation">;
+    };
   },
 ): SessionEntryPatchMutation {
   // Canonical validation belongs to the current connection, not the captured rows.
@@ -86,11 +88,6 @@ export function writeSessionEntryPatchInDatabase(
       conversation,
     );
   }
-  assertSessionEntryPatchCliHistory(
-    database,
-    params.sessionKey,
-    params.options.workerGuard?.cliHistory,
-  );
   if (!params.next) {
     return { applied: false, entry: structuredClone(params.writeBase) };
   }
@@ -99,6 +96,7 @@ export function writeSessionEntryPatchInDatabase(
   const selectedPreviousEntry = fresh[0]?.entry ?? params.writeBase;
   const postimages: SessionEntryWritePostimages = new Map();
   const persisted = writeSessionEntry(database, params.sessionKey, params.next, {
+    authoringPresentationMutation: params.options.authoringPresentationMutation,
     ...(params.options.consumePendingReset ? { consumePendingReset: true } : {}),
     ...(params.options.providerReviewMutation ? { providerReviewMutation: true } : {}),
     previousEntry: selectedPreviousEntry,

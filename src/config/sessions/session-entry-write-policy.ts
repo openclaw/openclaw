@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { getChildLogger } from "../../logging/logger.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import { preserveSessionDelegationConstraints } from "./session-entry-lineage.js";
 import { preserveCreationStamp } from "./session-entry-provenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -14,13 +15,14 @@ export function applySessionEntryWritePolicy(
   options: {
     allowStoredAliases?: boolean;
     providerReviewMutation?: boolean;
+    authoringPresentationMutation?: boolean;
     profileInvolvement?: SessionEntry["profileInvolvement"];
     previousEntry?: SessionEntry | null;
     consumePendingReset?: boolean;
     preserveVisibility?: boolean;
   },
 ): { entry: SessionEntry; previousEntry: SessionEntry | undefined } {
-  let normalizedEntry = initialEntry;
+  let normalizedEntry = preserveSessionDelegationConstraints(initialEntry, canonicalPreviousEntry);
   if (
     canonicalPreviousEntry?.sessionId !== normalizedEntry.sessionId ||
     canonicalPreviousEntry.lifecycleRevision !== normalizedEntry.lifecycleRevision ||
@@ -28,21 +30,54 @@ export function applySessionEntryWritePolicy(
     normalizedEntry.incognito
   ) {
     delete normalizedEntry.resumeAfterRestart;
+    delete normalizedEntry.lifecycleRestartScope;
     delete normalizedEntry.mainRestartRecovery;
-  } else if (!Object.hasOwn(normalizedEntry, "resumeAfterRestart")) {
-    // Public projections omit the shutdown marker; same-incarnation bookkeeping retains it.
-    normalizedEntry = {
-      ...normalizedEntry,
-      ...(canonicalPreviousEntry.resumeAfterRestart
-        ? { resumeAfterRestart: canonicalPreviousEntry.resumeAfterRestart }
-        : {}),
-    };
+  } else {
+    // Public projections omit the shutdown marker and the run's restart resume scope;
+    // same-incarnation bookkeeping retains them.
+    if (!Object.hasOwn(normalizedEntry, "resumeAfterRestart")) {
+      normalizedEntry = {
+        ...normalizedEntry,
+        ...(canonicalPreviousEntry.resumeAfterRestart
+          ? { resumeAfterRestart: canonicalPreviousEntry.resumeAfterRestart }
+          : {}),
+      };
+    }
+    const sourceRunId = normalizedEntry.resumeAfterRestart?.sourceRunId;
+    const nextRunId = normalizedEntry.lifecycleRunId;
+    if (
+      sourceRunId &&
+      nextRunId &&
+      nextRunId !== canonicalPreviousEntry.lifecycleRunId &&
+      nextRunId !== sourceRunId
+    ) {
+      // Admission has transferred this row to another run. Its shutdown must not recover
+      // receipts or requester authority from a predecessor whose marker clear failed.
+      delete normalizedEntry.resumeAfterRestart;
+    }
+    if (
+      !Object.hasOwn(normalizedEntry, "lifecycleRestartScope") &&
+      canonicalPreviousEntry.lifecycleRestartScope
+    ) {
+      normalizedEntry = {
+        ...normalizedEntry,
+        lifecycleRestartScope: canonicalPreviousEntry.lifecycleRestartScope,
+      };
+    }
   }
-  if (
+  const sameSession =
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
-    canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision &&
-    canonicalPreviousEntry.compactionQualityDegraded
-  ) {
+    canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision;
+  // Archive keeps the catalog for restore. Only the admitted writer can change it.
+  if (!sameSession || normalizedEntry.incognito) {
+    delete normalizedEntry.skillLibraryAuthoringPresentation;
+  } else if (!options.authoringPresentationMutation || normalizedEntry.archivedAt !== undefined) {
+    const previous = canonicalPreviousEntry.skillLibraryAuthoringPresentation;
+    if (normalizedEntry.skillLibraryAuthoringPresentation !== previous) {
+      normalizedEntry = { ...normalizedEntry, skillLibraryAuthoringPresentation: previous };
+    }
+  }
+  if (sameSession && canonicalPreviousEntry.compactionQualityDegraded) {
     normalizedEntry = { ...normalizedEntry, compactionQualityDegraded: true };
   }
   if (!options.providerReviewMutation && !options.allowStoredAliases) {

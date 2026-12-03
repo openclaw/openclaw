@@ -101,6 +101,8 @@ export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[
       "can recover scheduled account authority from persisted owner identity",
     reconciledOwnerAccount:
       "can reconcile its owner account from persisted creator identity without changing tool permissions",
+    backfilledHumanOwner: "can save its recorded creator profile as its automation owner",
+    pausedUnprovenHumanOwner: "will be paused because its recorded creator profile has no ID",
     invalidSchedule: "has an invalid persisted schedule and will be removed",
     invalidPayload: "has an invalid persisted payload and will be removed",
   };
@@ -108,6 +110,24 @@ export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[
     const count = issues[key];
     return count ? [`- ${pluralize(count, "job")} ${description}`] : [];
   });
+}
+
+export function appendHumanOwnerRepairSummary(
+  changes: string[],
+  warnings: string[],
+  backfilledOwnerCount: number | undefined,
+  pausedUnprovenOwnerJobs: readonly string[],
+) {
+  if (backfilledOwnerCount) {
+    changes.push(
+      `Saved the recorded creator profile as the owner for ${pluralize(backfilledOwnerCount, "automation")}; existing tool permissions were preserved.`,
+    );
+  }
+  for (const jobId of pausedUnprovenOwnerJobs) {
+    warnings.push(
+      `Paused automation ${jobId}: the recorded creator profile has no ID. Ask an administrator to claim this automation by selecting its owner on the Automations page, then review and re-enable it.`,
+    );
+  }
 }
 
 export function mergeRuntimeEntryIntoConfigJob(params: {

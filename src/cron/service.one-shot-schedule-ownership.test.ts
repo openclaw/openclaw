@@ -65,6 +65,8 @@ function createQueueBlocker() {
   return {
     runCommandJob,
     async occupy(cron: CronService, signal: AbortSignal) {
+      // No spare memory, so exactly the default run slots fill.
+      vi.spyOn(process, "availableMemory").mockReturnValue(0);
       const jobs = await Promise.all(
         Array.from({ length: DEFAULT_CRON_MAX_CONCURRENT_RUNS }, (_, index) =>
           addOneShot(cron, `capacity blocker ${index}`, clock.clock.now() + 86_400_000, {
@@ -249,6 +251,12 @@ it.for([
       await cron.start();
       expect(runSessionEvent).toHaveBeenCalledTimes(1);
       expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(continuationAtMs);
+      if (!overdueRestart) {
+        expect((await cron.update(job.id, { enabled: false })).state.nextRunAtMs).toBeUndefined();
+        expect((await cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(
+          continuationAtMs,
+        );
+      }
       clock.setTime(continuationAtMs + 2_000);
       await expect(cron.run(job.id, "due")).resolves.toMatchObject({ ok: true, ran: true });
       expect(runSessionEvent).toHaveBeenCalledTimes(2);

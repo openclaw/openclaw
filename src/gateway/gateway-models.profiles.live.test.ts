@@ -3474,7 +3474,7 @@ async function verifyGatewayUltraSubagentHandoff(params: {
   sessionKey: string;
   thinkingLevel: string;
 }): Promise<void> {
-  const { listSubagentRunsForRequester, prepareSubagentRunsByRunIds } =
+  const { getSubagentRunByChildSessionKey, listSubagentRunsForRequester } =
     await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
   const existingRunIds = new Set(
     listSubagentRunsForRequester(params.sessionKey).map((entry) => entry.runId),
@@ -3532,44 +3532,35 @@ async function verifyGatewayUltraSubagentHandoff(params: {
     matchingRuns,
     `expected exactly one sessions_spawn child for ${params.modelKey}`,
   ).toHaveLength(1);
-  run = matchingRuns[0];
-  expect(run, `expected sessions_spawn child for ${params.modelKey}`).toBeDefined();
-  if (run) {
-    recordOpenAIUltraAdmission(params.client, run.runId, run.childSessionKey);
-    logProgress(
-      `[ultra] child=${JSON.stringify({ runId: run.runId, sessionKey: run.childSessionKey, requesterSessionKey: params.sessionKey, purpose: "sessions_spawn", executionStatus: run.execution.outcome?.status, deliveryStatus: run.delivery?.status })}`,
-    );
-  }
-  expect(run?.execution.outcome?.status).toBe("ok");
-  // Settled resident rows retain lifecycle facts but evict result text. Read the
-  // selected child's durable payload rather than treating its compact row as full.
-  const childRunId = expectDefined(run, "expected completed sessions_spawn child").runId;
-  const prepared = await prepareSubagentRunsByRunIds([childRunId]);
-  expect(
-    prepared.consume((runs) => {
-      expect(runs.get(childRunId)?.completion?.resultText).toContain(childToken);
-    }),
-  ).toEqual({ ready: true, value: undefined });
-  expect(run?.delivery?.status).toBe("delivered");
-  expect(run?.childSessionKey).toContain(":subagent:");
-  expect(run?.model).toBe(params.modelKey);
-  if (run?.childSessionKey) {
-    await assertGatewayLiveSessionSelection({
-      client: params.client,
-      sessionKey: run.childSessionKey,
-      expectedProvider: params.expectedProvider,
-      expectedModelId: params.expectedModelId,
-      expectedThinkingLevel: params.thinkingLevel,
-    });
-    await assertGatewayLiveTranscriptModelIdentity({
-      sessionKey: run.childSessionKey,
-      expectedProvider: params.expectedProvider,
-      expectedModelId: params.expectedModelId,
-    });
-  }
-  const childMessages = run?.childSessionKey
-    ? await readSessionMessagesForLiveProbe(run.childSessionKey)
-    : [];
+  const matched = expectDefined(matchingRuns[0], "matching sessions_spawn child");
+  // Finished requester-list rows retain lifecycle facts, not the completion payload.
+  const child = expectDefined(
+    await getSubagentRunByChildSessionKey(matched.childSessionKey, matched.childAgentId),
+    "retained sessions_spawn child",
+  );
+  expect(child.runId).toBe(matched.runId);
+  recordOpenAIUltraAdmission(params.client, child.runId, child.childSessionKey);
+  logProgress(
+    `[ultra] child=${JSON.stringify({ runId: child.runId, sessionKey: child.childSessionKey, requesterSessionKey: params.sessionKey, purpose: "sessions_spawn", executionStatus: child.execution.outcome?.status, deliveryStatus: child.delivery?.status })}`,
+  );
+  expect(child.execution.outcome?.status).toBe("ok");
+  expect(child.completion?.resultText).toContain(childToken);
+  expect(child.delivery?.status).toBe("delivered");
+  expect(child.childSessionKey).toContain(":subagent:");
+  expect(child.model).toBe(params.modelKey);
+  await assertGatewayLiveSessionSelection({
+    client: params.client,
+    sessionKey: child.childSessionKey,
+    expectedProvider: params.expectedProvider,
+    expectedModelId: params.expectedModelId,
+    expectedThinkingLevel: params.thinkingLevel,
+  });
+  await assertGatewayLiveTranscriptModelIdentity({
+    sessionKey: child.childSessionKey,
+    expectedProvider: params.expectedProvider,
+    expectedModelId: params.expectedModelId,
+  });
+  const childMessages = await readSessionMessagesForLiveProbe(child.childSessionKey);
   expect(
     childMessages.some(
       (childMessage) =>

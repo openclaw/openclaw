@@ -51,22 +51,20 @@ describe("exec approval admission", () => {
           prompted.resolve();
         }
       };
-      const register = manager.register.bind(manager);
-      const preparation = vi
-        .spyOn(manager, "register")
-        .mockImplementationOnce(async (record, timeoutMs) => {
-          await Promise.resolve();
-          context.chatRunState.getOrCreate("run-stopped-during-preparation").abortMarker =
-            createChatAbortMarker();
-          expect(
-            await cancelUnboundRunApprovals({
-              manager,
-              runId: "run-stopped-during-preparation",
-              publish: () => {},
-            }),
-          ).toBe(0);
-          return register(record, timeoutMs);
-        });
+      const getSnapshot = manager.getSnapshot.bind(manager);
+      const preparation = vi.spyOn(manager, "getSnapshot").mockImplementationOnce(async (id) => {
+        const snapshot = await getSnapshot(id);
+        context.chatRunState.getOrCreate("run-stopped-during-preparation").abortMarker =
+          createChatAbortMarker();
+        expect(
+          await cancelUnboundRunApprovals({
+            manager,
+            runId: "run-stopped-during-preparation",
+            publish: () => {},
+          }),
+        ).toBe(0);
+        return snapshot;
+      });
       try {
         const request = requestExecApproval({
           handlers,

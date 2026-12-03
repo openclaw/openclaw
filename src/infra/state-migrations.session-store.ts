@@ -70,7 +70,7 @@ type SessionKeyCanonicalizationOptions = {
   legacySessionSurfaces?: PreparedLegacySessionSurfaces["surfaces"];
 };
 
-function canonicalizeSessionKeyForAgent(
+function canonicalizeLegacySessionKeyForAgent(
   params: SessionKeyCanonicalizationOptions & {
     key: string;
     skipCrossAgentRemap?: boolean;
@@ -228,7 +228,7 @@ export function canonicalizeSessionStore({
     if (!entry || typeof entry !== "object") {
       continue;
     }
-    const canonicalKey = canonicalizeSessionKeyForAgent({
+    const canonicalKey = canonicalizeLegacySessionKeyForAgent({
       ...options,
       key,
       skipCrossAgentRemap: options.preserveAmbiguousKeys,
@@ -345,7 +345,7 @@ export function listLegacySessionKeys({
 }): string[] {
   return Object.keys(store).filter(
     (key) =>
-      canonicalizeSessionKeyForAgent({
+      canonicalizeLegacySessionKeyForAgent({
         ...options,
         key,
         skipCrossAgentRemap: options.preserveAmbiguousKeys,
@@ -770,7 +770,7 @@ export async function migrateLegacyAcpSessionMetadata(params: {
           continue;
         }
         const rowAgentId = resolveCanonicalAgentSessionOwner(sessionKey) ?? target.agentId;
-        const canonicalSessionKey = canonicalizeSessionKeyForAgent({
+        const canonicalSessionKey = canonicalizeLegacySessionKeyForAgent({
           key: sessionKey,
           agentId: rowAgentId,
           mainKey,

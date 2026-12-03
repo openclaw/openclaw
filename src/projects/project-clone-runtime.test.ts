@@ -166,7 +166,9 @@ it.each(["clone", "refresh", "denied"] as const)(
         ? Promise.resolve({
             ...failedClone,
             stderr:
-              operation === "denied" ? "fatal: Authentication failed" : "Receiving objects: 50%",
+              operation === "denied"
+                ? "remote: Write access to repository not granted. The requested URL returned error: 403"
+                : "Receiving objects: 50%",
             termination: operation === "denied" ? "exit" : "timeout",
           })
         : run(argv, options),
@@ -182,7 +184,7 @@ it.each(["clone", "refresh", "denied"] as const)(
       failure: operation === "denied" ? "auth_required" : "clone_failed",
       message:
         operation === "denied"
-          ? "GitHub authentication is required. Configure gateway.controlUi.github.token or set GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment to clone private repositories."
+          ? "GitHub denied access to this repository. Ask the Gateway operator to check the configured GitHub credential and repository access before retrying."
           : `Git ${operation} did not finish within 60 ms. The repository may be too large to clone here; retry, or ask the Gateway operator to check projects/clone logs.`,
     });
     expect(String(error)).not.toContain("could not reach GitHub");

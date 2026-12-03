@@ -96,6 +96,30 @@ describe("cli json stdout contract", () => {
     );
   });
 
+  it("prints and persists the new agent ID when adding offline", async () => {
+    await withTempHome(async (home) => {
+      const configPath = path.join(home, "openclaw.json");
+      const workspace = path.join(home, "desk");
+      await fs.mkdir(workspace);
+      // Standalone CLI workers on this release are dedicated, not shared-host endpoints.
+      const result = runBuiltCli(
+        home,
+        ["agents", "add", "desk", "--workspace", workspace, "--non-interactive", "--json"],
+        {
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: path.join(home, "isolated-state"),
+          TMPDIR: home,
+        },
+        { inheritEnvironment: false },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ agentId: "desk", workspace });
+      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject({
+        agents: { entries: { desk: { workspace } } },
+      });
+    });
+  });
+
   it("leaves existing config and IDENTITY.md untouched when set-identity rejects an agent", async () => {
     await withTempHome(
       async (tempHome) => {

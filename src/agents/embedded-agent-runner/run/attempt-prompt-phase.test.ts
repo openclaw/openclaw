@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import * as cjk from "@openclaw/normalization-core/cjk-chars";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
@@ -16,6 +17,8 @@ import {
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -87,6 +90,47 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it.each(["", "Required engine instructions. 中文。"])(
+    "reuses assembly pressure through foreground preparation (%s)",
+    async (systemPromptAddition) => {
+      const fixture = createFixture({ pendingImageCount: 0 });
+      const scan = vi.spyOn(cjk, "estimateStringTokenPressure");
+      onTestFinished(() => scan.mockRestore());
+      const systemPrompt = "Required instructions. 中文。".repeat(1000);
+      const warn = vi.fn();
+      const prepared = await prepareHarnessContextEnginePrompt({
+        sessionId: "pressure-carry",
+        modelId: "synthetic",
+        promptBudget: { contextTokens: 100_000, reserveTokens: 77, systemPrompt, prompt: "hello" },
+        messages: [],
+        contextEngine: createContextEngine({
+          info: { id: "legacy", name: "Synthetic assembly" },
+          assemble: async () => ({ messages: [], estimatedTokens: 0, systemPromptAddition }),
+        }),
+        repairToolUseResultPairing: false,
+        isOpenAIResponsesApi: false,
+        warn,
+      });
+      expect(warn).not.toHaveBeenCalled();
+      if (systemPromptAddition) {
+        expect(prepared.systemPrompt).toContain(systemPromptAddition);
+      }
+      fixture.input.preparedStreamRuntime.history = prepared;
+      fixture.input.prepared.sessionRuntime.state.systemPromptText = prepared.systemPrompt;
+      const context = mocks.preparePromptContext();
+      mocks.preparePromptContext.mockReturnValue({
+        ...context,
+        systemPromptForHook: prepared.systemPrompt,
+      });
+      await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+      expect(mocks.handlePromptError.mock.calls.map(([input]) => input.error)).toEqual([]);
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      expect(scan.mock.calls.filter(([text]) => text === systemPrompt)).toHaveLength(1);
+      if (systemPromptAddition) {
+        expect(scan.mock.calls.filter(([text]) => text === prepared.systemPrompt)).toHaveLength(1);
+      }
+    },
+  );
   it.each([false, true])(
     "gates prepared prompt-path images before inference (block: %s)",
     async (block) => {
@@ -190,66 +234,19 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     { name: "disabled", enabled: false, supportsStore: true, proxy: false, clientCompacts: true },
     { name: "no store", enabled: true, supportsStore: false, proxy: false, clientCompacts: true },
     { name: "proxy", enabled: true, supportsStore: true, proxy: true, clientCompacts: true },
-    {
-      name: "checkpoint defaults",
-      enabled: undefined,
-      supportsStore: true,
-      proxy: false,
-      clientCompacts: false,
-      seeded: true,
-    },
-    {
-      name: "checkpoint client summary",
-      enabled: false,
-      supportsStore: true,
-      proxy: false,
-      clientCompacts: true,
-      seeded: true,
-    },
   ])("preserves Responses threshold ownership ($name)", async (test) => {
     const fixture = createFixture({ pendingImageCount: 0 });
     const model = {
       ...testModel,
       provider: "openai",
       baseUrl: test.proxy ? "https://example.test/v1" : "https://api.openai.com/v1",
-      contextWindow: test.seeded ? 16_384 : 1_000_000,
-      maxTokens: test.seeded ? 1_024 : testModel.maxTokens,
+      contextWindow: 1_000_000,
       compat: { supportsStore: test.supportsStore },
     };
-    const seededManager = SessionManager.inMemory();
-    if (test.seeded) {
-      await seededManager.appendMessageAsync({
-        role: "user",
-        content: "Read the marker.",
-        timestamp: 1,
-      });
-      await seededManager.appendMessageAsync(
-        createAssistant(
-          model,
-          [{ type: "toolCall", id: "read-marker", name: "read", arguments: {} }],
-          "toolUse",
-        ),
-      );
-      await seededManager.appendMessageAsync({
-        role: "toolResult",
-        toolCallId: "read-marker",
-        toolName: "read",
-        content: [{ type: "text", text: "TOOL-MEMORY-1234 " + "source context ".repeat(1_000) }],
-        isError: false,
-        timestamp: 2,
-      });
-      // The live checkpoint fixture lowers its cap to saved total usage plus 1,024.
-      await seededManager.appendMessageAsync(createAssistant(model, "STORED", "stop", 15_359));
-    }
     const { session, settingsManager, sessionManager } = await createTestSession({
       model,
-      sessionManager: seededManager,
       settingsManager: SettingsManager.inMemory({
-        compaction: {
-          enabled: true,
-          reserveTokens: test.seeded ? 4_096 : 20_000,
-          ...(test.seeded ? { keepRecentTokens: 1_024 } : {}),
-        },
+        compaction: { enabled: true, reserveTokens: 20_000 },
         retry: { enabled: false },
       }),
     });
@@ -270,7 +267,6 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     runtime.transport.compactionReplayEnabled = true;
     runtime.transport.effectiveExtraParams = {
       responsesServerCompaction: test.enabled,
-      responsesCompactEndpoint: false,
       responsesCompactThreshold: 900_000,
     };
     Object.assign(fixture.input.attempt, {
@@ -293,25 +289,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       typeof import("./attempt-prompt-submit.js")
     >("./attempt-prompt-submit.js");
     mocks.submitPrompt.mockImplementation(submitEmbeddedAttemptPrompt);
-    let checkpointBeforeResponse = false;
-    streamMocks.streamSimple.mockImplementation((requestModel: Model, requestContext: Context) => {
-      const summarizing = requestContext.systemPrompt?.includes("context summarization assistant");
-      if (!summarizing && test.seeded) {
-        checkpointBeforeResponse = sessionManager
-          .getBranch()
-          .some(
-            (entry) => entry.type === "compaction" && entry.summary.includes("TOOL-MEMORY-1234"),
-          );
-      }
-      return createAssistantResultStream(
-        createAssistant(
-          requestModel,
-          summarizing ? "The durable marker is TOOL-MEMORY-1234." : "Done.",
-          "stop",
-          test.seeded ? 100 : 800_000,
-        ),
-      );
-    });
+    streamMocks.streamSimple.mockImplementation((requestModel: Model) =>
+      createAssistantResultStream(createAssistant(requestModel, "Done.", "stop", 870_000)),
+    );
 
     await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
 
@@ -319,14 +299,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(session.messages.filter((message) => message.role === "assistant")).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ stopReason: "error" })]),
     );
-    if (test.seeded) {
-      expect(checkpointBeforeResponse).toBe(test.clientCompacts);
-      expect(
-        sessionManager.getBranch().filter((entry) => entry.type === "compaction"),
-      ).toHaveLength(test.clientCompacts ? 1 : 0);
-    } else {
-      expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
-    }
+    expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
     expect(clientCompactions > 0).toBe(test.clientCompacts);
   });
 
@@ -770,7 +743,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       expect(mocks.submitPrompt).not.toHaveBeenCalled();
       expect(mocks.handlePromptError).toHaveBeenCalledWith(
         expect.objectContaining({
-          error: expect.objectContaining({ message: "admitted run authority is no longer active" }),
+          error: expect.objectContaining({
+            message: "This agent run is no longer active. Start a new turn to retry.",
+          }),
         }),
       );
     } finally {

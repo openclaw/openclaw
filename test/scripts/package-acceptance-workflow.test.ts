@@ -15,6 +15,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   unlinkSync,
@@ -56,6 +57,7 @@ import {
   runWorkflowShellScript,
   testNodeExecPath,
 } from "./ci-workflow.test-support.js";
+import { gitPathShimGuard } from "./git-path-shim.test-support.js";
 
 const PACKAGE_ACCEPTANCE_WORKFLOW = ".github/workflows/package-acceptance.yml";
 const LIVE_E2E_WORKFLOW = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
@@ -215,7 +217,6 @@ const frozenAdmissionClosure = [
   "scripts/lib/canonical-json.mjs",
   "scripts/lib/docker-e2e-plan.mts",
   "scripts/lib/docker-e2e-scenarios.mts",
-  "scripts/e2e/lib/upgrade-survivor/installed-recovery-cases.mjs",
   "scripts/lib/official-external-channel-catalog.json",
   "scripts/lib/official-external-provider-catalog.json",
   "scripts/lib/record-shared.mjs",
@@ -260,7 +261,7 @@ function configuredFixtureGit() {
   const lookupPath = process.env.PATH ?? "";
   let gitPath = fixtureGitPaths.get(lookupPath);
   if (!gitPath) {
-    gitPath = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    gitPath = realpathSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim());
     fixtureGitPaths.set(lookupPath, gitPath);
   }
   return { gitPath, lookupPath };
@@ -479,7 +480,7 @@ function frozenWorkflowFixture(
   // forwarder during delegation, retaining the forbidden-command directory.
   writeExecutable(
     join(gitBin, "git"),
-    `#!/bin/sh\nfor arg in "$@"; do\ncase "$arg" in fetch|clone) printf 'hydration\\n' >> '${forbidden}'; exit 97;; esac\ndone\nexport PATH=${shellEscape(`${bin}:${lookupPath}`)}\nexec ${shellEscape(gitPath)} "$@"\n`,
+    `#!/bin/sh\n${gitPathShimGuard}\nfor arg in "$@"; do\ncase "$arg" in fetch|clone) printf 'hydration\\n' >> '${forbidden}'; exit 97;; esac\ndone\nexport PATH=${shellEscape(`${bin}:${lookupPath}`)}\nexec ${shellEscape(gitPath)} "$@"\n`,
   );
   env.PATH = `${gitBin}:${bin}:${lookupPath}`;
   function admit(extra: Record<string, string> = {}, stepName = "Admit frozen source contracts") {
@@ -552,7 +553,7 @@ function traceContractAcquisition(
   // observation wrapper from the configured Git's backend lookup context.
   writeExecutable(
     join(bin, "git"),
-    `#!/bin/sh\nif [ "$#" = 5 ] && [ "$3" = cat-file ] && [ "$4" = blob ]${oid ? ` && [ "$5" = '${oid}' ]` : ""}; then printf '%s\\n' "$5" >> '${requested}'; fi\nexport PATH=${shellEscape(lookupPath)}\nexec ${shellEscape(gitPath)} "$@"\n`,
+    `#!/bin/sh\n${gitPathShimGuard}\nif [ "$#" = 5 ] && [ "$3" = cat-file ] && [ "$4" = blob ]${oid ? ` && [ "$5" = '${oid}' ]` : ""}; then printf '%s\\n' "$5" >> '${requested}'; fi\nexport PATH=${shellEscape(lookupPath)}\nexec ${shellEscape(gitPath)} "$@"\n`,
   );
   const result = fixture.run(step, { PATH: `${bin}:${process.env.PATH}` });
   expect(result.status, result.stderr).toBe(0);
@@ -1229,6 +1230,8 @@ describe("frozen admission workflow barriers", () => {
       const files = Object.fromEntries(
         [
           "scripts/runtime-postbuild.mts",
+          "src/cli/update-cli/update-command-admission-report.ts",
+          "src/cli/update-cli/update-command-git.ts",
           "src/cli/update-cli/update-command-plugin-preflight.ts",
           "src/cli/update-cli/update-command-target.ts",
           "src/infra/update-global.ts",
@@ -1714,6 +1717,43 @@ describe("frozen admission workflow barriers", () => {
       expect(existsSync(join(f.tooling, "node_modules"))).toBe(false);
     },
   );
+
+  it("admits the current bundle contract from the parent's sparse tooling checkout", () => {
+    const client = "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts";
+    const f = liveAdmissionFixture({ docker_lanes: "agent-bundle-mcp-tools" }, {}, {}, [client]);
+    const origin = join(f.root, "tooling-origin.git");
+    const sparse = join(f.root, "sparse-tooling");
+    f.toolingGit("clone", "--bare", "--no-hardlinks", f.tooling, origin);
+    f.toolingGit("-C", origin, "config", "uploadpack.allowFilter", "true");
+    f.toolingGit(
+      "clone",
+      "--filter=blob:none",
+      "--no-checkout",
+      pathToFileURL(origin).href,
+      sparse,
+    );
+    const checkout = workflowStep(
+      workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "resolve_target"),
+      "Checkout trusted workflow helper",
+    );
+    f.toolingGit(
+      "-C",
+      sparse,
+      "sparse-checkout",
+      "set",
+      "--no-cone",
+      ...String(checkout.with?.["sparse-checkout"]).trim().split("\n"),
+    );
+    f.toolingGit("-C", sparse, "checkout", "--detach", f.toolingSha);
+    const planned = f.run("Plan frozen source admission", { ADMISSION_TOOLING_ROOT: sparse });
+    expect(planned.status, planned.stderr).toBe(0);
+    const admitted = f.admit({ ADMISSION_TOOLING_ROOT: sparse });
+    expect(admitted.status, admitted.stderr).toBe(0);
+    expect(f.readJson().sources.tooling).toContainEqual({
+      path: client,
+      oid: f.toolingGit("rev-parse", `${f.toolingSha}:${client}`),
+    });
+  });
 
   it("plans without selected objects and rejects admission before acquisition", () => {
     const f = liveAdmissionFixture(
@@ -2804,7 +2844,6 @@ type Workflow = {
     schedule?: Array<{ cron?: string }>;
     workflow_call?: {
       inputs?: Record<string, { default?: boolean | number | string }>;
-      secrets?: Record<string, { required?: boolean }>;
     };
     workflow_dispatch?: {
       inputs?: Record<string, unknown>;
@@ -3553,9 +3592,6 @@ function runFullReleaseChildDispatch(
   const workdir = tempDirs.make("full-release-child-dispatch-");
   const ghPath = resolve(workdir, "gh");
   const sleepPath = resolve(workdir, "sleep");
-  const waiverTools = resolve(workdir, "workflow/scripts");
-  mkdirSync(waiverTools, { recursive: true });
-  writeFileSync(resolve(waiverTools, "find-reusable-release-child.mjs"), "process.exit(3);\n");
   const callsPath = resolve(workdir, "gh-calls");
   const statusPath = resolve(workdir, "status-polls");
   writeFileSync(callsPath, "");
@@ -3621,7 +3657,6 @@ function runFullReleaseChildDispatch(
     GITHUB_RUN_ATTEMPT: "2",
     GITHUB_RUN_ID: "77",
     GITHUB_STEP_SUMMARY: resolve(workdir, "github-summary"),
-    GITHUB_WORKSPACE: workdir,
     MOCK_GH_CALLS: callsPath,
     MOCK_GH_CHILD_SHA: parentSha,
     MOCK_GH_CONCLUSION: "success",
@@ -3703,19 +3738,11 @@ exit 2
 `,
   );
   writeExecutable(sleepPath, "#!/bin/sh\nexit 0\n");
-  const result = runBash(
-    script
-      .replaceAll(
-        "${{ fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null }}",
-        "false",
-      )
-      .replaceAll("${{ needs.resolve_target.outputs.target_version }}", "2026.8.1"),
-    {
-      cwd: workdir,
-      env,
-      timeout: 10_000,
-    },
-  );
+  const result = runBash(script, {
+    cwd: workdir,
+    env,
+    timeout: 10_000,
+  });
   // A count-prefixed NUL record preserves empty, quoted, and multiline arguments.
   const fields = readFileSync(callsPath, "utf8").split("\0");
   const calls: { args: string[]; childWorkflowRef: string; dispatchRunName?: string }[] = [];
@@ -6099,8 +6126,6 @@ esac
       currentWorkflowSha: publisherSha,
       preflightHeadBranch: producerTag,
       preflightHeadSha: producerSha,
-      // Protected release-only tooling need not be on main; publisher ancestry still binds it.
-      mainComparisonStatus: "diverged",
     };
     const valid = await run(params);
     expect(valid.status, valid.stderr).toBe(0);
@@ -6111,6 +6136,7 @@ esac
       { producerTagSha: "c".repeat(40) },
       { producerTagType: "tag" },
       { producerBranches: [{ ref: `refs/heads/${producerTag}` }] },
+      { mainComparisonStatus: "diverged" },
       { publisherComparisonStatus: "behind" },
     ]) {
       const result = await run({ ...params, ...rejected });
@@ -7300,7 +7326,7 @@ wait_for_run "$WORKFLOW" 404 "$EXPECTED_SHA" "$STARTED_JOB" "$APPROVE_ENVIRONMEN
     for (const stepName of [
       "Download OpenClaw npm preflight manifest",
       "Resolve full release validation run",
-      "Download full release validation manifest",
+      "Acquire authenticated publication manifest",
       "Validate OpenClaw npm preflight manifest",
       "Validate full release validation manifest",
     ]) {
@@ -7315,8 +7341,10 @@ wait_for_run "$WORKFLOW" 404 "$EXPECTED_SHA" "$STARTED_JOB" "$APPROVE_ENVIRONMEN
       "persist-credentials": false,
     });
     expect(
-      workflowStep(resolveJob, "Checkout trusted release validation tooling").with,
-    ).not.toHaveProperty("sparse-checkout");
+      workflowStep(resolveJob, "Checkout trusted release validation tooling").with?.[
+        "sparse-checkout"
+      ],
+    ).toBeUndefined();
     for (const stepName of [
       "Write Android release approval",
       "Attest Android release approval",
@@ -9118,17 +9146,6 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(manifestStep.env?.RELEASE_PROFILE).toBe("${{ inputs.release_profile }}");
     expect(manifestStep.env?.GH_TOKEN).toBe("${{ github.token }}");
     expect(manifestStep.run).toBe('node "$RELEASE_STATE_SCRIPT" write-manifest');
-    const validation = workflowStep(
-      workflowJob(FULL_RELEASE_VALIDATION_WORKFLOW, "summary"),
-      "Validate release validation manifest",
-    );
-    for (const key of [
-      "GH_TOKEN",
-      "OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR",
-      "OPENCLAW_RELEASE_WAIVERS_PATH",
-    ]) {
-      expect(validation.env?.[key]).toBe(manifestStep.env?.[key]);
-    }
   });
 
   it("routes publication controls through the trusted shared gate", () => {
@@ -9173,7 +9190,7 @@ test "$package_manager" = "pnpm@12.1.0"
         for (const [attempt, reused, dispatched] of [
           [1, "false", true],
           [2, "false", false],
-          [1, "true", false],
+          [1, "true", child.kind === "artifact-candidate"],
         ] as const) {
           expect(
             runInNewContext(step.if ?? "true", {
@@ -9307,12 +9324,13 @@ test "$package_manager" = "pnpm@12.1.0"
         expect.arrayContaining([
           `target_ref=${"b".repeat(40)}`,
           `release_scope=${scope}`,
-          `include_android=${scope === "full"}`,
+          "dispatch_id=full-release-validation-77-2-ci",
         ]),
       );
       expect(
         args.filter((arg) => /^(historical_target_tag|target_context_ref)=/u.test(arg)),
       ).toEqual([contextInput]);
+      expect(args.some((arg) => /^(include_android|include_mobile)=/u.test(arg))).toBe(false);
       expect(args.some((arg) => arg.startsWith("release_candidate_ref="))).toBe(false);
     },
   );
@@ -9399,8 +9417,12 @@ test "$package_manager" = "pnpm@12.1.0"
         "boat",
       ] as const) {
         for (const releaseRunnerGroup of ["", "release-runners"]) {
-          // This release branch pins Linux release lanes to Blacksmith for every backend.
-          const label = hosted === "true" ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404";
+          const label =
+            hosted === "true" || runnerBackend === "github"
+              ? "ubuntu-24.04"
+              : runnerBackend === "boat"
+                ? "boat-xlarge"
+                : "blacksmith-8vcpu-ubuntu-2404";
           for (const jobName of [
             "check_openclaw_npm_stage",
             "prepare_openclaw_npm",
@@ -10045,14 +10067,9 @@ describe("package artifact reuse", () => {
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE:
         "${{ needs.validate_selected_ref.outputs.upgrade_baseline_scope }}",
     });
-    expect(workflowJob(LIVE_E2E_WORKFLOW, "plan_docker_lane_groups").outputs?.max_parallel).toBe(
-      "${{ steps.groups.outputs.max_parallel }}",
-    );
-    expect(groupPlanner.run).toContain('echo "max_parallel=${MAX_PARALLEL}" >> "$GITHUB_OUTPUT"');
-    expect(workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes").strategy?.["max-parallel"]).toBe(
-      "${{ fromJSON(needs.plan_docker_lane_groups.outputs.max_parallel) }}",
-    );
-    const maxParallel = groupPlanner.env?.MAX_PARALLEL;
+    const maxParallel = workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes").strategy?.[
+      "max-parallel"
+    ];
     const hostedDefault = reusable.on?.workflow_call?.inputs?.use_github_hosted_runners?.default;
     for (const [overrides, packagePresent, expected] of [
       [{}, "true", 64],
@@ -10300,13 +10317,12 @@ describe("package artifact reuse", () => {
     ]) {
       expect(checkout.with?.["sparse-checkout"]).toBe("scripts");
     }
-    expect(workflowStep(summary, "Checkout release state verifier").with).toMatchObject({
+    const stateVerifier = workflowStep(summary, "Checkout release state verifier");
+    expect(stateVerifier.with).toMatchObject({
       ref: "${{ github.sha }}",
       "persist-credentials": false,
     });
-    expect(workflowStep(summary, "Checkout release state verifier").with).not.toHaveProperty(
-      "sparse-checkout",
-    );
+    expect(stateVerifier.with?.["sparse-checkout"]).toBeUndefined();
     expect(discovery.outputs?.state).toBe("${{ steps.discover.outputs.state }}");
     expect(workflowStep(discovery, "Discover trusted release candidate").run).toContain(
       "full-release-candidate-reuse.mjs discover",
@@ -10883,90 +10899,57 @@ describe("package artifact reuse", () => {
     expect(upload.with?.path).toContain(".artifacts/qa-e2e/");
   });
 
-  it("installs Muse before the selected native L-N live suite", () => {
-    const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
-    const install = workflowStep(job, "Install Muse CLI for native live tests");
-    expect(install.if).toBe(
-      "steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-extensions-l-n'",
-    );
-    expect(install.shell).toBe("bash");
-    expect(install.run).toContain("https://dev.meta.ai/install.sh");
-    expect(install.run).toContain('bash "$RUNNER_TEMP/muse-install.sh"');
-    expect(install.run).toContain('export MUSE_INSTALL_DIR="$RUNNER_TEMP/muse/bin"');
-    expect(install.run).toContain("export MUSE_NO_MODIFY_PATH=1");
-    expect(install.run).toContain('export PATH="$MUSE_INSTALL_DIR:$PATH"');
-    expect(install.run).toContain('echo "$MUSE_INSTALL_DIR" >> "$GITHUB_PATH"');
-    expect(install.run).toContain("muse --version");
-    const names = job.steps?.map((step) => step.name) ?? [];
-    expect(names.indexOf(install.name)).toBeGreaterThan(names.indexOf("Setup Node environment"));
-    expect(names.indexOf(install.name)).toBeLessThan(names.indexOf("Run ${{ matrix.label }}"));
-  });
-
-  it("enables mandatory native harness proofs with their configured credentials", () => {
-    const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
-    const suite = workflowMatrixEntry(
-      LIVE_E2E_WORKFLOW,
-      "validate_live_provider_suites",
-      "native-live-test",
-    );
-    const names = [
-      "OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT",
-      "OPENCLAW_LIVE_CODEX_GOAL_RESUME",
-      "OPENCLAW_LIVE_OWNER_ASSIGNMENT",
-      "OPENCLAW_LIVE_RESEARCH_ACCEPTANCE",
-      "OPENCLAW_LIVE_CODEX_HARNESS_AUTH",
-      "OPENCLAW_LIVE_CODEX_HARNESS_MODEL",
-    ];
-    // Execute the actual workflow assignments, replacing only the live child.
-    // This proves shell scoping without credentials or paid provider calls.
-    const result = spawnSync("bash", ["-c", ["node() { env; };", suite.command].join("\n")], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    const assigned = Object.fromEntries(
-      result.stdout
-        .trim()
-        .split("\n")
-        .map((line) => {
-          const index = line.indexOf("=");
-          return [line.slice(0, index), line.slice(index + 1)];
-        }),
-    );
-    expect(Object.fromEntries(names.map((name) => [name, assigned[name]]))).toEqual({
-      OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT: "1",
-      OPENCLAW_LIVE_CODEX_GOAL_RESUME: "1",
-      OPENCLAW_LIVE_OWNER_ASSIGNMENT: "1",
-      OPENCLAW_LIVE_RESEARCH_ACCEPTANCE: "1",
-      OPENCLAW_LIVE_CODEX_HARNESS_AUTH: "api-key",
-      OPENCLAW_LIVE_CODEX_HARNESS_MODEL: "openai/gpt-5.6-luna",
-    });
-    expect(suite.profiles).toBe("stable full");
-    for (const name of [
-      "CELERIS_API_KEY",
-      "FASTINO_API_KEY",
-      "NACE_API_KEY",
-      "PERPLEXITY_API_KEY",
-    ]) {
-      expect(job.env?.[name]).toBe(
-        "${{ matrix.suite_id == 'native-live-test' && secrets." + name + " || '' }}",
-      );
-      for (const path of [LIVE_E2E_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
-        expect(readWorkflow(path).on?.workflow_call?.secrets?.[name]).toEqual({ required: false });
-      }
-      for (const [path, jobName] of [
-        [SCHEDULED_LIVE_CHECKS_WORKFLOW, "live_and_openwebui_checks"],
-        [RELEASE_CHECKS_WORKFLOW, "live_repo_e2e_release_checks"],
-        [RELEASE_CHECKS_WORKFLOW, "package_acceptance_release_checks"],
-        [PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance"],
-        [PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance_registry"],
-      ] as const) {
-        expect(workflowJob(path, jobName).secrets, `${path}: ${jobName}`).toMatchObject({
-          [name]: "${{ secrets." + name + " }}",
-        });
-      }
+  it("forwards the Coding Plan secret through scheduled, release, and package callers", () => {
+    for (const [file, job] of [
+      [".github/workflows/openclaw-scheduled-live-checks.yml", "live_and_openwebui_checks"],
+      [RELEASE_CHECKS_WORKFLOW, "live_repo_e2e_release_checks"],
+      [RELEASE_CHECKS_WORKFLOW, "package_acceptance_release_checks"],
+      [PACKAGE_ACCEPTANCE_WORKFLOW, "docker_acceptance"],
+    ] as const) {
+      expect(workflowJob(file, job).secrets).toMatchObject({
+        ZAI_CODING_API_KEY: "${{ secrets.ZAI_CODING_API_KEY }}",
+      });
     }
   });
+
+  it.each(["fixture-coding-key", ""])(
+    "isolates the Z.AI Coding Plan credential (%s)",
+    (codingKey) => {
+      const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+      const step = job.steps?.find((entry) => entry.name === "Select Z.AI Coding Plan credential");
+      const root = tempDirs.make("zai-coding-credential-");
+      const githubEnv = join(root, "github-env");
+      writeFileSync(githubEnv, "");
+      const result = runWorkflowShellScript(
+        `${step?.run ?? ""}\nsource "$GITHUB_ENV"\nprintf '%s|%s' "$ZAI_API_KEY" "$Z_AI_API_KEY"`,
+        {
+          env: {
+            PATH: process.env.PATH,
+            GITHUB_ENV: githubEnv,
+            ZAI_API_KEY: "fixture-standard-key",
+            Z_AI_API_KEY: "fixture-legacy-key",
+            ZAI_CODING_API_KEY: codingKey,
+          },
+        },
+      );
+      if (codingKey) {
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout).toBe("fixture-coding-key|");
+      } else {
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toContain("ZAI_CODING_API_KEY");
+        expect(readFileSync(githubEnv, "utf8")).toBe("");
+      }
+      expect(step?.if).toBe(
+        "steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-src-agents-zai-coding'",
+      );
+      expect(step?.env?.ZAI_CODING_API_KEY).toBe("${{ secrets.ZAI_CODING_API_KEY }}");
+      const names = job.steps?.map((entry) => entry.name) ?? [];
+      expect(names.indexOf(step?.name)).toBeLessThan(
+        names.indexOf("Hydrate live auth/profile inputs"),
+      );
+    },
+  );
 
   it("shards broad native live tests instead of one serial live-all job", () => {
     const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
@@ -11100,8 +11083,12 @@ describe("package artifact reuse", () => {
     );
     expect(workflow).toContain('bash -o pipefail -c "$OPENCLAW_LIVE_COMMAND"');
     expect(workflow).toContain("use_github_hosted_runners:");
-    // This release branch pins Linux release lanes to Blacksmith for every backend.
-    const expectRuntimeRunner = (selector: unknown, legacy: string) => {
+    const expectRuntimeRunner = (
+      selector: unknown,
+      legacy: string,
+      boat: string,
+      githubHosted = false,
+    ) => {
       for (const runnerBackend of [
         "",
         "blacksmith",
@@ -11112,7 +11099,12 @@ describe("package artifact reuse", () => {
       ] as const) {
         for (const runnerGroup of ["", "release-runners"]) {
           for (const useGithubHostedRunners of [false, true]) {
-            const label = useGithubHostedRunners ? "ubuntu-24.04" : legacy;
+            const label =
+              useGithubHostedRunners || (githubHosted && runnerBackend === "github")
+                ? "ubuntu-24.04"
+                : runnerBackend === "boat"
+                  ? boat
+                  : legacy;
             expect(
               evaluateWorkflowRunner(selector, {
                 runnerBackend,
@@ -11133,6 +11125,7 @@ describe("package artifact reuse", () => {
       expectRuntimeRunner(
         workflowJob(LIVE_E2E_WORKFLOW, jobName)["runs-on"],
         "blacksmith-2vcpu-ubuntu-2404",
+        "boat",
       );
     }
     for (const jobName of [
@@ -11149,12 +11142,15 @@ describe("package artifact reuse", () => {
       expectRuntimeRunner(
         workflowJob(LIVE_E2E_WORKFLOW, jobName)["runs-on"],
         "blacksmith-8vcpu-ubuntu-2404",
+        "boat-xlarge",
+        jobName === "validate_docker_openwebui",
       );
     }
     for (const jobName of ["build", "test"]) {
       expectRuntimeRunner(
         workflowJob(".github/workflows/openclaw-repo-e2e-reusable.yml", jobName)["runs-on"],
         "blacksmith-8vcpu-ubuntu-2404",
+        "boat-xlarge",
       );
     }
     const repoE2eHarnessCheckout = workflowStep(
@@ -11173,7 +11169,6 @@ describe("package artifact reuse", () => {
       "command: OPENCLAW_LIVE_CODEX_HARNESS=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-backends",
       "suite_id: native-live-src-infra",
       "command: OPENCLAW_LIVE_APNS_REACHABILITY=1 OPENCLAW_LIVE_SESSION_EVENT_WAKE=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-infra",
-      "command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test",
       "suite_id: native-live-src-gateway-profiles-anthropic-smoke",
       "suite_id: native-live-src-gateway-profiles-anthropic-opus",
       "suite_id: native-live-src-gateway-profiles-anthropic-sonnet-haiku",
@@ -11181,6 +11176,9 @@ describe("package artifact reuse", () => {
       "OPENCLAW_LIVE_GATEWAY_MODELS=anthropic/claude-opus-5",
       "anthropic/claude-sonnet-4-6,anthropic/claude-haiku-4-5",
     ]);
+    expect(workflow).toMatch(
+      /^[ \t]*command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai\/\S+ node \.release-harness\/scripts\/test-live-shard\.mjs native-live-test$/mu,
+    );
     expect(workflow).toMatch(
       /suite_id: native-live-src-gateway-profiles-openai[\s\S]*?timeout_minutes: 60[\s\S]*?profiles: beta minimum stable full/u,
     );
@@ -11328,12 +11326,10 @@ describe("package artifact reuse", () => {
         "OPENCLAW_LIVE_GATEWAY_PROVIDERS=deepseek OPENCLAW_LIVE_GATEWAY_MODELS=deepseek/deepseek-v4-flash,deepseek/deepseek-v4-pro node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles",
       profiles: "full",
     });
-    expect(openCodeGo.command).toContain(
-      "OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3-flash,opencode-go/glm-5.3 ",
-    );
+    expect(openCodeGo.command).toContain("OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3 ");
     expect(openCodeGo.command).not.toContain("opencode-go/deepseek-v4-flash");
     expect(openCodeGoSmoke.command).toContain(
-      "OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3-flash OPENCLAW_LIVE_GATEWAY_SMOKE=1",
+      "OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3 OPENCLAW_LIVE_GATEWAY_SMOKE=1",
     );
     expect(openCodeGo.command).not.toContain("opencode-go/deepseek-v4-pro");
   });
@@ -11358,7 +11354,7 @@ describe("package artifact reuse", () => {
     );
 
     expect(openCodeModels).toMatchObject({
-      models: "opencode-go/glm-5.3-flash,opencode-go/glm-5.3",
+      models: "opencode-go/glm-5.3",
       max_models: "2",
     });
     expect(kimi.command).toContain("OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/kimi-k2.7-code");
@@ -11366,7 +11362,7 @@ describe("package artifact reuse", () => {
     expect(openRouter.command).toContain("OPENCLAW_LIVE_GATEWAY_THINKING=off");
   });
 
-  it("pins OpenCode Go MiMo live profiles to both current V2.6 model refs", () => {
+  it("pins OpenCode Go MiMo live profiles to both current V2.5 model refs", () => {
     const mimo = workflowMatrixEntry(
       LIVE_E2E_WORKFLOW,
       "validate_live_provider_suites",
@@ -11375,7 +11371,7 @@ describe("package artifact reuse", () => {
 
     expect(mimo).toMatchObject({
       command:
-        "OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/mimo-v2.6-flash,opencode-go/mimo-v2.6-pro node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles",
+        "OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/mimo-v2.5,opencode-go/mimo-v2.5-pro node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles",
       profiles: "full",
       suite_group: "native-live-src-gateway-profiles-opencode-go",
     });
@@ -11628,102 +11624,6 @@ describe("package artifact reuse", () => {
     expect(script).not.toMatch(
       /Droid Docker ACP bind requires FACTORY_API_KEY[\s\S]{0,160}(exit 0|continue)/u,
     );
-  });
-
-  it("forwards remaining release integration prerequisites through live hydration", () => {
-    const keys = [
-      "PARALLEL_API_KEY",
-      "REQUESTY_API_KEY",
-      "SENSEAUDIO_API_KEY",
-      "SUBQ_API_KEY",
-      "SUBQ_DECISION_MODEL",
-      "TYPESAFE_API_KEY",
-      "XIAOMI_API_KEY",
-    ];
-    for (const jobName of ["live_repo_e2e_release_checks", "docker_e2e_release_checks"]) {
-      const secrets = workflowJob(RELEASE_CHECKS_WORKFLOW, jobName).secrets;
-      expect(secrets, jobName).toMatchObject(
-        Object.fromEntries(keys.map((key) => [key, "${{ secrets." + key + " }}"])),
-      );
-    }
-    for (const workflowPath of [LIVE_E2E_WORKFLOW, PACKAGE_ACCEPTANCE_WORKFLOW]) {
-      const reusable = readWorkflow(workflowPath);
-      for (const key of keys) {
-        expect(reusable.on?.workflow_call?.secrets?.[key], key).toEqual({ required: false });
-      }
-      for (const [jobName, job] of Object.entries(reusable.jobs ?? {})) {
-        if (job.uses === `./${LIVE_E2E_WORKFLOW}`) {
-          expect(job.secrets, jobName).toMatchObject(
-            Object.fromEntries(keys.map((key) => [key, "${{ secrets." + key + " }}"])),
-          );
-        }
-      }
-    }
-    const reusable = readWorkflow(LIVE_E2E_WORKFLOW);
-    for (const [jobName, job] of Object.entries(reusable.jobs ?? {})) {
-      if (job.env?.QWEN_API_KEY) {
-        expect(job.env, jobName).toMatchObject(
-          Object.fromEntries(keys.map((key) => [key, "${{ secrets." + key + " }}"])),
-        );
-      }
-    }
-    const home = tempDirs.make("remaining-live-auth-");
-    const profile = resolve(home, "live.profile");
-    const values = Object.fromEntries(keys.map((key) => [key, key + "-synthetic"]));
-    const hydrated = spawnSync("bash", [CI_HYDRATE_LIVE_AUTH_SCRIPT, profile], {
-      encoding: "utf8",
-      timeout: 10_000,
-      env: { PATH: process.env.PATH, HOME: home, ...values },
-    });
-    expect(hydrated.status, hydrated.stderr).toBe(0);
-    const restored = spawnSync(
-      "bash",
-      [
-        "--noprofile",
-        "--norc",
-        "-euc",
-        'source "$1"; shift; for key in "$@"; do printf "%s\n" "${!key}"; done',
-        "check-profile",
-        profile,
-        ...keys,
-      ],
-      {
-        encoding: "utf8",
-        timeout: 10_000,
-        env: { PATH: process.env.PATH, HOME: home },
-      },
-    );
-    expect(restored.status, restored.stderr).toBe(0);
-    expect(restored.stdout.trim().split("\n")).toEqual(Object.values(values));
-  });
-
-  it("uses documented Qwen credential aliases in release live lanes", () => {
-    for (const jobName of ["live_repo_e2e_release_checks", "docker_e2e_release_checks"]) {
-      const secrets = workflowJob(RELEASE_CHECKS_WORKFLOW, jobName).secrets;
-      if (!secrets || typeof secrets === "string") {
-        throw new Error(`${jobName} must forward explicit live credentials`);
-      }
-      const expression = secrets.QWEN_API_KEY;
-      for (const [primary, modelstudio, dashscope, expected] of [
-        ["primary", "compat", "legacy", "primary"],
-        ["", "compat", "legacy", "compat"],
-        ["", "", "legacy", "legacy"],
-        ["", "", "", ""],
-      ] as const) {
-        expect(
-          evaluateWorkflowExpression(expression, {
-            eventName: "workflow_dispatch",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            secrets: {
-              QWEN_API_KEY: primary,
-              MODELSTUDIO_API_KEY: modelstudio,
-              DASHSCOPE_API_KEY: dashscope,
-            },
-          }),
-        ).toBe(expected);
-      }
-    }
   });
 
   it("plumbs live credentials through planned Docker E2E live lanes", () => {
@@ -12004,8 +11904,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
         ["workflow_dispatch", "full-release-validation-1", "", "release-runners"],
         ["workflow_dispatch", "full-release-validation-1", "explicit-group", "explicit-group"],
       ] as const) {
-        // This release branch pins the package Telegram lane to Blacksmith for every backend.
-        const label = "blacksmith-8vcpu-ubuntu-2404";
+        const label =
+          runnerBackend === "github"
+            ? "ubuntu-24.04"
+            : runnerBackend === "boat"
+              ? "boat-large"
+              : "blacksmith-8vcpu-ubuntu-2404";
         expect(
           evaluateWorkflowRunner(telegramJob["runs-on"], {
             runnerBackend,
@@ -13064,7 +12968,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const main = workflowJob(RELEASE_CHECKS_WORKFLOW, "windows_node_main_e2e");
     const reusableWorkflow =
       "openclaw/openclaw-windows-node/.github/workflows/release-candidate-e2e.yml";
-    const releaseWorkflowSha = "76a48a68607d8cb7cc0ae607dbc46c920f07495a";
+    const releaseWorkflowSha = "15b4276c7d2ce696918d5fa7a4cf5010db25c6a4";
     const mainWorkflowSha = "3ca6ac4b313cc4f8bf600f8f5466ccb11ce431d2";
 
     expect(resolver.outputs).toMatchObject({
@@ -13721,8 +13625,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
 
     for (const runnerBackend of ["", "blacksmith", "github", "hybrid", "runson", "boat"] as const) {
       for (const releaseRunnerGroup of ["", "release-runners"]) {
-        // This release branch pins runtime-pair lanes to Blacksmith for every backend.
-        const label = "blacksmith-2vcpu-ubuntu-2404";
+        const label = runnerBackend === "boat" ? "boat" : "blacksmith-2vcpu-ubuntu-2404";
         expect(
           evaluateWorkflowRunner(laneJob["runs-on"], { runnerBackend, releaseRunnerGroup }),
         ).toEqual(releaseRunnerGroup ? { group: releaseRunnerGroup, labels: label } : label);
@@ -15320,11 +15223,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     const releaseRun = workflowStep(releaseResolveJob, "Resolve full release validation run");
     const releaseManifest = workflowStep(
       releaseResolveJob,
-      "Download full release validation manifest",
+      "Acquire authenticated publication manifest",
     );
     const npmPublishJob = workflowJob(OPENCLAW_NPM_RELEASE_WORKFLOW, "publish_openclaw_npm");
     const npmRun = workflowStep(npmPublishJob, "Verify full release validation evidence");
-    const npmManifest = workflowStep(npmPublishJob, "Download full release validation manifest");
+    const npmManifest = workflowStep(npmPublishJob, "Acquire authenticated publication manifest");
 
     expect(releaseRun).toMatchObject({
       id: "full_run",
@@ -15339,10 +15242,14 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(releaseResolveJob.outputs?.full_release_validation_run_attempt).toBe(
       "${{ steps.full_run.outputs.attempt }}",
     );
-    expect(releaseManifest.with).toMatchObject({
-      name: "full-release-validation-${{ inputs.full_release_validation_run_id }}-${{ steps.full_run.outputs.attempt }}",
-      "run-id": "${{ inputs.full_release_validation_run_id }}",
+    expect(releaseManifest.env).toMatchObject({
+      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
+      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ steps.full_run.outputs.attempt }}",
+      PUBLICATION_MANIFEST_DIR: "${{ runner.temp }}/full-release-validation-manifest",
     });
+    expect(releaseManifest.run).toContain(
+      'node .release-validation-tooling/scripts/release-ci-summary.mjs --acquire-publication-manifest "${FULL_RELEASE_VALIDATION_RUN_ID}"',
+    );
 
     expect(npmRun.env).toMatchObject({
       FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
@@ -15351,40 +15258,56 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(npmRun.run).toContain(
       "actions/runs/${FULL_RELEASE_VALIDATION_RUN_ID}/attempts/${FULL_RELEASE_VALIDATION_RUN_ATTEMPT}",
     );
-    expect(npmManifest.with).toMatchObject({
-      name: "full-release-validation-${{ inputs.full_release_validation_run_id }}-${{ inputs.full_release_validation_run_attempt }}",
-      "run-id": "${{ inputs.full_release_validation_run_id }}",
+    expect(npmManifest.env).toMatchObject({
+      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
+      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ inputs.full_release_validation_run_attempt }}",
+      PUBLICATION_MANIFEST_DIR: "full-release-validation",
     });
+    expect(npmManifest.run).toContain(
+      'node trusted-workflow/scripts/release-ci-summary.mjs --acquire-publication-manifest "${FULL_RELEASE_VALIDATION_RUN_ID}"',
+    );
+    for (const acquisition of [releaseManifest, npmManifest]) {
+      expect(acquisition.env?.GH_TOKEN).toBe("${{ github.token }}");
+      expect(acquisition.run).toContain('--repo "${GITHUB_REPOSITORY}"');
+      expect(acquisition.run).toContain("--expected-run-attempts-json");
+      expect(acquisition.run).toContain('"${FULL_RELEASE_VALIDATION_RUN_ATTEMPT}"');
+      expect(acquisition.run).toContain(
+        '> "${PUBLICATION_MANIFEST_DIR}/full-release-validation-manifest.json"',
+      );
+    }
   });
 
   it("keeps release publish artifacts and release-note ordering wired", () => {
     const resolveJob = workflowJob(RELEASE_PUBLISH_WORKFLOW, "resolve_release_target");
     const publishJob = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
     const resolveFullRun = workflowStep(resolveJob, "Resolve full release validation run");
-    const resolveDownload = workflowStep(resolveJob, "Download full release validation manifest");
+    const resolveDownload = workflowStep(resolveJob, "Acquire authenticated publication manifest");
     const trustedTooling = workflowStep(resolveJob, "Checkout trusted release validation tooling");
     const validateManifest = workflowStep(resolveJob, "Validate full release validation manifest");
-    const publishDownload = workflowStep(publishJob, "Download full release validation manifest");
+    const publishDownload = workflowStep(publishJob, "Acquire authenticated publication manifest");
     const publishOrchestration = releasePublishOrchestration(publishJob);
     const npmPublishJob = workflowJob(OPENCLAW_NPM_RELEASE_WORKFLOW, "publish_openclaw_npm");
     const npmCheckout = workflowStep(npmPublishJob, "Checkout");
     const npmFullRun = workflowStep(npmPublishJob, "Verify full release validation evidence");
-    const npmDownload = workflowStep(npmPublishJob, "Download full release validation manifest");
+    const npmDownload = workflowStep(npmPublishJob, "Acquire authenticated publication manifest");
     const npmTarget = workflowStep(npmPublishJob, "Verify full release validation target");
 
     expect(resolveFullRun.id).toBe("full_run");
     expect(resolveFullRun.env?.FULL_RELEASE_VALIDATION_RUN_ATTEMPT).toBe(
       "${{ inputs.full_release_validation_run_attempt }}",
     );
-    expect(resolveDownload.with?.name).toBe(
-      "full-release-validation-${{ inputs.full_release_validation_run_id }}-${{ steps.full_run.outputs.attempt }}",
-    );
+    expect(resolveDownload.env).toMatchObject({
+      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
+      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ steps.full_run.outputs.attempt }}",
+    });
+    expect(resolveDownload.run).toContain("--acquire-publication-manifest");
+    expect(resolveDownload.run).toContain("--expected-run-attempts-json");
     expect(trustedTooling.with).toMatchObject({
       ref: "${{ github.workflow_sha }}",
       path: ".release-validation-tooling",
       "persist-credentials": false,
     });
-    expect(trustedTooling.with).not.toHaveProperty("sparse-checkout");
+    expect(trustedTooling.with?.["sparse-checkout"]).toBeUndefined();
     expect(validateManifest.env).toMatchObject({
       PUBLICATION_CONSUMER:
         "${{ inputs.publish_docker_only && !inputs.publish_openclaw_npm && 'docker-only' || 'publisher' }}",
@@ -15412,9 +15335,16 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       RELEASE_NPM_DIST_TAG: "${{ inputs.npm_dist_tag }}",
     });
     expect(npmFullRun.run).not.toContain('node "$STRICT_VALIDATOR_FILE"');
-    expect(publishDownload.with?.name).toBe(
-      "full-release-validation-${{ inputs.full_release_validation_run_id }}-${{ needs.resolve_release_target.outputs.full_release_validation_run_attempt }}",
+    expect(publishDownload.env).toMatchObject({
+      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
+      FULL_RELEASE_VALIDATION_RUN_ATTEMPT:
+        "${{ needs.resolve_release_target.outputs.full_release_validation_run_attempt }}",
+      PUBLICATION_MANIFEST_DIR: "${{ runner.temp }}/full-release-validation-manifest",
+    });
+    expect(publishDownload.run).toContain(
+      'node .release-harness/scripts/release-ci-summary.mjs --acquire-publication-manifest "${FULL_RELEASE_VALIDATION_RUN_ID}"',
     );
+    expect(publishDownload.run).toContain("--expected-run-attempts-json");
     expect(publishOrchestration.env?.FULL_RELEASE_VALIDATION_RUN_ATTEMPT).toBe(
       "${{ needs.resolve_release_target.outputs.full_release_validation_run_attempt }}",
     );
@@ -15422,9 +15352,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(npmFullRun.env?.FULL_RELEASE_VALIDATION_RUN_ATTEMPT).toBe(
       "${{ inputs.full_release_validation_run_attempt }}",
     );
-    expect(npmDownload.with?.name).toBe(
-      "full-release-validation-${{ inputs.full_release_validation_run_id }}-${{ inputs.full_release_validation_run_attempt }}",
-    );
+    expect(npmDownload.env).toMatchObject({
+      FULL_RELEASE_VALIDATION_RUN_ID: "${{ inputs.full_release_validation_run_id }}",
+      FULL_RELEASE_VALIDATION_RUN_ATTEMPT: "${{ inputs.full_release_validation_run_attempt }}",
+    });
+    expect(npmDownload.run).toContain("--acquire-publication-manifest");
+    expect(npmDownload.run).toContain("--expected-run-attempts-json");
     expect(npmTarget.env?.FULL_RELEASE_VALIDATION_RUN_ID).toBeUndefined();
     expect(npmTarget.run).not.toContain(
       "node scripts/openclaw-npm-extended-stable-release.mjs verify-manifest",

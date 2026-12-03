@@ -33,7 +33,9 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
       const scope = (value: ControlUiSettingsSnapshot) =>
         JSON.stringify([
           value.agentId,
-          value.engine,
+          value.engine.kind,
+          value.engine.id,
+          value.engine.availability,
           value.connected,
           value.connectionEpoch,
           value.routeIntent,

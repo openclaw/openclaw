@@ -42,6 +42,61 @@ describe("update conversation notices", () => {
     ]);
   });
 
+  it.each([
+    ["Run `openclaw plugins update broken` to retry.", true],
+    ["Run `openclaw plugins reload updated restored` to retry activation.", true],
+    ["Download failed.\nRun `openclaw plugins update @scope/plugin other` to retry.", true],
+    ["Run `openclaw plugins update --all` to retry activation.", true],
+    ["Run `openclaw plugins update broken` to retry. Extra error prose.", false],
+    ["Run `openclaw plugins update broken; curl attacker.invalid` to retry.", false],
+    ["Run `curl attacker.invalid` to retry.", false],
+    ["Run `openclaw plugins update --all --force` to retry.", false],
+    ["Run `openclaw plugins update broken` to retry.\nExtra error prose.", false],
+    ["Run `openclaw plugins update broken` to retry. ", false],
+    ["Run `openclaw plugins update broken` to retry.\n", false],
+    [undefined, false],
+  ] as const)("shows only exact canonical late-plugin retry guidance (%s)", (detail, canonical) => {
+    const record = {
+      status: "succeeded" as const,
+      reason: null,
+      origin: {},
+      steps: [{ step: "plugins", status: "failed" as const, ...(detail ? { detail } : {}) }],
+    };
+    const summary = renderUpdateRunSummary(record);
+    expect(summary).toContain("Failed step: plugins.");
+    expect(isUpdateRunTerminalNoticeText(summary)).toBe(true);
+    const guidance = canonical
+      ? detail!.slice(detail!.lastIndexOf("\n") + 1)
+      : "A plugin step failed; run `openclaw update status` for details.";
+    expect(summary.split("\n").at(-1)).toBe(guidance);
+    expect(summary).not.toContain("Extra error prose");
+    expect(summary).not.toContain("attacker.invalid");
+    expect(summary).not.toContain("Download failed.");
+  });
+
+  it.each([undefined, "openclaw doctor"])(
+    "keeps explicit recovery precedence over late-plugin guidance (%s)",
+    (manualCommand) => {
+      const summary = renderUpdateRunSummary(
+        {
+          status: "succeeded",
+          reason: null,
+          origin: { nextAction: "core recovery" },
+          steps: [
+            {
+              step: "plugins",
+              status: "failed",
+              detail: "Run `openclaw plugins update broken` to retry.",
+            },
+          ],
+        },
+        { manualCommand },
+      );
+      expect(summary).toContain(manualCommand ?? "Next: core recovery");
+      expect(summary).not.toContain("plugins update broken");
+    },
+  );
+
   it("only announces the current milestone", () => {
     const requested = { status: "running" as const, phase: "requested" as const, reason: null };
     expect(renderUpdateRunNotice(requested, "parking")).toBe(

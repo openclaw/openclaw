@@ -6,6 +6,7 @@ import {
 } from "@openclaw/ai/transports";
 import {
   appendTextDeltaToAssistantMessage,
+  DEGENERATE_OUTPUT_ERROR_CODE,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "@openclaw/llm-core";
@@ -59,6 +60,26 @@ export type ExecutedToolCallBatch = {
   repeatStop?: ToolRepeatVerdict;
   fatal?: { error: unknown };
 };
+
+// Argument JSON escapes newlines and tabs, so a legitimate argument carries only short runs of
+// literal spaces. The limit sits well above any run a completed call has needed, and low
+// enough that a runaway stops within seconds.
+const DEGENERATE_WHITESPACE_RUN_CHARS = 1024;
+const DEGENERATE_OUTPUT_ERROR_MESSAGE =
+  "Tool-call argument stream exceeded the consecutive whitespace limit";
+
+/** Trailing whitespace run after `delta`; an all-whitespace delta extends `previous`. */
+function trailingWhitespaceRun(delta: string, previous = 0): number {
+  let tail = 0;
+  while (
+    tail < delta.length &&
+    tail < DEGENERATE_WHITESPACE_RUN_CHARS &&
+    /\s/u.test(delta.charAt(delta.length - 1 - tail))
+  ) {
+    tail += 1;
+  }
+  return tail === delta.length ? previous + tail : tail;
+}
 
 function removeNonExecutableToolCalls(message: AssistantMessage): AssistantMessage {
   if (message.stopReason === "toolUse") {
@@ -337,9 +358,8 @@ export async function streamAgentResponse(
       stream,
       async () => {
         const response = await stream;
-        const repetitionGuard = config.repetitionGuard?.(config.model)
-          ? new AssistantRepetitionGuard()
-          : undefined;
+        const repetitionGuard = new AssistantRepetitionGuard();
+        const whitespaceRuns = new Map<number, number>();
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;
         let committedContentCount = 0;
@@ -407,15 +427,11 @@ export async function streamAgentResponse(
             case "toolcall_delta":
             case "toolcall_end":
               if (partialMessage) {
-                // Only updates assembled here prove appends; provider snapshots can correct text.
-                let append: { offset: number; delta: string } | undefined;
-                if (repetitionGuard && event.type === "text_delta" && event.partial === undefined) {
-                  const priorBlock = partialMessage.content[event.contentIndex];
-                  append = {
-                    offset: priorBlock?.type === "text" ? priorBlock.text.length : 0,
-                    delta: event.delta,
-                  };
-                }
+                // Deltas, not the shared snapshot, give the repetition guard its offsets.
+                const delta =
+                  event.type === "text_delta" || event.type === "thinking_delta"
+                    ? event.delta
+                    : undefined;
                 let message: AssistantMessage = partialMessage;
                 if ("partial" in event && event.partial) {
                   message = event.partial;
@@ -430,11 +446,31 @@ export async function streamAgentResponse(
                 if (event.contentIndex < committedContentCount) {
                   break;
                 }
-                const stopped = repetitionGuard?.check(
+                if (event.type === "toolcall_delta") {
+                  const run = trailingWhitespaceRun(
+                    event.delta,
+                    whitespaceRuns.get(event.contentIndex),
+                  );
+                  if (run >= DEGENERATE_WHITESPACE_RUN_CHARS) {
+                    modelAbort.abort(
+                      Object.assign(new Error(DEGENERATE_OUTPUT_ERROR_MESSAGE), {
+                        code: DEGENERATE_OUTPUT_ERROR_CODE,
+                      }),
+                    );
+                    return await finalizeAssistantMessage({
+                      ...message,
+                      stopReason: "error",
+                      errorCode: DEGENERATE_OUTPUT_ERROR_CODE,
+                      errorMessage: DEGENERATE_OUTPUT_ERROR_MESSAGE,
+                    });
+                  }
+                  whitespaceRuns.set(event.contentIndex, run);
+                }
+                const stopped = repetitionGuard.check(
                   message,
                   committedContentCount,
                   event.type === "toolcall_end" ? undefined : event.contentIndex,
-                  append,
+                  delta,
                 );
                 if (stopped) {
                   modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));
@@ -506,10 +542,12 @@ export async function streamAgentResponse(
         return await finalizeAssistantMessage();
 
         async function finalizeAssistantMessage(terminal?: AssistantMessage) {
+          // Stream-owner stops win over the aborted provider result they caused.
           const stoppedTerminal =
-            terminal?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE
+            terminal?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE ||
+            terminal?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE
               ? terminal
-              : terminal && repetitionGuard?.check(terminal, committedContentCount);
+              : terminal && repetitionGuard.check(terminal, committedContentCount);
           if (stoppedTerminal) {
             modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));
           }
@@ -517,7 +555,7 @@ export async function streamAgentResponse(
           abortFailedResponse(stoppedTerminal ?? terminal);
           const providerResult = await response.result();
           const stopped =
-            stoppedTerminal ?? repetitionGuard?.check(providerResult, committedContentCount);
+            stoppedTerminal ?? repetitionGuard.check(providerResult, committedContentCount);
           if (stopped) {
             modelAbort.abort(new Error(REPETITIVE_OUTPUT_ERROR_MESSAGE));
           }

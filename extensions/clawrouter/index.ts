@@ -41,6 +41,7 @@ import {
 import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { clawrouterMediaUnderstandingProvider } from "./audio-transcription.js";
 import { normalizeClawRouterApiBaseUrl, normalizeClawRouterRootUrl } from "./base-url.js";
+import { createClawRouterConverseStream } from "./converse-stream.js";
 import { buildClawRouterDecisionProvider } from "./decision-provider.js";
 import { clawrouterEmbeddingProvider } from "./embedding-provider.js";
 import { buildClawRouterImageGenerationProvider } from "./image-generation-provider.js";
@@ -49,6 +50,7 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
+  CLAWROUTER_MODEL_NOT_OFFERED_CODE,
   decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
   normalizeClawRouterReasoningEfforts,
@@ -212,7 +214,7 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
     if (dispatchKey) {
       headers.Authorization = `Bearer ${dispatchKey}`;
     }
-    const tiers = resolveClawRouterServiceTiers(model);
+    const tiers = resolveClawRouterServiceTiers(model, ctx.fallbackActive ? "permitted" : "direct");
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
@@ -244,6 +246,14 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
+              if (ctx.fallbackActive && fast === "ultrafast" && !tiers.includes("ultrafast")) {
+                if (tiers.includes("priority")) {
+                  return true;
+                }
+                if (tiers.includes("default")) {
+                  return false;
+                }
+              }
               return fast === true && !tiers.includes("priority") ? undefined : fast;
             },
           },
@@ -567,16 +577,23 @@ export default defineSingleProviderPluginEntry({
     );
   },
   provider() {
+    // Credential and endpoint scopes whose catalog last failed, with any running retry.
+    const unreachableCatalogs = new Map<string, Promise<unknown> | undefined>();
     return {
       label: "ClawRouter",
       docsPath: "/providers/clawrouter",
-      // The session's empty upstream grant cannot recover by retrying the shared router key.
-      classifyFailoverReason: ({ provider, status, errorMessage }) =>
-        provider?.trim().toLowerCase() === PROVIDER_ID &&
-        status === 400 &&
-        /\bcredit balance is too low\b/i.test(errorMessage)
+      classifyFailoverReason: ({ provider, status, code, errorMessage }) => {
+        // The key's catalog can't serve this model; other models and fallbacks still can.
+        if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
+          return "model_not_found";
+        }
+        // The session's empty upstream grant cannot recover by retrying the shared router key.
+        return provider?.trim().toLowerCase() === PROVIDER_ID &&
+          status === 400 &&
+          /\bcredit balance is too low\b/i.test(errorMessage)
           ? "route_unavailable"
-          : undefined,
+          : undefined;
+      },
       manifestAuth: {
         hint: "Credential-scoped access to approved models and budgets",
         noteTitle: "ClawRouter",
@@ -623,16 +640,16 @@ export default defineSingleProviderPluginEntry({
       // This is protocol support, not a key grant. The decision executor checks the
       // selected credential's catalog before using its native route.
       augmentModelCatalog: ({ entries }) =>
-        entries.map((entry) =>
-          entry.provider === PROVIDER_ID &&
-          entry.id === "openai/gpt-6-luna" &&
-          entry.api === "openai-responses"
-            ? {
-                ...entry,
-                inference: { ...decisionCapabilities, chat: entry.inference?.chat ?? true },
-              }
-            : entry,
-        ),
+        entries
+          .filter(
+            ({ provider, id, api }) =>
+              provider === PROVIDER_ID && id === "openai/gpt-6-luna" && api === "openai-responses",
+          )
+          .map((entry) =>
+            Object.assign({}, entry, {
+              inference: { ...decisionCapabilities, chat: entry.inference?.chat ?? true },
+            }),
+          ),
       // Live catalog routing also applies to explicitly configured model rows.
       preferRuntimeResolvedModel: () => true,
       prepareDynamicModel: async (ctx) => {
@@ -650,13 +667,53 @@ export default defineSingleProviderPluginEntry({
         if (!apiKey) {
           return undefined;
         }
-        const providerConfig = await buildClawRouterProviderConfig({
-          apiKey,
-          discoveryApiKey: apiKey,
-          baseUrl: ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config),
+        const baseUrl = ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config);
+        const loadCatalog = () =>
+          buildClawRouterProviderConfig({
+            apiKey,
+            discoveryApiKey: apiKey,
+            baseUrl,
+            requestedModelId: ctx.modelId,
+            requestedModelApi:
+              ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api ??
+              ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId)?.api ??
+              ctx.providerConfig?.api,
+          });
+        // A catalog that refuses this model stays authoritative. An unreachable one must
+        // not fail or delay turns: the runner keeps the published row while one
+        // background refresh at a time retries the catalog.
+        const isRefusal = (error: unknown) =>
+          error instanceof Error &&
+          "code" in error &&
+          error.code === CLAWROUTER_MODEL_NOT_OFFERED_CODE;
+        const scope = JSON.stringify([normalizeClawRouterRootUrl(baseUrl), apiKey]);
+        if (unreachableCatalogs.has(scope)) {
+          if (!unreachableCatalogs.get(scope)) {
+            unreachableCatalogs.set(
+              scope,
+              loadCatalog().then(
+                () => unreachableCatalogs.delete(scope),
+                (error: unknown) =>
+                  isRefusal(error)
+                    ? unreachableCatalogs.delete(scope)
+                    : unreachableCatalogs.set(scope, undefined),
+              ),
+            );
+          }
+          return undefined;
+        }
+        const providerConfig = await loadCatalog().catch((error: unknown) => {
+          if (isRefusal(error)) {
+            throw error;
+          }
+          unreachableCatalogs.set(scope, undefined);
+          createSubsystemLogger("clawrouter").warn(
+            `catalog refresh failed; using the published row for ${ctx.modelId}: ${String(error)}`,
+          );
+          return undefined;
         });
-        const model = providerConfig.models.find((entry) => entry.id === ctx.modelId);
-        if (!model) {
+        const model = providerConfig?.models.find((entry) => entry.id === ctx.modelId);
+        if (!providerConfig || !model) {
           return undefined;
         }
         return {
@@ -674,6 +731,7 @@ export default defineSingleProviderPluginEntry({
         return baseUrl !== providerConfig.baseUrl ? { ...providerConfig, baseUrl } : undefined;
       },
       normalizeResolvedModel: ({ model }) => normalizeClawRouterResolvedModel(model),
+      createStreamFn: createClawRouterConverseStream,
       resolveFastModeSupport,
       resolveServiceTiers,
       resolveNativeWebSearch,
@@ -685,7 +743,7 @@ export default defineSingleProviderPluginEntry({
         if (ctx.modelApi === "openai-completions" && ctx.modelId?.startsWith("mistral/")) {
           return mistralReplay.buildReplayPolicy?.(ctx);
         }
-        if (ctx.modelApi === "anthropic-messages") {
+        if (ctx.modelApi === "anthropic-messages" || ctx.modelApi === "bedrock-converse-stream") {
           return anthropicReplay.buildReplayPolicy?.(ctx);
         }
         if (ctx.modelApi === "google-generative-ai") {
@@ -697,10 +755,9 @@ export default defineSingleProviderPluginEntry({
         ctx.modelApi === "google-generative-ai"
           ? googleReplay.sanitizeReplayHistoryAsync?.(ctx)
           : undefined,
-      resolveReasoningOutputMode: (ctx) =>
-        ctx.modelApi === "google-generative-ai"
-          ? googleReplay.resolveReasoningOutputMode?.(ctx)
-          : undefined,
+      // GenerateContent already separates native thought Parts from answer text.
+      resolveReasoningOutputMode: ({ modelApi }) =>
+        modelApi === "google-generative-ai" ? "native" : undefined,
       resolveThinkingProfile: resolveClawRouterThinkingProfile,
       normalizeToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").normalizeToolSchemas(ctx),
       inspectToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),

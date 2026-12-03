@@ -20,6 +20,7 @@ import {
 import {
   getAgentRunRegistryState,
   bumpAgentRunIndexVersion,
+  isAgentRunContextSweepProtected,
   getAgentRunContextOwnerStatus,
   getAgentRunLifecycleGeneration,
   readAgentRunIndexVersion,
@@ -99,6 +100,7 @@ function storeRunContext(runId: string, context: AgentRunContext, predecessor?: 
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
+  context.transcriptContinuation = undefined;
   context.acceptedUserReply = undefined;
   context.registeredAt ??= Date.now();
   getAgentRunRegistryState().contexts.set(runId, context);
@@ -151,6 +153,7 @@ export function registerAgentRunContext(
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
+  existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
   for (const key of [
     "isControlUiVisible",
     "projectSessionActive",
@@ -260,6 +263,11 @@ export function claimAgentRunContext(
 /** Returns the currently registered context for a run, if it has not been cleared or swept. */
 export function getAgentRunContext(runId: string): AgentRunContext | undefined {
   return getAgentRunRegistryState().contexts.get(runId);
+}
+
+/** Cron retries its own occurrence unless the run accepted a user's reply obligation. */
+export function isCronOwnedRestartRun(context: AgentRunContext | undefined): boolean {
+  return Boolean(context?.cronRunsByJobId?.size && !context.acceptedUserReply);
 }
 
 /** Holds an existing run context only while its current execution awaits lane admission. */
@@ -493,7 +501,7 @@ export function claimAgentRunApprovalAuthority(
   const state = getAgentRunRegistryState();
   const context = state.contexts.get(parent.operationalRunInstance.runId);
   if (!context?.delegatedAuthority || !validateAgentRunDelegatedAuthority(parent)) {
-    throw new Error("agent run approval authority is no longer active");
+    throw new Error("The approval scope ended. Start a new turn to retry.");
   }
   const leases = (context.approvalLeases ??= new AgentRunApprovalLeases((authority, reason) =>
     notifyDelegatedAuthorityClosed(state, authority, reason),
@@ -723,18 +731,7 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
   const now = Date.now();
   let swept = 0;
   for (const [runId, context] of state.contexts) {
-    // Queue capacity waits are live ownership, but never protect a retired lifecycle.
-    if (
-      context.lifecycleGeneration === state.lifecycleGeneration &&
-      (state.queuedRunContextLeases?.get(context) ?? 0) > 0
-    ) {
-      continue;
-    }
-    const owners = state.owners.get(runId);
-    if (
-      owners?.lifecycleGeneration === state.lifecycleGeneration &&
-      owners.sweepProtectedClaimIds.size > 0
-    ) {
+    if (isAgentRunContextSweepProtected(state, runId, context)) {
       continue;
     }
     // Use lastActiveAt (refreshed on every event) to avoid sweeping active runs.

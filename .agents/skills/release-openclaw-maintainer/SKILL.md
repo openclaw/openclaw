@@ -33,6 +33,7 @@ Read only the references needed for the selected phase:
 - Backport discovery and porting: [candidate inventory and worker brief](references/backport-discovery.md). For extended-stable also read [backport preparation](references/extended-stable-backports.md); SDK/config changes need a visible maintenance-risk warning and maintainer decision.
 - Extended-stable `.33+` Gateway publication: [extended-stable publication](references/extended-stable-publish.md). Use the shared publisher with extended-stable inputs; its non-Latest GitHub Release carries evidence without native-app or ClawHub publication.
 - Validation selection or failed proof: [validation and confidence](references/validation.md), with `$release-openclaw-ci` for workflow execution and immutable manifests.
+- Failed validation sealing/collection after checks finish: assess [receipt-backed aggregate recovery](../release-openclaw-ci/SKILL.md#receipt-backed-aggregate-recovery) before replacing the FRV; this is distinct from same-parent continuation and publication recovery.
 - Interrupted publication or registry promotion: [publication recovery](references/publication-recovery.md).
 - Native assets: [platform publication](references/platform-publication.md), with `$release-openclaw-mac` for macOS operations.
 - Stable postpublish synchronization and the exact-SHA deployment handoff:
@@ -78,34 +79,56 @@ the same fix or adaptation before this release finishes. If access is
 unavailable, keep each pending update in local evidence and sync later. This is
 recommended bookkeeping, not another release gate.
 
+## Fast-track approval is human-only
+
+**NEVER approve your own or another agent's fast-track request. NEVER use an
+available maintainer token to impersonate human approval.** Obtain explicit
+approval from another human member of the normal release-managers group for the
+exact request/digest, candidate, artifacts, publication scope, run/attempt,
+expiry and explicit skip/incomplete-validation action. Preparation authority,
+generic publish authority, silence and previous approvals do not qualify.
+If approval is missing, rejected, expired or ambiguous, stop the fast-track path
+and ask that human. Changed contents require a new request and approval.
+
+Preserve the human decision's permalink, identity and timestamp with the exact
+request and original FRV results. Keep the normal `npm-release` environment
+approval and existing release receipt. Shared tokens make this a procedural
+rule, not a technical guarantee of human independence. There is no Google Chat
+app, Firebase service or alternate approval API. See
+[fast-track approval](../../../docs/reference/fast-track-release-approval.md).
+Request preparation does not enable skipping: until existing publishers support
+these policies, use the ordinary validation/waiver path below.
+
 ## Shared release boundaries
 
 FRV must conclude **success** with trusted P evaluating pinned Q’s
 [checked-in release-tooling policy](../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers).
-Record the approved release version, child role, and short reason. Include a
-candidate SHA only for candidate-specific approval. Name a job to waive only
-that job, regardless of outcome or whether it ran. Optional `step` narrows the
-grant to that job’s first incomplete or failed step. Omit `jobName` to waive
-all descendants of the role without dispatch, lookup, reuse, or a receipt.
-Record the exception separately from a pass, keeping raw outcomes unchanged.
-See [#204382](https://github.com/openclaw/openclaw/pull/204382): cancellation in
-[Performance 45327586533](https://github.com/openclaw/openclaw/actions/runs/45327586533)
-blocked [FRV 45326913251](https://github.com/openclaw/openclaw/actions/runs/45326913251).
+Apply only the exact exceptions in that policy, including its operator-authorized
+Kova grants; preserve each grant’s version, job, optional candidate SHA, and
+optional attempt restrictions. When an operator approves a job waiver, default
+to the exact release version, child role, and job across all future FRV runs,
+attempts, and candidates for that release. Do not add `evidence` run/attempt or
+`targetSha` restrictions by default. Reserve attempt-specific waivers for
+exceptionally high-risk cases where approval intentionally covers only the
+reviewed execution; record that risk and the explicit limit in the PR/handoff.
+Preserve any narrower scope the operator explicitly requested. Diagnostic run
+IDs belong in the PR/handoff, not in matching restrictions merely because they
+identify the original failure. See the [attempt-binding correction in #201694](https://github.com/openclaw/openclaw/pull/201694)
+and the [operator-directed release-wide default in #201769](https://github.com/openclaw/openclaw/pull/201769).
 For grant-only edits, reuse the policy tests; add cases only for new matching or
 validation behavior. Keep new reasons to one sentence and authorization details
 in the release handoff, not public Q data or published docs ([#199776](https://github.com/openclaw/openclaw/pull/199776)).
 Commit authorized grants directly to Q’s `scripts/lib/release-validation-waivers.json`;
 no grant PR to `main`, no grant cherry-pick into C. Pin the new Q in a fresh
 request/admission, then reevaluate eligible raw successful/failed receipts under
-its grants. Executable Q changes do not by themselves invalidate authenticated
-child receipts; opt out of reuse when the new harness must run. Historical artifact
-selection has a separate workload compatibility check. Public Q branches are not
-private storage.
-A grant does not change C. All unwaived required lanes must succeed: Windows
+its grants. The ledger-only delta preserves workload identity; executable Q
+changes do not. Public Q branches are not private storage.
+A failed-job grant is not permission to skip the job or change C. All other
+required lanes must succeed: Windows
 and macOS Node and other normal CI jobs, install smoke, survivor
 lanes, `update-first-hop-compat*`, pack/npm qualification, package integrity,
 and Linux/Windows/macOS Gateway checks, including Windows packaged
-install/upgrade checks in Release Checks. A cancelled FRV parent still blocks. Preserve
+install/upgrade checks in Release Checks. A cancelled run still blocks. Preserve
 first failures and classify each one as below before recovery. Stable
 publication requires stable/full evidence, soak, and blocking performance.
 Beta-profile evidence cannot authorize stable publication. Hard gates and soak
@@ -227,8 +250,13 @@ product source changes. Missing contracts need a deliberate Q repair or candidat
 backport, never a moving-main fallback. Follow the
 [qualification-tooling recovery procedure](../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate)
 and the CI skill's [C ≠ Q decision and command guide](../release-openclaw-ci/SKILL.md#repair-release-tooling-without-changing-the-product-c--q).
-Use new Q for workflow/harness/collector repairs, P for admission/verifier/publisher
-repairs, and new C only for changed product bytes. Reuse the explicitly qualified
+Use new Q for changed qualification workflow/harness behavior, P for admission/aggregate/verifier/publisher
+repairs, and new C only for changed product bytes. For a drained FRV with a sealing/collector
+defect, first assess [receipt-backed aggregate recovery](../release-openclaw-ci/SKILL.md#receipt-backed-aggregate-recovery):
+a reviewed P-only repair may authenticate the original admission, C/Q, child receipts,
+and unchanged artifact bytes without a fresh test run, even when same-parent continuation
+cannot restore its plan. Require a successful authenticated recovery aggregate; never
+relabel the original failed parent or bypass publication verification. Reuse the explicitly qualified
 parent through the checklist's `--full-release-validation-run-id` and `--skip-dispatch`;
 its `--workflow-sha` still selects P, and its fresh qualification defaults to Q=C.
 

@@ -12,19 +12,12 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { telegramPlugin } from "../extensions/telegram/api.js";
 import { runMessageAction } from "../src/infra/outbound/message-action-runner.js";
 import { listenLoopback, readBody, replyJson } from "./telegram-http.test-support.js";
 
-beforeEach(() => {
-  // This synthetic Bot API must not use an ambient outbound HTTP proxy.
-  vi.stubEnv("NO_PROXY", "127.0.0.1,localhost,::1");
-  vi.stubEnv("no_proxy", "127.0.0.1,localhost,::1");
-});
-
 afterEach(() => {
-  vi.unstubAllEnvs();
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
   resetPluginRuntimeStateForTest();

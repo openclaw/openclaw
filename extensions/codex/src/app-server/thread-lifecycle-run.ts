@@ -15,6 +15,7 @@ import {
   isCodexPluginThreadBindingStale,
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
+import { assertCodexProtectedContextCarrier } from "./protected-context-carrier.js";
 import {
   assertCodexBindingMayBeReplaced,
   type CodexAppServerPendingSupervisionBranch,
@@ -59,6 +60,7 @@ import {
   tryReuseCodexLiveThread,
 } from "./thread-lifecycle-warm.js";
 import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
+import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtime.js";
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
 
@@ -149,6 +151,12 @@ export async function startOrResumeThread(
         throwIfAborted,
       });
       serviceTierAdmission = context.serviceTierAdmission;
+      assertCodexProtectedContextCarrier(
+        params.client,
+        binding?.threadId,
+        Boolean(params.inferenceRoute),
+        splitCodexExtraSystemPrompt(params.params).turn,
+      );
       // Managed requests own a parent-local carrier. Only uncovered connections
       // put refreshable instructions in native thread state; recompute after route changes.
       params.refreshableInstructions = params.inferenceRoute
@@ -315,6 +323,12 @@ export async function startOrResumeThread(
     }
 
     if (binding?.threadId) {
+      // Preserve pending worker ownership across resume and durable parent rotation.
+      if (!incognito && !preserveExistingBinding) {
+        params.appServerRuntimeFingerprint =
+          matchCodexRemoteResumeRuntimeFingerprint(params, binding) ??
+          params.appServerRuntimeFingerprint;
+      }
       if (binding.nativeSkillIsolationFingerprint !== nativeSkillIsolationFingerprint) {
         embeddedAgentLog.debug(
           "codex app-server native skill isolation changed; starting a new thread",
@@ -643,12 +657,13 @@ export async function startOrResumeThread(
             buildLoadedPluginThreadConfig,
             prepareResume: () => prepareCodexThreadResume(params, resumeBinding, requestContext),
             releaseRetainedThread: async (assertCurrent) => {
-              await releaseRetainedThread(
+              const released = await releaseRetainedThread(
                 resumeBinding.threadId,
                 resumeBinding.clientId,
                 assertCurrent,
                 { waitForBackgroundCleanup: true },
               );
+              return released && (!resumeBinding.clientId || resumeBinding.clientId === clientId);
             },
           });
           if (resumed) {
@@ -691,6 +706,10 @@ export async function startOrResumeThread(
       } else {
         await releaseRetainedThread(initialBoundThreadId);
       }
+    }
+    // A transient thread does not inherit custody from the saved binding.
+    if (preserveExistingBinding || restrictedToolSurface || ringZeroActive) {
+      params.appServerRuntimeFingerprint = input.appServerRuntimeFingerprint;
     }
     const started = await startFreshCodexThread(params, {
       ...requestContext,

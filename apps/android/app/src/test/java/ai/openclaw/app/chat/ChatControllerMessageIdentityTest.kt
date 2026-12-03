@@ -16,13 +16,21 @@ class ChatControllerMessageIdentityTest {
   @Test
   fun reconcileMessageIdsKeepsCanonicalEntryIdentityFromReload() {
     val previous =
-      textMessage(id = "stable-compose-id", role = "user", text = "hello", timestampMs = 10, entryId = "old-entry")
+      textMessage(id = "stable-compose-id", role = "user", text = "hello", timestampMs = 10)
     val incoming = previous.copy(id = "temporary-id", entryId = "canonical-entry")
 
     val reconciled = reconcileMessageIds(listOf(previous), listOf(incoming)).single()
 
     assertEquals("stable-compose-id", reconciled.id)
     assertEquals("canonical-entry", reconciled.entryId)
+  }
+
+  @Test
+  fun distinctCanonicalEntriesCannotCollapseOnIdenticalTextAndTimestamp() {
+    val first = textMessage("first-ui", "assistant", "same", 10, entryId = "first")
+    val second = first.copy(id = "second-ui", entryId = "second")
+    assertEquals(listOf("first-ui", "second-ui"), reconcileMessageIds(listOf(first), listOf(first, second)).map { it.id })
+    assertEquals("first-ui", reconcileMessageIds(listOf(first), listOf(first.copy(id = "new", content = listOf(ChatMessageContent(text = "changed"))))).single().id)
   }
 
   private val json = Json { ignoreUnknownKeys = true }
@@ -507,6 +515,19 @@ class ChatControllerMessageIdentityTest {
     val reconciled = reconcileMessageIds(previous = listOf(previous), incoming = listOf(incoming)).single()
 
     assertEquals(listOf(1_000L, 2_000L), reconciled.content.drop(1).map { it.durationMs })
+  }
+
+  @Test
+  fun pendingSendPreservesCanonicalActivityOrder() {
+    val anchor = textMessage("anchor", "assistant", "Started", 1000L)
+    val activity =
+      textMessage("activity", "assistant", "Finished", 4000L).copy(
+        displayPosition = ChatHistoryPosition("source", 4, ChatHistoryActivityPosition(1, "task", 0)),
+      )
+    val later = textMessage("later", "assistant", "Another reply", 2000L)
+    val pending = textMessage("pending", "user", "Sending", 3000L)
+    val merged = mergeOptimisticMessages(listOf(anchor, activity, later), listOf(pending))
+    assertEquals(listOf("anchor", "activity", "later", "pending"), merged.map { it.id })
   }
 
   @Test

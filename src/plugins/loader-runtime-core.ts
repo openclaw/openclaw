@@ -15,6 +15,7 @@ import {
   resolveRuntimeSubagentMode,
   type PluginLoadCacheContext,
 } from "./loader-load-context.js";
+import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
   createDeferredGatewayNodesRuntime,
   createDeferredGatewaySubagentRuntime,
@@ -28,10 +29,7 @@ import {
 } from "./loader-provenance.js";
 import { formatPluginFailureSummary } from "./loader-records.js";
 import { samePluginLoadInput } from "./loader-registration-config.js";
-import {
-  loadRuntimePluginCandidate,
-  type PluginLoadLoopState,
-} from "./loader-runtime-candidate.js";
+import { loadRuntimePluginCandidate } from "./loader-runtime-candidate.js";
 import {
   finishPluginCandidate,
   finishPluginPreparations,
@@ -168,7 +166,6 @@ function bindRuntimeLoadContext(
       logger,
       manifestRegistry,
       selectedContextEngine,
-      normalizePluginId: options.normalizePluginId,
       metadataSnapshot:
         context.metadataSnapshot?.manifestRegistry === manifestRegistry
           ? context.metadataSnapshot
@@ -596,12 +593,10 @@ export function* loadOpenClawPluginsSteps(
         });
       }
     }
-    const state: PluginLoadLoopState = {
-      seenIds: new Map(),
-      selectedMemoryPluginId: null,
-      memorySlotMatched: false,
-      pluginLoadAttemptCount: 0,
-    };
+    const state = createPluginLoadLoopState(
+      manifestRegistry.plugins,
+      context.normalized.slots.memory,
+    );
     const pluginLoadStartMs = performance.now();
     // Construction owns registration; it is not capability use by the requesting turn.
     const runCandidate = <T>(run: () => T): T =>

@@ -1,5 +1,6 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createApiRegistry, createLlmRuntime, getAiTransportHost } from "@openclaw/ai";
+import { defaultApiRegistry } from "@openclaw/ai/internal/runtime";
 import type { StreamFunction } from "@openclaw/llm-core";
 import { expect, it, vi } from "vitest";
 import { formatUserFacingAssistantErrorText } from "../agents/embedded-agent-helpers/error-text.js";
@@ -97,4 +98,16 @@ it("defers provider streams until runtime transport ports are installed", async 
   await expect(
     fail(Object.assign(new Error("provider capacity failure"), { code: "unavailable" })),
   ).resolves.toMatchObject({ errorCode: undefined, errorType: undefined });
+});
+
+it("retains the default OpenAI Responses adapter when the stream facade is evaluated again", async () => {
+  const adapter = defaultApiRegistry.getApiProvider("openai-responses");
+  expect(adapter).toBeDefined();
+  // A file URL with a query evaluates a second module instance through Vitest's shards.
+  const duplicate: unknown = await import(
+    /* @vite-ignore */ new URL("./stream.ts?duplicate-plugin-graph", import.meta.url).href
+  );
+  expect(duplicate).toHaveProperty("streamSimple", expect.any(Function));
+  expect(duplicate).not.toHaveProperty("streamSimple", streamSimple);
+  expect(defaultApiRegistry.getApiProvider("openai-responses")).toBe(adapter);
 });

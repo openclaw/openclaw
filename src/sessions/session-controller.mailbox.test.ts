@@ -5,9 +5,11 @@ import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
   reserveSessionControllerSource,
@@ -128,6 +130,30 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("does not pass a yielding turn's transcript writer to its queued follow-up", async () => {
+    const active = activeOperation("publishing");
+    const released = createDeferredCore();
+    ownedTranscriptWriteContext.run({ withTranscriptWrite: async (write) => write() }, () =>
+      registerReplyOperationSuccessorBarrier({
+        operation: active,
+        sessionId: active.sessionId,
+        sessionKeys: [key],
+        start: () => released.promise,
+      }),
+    );
+    const queued = source("Continue after publication");
+    const dispatched = vi.fn();
+    enqueueFollowupRun(key, queued, { mode: "followup", debounceMs: 0 }, "none", async () => {
+      dispatched(ownedTranscriptWriteContext.getStore());
+    });
+    ownedInputs.push(queued.controllerInput!);
+    active.complete();
+    expect(dispatched).not.toHaveBeenCalled();
+    released.resolve(undefined);
+    await queued.controllerInput!.settlement.promise;
+    expect(dispatched).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
   it.each([-90_000, 90_000])(
     "preserves the debounce window after a %d ms wall-clock step",
     async (step) => {
@@ -215,7 +241,9 @@ describe("controller mailbox scheduling", () => {
     async (owner) => {
       let failure: Error | undefined;
       const signal = new AbortController().signal;
+      // This source assertion fails without recording operator revocation.
       const authority = {
+        canonicalIdentity: null,
         profileId: "queued-person",
         scopes: ["operator.write"],
         signal,

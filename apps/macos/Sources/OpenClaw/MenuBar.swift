@@ -350,24 +350,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if BundledRuntime.isBundledApp {
                     let prepare = {
                         try await ClientCredentialStartup.prepare(
-                            executionRoot: executionRoot,
+                            root: executionRoot,
                             configURL: OpenClawPaths.configURL)
                     }
                     if let replacement = await StaleGatewayServiceReplacement.detect() {
                         self.credentialLogger
-                            .info("Replacing the previous build's Gateway service before credential preparation")
-                        if let error = try await replacement.run(prepareCredentials: prepare) {
-                            self.credentialLogger
-                                .error("Stale Gateway service replacement failed: \(error, privacy: .public)")
-                        }
-                    } else {
-                        try await prepare()
+                            .info("Moving the previous build's Gateway to this build before credential preparation")
+                        try await replacement.run()
                     }
+                    try await prepare()
                 }
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
                 // The shared execution root is prepared by its matching CLI first.
-                try DeviceCredentialAccess.prepareAppRoots(identityRoot: root, executionRoot: executionRoot)
+                try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: executionRoot)
                 guard await MacControlServer.shared.startAndWait() else {
                     throw GatewayHostingError(message: "The local credential control server could not start.")
                 }
@@ -395,24 +391,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
                     .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure()
+                self.showCredentialStartupFailure(
+                    schemaMismatch: error as? NewerStateSchemaError,
+                    gatewayUpdate: error as? StaleGatewayServiceReplacement.Failure)
             }
         }
     }
 
-    private func showCredentialStartupFailure() {
-        let message = "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
-            "If you restored a backup, restore its matching client credentials too."
-        self.credentialLogger
-            .error("Client credentials unavailable. Run openclaw doctor --fix before reopening the app.")
+    private func showCredentialStartupFailure(
+        schemaMismatch: NewerStateSchemaError?,
+        gatewayUpdate: LocalizedError? = nil)
+    {
+        let title = gatewayUpdate != nil ? "OpenClaw could not update its Gateway"
+            : schemaMismatch == nil ? "OpenClaw client credentials need recovery"
+            : "OpenClaw app update required"
+        let message = gatewayUpdate?.errorDescription ?? schemaMismatch?.localizedDescription ??
+            ("Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
+                "If you restored a backup, restore its matching client credentials too.")
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
-            alert.messageText = "OpenClaw client credentials need recovery"
+            alert.messageText = title
             alert.informativeText = message
-            AppActivation.shared.presentAlert(alert)
+            if schemaMismatch != nil, let releases = URL(string: "https://github.com/openclaw/openclaw/releases") {
+                // This path cannot depend on Sparkle or Gateway credentials having started.
+                alert.addButton(withTitle: "Open Downloads")
+                alert.addButton(withTitle: "Quit")
+                AppActivation.shared.presentAlert(alert) { response in
+                    if response == .alertFirstButtonReturn {
+                        AppActivation.shared.open(releases)
+                    }
+                }
+            } else {
+                AppActivation.shared.presentAlert(alert)
+            }
         } else {
-            fputs("OpenClaw client credentials need recovery. \(message)\n", stderr)
+            fputs("\(title). \(message)\n", stderr)
         }
         Self.requestTermination()
     }
@@ -585,7 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             joinedClaw: MacOpenClawIDJoinCompletion.primaryIsJoinedClaw(
                 mode: AppStateStore.shared.connectionMode,
                 remoteUrl: AppStateStore.shared.remoteUrl),
-            removedClaw: MacOpenClawIDDeviceStore.shared.lastRemoval() != nil,
+            removedClaw: MacOpenClawIDFeature.isEnabled && MacOpenClawIDDeviceStore.shared.lastRemoval() != nil,
             markComplete: { OnboardingController.markComplete() },
             show: {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {

@@ -1,5 +1,6 @@
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
 import { withOpenClawIdAccessAllowed } from "../gateway/openclaw-id/access-plugin.js";
+import { withMissingMemberRolePresets } from "../gateway/openclaw-id/member-role-presets.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { createConfigRuntimeEnvBase } from "./config-env-vars.js";
 import { resolveWriteEnvSnapshotForPath, restoreEnvVarRefsFromResolved } from "./env-preserve.js";
@@ -75,7 +76,7 @@ export function prepareProjectedConfigWriteValues(
   const nextConfig =
     !isOpenClawIdEnabled(snapshot.sourceConfig.gateway?.openclawId) &&
     isOpenClawIdEnabled(params.nextConfig.gateway?.openclawId)
-      ? withOpenClawIdAccessAllowed(params.nextConfig)
+      ? withMissingMemberRolePresets(withOpenClawIdAccessAllowed(params.nextConfig))
       : params.nextConfig;
   const authoredConfig = restore(nextConfig, params.explicitSetPaths, inputSource);
   const resolution = resolveConfigForRead(

@@ -1,8 +1,5 @@
 import { expect, it } from "vitest";
-import {
-  resolveDeliveryProvenCanonicalSessionKey,
-  resolveSessionStoreEntryCore,
-} from "../config/sessions/store-entry.js";
+import { resolveSessionStoreEntryCore } from "../config/sessions/store-entry.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { buildAgentPeerSessionKey } from "../routing/session-key.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
@@ -65,6 +62,8 @@ it.each([
     `Agent:Main:Matrix:Channel:${ROOM_A}:Signal:Group: AbC :Thread:${EVENT}:Signal:Group: XyZ :End`,
     `agent:main:matrix:channel:${ROOM_A}:Signal:Group: AbC :thread:${EVENT}:Signal:Group: XyZ :End`,
   ],
+  ["Mattermost:Channel:Town:Thread:$AbC", "mattermost:channel:town:thread:$abc"],
+  ["Agent:QA:Slack:Work:Direct:U1:Thread:$AbC", "agent:qa:slack:work:direct:u1:thread:$abc"],
   [
     "Signal:Group: AbC123= :Signal:Group: XyZ987= :THREAD:Mixed",
     "signal:group:AbC123=:signal:group:XyZ987=:thread:mixed",
@@ -116,27 +115,29 @@ it.each([
   expect(r.existing).toBe(value);
 });
 
-it.each(["agent:main:main", "agent:main:matrix:direct:@alice:example.org"])(
-  "preserves Matrix event threads and proves folded aliases under %s",
-  (base) => {
-    const key = `${base}:thread:${EVENT}`;
-    const folded = key.toLowerCase();
-    const value = entry("room:!DmRoom:example.org", 50, EVENT);
-    expect(normalize(key)).toBe(key);
-    expect(requiresFoldedSessionKeyAliasProof(key)).toBe(true);
-    expect(resolveDeliveryProvenCanonicalSessionKey(folded, value)).toBe(key);
-    expect(resolveEntry(folded, value, key)).toMatchObject({
-      normalizedKey: key,
-      existing: value,
-      legacyKeys: [folded],
-    });
-    const sibling = entry("room:!DmRoom:example.org", 100, EVENT.toLowerCase());
-    expect(resolveEntry(folded, sibling, key).existing).toBeUndefined();
-    expect(
-      resolveEntry(folded, { sessionId: "unproven", updatedAt: 100 }, key).existing,
-    ).toBeUndefined();
-  },
-);
+it.each([
+  "main",
+  "work",
+  "direct:@alice:example.org",
+  "matrix:direct:alice",
+  "matrix:work:direct:alice",
+])("keeps Matrix event IDs distinct in %s without putting the room in the parent key", (scope) => {
+  const base = `agent:qa:${scope}`;
+  const mixed = `${base}:thread:${EVENT}`;
+  const folded = mixed.toLowerCase();
+  expect(normalize(`${base.toUpperCase()}:THREAD:${EVENT}`)).toBe(mixed);
+  expect(
+    resolveEntry(folded, entry(ROOM_A, 1, EVENT.toLowerCase()), mixed).existing,
+  ).toBeUndefined();
+  expect(
+    resolveEntry(folded, { sessionId: "unproven", updatedAt: 3 }, mixed).existing,
+  ).toBeUndefined();
+  const proven = entry(ROOM_A, 2, EVENT);
+  expect(resolveEntry(folded, proven, mixed)).toMatchObject({
+    existing: proven,
+    legacyKeys: [folded],
+  });
+});
 
 it("keeps freshest legacy lowercase Signal group aliases", () => {
   const mixedGroupId = "VWATodkf2hc8zdOS76q9Tb0+5Bi522E03qLdaQ/9ypg=";

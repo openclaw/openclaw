@@ -54,6 +54,7 @@ export function registerPendingRequesterAuthorityCases({
   requireRunReplyAgentCall: () => Parameters<typeof runReplyAgent>[0];
   turn: typeof createPreparedReplyTurn;
 }): void {
+  registerTelegramRequesterAuthorityCases(runPrepared);
   it.each([
     { internal: false, revokeSource: false },
     { internal: false, revokeSource: true },
@@ -106,7 +107,6 @@ export function registerPendingRequesterAuthorityCases({
     },
   );
 
-  registerTelegramRequesterAuthorityCases(runPrepared);
   it("retains a linked nonadmin requester as the causal origin of delegated work", async () => {
     const params = turn("Please inspect this", {
       ...createProviderSurface("x"),

@@ -1,19 +1,84 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { afterAll, beforeAll, expect, it } from "vitest";
 import { requirePinnedBun } from "../../scripts/lib/pinned-bun.mjs";
+import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { spawnNodeEvalSync } from "../test-utils/node-process.js";
 
 const directories = useAutoCleanupTempDirTracker(afterAll);
+let runtimeUrl: string;
 
-for (const runtime of ["node", "bun", "node-short-path", "node-junction"] as const) {
-  const alias = runtime === "node-short-path" || runtime === "node-junction";
+beforeAll(async () => {
+  // The alias process must preserve symlinks without loading pnpm's source-loader
+  // dependency layout. Bundle the real owner and its worker like an installed CLI.
+  const runtime = directories.make("openclaw-retained-owner-");
+  const schemas = createStateSchemaInlinePlugin();
+  for (const [source, output] of [
+    ["update-retained-runtime.ts", "retained-runtime.mjs"],
+    ["update-candidate-state.worker.ts", "update-candidate-state.worker.mjs"],
+  ] as const) {
+    await build({
+      entryPoints: [fileURLToPath(new URL(source, import.meta.url))],
+      outfile: path.join(runtime, output),
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      target: "node22",
+      external: ["@openclaw/fs-safe", "@openclaw/fs-safe/*", "@resvg/resvg-js"],
+      plugins: [
+        {
+          name: schemas.name,
+          setup(bundle) {
+            bundle.onLoad({ filter: /./ }, ({ path: modulePath }) => {
+              const result = schemas.load.handler.call({ addWatchFile() {} }, modulePath);
+              return result ? { contents: result.code, loader: result.moduleType } : undefined;
+            });
+          },
+        },
+      ],
+      banner: {
+        js: 'import { createRequire as createFixtureRequire } from "node:module"; const require = createFixtureRequire(import.meta.url);',
+      },
+      logLevel: "silent",
+    });
+  }
+  const manifest = fileURLToPath(import.meta.resolve("@openclaw/fs-safe/package.json"));
+  const require = createRequire(manifest);
+  const copy = (source: string, name: string) =>
+    fs.cp(path.dirname(source), path.join(runtime, "node_modules", name), {
+      recursive: true,
+      dereference: true,
+    });
+  await copy(manifest, "@openclaw/fs-safe");
+  const metadata = JSON.parse(await fs.readFile(manifest, "utf8")) as {
+    optionalDependencies: Record<string, string>;
+  };
+  for (const name of Object.keys(metadata.optionalDependencies)) {
+    if (!name.startsWith("@openclaw/fs-safe-")) {
+      continue;
+    }
+    let native: string;
+    try {
+      native = require.resolve(name + "/package.json");
+    } catch {
+      continue;
+    }
+    await copy(native, name);
+  }
+  runtimeUrl = pathToFileURL(path.join(runtime, "retained-runtime.mjs")).href;
+});
+
+for (const runtime of ["node", "bun", "node-alias", "node-short-path"] as const) {
   it.skipIf(
-    (runtime === "bun" && process.platform === "win32") || (alias && process.platform !== "win32"),
+    (runtime === "bun" && process.platform === "win32") ||
+      (runtime === "node-short-path" && process.platform !== "win32"),
   )(
-    `keeps ${runtime} late imports on the old generation through replacement and teardown`,
+    `keeps ${runtime} late imports on the old generation through replacement and CLI teardown`,
     async () => {
       const base = directories.make("openclaw-retained-imports-");
       const root = path.join(base, "install");
@@ -57,91 +122,69 @@ for (const runtime of ["node", "bun", "node-short-path", "node-junction"] as con
         const shortPath = spawnSync(
           process.env.ComSpec ?? "cmd.exe",
           ["/d", "/c", `for %I in ("${root}") do @echo %~sI`],
-          // cmd.exe owns this command string; do not apply CRT argument quoting.
+          // cmd.exe owns the command string rather than CRT argument quoting.
           { encoding: "utf8", windowsVerbatimArguments: true },
         );
-        if (process.env.OPENCLAW_RETAINED_ALIAS_DIAGNOSTICS === "1") {
-          console.error(
-            JSON.stringify({ phase: "short-path", requested: root, returned: shortPath.stdout }),
-          );
-        }
         expect(shortPath.error, shortPath.stderr).toBeUndefined();
         expect(shortPath.status, shortPath.stderr).toBe(0);
         importRoot = shortPath.stdout.trim();
         expect(importRoot, "malformed 8.3 alias output").not.toMatch(/["\r\n]/);
-        expect(path.isAbsolute(importRoot), "8.3 alias must be an absolute path").toBe(true);
-        // No silent fallback: an unavailable 8.3 name is a fixture blocker, not proof.
-        expect(importRoot, "8.3 alias unavailable on the fixture volume").not.toBe(root);
+        expect(path.isAbsolute(importRoot)).toBe(true);
+        expect(importRoot, "8.3 alias unavailable on fixture volume").not.toBe(root);
         expect(await fs.realpath(importRoot)).toBe(await fs.realpath(root));
-      } else if (runtime === "node-junction") {
+      } else if (runtime === "node-alias") {
         importRoot = path.join(base, "install-alias");
-        await fs.symlink(root, importRoot, "junction");
+        await fs.symlink(root, importRoot, process.platform === "win32" ? "junction" : "dir");
       }
       const source = `import assert from "node:assert/strict";
      import fs from "node:fs/promises";
      import path from "node:path";
      import { pathToFileURL } from "node:url";
-     import { withRetainedUpdateRuntime } from ${JSON.stringify(new URL("./update-retained-runtime.ts", import.meta.url).href)};
+     import { withRetainedUpdateRuntime } from ${JSON.stringify(runtimeUrl)};
      const root = ${JSON.stringify(root)};
      const importRoot = ${JSON.stringify(importRoot)};
      const url = pathToFileURL(path.join(importRoot, "dist/updater.mjs")).href;
      const updater = await import(url);
-     if (${alias}) {
-       const physicalURL = pathToFileURL(path.join(await fs.realpath(root), "dist/updater.mjs")).href;
-       console.error(JSON.stringify({ phase: "alias-parent", runtime: ${JSON.stringify(runtime)}, requested: url, observed: updater.url, physicalURL }));
-       assert.equal(updater.url, url, "Node canonicalized the alias: fixture did not reach the mismatch");
-       assert.notEqual(updater.url, physicalURL, "alias parent must differ from physical inventory");
-     }
+     assert.equal(updater.url, url, "fixture must retain the requested module identity");
      const jsonBaseline = await import(pathToFileURL(path.join(root, "dist/json-baseline.mjs")).href);
-     const verify = await withRetainedUpdateRuntime(url, async retain => {
+     await withRetainedUpdateRuntime(url, async retain => {
        await retain({ mutationRoots: [root], timeoutMs: 30000, assertCurrent() {} });
        await fs.rm(path.join(root, "dist"), { recursive: true });
        await fs.mkdir(path.join(root, "dist"));
        await fs.writeFile(path.join(root, "dist/late-new-hash.mjs"), 'export const value = "new build";');
        await fs.writeFile(path.join(root, "dist/shared.mjs"), 'throw new Error("new singleton loaded by old updater");');
        await fs.writeFile(path.join(root, "dist/tool-dependency.mjs"), 'export const value = "new tooling";');
-       await fs.writeFile(path.join(root, "dist/untracked.mjs"), 'export { value } from "./tool-dependency.mjs";');
-       await fs.rm(path.join(root, "node_modules/fixture/index.js"));
-       await fs.writeFile(path.join(root, "node_modules/fixture/index.js"), 'export default "new dependency";');
-       await fs.rm(path.join(root, "node_modules/fixture-cjs/index.cjs"));
-       await fs.writeFile(path.join(root, "node_modules/fixture-cjs/index.cjs"), 'module.exports = "new CJS dependency";');
-       await fs.rm(path.join(root, "node_modules/fixture-commonjs-js/index.js"));
-       await fs.writeFile(path.join(root, "node_modules/fixture-commonjs-js/index.js"), 'exports.named = "new CommonJS JS";');
-       await fs.rm(path.join(root, "node_modules/fixture-preloaded/index.cjs"));
-       await fs.writeFile(path.join(root, "node_modules/fixture-preloaded/index.cjs"), 'module.exports = { state: "new singleton" };');
-       await fs.rm(path.join(root, "node_modules/fixture-conditional/import.mjs"));
-       await fs.rm(path.join(root, "node_modules/fixture-conditional/require.cjs"));
-       await fs.writeFile(path.join(root, "node_modules/fixture-conditional/import.mjs"), 'export default "new import branch";');
-       await fs.writeFile(path.join(root, "node_modules/fixture-conditional/require.cjs"), 'module.exports = "new require branch";');
-       const verify = async () => {
-         const late = await updater.late();
-         assert.equal(late.value, "old dependency");
-         assert.equal(late.conditional, "old import branch");
-         assert.equal(late.requiredConditional, "old require branch");
-         assert.equal(late.commonjs.value, "old CJS dependency");
-         assert.equal(late.named, "old CommonJS JS");
-         assert.equal(late.commonjs, late.required);
-         assert.equal(late.commonjs.state, updater.preloaded);
-         assert.equal(late.data.value, "old JSON");
-         assert.deepEqual(late.requiredJson, { value: "old JSON" });
-         assert.equal(late.data === late.requiredJson, jsonBaseline.sharesIdentity);
-         assert.equal(late.builtin, true);
-         assert.equal(late.shared, updater.shared);
-         assert.equal(late.url, new URL("./late-old-hash.mjs", updater.url).href);
-         const queried = await updater.query();
-         assert.equal(queried.value, "old dependency");
-         assert.equal(queried.url, late.url + "?variant=1#x");
-         assert.equal((await updater.absolute()).value, "old absolute");
-         assert.equal((await import(pathToFileURL(path.join(root, "tooling.mjs")).href)).value, "new tooling");
-         assert.equal((await import(pathToFileURL(path.join(importRoot, "tooling.mjs")).href)).value, "new tooling");
-         assert.equal((await import(pathToFileURL(path.join(importRoot, "dist/untracked.mjs")).href)).value, "new tooling");
-       };
-       if (!${alias}) await verify();
-       return verify;
+       for (const [file, content] of Object.entries({
+         "fixture/index.js": 'export default "new dependency";',
+         "fixture-cjs/index.cjs": 'module.exports = "new CJS dependency";',
+         "fixture-commonjs-js/index.js": 'exports.named = "new CommonJS JS";',
+         "fixture-preloaded/index.cjs": 'module.exports = { state: "new singleton" };',
+         "fixture-conditional/import.mjs": 'export default "new import branch";',
+         "fixture-conditional/require.cjs": 'module.exports = "new require branch";',
+       })) {
+         await fs.rm(path.join(root, "node_modules", file));
+         await fs.writeFile(path.join(root, "node_modules", file), content);
+       }
+       const late = await updater.late();
+       assert.equal(late.value, "old dependency");
+       assert.equal(late.conditional, "old import branch");
+       assert.equal(late.requiredConditional, "old require branch");
+       assert.equal(late.commonjs.value, "old CJS dependency");
+       assert.equal(late.named, "old CommonJS JS");
+       assert.equal(late.commonjs, late.required);
+       assert.equal(late.commonjs.state, updater.preloaded);
+       assert.equal(late.data.value, "old JSON");
+       assert.deepEqual(late.requiredJson, { value: "old JSON" });
+       assert.equal(late.data === late.requiredJson, jsonBaseline.sharesIdentity);
+       assert.equal(late.builtin, true);
+       assert.equal(late.shared, updater.shared);
+       assert.equal(late.url, pathToFileURL(path.join(importRoot, "dist/late-old-hash.mjs")).href);
+       const queried = await updater.query();
+       assert.equal(queried.value, "old dependency");
+       assert.equal(queried.url, late.url + "?variant=1#x");
+       assert.equal((await updater.absolute()).value, "old absolute");
+       assert.equal((await import(pathToFileURL(path.join(root, "tooling.mjs")).href)).value, "new tooling");
      });
-     // Preserve the existing in-command proof; alias cases first resolve after
-     // the command scope settles, as the old CLI finalizer did.
-     if (${alias}) await verify();
      assert.equal((await updater.cleanup()).value, "cleanup retained");
      assert.equal((await import(pathToFileURL(path.join(root, "dist/late-new-hash.mjs")).href)).value, "new build");`;
       const options = {
@@ -151,9 +194,6 @@ for (const runtime of ["node", "bun", "node-short-path", "node-junction"] as con
         env: {
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
-          // A junction normally canonicalizes; preserve it explicitly to exercise
-          // a real differently spelled Node parent, not a mocked resolve context.
-          NODE_OPTIONS: runtime === "node-junction" ? "--preserve-symlinks" : undefined,
           HOME: base,
           TMPDIR: base,
           OPENCLAW_STATE_DIR: path.join(base, "state"),
@@ -166,12 +206,9 @@ for (const runtime of ["node", "bun", "node-short-path", "node-junction"] as con
         runtime !== "bun"
           ? spawnNodeEvalSync(source, {
               ...options,
-              imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href],
+              execArgv: runtime === "node-alias" ? ["--preserve-symlinks"] : [],
             })
           : spawnSync(requirePinnedBun(), ["--eval", source], options);
-      if (process.env.OPENCLAW_RETAINED_ALIAS_DIAGNOSTICS === "1") {
-        console.error(result.stderr);
-      }
       expect(result.error, result.stderr).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
     },

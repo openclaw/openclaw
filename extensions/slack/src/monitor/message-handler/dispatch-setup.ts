@@ -90,14 +90,10 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     }
   }
 
-  const threadContext = resolveSlackThreadContext({
-    message,
-    replyToMode: prepared.replyToMode,
-  });
-  const forcedReplyThreadTs = prepared.forcedReplyThreadTs;
+  const { forcedReplyThreadTs, replyToMode: replyDeliveryMode } = prepared;
+  const threadContext = resolveSlackThreadContext({ message, replyToMode: replyDeliveryMode });
   const statusThreadTs = forcedReplyThreadTs ?? threadContext.messageThreadId;
   const isThreadReply = threadContext.isThreadReply;
-  const replyDeliveryMode = forcedReplyThreadTs ? "off" : prepared.replyToMode;
   const sourceReplyDeliveryMode = resolveChannelMessageSourceReplyDeliveryMode({
     cfg,
     ctx: prepared.ctxPayload,

@@ -587,7 +587,19 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       currentConfigObject(application.runtimeConfig.state) ?? {},
     );
     const id = selectedEngineId(selection);
-    const entry = findMemoryPlugin(catalogState.value, id);
+    const acceptedCatalog = catalogState.value;
+    const entry = findMemoryPlugin(acceptedCatalog, id);
+    const name = entry?.installed && entry.kind?.includes("memory") ? entry.name.trim() : undefined;
+    const duplicate =
+      name &&
+      acceptedCatalog.kind === "ready" &&
+      acceptedCatalog.plugins.some(
+        (other) =>
+          other.id !== id &&
+          other.installed &&
+          other.kind?.includes("memory") &&
+          other.name.trim() === name,
+      );
     return {
       agentId: application.settingsAgentSelection.state.selectedId,
       agentsLoading: application.agents.state.agentsLoading,
@@ -595,8 +607,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       engine: {
         kind: selection.kind,
         id,
+        ...(name ? { label: duplicate && name !== id ? `${name} (${id})` : name } : {}),
         availability:
-          catalogState.value.kind === "ready" && id && !entry?.installed
+          acceptedCatalog.kind === "ready" && id && !entry?.installed
             ? "missing"
             : engineState(selection),
       },

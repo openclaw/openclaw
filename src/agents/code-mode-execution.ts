@@ -78,6 +78,7 @@ export async function runCodeModeExec(params: {
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
   onRuntime?: (runtime: ToolSearchRuntime) => void;
+  onCatalogOnlyCompletion?: (count: number) => void;
 }) {
   removeExpiredRuns();
   const { config } = params;
@@ -93,7 +94,7 @@ export async function runCodeModeExec(params: {
     callIdScope: codeModeReplayId.replace(/^cm_replay_/, ""),
   });
   params.onRuntime?.(runtime);
-  const bridgeDispatch: CodeModeBridgeDispatchState = { started: false };
+  const bridgeDispatch: CodeModeBridgeDispatchState = { started: false, catalogCalls: 0 };
   const budget: CodeModeCallBudget = { deadlineMs: performance.now() + config.timeoutMs };
   const entries = resolveCatalog(params.ctx).entries;
   const prepared = getPreparedCodeModeCatalog(entries);
@@ -117,6 +118,7 @@ export async function runCodeModeExec(params: {
     output,
     budget,
     parentToolCallId: params.toolCallId,
+    onCatalogOnlyCompletion: params.onCatalogOnlyCompletion,
     toolCallId: params.toolCallId,
     codeModeReplayId,
     ctx: params.ctx,
@@ -195,6 +197,7 @@ export async function runCodeModeExec(params: {
 }
 
 type CodeModeSettlementContext = {
+  onCatalogOnlyCompletion?: (count: number) => void;
   owner: CodeModeRunOwner;
   result: CodeModeWorkerResult;
   output: CodeModeOutputState;
@@ -341,6 +344,7 @@ function createInlineHost(
         params.budget,
         params.approvalWait,
         signal,
+        params.owner.registerAwaiting,
       );
       // The host timer owns exhaustion; do not open a second wait after checkpointing.
       if (!ready && !signal.aborted) {
@@ -500,6 +504,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
           params.budget,
           params.approvalWait,
           params.signal,
+          params.owner.registerAwaiting,
         );
       }
       const resumeBudgetMs = ready
@@ -597,9 +602,14 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
     ...(storeWarning ? { warnings: [storeWarning] } : {}),
   };
   const networkContent = params.runtime.hasNetworkContent();
-  return output.takeResult(metadata, channels, networkContent, (source) =>
-    params.owner.results.retain(source, networkContent),
-  );
+  const delivered = output.takeResult(metadata, channels, networkContent, (source) => {
+    params.bridgeDispatch.catalogCalls = undefined;
+    return params.owner.results.retain(source, networkContent);
+  });
+  if (result.status === "completed" && !pending.length && params.bridgeDispatch.catalogCalls) {
+    params.onCatalogOnlyCompletion?.(params.bridgeDispatch.catalogCalls);
+  }
+  return delivered;
 }
 
 export async function runWait(params: {
@@ -669,6 +679,7 @@ export async function runWait(params: {
       budget,
       approvalWait,
       signal,
+      state.owner.registerAwaiting,
     );
     const resumeBudgetMs = ready
       ? usableResumeBudgetMs(budget.deadlineMs, state.config)

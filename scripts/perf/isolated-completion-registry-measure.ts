@@ -58,13 +58,7 @@ const inspector = new Session();
 inspector.connect();
 try {
   await withOpenClawTestState(
-    {
-      label: "isolated-completion-registry",
-      env: {
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"].filter(Boolean).join(","),
-      },
-    },
+    { label: "isolated-completion-registry", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
     async (state) => {
       let requests = 0;
       let ownerWallMs = 0,

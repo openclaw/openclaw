@@ -125,7 +125,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/12.1-beta.2, git-release runs release-tag first hops from 11.12/12.1-beta.2"
         required: false
         default: ""
         type: string
@@ -272,7 +272,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/12.1-beta.2, git-release runs release-tag first hops from 11.12/12.1-beta.2"
         required: false
         default: ""
         type: string
@@ -383,20 +383,6 @@ on:
         required: false
       QWEN_API_KEY:
         required: false
-      PARALLEL_API_KEY:
-        required: false
-      REQUESTY_API_KEY:
-        required: false
-      SENSEAUDIO_API_KEY:
-        required: false
-      SUBQ_API_KEY:
-        required: false
-      SUBQ_DECISION_MODEL:
-        required: false
-      TYPESAFE_API_KEY:
-        required: false
-      XIAOMI_API_KEY:
-        required: false
       FAL_KEY:
         required: false
       RUNWAY_API_KEY:
@@ -410,6 +396,8 @@ on:
       XAI_API_KEY:
         required: false
       ZAI_API_KEY:
+        required: false
+      ZAI_CODING_API_KEY:
         required: false
       Z_AI_API_KEY:
         required: false
@@ -1496,13 +1484,6 @@ jobs:
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       QWEN_API_KEY: ${{ secrets.QWEN_API_KEY }}
-      PARALLEL_API_KEY: ${{ secrets.PARALLEL_API_KEY }}
-      REQUESTY_API_KEY: ${{ secrets.REQUESTY_API_KEY }}
-      SENSEAUDIO_API_KEY: ${{ secrets.SENSEAUDIO_API_KEY }}
-      SUBQ_API_KEY: ${{ secrets.SUBQ_API_KEY }}
-      SUBQ_DECISION_MODEL: ${{ secrets.SUBQ_DECISION_MODEL }}
-      TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
-      XIAOMI_API_KEY: ${{ secrets.XIAOMI_API_KEY }}
       FAL_KEY: ${{ secrets.FAL_KEY }}
       RUNWAY_API_KEY: ${{ secrets.RUNWAY_API_KEY }}
       DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
@@ -1510,6 +1491,7 @@ jobs:
       VYDRA_API_KEY: ${{ secrets.VYDRA_API_KEY }}
       XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
       ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+      ZAI_CODING_API_KEY: ${{ secrets.ZAI_CODING_API_KEY }}
       Z_AI_API_KEY: ${{ secrets.Z_AI_API_KEY }}
       BYTEPLUS_ACCESS_KEY_ID: ${{ secrets.BYTEPLUS_ACCESS_KEY_ID }}
       BYTEPLUS_SECRET_ACCESS_KEY: ${{ secrets.BYTEPLUS_SECRET_ACCESS_KEY }}

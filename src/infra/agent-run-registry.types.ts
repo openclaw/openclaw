@@ -20,6 +20,8 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   /** Retained background work cannot add automatic delivery to a private run. */
   sessionEventDelivery?: false;
+  /** Scheduling provenance retained by a completion, not a cron execution grant. */
+  sessionEventScheduledOrigin?: true;
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;
@@ -33,6 +35,11 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */
   modelCallSequence?: { value: number };
+  /**
+   * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
+   * Later candidates of this run continue the transcript instead of resubmitting input.
+   */
+  transcriptContinuation?: { unsettledTail: boolean };
   /** Accepted human input owns a reply even when the run began as an optional wake. */
   acceptedUserReply?: {
     operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];

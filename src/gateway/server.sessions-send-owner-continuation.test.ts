@@ -136,7 +136,6 @@ it.for(["success", "child error", "owner revoked", "owner reassigned", "new user
         (entry.delivery?.status === "delivered" ||
           entry.delivery?.status === "suspended" ||
           entry.delivery?.status === "discarded" ||
-          entry.delivery?.disposition === "permanent_failure" ||
           entry.cleanupCompletedAt !== undefined)
       ) {
         completionSettled.resolve();
@@ -146,13 +145,11 @@ it.for(["success", "child error", "owner revoked", "owner reassigned", "new user
     const observeInlineWait = vi
       .spyOn(runWait, "waitForAgentRunReply")
       .mockImplementation((params) => {
-        if (params.timeoutMs > 0 && params.timeoutMs <= 1_000) {
-          // Reply preparation consumes part of the one-second deadline. Admission
-          // uses real asynchronous work; only own the remaining inline reply clock.
-          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const pending = waitForReply(params);
+        if (params.timeoutMs <= 1_000) {
           inlineWaitStarted.resolve();
         }
-        return waitForReply(params);
+        return pending;
       });
     const dispatch = completionDelivery.runAnnounceAgentCall;
     const observeRequesterAdmission = vi
@@ -319,13 +316,18 @@ it.for(["success", "child error", "owner revoked", "owner reassigned", "new user
           ),
           "original owner capability",
         );
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const sent = withGatewayToolCallerIdentity(
           {
             agentId: "main",
             sessionKey: parent,
             operationalRunInstance,
             approvalAuthority: authority,
-            receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+            receiptAuthority: () => {
+              if (!validateAgentRunDelegatedAuthority(authority)) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
             gatewayContextResolver: () => kernel.gatewayRequestContext,
           },
           () =>

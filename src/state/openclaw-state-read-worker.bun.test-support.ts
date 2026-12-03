@@ -70,14 +70,7 @@ async function read(location = filename, checkFreshAdmission = false) {
         location,
         checkFreshAdmission,
       },
-      {
-        signal: new AbortController().signal,
-        assertCurrent: admission.assertCurrent,
-        acquire: <T>(operation: () => T) => {
-          admission.assertCurrent();
-          return operation();
-        },
-      },
+      { signal: new AbortController().signal, assertCurrent: admission.assertCurrent },
     );
     if ("error" in outcome) {
       throw outcome.error;

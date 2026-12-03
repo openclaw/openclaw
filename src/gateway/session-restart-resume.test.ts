@@ -8,11 +8,14 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protoc
 import { withinTest } from "../../test/helpers/promise.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
-import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadExactSessionEntry,
+  loadTranscriptEvents,
+} from "../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -22,21 +25,11 @@ import {
   readSessionPendingInput,
 } from "../config/sessions/session-pending-input-history.js";
 import * as pendingInputWithdrawal from "../config/sessions/session-pending-input-withdrawal.js";
-import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { makeCronJob } from "../cron/delivery.test-helpers.js";
-import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
+import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
-import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
-import {
-  bindSessionControllerSource,
-  releaseSessionControllerClaim,
-  reserveSessionControllerSource,
-} from "../sessions/session-controller.mailbox.js";
-import { createReplyOperation } from "../sessions/session-controller.operation.js";
-import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   readAgentDatabaseAdmissionRefusal,
@@ -49,11 +42,9 @@ import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
-import * as queuedChatInputs from "./queued-chat-inputs.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-import * as restartResumeLog from "./session-restart-resume-log.js";
 import {
   persistRunningSessionsForRestart,
   prepareAgentRestartRecovery,
@@ -91,7 +82,7 @@ it("requests original recorded custody only at the actual marked restart admissi
     });
     await persistRunningSessionsForRestart({ cfg });
     releaseAgentRunContext("restart-source-live", claim);
-    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeDefined();
+    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
     const context = createContext([], () => cfg);
     const admission = vi
       .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
@@ -127,7 +118,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
         ...loadExactSessionEntry(target)!.entry,
         ...(crash
           ? { lifecycleRunId: "predecessor", startedAt: 110 }
-          : { resumeAfterRestart: { queuedInputIds: [] } }),
+          : { resumeAfterRestart: mode === "prepared" ? { sourceRunId: "retained-run" } : {} }),
       });
       const database = openOpenClawAgentDatabase({ agentId: "main" });
       const open = createDeferredCore();
@@ -210,9 +201,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
           try {
             await withinTest(opened.promise, test.signal);
             expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(
-              crash
-                ? { lifecycleRunId: "predecessor" }
-                : { resumeAfterRestart: { queuedInputIds: [] } },
+              crash ? { lifecycleRunId: "predecessor" } : { resumeAfterRestart: {} },
             );
             expect(admission.observation.isAgentInputRecoveryPending("main")).toBe(false);
             if (mode === "prepared") {
@@ -252,6 +241,12 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
                   entry: loadExactSessionEntry(target)?.entry,
                 }),
               ).toHaveBeenCalledOnce();
+              expect(resume.mock.calls[0]?.[1].sourceRunId).toBe(
+                crash ? "predecessor" : mode === "prepared" ? "retained-run" : undefined,
+              );
+              if (crash) {
+                expect(resume.mock.calls[0]?.[0]).toContain("for interrupted run predecessor");
+              }
               expect(recovered).toBe(false);
               if (mode === "prepared") {
                 expect(startupFinished).toBe(false);
@@ -320,7 +315,7 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
         ["live", {}, false],
         ...(mode === "markers"
           ? [
-              ["marked", { resumeAfterRestart: { queuedInputIds: [] } }, true] as [
+              ["marked", { resumeAfterRestart: {} }, true] as [
                 string,
                 Partial<InternalSessionEntry>,
                 boolean,
@@ -457,45 +452,54 @@ it.for(["archived", "incognito"] as const)("does not mark a %s hidden message wa
   }),
 );
 
-it("marks the active execution when an older message wait remains in the same session", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot({});
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:dashboard:replaced-message-wait",
-      sessionId: "replaced-message-wait",
-    };
-    const runId = "current-execution";
-    replaceSessionEntrySync(target, {
-      sessionId: target.sessionId,
-      updatedAt: 1,
-      lifecycleRunId: runId,
-      activeWriterRunId: runId,
-    });
-    const oldRunId = "old-message-wait";
-    subagentRuns.set(
-      oldRunId,
-      createSubagentRunRecord({
-        runId: oldRunId,
-        childSessionKey: target.sessionKey,
-        childAgentId: target.agentId,
-        childSessionIdentity: { sessionId: target.sessionId },
-        endedAt: 1,
-        pauseReason: "sessions_yield",
-        waitForMessage: true,
-      }),
-    );
-    const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
-    try {
-      await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
-        queuedInputIds: [],
+it.each([false, true])(
+  "selects only an unambiguous live execution alongside an older wait (concurrent: %s)",
+  (concurrent) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:replaced-message-wait",
+        sessionId: "replaced-message-wait",
+      };
+      const runId = "current-execution";
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        lifecycleRunId: runId,
+        activeWriterRunId: runId,
       });
-    } finally {
-      releaseAgentRunContext(runId, claim);
-      subagentRuns.delete(oldRunId);
-    }
-  }));
+      const oldRunId = "old-message-wait";
+      subagentRuns.set(
+        oldRunId,
+        createSubagentRunRecord({
+          runId: oldRunId,
+          childSessionKey: target.sessionKey,
+          childAgentId: target.agentId,
+          childSessionIdentity: { sessionId: target.sessionId },
+          endedAt: 1,
+          pauseReason: "sessions_yield",
+          waitForMessage: true,
+        }),
+      );
+      const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+      const other = concurrent
+        ? claimAgentRunContext("another-live-root", target, { trackOwner: true, ownsContext: true })
+        : undefined;
+      try {
+        await persistRunningSessionsForRestart({ cfg: {} });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+          concurrent ? {} : { sourceRunId: runId },
+        );
+      } finally {
+        if (other) {
+          releaseAgentRunContext("another-live-root", other);
+        }
+        releaseAgentRunContext(runId, claim);
+        subagentRuns.delete(oldRunId);
+      }
+    }),
+);
 
 it.each(["restart", "user", "completed"] as const)(
   "selects retained %s work at the restart marker snapshot",
@@ -523,7 +527,7 @@ it.each(["restart", "user", "completed"] as const)(
         }
         await persistRunningSessionsForRestart({ cfg: {} });
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          ending === "restart" ? { queuedInputIds: [] } : undefined,
+          ending === "restart" ? {} : undefined,
         );
       } finally {
         release();
@@ -532,7 +536,7 @@ it.each(["restart", "user", "completed"] as const)(
     }),
 );
 
-it("marks completed reply settlement only when accepted inputs remain queued", () =>
+it("keeps completed reply roots unmarked while accepted inputs remain durable", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const target = {
@@ -550,19 +554,6 @@ it("marks completed reply settlement only when accepted inputs remain queued", (
     });
     const runClaim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
     let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
-    const recorded: unknown[][] = [];
-    const createSummary = restartResumeLog.createRestartResumeSummary;
-    const summarySpy = vi
-      .spyOn(restartResumeLog, "createRestartResumeSummary")
-      .mockImplementation((phase) => {
-        const summary = createSummary(phase);
-        const record = summary.record.bind(summary);
-        summary.record = (...args) => {
-          recorded.push(args);
-          record(...args);
-        };
-        return summary;
-      });
     try {
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
@@ -578,26 +569,12 @@ it("marks completed reply settlement only when accepted inputs remain queued", (
         assertCurrent() {},
       });
       assert(queued, "Queued fixture input was not admitted");
-      recorded.length = 0;
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(recorded.at(-1)).toEqual([
-        target.agentId,
-        target.sessionKey,
-        "marked",
-        await preparePhysicalSessionStorePath(target, {}),
-      ]);
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
-        queuedInputIds: [queued.inputId],
-        queuedInputSources: {
-          [queued.inputId]: {
-            runId: "queued-behind-completed-reply",
-            source: { kind: "unavailable" },
-          },
-        },
-      });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+      const captured = await captureSessionQueuedInputsForRestart(target);
+      expect(captured.queuedInputIds).toEqual([queued.inputId]);
     } finally {
-      summarySpy.mockRestore();
-      queued?.finish("interrupted");
+      queued?.finish("interrupted", "failed");
       await queued?.settled?.();
       releaseExecution();
       await operation.ownerSettlement;
@@ -678,9 +655,7 @@ it("marks ordinary conversations without inheriting cron or external execution o
           sessionKey,
         })?.entry;
         expect(entry).toBeDefined();
-        expect(entry?.resumeAfterRestart, sessionKey).toEqual(
-          resumable ? { queuedInputIds: [] } : undefined,
-        );
+        expect(entry?.resumeAfterRestart, sessionKey).toEqual(resumable ? {} : undefined);
       }
     } finally {
       for (const [runId, claim] of claims) {
@@ -694,7 +669,7 @@ it("marks ordinary conversations without inheriting cron or external execution o
     }
   }));
 
-it("settles source-less queued sends even when the recorded owner cannot resume", () =>
+it("records a visible refusal for consumed and queued inputs when their owner cannot resume", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg: OpenClawConfig = {
       gateway: {
@@ -731,14 +706,24 @@ it("settles source-less queued sends even when the recorded owner cannot resume"
       assertCurrent() {},
     });
     assert(receipt, "Queued fixture input was not admitted");
+    const consumed = await stageSessionPendingInput(target, {
+      runId: "consumed-before-revocation",
+      message: { ...receipt.message, idempotencyKey: "consumed-before-revocation:user" },
+      assertCurrent() {},
+    });
+    assert(consumed, "Consumed fixture input was not admitted");
     const claim = claimAgentRunContext("revoked-owner-work", target, {
       trackOwner: true,
       ownsContext: true,
     });
     try {
       await persistRunningSessionsForRestart({ cfg });
-      receipt.finish("interrupted");
+      await consumed.runAsync!(() =>
+        appendTranscriptMessage(target, { message: consumed.message }),
+      );
+      receipt.finish("interrupted", "failed");
       await receipt.settled?.();
+      rotateAgentEventLifecycleGeneration();
       setUserProfileRole(profile.id, "reader");
       const warn = vi.fn();
       await resumeMarkedSessions({
@@ -750,11 +735,25 @@ it("settles source-less queued sends even when the recorded owner cannot resume"
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
       expect(await readSessionPendingInput(target, receipt.inputId)).toMatchObject({
         state: "cancelled",
+        endCause: "restart-unrecoverable",
         message: { content: "Accepted before restart" },
       });
+      expect(await readSessionPendingInput(target, consumed.inputId)).toBeUndefined();
+      expect(await loadTranscriptEvents(target)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "custom_message",
+            customType: "run-failed-before-reply",
+            display: true,
+            content: expect.stringContaining("this run could not resume"),
+          }),
+        ]),
+      );
     } finally {
-      receipt?.finish("interrupted");
+      receipt?.finish("interrupted", "failed");
       await receipt?.settled?.();
+      consumed.finish("interrupted", "failed");
+      await consumed.settled?.();
       releaseAgentRunContext("revoked-owner-work", claim);
     }
   }));
@@ -796,16 +795,16 @@ it("fails a captured browser-copilot send instead of running without its live bi
     try {
       const captured = await captureSessionQueuedInputsForRestart(target);
       captured.preserve();
-      receipt.finish("interrupted");
+      receipt.finish("interrupted", "failed");
       await receipt.settled?.();
       await continueSessionQueuedInputs(context, target, {
         signal: new AbortController().signal,
-        queuedInputIds: [receipt.inputId],
         assertCurrent() {},
       });
       expect(send.mock.calls.length).toBe(0);
       expect(await readSessionPendingInput(target, receipt.inputId)).toMatchObject({
         state: "cancelled",
+        endCause: "restart-unrecoverable",
         message: { content: "Inspect the selected tab" },
       });
       expect(context.logGateway.warn).toHaveBeenCalledWith(
@@ -813,7 +812,7 @@ it("fails a captured browser-copilot send instead of running without its live bi
       );
     } finally {
       send.mockRestore();
-      receipt.finish("cancelled");
+      receipt.finish("cancelled", "failed");
       await receipt.settled?.();
     }
   }));
@@ -866,7 +865,7 @@ it("resumes recent interrupted legacy cycles once and settles crash inputs", () 
     const [crashed, live] = receipts;
     const dispatch = vi.spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess");
     try {
-      crashed!.finish("interrupted");
+      crashed!.finish("interrupted", "failed");
       await crashed!.settled?.();
       database.db
         .prepare(
@@ -882,7 +881,12 @@ it("resumes recent interrupted legacy cycles once and settles crash inputs", () 
         });
         expect(discover).toHaveBeenCalledTimes(boot + 1);
         expect((await listSessionPendingInputs(target)).items).toMatchObject([
-          { runId: "crashed", state: "cancelled", message: { content: "crashed" } },
+          {
+            runId: "crashed",
+            state: "cancelled",
+            endCause: "restart-unrecoverable",
+            message: { content: "crashed" },
+          },
           { runId: "live", state: "queued" },
         ]);
       }
@@ -902,109 +906,120 @@ it("resumes recent interrupted legacy cycles once and settles crash inputs", () 
       resume.mockRestore();
       discover.mockRestore();
       dispatch.mockRestore();
-      live!.finish("cancelled");
+      live!.finish("cancelled", "failed");
       await live!.settled?.();
     }
   }));
 
-it("preserves queued user work behind an automation without resuming its turn", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(cfg);
-    const scope = {
-      agentId: "main",
-      sessionKey: "agent:main:queued-cron",
-      sessionId: "queued-cron",
-    };
-    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const target = captureSessionTarget({
-      ...scope,
-      incarnation: scope.sessionId,
-      storeScope: resolveSessionStorePathCore(undefined, { agentId: scope.agentId }),
-    });
-    const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
-    const source = createQueueTestRun(
-      { prompt: "Scheduled work" },
-      {
-        ...scope,
-        scheduledAutomation: { ...TEST_SCHEDULED_TURN, job: makeCronJob({}) },
-      },
-    );
-    const input = reserveSessionControllerSource(scope.sessionKey, {
-      target,
-      policy: { mode: "followup" },
-    });
-    bindSessionControllerSource(input, source);
-    attachSessionControllerInputOperation(source, operation);
-    const runId = "queued-cron-attempt";
-    const claim = claimAgentRunContext(
-      runId,
-      {
-        ...scope,
-        cronRunsByJobId: new Map([
-          [source.run.scheduledAutomation!.job.id, { nextCheckEnabled: false }],
-        ]),
-      },
-      { trackOwner: true, ownsContext: true },
-    );
-    let queued: Awaited<ReturnType<typeof stageSessionPendingInput>>;
-    let released = false;
-    try {
-      operation.attachBackend({ kind: "embedded", runId, cancel() {} });
-      queued = await stageSessionPendingInput(scope, {
-        runId: "human-followup",
+// A supervisor that ends work on purpose (for example an explicit operator stop
+// followed by a new deployment) starts the next Gateway with a new scope token. Work
+// interrupted under the old token must not run again, and the message queued
+// behind it ends instead of being replayed; a restart within the same scope still
+// resumes.
+it.for([
+  { live: "run", written: "token-a", startup: "token-a", resumes: true },
+  { live: "turn", written: "token-a", startup: "token-a", resumes: true },
+  { live: "run", written: "token-a", startup: "token-b", resumes: false },
+  { live: "turn", written: "token-a", startup: "token-b", resumes: false },
+  { live: "run", written: undefined, startup: "token-b", resumes: false },
+  { live: "run", written: "token-a", startup: undefined, resumes: false },
+  // Without a supervisor scope the behavior is unchanged.
+  { live: "run", written: undefined, startup: undefined, resumes: true },
+  { live: "turn", written: undefined, startup: undefined, resumes: true },
+] as const)(
+  "resumes a $live interrupted under scope $written only at startup scope $startup",
+  ({ live, written, startup, resumes }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const name = `scoped-${live}-${written ?? "none"}-${startup ?? "none"}`;
+      const target = { agentId: "main", sessionKey: `agent:main:${name}`, sessionId: name };
+      replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: Date.now() });
+      const setScope = (scope: string | undefined) =>
+        vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
+      // The live work at shutdown: a claimed agent run, or a session turn.
+      const runId = `${name}-run`;
+      const claim =
+        live === "run"
+          ? claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true })
+          : undefined;
+      const turn =
+        live === "turn"
+          ? await withSessionTurn(target, async (active) => {
+              assert(active, "Expected a real session turn");
+              return { operation: active, release: active.retainExecution() };
+            })
+          : undefined;
+      const queued = await stageSessionPendingInput(target, {
+        runId: `${name}-queued`,
         message: {
           role: "user",
-          content: "Human followup",
-          timestamp: 2,
-          idempotencyKey: "human-followup",
+          content: "Sent while the turn was running",
+          timestamp: Date.now(),
+          idempotencyKey: `${name}-queued:user`,
         },
         assertCurrent() {},
       });
-      assert(queued, "Expected accepted followup");
-      await persistRunningSessionsForRestart({ cfg });
-      const marker = loadExactSessionEntry(scope)?.entry.resumeAfterRestart;
-      expect(marker?.queuedInputIds).toEqual([queued.inputId]);
-      expect(marker?.resumeTurn).toBe(false);
-      // Finish the old process's owners, as real shutdown does before startup.
-      queued.finish("interrupted");
-      await queued.settled?.();
-      operation.complete();
-      releaseSessionControllerClaim(input.claim!);
-      await input.claim!.settlement.promise;
-      releaseAgentRunContext(runId, claim);
-      released = true;
-      const resume = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
-      const queuedInputs = vi.spyOn(queuedChatInputs, "continueSessionQueuedInputs");
+      assert(queued, "Queued fixture input was not admitted");
+      // Resume admission starts with the session principal's authority. Stop there:
+      // reaching it is the resume decision under test.
+      const admission = vi
+        .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+        .mockRejectedValue(new Error("Stop after observing restart admission"));
+      const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+      const dispatch = vi
+        .spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess")
+        .mockResolvedValue({});
       try {
-        await resumeMarkedSessions({
-          context: createContext([], () => cfg),
-          signal: new AbortController().signal,
-          log: { warn() {} },
-        });
-        expect(resume).not.toHaveBeenCalled();
-        expect(queuedInputs).toHaveBeenCalledWith(
-          expect.anything(),
-          expect.objectContaining(scope),
-          expect.objectContaining({ queuedInputIds: [queued.inputId] }),
+        setScope(written);
+        await persistRunningSessionsForRestart({ cfg });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+          written ? { scope: written } : {},
         );
-        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toBeUndefined();
-        // The synthetic input has no recorded principal; the real consumer refuses it.
-        expect(await readSessionPendingInput(scope, queued.inputId)).toMatchObject({
+        // The process ends: its run, turn and queued sender are gone.
+        if (claim !== undefined) {
+          releaseAgentRunContext(runId, claim);
+        }
+        turn?.release();
+        await turn?.operation.ownerSettlement;
+        queued.finish("interrupted", "failed");
+        await queued.settled?.();
+        openOpenClawAgentDatabase({ agentId: "main" })
+          .db.prepare(
+            "UPDATE session_pending_inputs SET state = 'queued', lifecycle_generation = 'previous-process' WHERE input_id = ?",
+          )
+          .run(queued.inputId);
+
+        setScope(startup);
+        const context = createContext([], () => cfg);
+        await resumeMarkedSessions({
+          context,
+          signal: new AbortController().signal,
+          log: { warn: vi.fn() },
+        });
+        expect(admission.mock.calls.length > 0).toBe(resumes);
+        expect(resume).not.toHaveBeenCalled();
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+        expect(dispatch).not.toHaveBeenCalled();
+        // In scope, startup replays the queued input (which fails here without a sender);
+        // out of scope, it ends without a replay attempt.
+        expect(
+          vi
+            .mocked(context.logGateway.warn)
+            .mock.calls.some(([line]) => line.includes("was not sent after restart")),
+        ).toBe(resumes);
+        expect(await readSessionPendingInput(target, queued.inputId)).toMatchObject({
           state: "cancelled",
+          endCause: "restart-unrecoverable",
+          message: { content: "Sent while the turn was running" },
         });
       } finally {
+        vi.unstubAllEnvs();
+        admission.mockRestore();
         resume.mockRestore();
-        queuedInputs.mockRestore();
+        dispatch.mockRestore();
+        queued.finish("interrupted", "failed");
+        await queued.settled?.();
       }
-    } finally {
-      queued?.finish("interrupted");
-      await queued?.settled?.();
-      if (!released) {
-        operation.complete();
-        releaseSessionControllerClaim(input.claim!);
-        await input.claim!.settlement.promise;
-        releaseAgentRunContext(runId, claim);
-      }
-    }
-  }));
+    }),
+);

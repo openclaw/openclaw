@@ -81,6 +81,7 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
   const requester = {
     ...params.identity,
     preparedRunAdmission: admission,
+    implicitChildSettlement: params.implicitChildSettlement,
     abortSignal: params.abortSignal,
   };
   try {
@@ -714,6 +715,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     };
     return { ...fallbackResult, result, terminal, settleSessionOverride };
   } finally {
+    // A candidate handoff continues only this logical turn's fallback chain.
+    const finishedRunContext = getAgentRunContext(params.identity.runId);
+    if (finishedRunContext) {
+      finishedRunContext.transcriptContinuation = undefined;
+    }
     forgetPromptBuildDrainCacheForRun(params.identity.runId);
     try {
       assistantErrorTranscript.settle(failed && !params.abortSignal?.aborted);

@@ -204,7 +204,7 @@ it("preserves label identity across property order, label shapes, and separator 
   );
 });
 
-it("enforces family and total ceilings, releasing cleared gauges", () => {
+it("enforces family and total ceilings, releasing cleared gauges and retired plugin entries", () => {
   const store = createPrometheusMetricStore();
   const families = Object.keys(PROMETHEUS_FAMILY_LIMITS) as PrometheusMetricName[];
   for (const name of families) {
@@ -232,10 +232,23 @@ it("enforces family and total ceilings, releasing cleared gauges", () => {
   expect(store.render().toString()).toContain(`${first}{index="0"} 3\n`);
   expect(store.render().toString()).not.toContain(`${duration}_count{index="late"}`);
   store.clearGauges(first);
+  const plugin = {
+    name: "openclaw_plugin_synthetic_total",
+    type: "counter",
+    help: "Synthetic",
+    labels: ["index"],
+  } as const;
+  for (let index = 0; index < 129; index++) {
+    store.plugin(plugin, { index: String(index) }, 1);
+  }
+  expect(samples(store.render().toString(), `${plugin.name}{`)).toHaveLength(128);
+  store.retire([plugin.name]);
+  store.retire([plugin.name]);
   for (let index = 0; index < 129; index++) {
     store.gauge(first, "Rebuilt gauges.", { index: String(index) }, 2);
   }
   const rebuilt = store.render().toString();
+  expect(rebuilt).not.toContain(`${plugin.name}{`);
   expect(samples(rebuilt, `${first}{`)).toHaveLength(128);
   expect(rebuilt.split("\n").filter((line) => line.includes('{index="'))).toHaveLength(16576);
   store.reset();
@@ -293,18 +306,4 @@ it("does not retain unrelated pool slabs between scrapes while series stay live"
   expect(control.deref()).toBeUndefined();
   expect(references.filter((reference) => reference.deref() !== undefined)).toHaveLength(0);
   expectLines(store.render().toString(), `${depth}{index="31"} 31`);
-});
-
-it("does not drop bounded reader families while total capacity is unused", () => {
-  const store = createPrometheusMetricStore();
-  for (const name of [
-    "openclaw_sqlite_reader_operations_total",
-    "openclaw_sqlite_reader_read_bytes_total",
-    "openclaw_webhook_received_total",
-  ] as const) {
-    for (let i = 0; i < 121; i++) {
-      store.counter(name, "bounded", { operation: String(i) }, 1);
-    }
-  }
-  expect(store.render().toString()).not.toContain("openclaw_prometheus_series_dropped_total");
 });

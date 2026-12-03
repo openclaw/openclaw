@@ -1085,7 +1085,7 @@ describe("authorized beta focused evidence", () => {
       path: ".release-validation-tooling",
       "persist-credentials": false,
     });
-    expect(toolingCheckout.with?.["sparse-checkout"]).toBeUndefined();
+    expect(toolingCheckout.with).not.toHaveProperty("sparse-checkout");
     const resolveSteps = parentWorkflow.jobs?.resolve_release_target?.steps ?? [];
     const resolveStepNames = resolveSteps.map((step) => step.name);
     expect(resolveStepNames).not.toContain("Install focused release verifier dependency");
