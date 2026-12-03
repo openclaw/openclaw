@@ -185,13 +185,50 @@ describe("project access", () => {
     await expect(access(granted(303))).resolves.toBeUndefined();
     // Any verified account of the person may carry access.
     await expect(access(granted(202, 101))).resolves.toBe("granted");
-    // Without a GitHub repository to ask about, a grant cannot be verified.
-    await expect(
-      access(granted(101), { id: "local", source: "registered" } as ReturnType<typeof project>),
-    ).resolves.toBeUndefined();
+    // Local checkouts and other hosts have no GitHub account to check; the grant admits them.
+    const local = { id: "local", source: "registered" as const };
+    const gitlab = {
+      id: "gitlab",
+      source: "registered" as const,
+      originUrl: "https://gitlab.com/project-access-test/openclaworg.git",
+    };
+    await expect(resolveProjectAccess(cfg, local, granted(), { fresh: true })).resolves.toBe(
+      "granted",
+    );
+    await expect(resolveProjectAccess(cfg, gitlab, granted(), { fresh: true })).resolves.toBe(
+      "granted",
+    );
+    await expect(resolveProjectAccess(cfg, local, guest, { fresh: true })).resolves.toBeUndefined();
+    // Every github.com remote form is checked, not only the canonical HTTPS URL.
+    for (const originUrl of [
+      "git@github.com:project-access-test/openclaworg.git",
+      "github.com:project-access-test/openclaworg.git",
+      "ssh://git@github.com/project-access-test/openclaworg.git",
+      "http://github.com/project-access-test/openclaworg.git",
+      "https://GitHub.com./project-access-test/openclaworg.git",
+      "https://www.github.com/project-access-test/openclaworg.git",
+      "https://github.com:8443/project-access-test/openclaworg.git",
+    ]) {
+      await expect(
+        access(granted(), { ...project("openclaworg"), originUrl }),
+        originUrl,
+      ).resolves.toBeUndefined();
+    }
     expect(fetchImpl.mock.calls.map(([input]) => String(input))).toContain(
       "https://api.github.com/repos/project-access-test/openclaworg/collaborators/user101/permission",
     );
+    // A configured Enterprise host keeps its own name, including a `www.` prefix.
+    await expect(
+      resolveProjectAccess(
+        { gateway: { github: { host: "www.ghe.example.test" } } } as OpenClawConfig,
+        {
+          ...project("openclaworg"),
+          originUrl: "https://www.ghe.example.test/project-access-test/openclaworg.git",
+        },
+        granted(),
+        { fresh: true },
+      ),
+    ).resolves.toBeUndefined();
     // A github.com login says nothing about an Enterprise account of the same name.
     const enterprise = {
       gateway: {

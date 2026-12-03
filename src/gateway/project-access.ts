@@ -308,16 +308,38 @@ async function canGitHubAccountsReadOrigin(
   return false;
 }
 
-/** A role grant admits a private repository only for people GitHub also lets read it. */
+/** The host an origin points at, for HTTPS, ssh:// and scp-style (`user@host:path`) remotes. */
+function originHost(originUrl: string): string | undefined {
+  const trimmed = originUrl.trim();
+  // scp-style remotes may omit the user: `github.com:owner/repo`.
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)/u.exec(trimmed);
+  const host = (scp?.[1] ?? URL.parse(trimmed)?.hostname)?.toLowerCase();
+  // `github.com.` and `www.github.com` reach github.com; other hosts keep their names.
+  const name = host?.replace(/\.$/u, "");
+  return name === "www.github.com" ? "github.com" : name || undefined;
+}
+
+/** Whether an origin is on github.com or the configured GitHub host. */
+function isGitHubOrigin(cfg: OpenClawConfig, originUrl: string | undefined): boolean {
+  const host = originUrl ? originHost(originUrl) : undefined;
+  return host === "github.com" || host === resolveConfiguredGitHubHost(cfg);
+}
+
+/**
+ * A role grant admits local and non-GitHub projects as granted. A private GitHub
+ * repository also needs the person's own verified GitHub access.
+ */
 async function isGrantedWithGitHubAccess(
   cfg: OpenClawConfig,
   project: ProjectAccessTarget,
   requester: ProjectRequester,
   options: ProjectAccessOptions,
 ): Promise<boolean> {
+  if (requester.kind !== "operator" || !isProjectGranted(requester, project.id)) {
+    return false;
+  }
   return (
-    requester.kind === "operator" &&
-    isProjectGranted(requester, project.id) &&
+    !isGitHubOrigin(cfg, project.originUrl) ||
     (await canGitHubAccountsReadOrigin(cfg, project.originUrl, requester.githubAccountIds, options))
   );
 }
@@ -327,8 +349,8 @@ type ProjectAccessTarget = Pick<ProjectRegistryIdentity, "id" | "source" | "orig
 /**
  * Restricted requesters may use agent-workspace pseudo-projects (governed by
  * roles.agents), public GitHub repositories on the configured host, and
- * registry projects their role grants whose GitHub repository their verified
- * GitHub account can read.
+ * registry projects their role grants: local and non-GitHub projects as granted,
+ * GitHub repositories only when their verified GitHub account can read them.
  */
 export async function canRequesterUseProject(
   cfg: OpenClawConfig,

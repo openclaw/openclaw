@@ -285,6 +285,8 @@ test("role project grants open private projects only in isolated worktrees", asy
   const workspace = await initializeRepository(root, "workspace");
   const privateRepo = await initializeRepository(root, "private");
   const publicRepo = await initializeRepository(root, "public");
+  // A local checkout with no GitHub origin has no account to check.
+  const localRepo = await initializeRepository(root, "local");
   await publishOrigin(privateRepo, "openclaw/grant-private");
   await publishOrigin(publicRepo, "openclaw/grant-public");
   stubRepositoryVisibility(
@@ -295,6 +297,7 @@ test("role project grants open private projects only in isolated worktrees", asy
   await createSessionStoreDir();
   const privateProject = await registerProjectRegistry({ path: privateRepo, name: "private" });
   const publicProject = await registerProjectRegistry({ path: publicRepo, name: "public" });
+  const localProject = await registerProjectRegistry({ path: localRepo, name: "local" });
   const profile = syncGitHubIdentity({
     identity: { accountId: 4201, login: "grant-user" },
     authenticationAlias: { kind: "email", email: "project-grant@example.test" },
@@ -353,14 +356,20 @@ test("role project grants open private projects only in isolated worktrees", asy
   // Without a grant the public fallback is unchanged, including its direct checkout.
   expect(await listed()).toEqual(expect.arrayContaining([publicProject.id]));
   expect(await listed()).not.toContain(privateProject.id);
+  expect(await listed()).not.toContain(localProject.id);
   expect(await create(privateProject.id)).toEqual(unknown);
   const [publicOk, publicSession, publicError] = await create(publicProject.id);
   expect(publicOk, JSON.stringify(publicError)).toBe(true);
   expect(publicSession).not.toHaveProperty("worktree");
 
-  for (const projects of [[privateProject.id, "removed-project"], "*"] as const) {
+  for (const projects of [[privateProject.id, localProject.id, "removed-project"], "*"] as const) {
     await useConfig(typeof projects === "string" ? projects : [...projects]);
-    expect(await listed()).toEqual(expect.arrayContaining([privateProject.id, publicProject.id]));
+    expect(await listed()).toEqual(
+      expect.arrayContaining([privateProject.id, publicProject.id, localProject.id]),
+    );
+    const [localOk, localSession, localError] = await create(localProject.id);
+    expect(localOk, JSON.stringify(localError)).toBe(true);
+    expect(localSession).toHaveProperty("worktree");
     expect(
       await request("projects.checkoutOptions", { agentId: "main", projectId: privateProject.id }),
     ).toEqual([true, { current: false, worktree: true }, undefined]);
