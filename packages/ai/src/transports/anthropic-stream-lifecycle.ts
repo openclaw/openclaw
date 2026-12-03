@@ -97,7 +97,7 @@ type SentAnthropicRequest = {
 };
 
 /** Anthropic names a rejected item `messages.N`; only items before the newest message are history. */
-export function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
+function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
   const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
   return Number.isInteger(index) && index < sentMessages - 1 ? `messages.${index}` : undefined;
 }
