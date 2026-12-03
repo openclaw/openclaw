@@ -444,7 +444,7 @@ export class SidebarSessionProjection {
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
-  groupWindow?: { readers: Set<string>; pending?: Promise<void> };
+  groupWindow?: { readers: Set<string>; pending?: Promise<void>; frozen?: boolean };
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -562,12 +562,16 @@ export class SidebarSessionProjection {
       this.#heldSubtitles.delete(key);
     }
 
-    const { grouping } = input;
-    const roster = input.roster;
+    const { grouping, roster } = input;
     const grouped = !input.sections && grouping !== "none";
-    // Gateway appends carry the start offset; full list refreshes replace from zero.
     const scan = this.groupWindow;
-    const frozen = Boolean(grouped && scan && roster?.offset);
+    if (scan && previous && (changed("rows") || changed("roster"))) {
+      // Re-reading the same accumulated window at offset zero is not a disclosure action.
+      // A subsequent membership/activity change still gets ordinary live projection.
+      const appended = Boolean(roster?.offset && roster.offset !== previous.roster?.offset);
+      scan.frozen = appended || (scan.frozen && sameVisibleRows(input.rows, previous.rows));
+    }
+    const frozen = grouped && scan?.frozen;
     const hideEmptyGroups =
       input.listLoaded &&
       (input.emptyGroupsMode === "always" ||

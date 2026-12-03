@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import { bounds, sessionPage, withSessionPage } from "./session-management.compact.test-support.ts";
@@ -169,6 +170,21 @@ suite.define(() => {
           expect(await design.getByText("Late 0", { exact: true }).count()).toBe(0);
           expect(await size(inbox)).toBe(join ? "2" : "1");
           expect(await sidebar.locator(".sidebar-session-pagination--roster").count()).toBe(0);
+          const refresh = async (full: typeof rows) => {
+            await gateway.setMethodResponse("sessions.list", sessionPage(full, 0, full.length));
+            await evaluateControlUiContext(page, ({ sessions }) =>
+              sessions.refreshList({ agentId: "main", force: true, source: "sidebar" }),
+            );
+          };
+          if (!join) {
+            const headings = () =>
+              sidebar.locator(".sidebar-session-group-toggle").allTextContents();
+            const mounted = await headings();
+            // A new response for the same roster must keep both its heading order and its closed group.
+            await refresh(rows);
+            expect(await headings()).toEqual(mounted);
+            expect(await size(design)).toBe("24");
+          }
           expect(await research.getByText("Research note", { exact: true }).count()).toBe(0);
           await research
             .getByRole("button", { name: "Research", exact: true, expanded: false })
@@ -177,6 +193,10 @@ suite.define(() => {
           await design.getByRole("button", { name: "Show more", exact: true }).click();
           await expect.poll(() => size(design)).toBe("29");
           await design.getByText("Late 0", { exact: true }).waitFor();
+          if (!join) {
+            await refresh([row("Live arrival", "Inbox"), ...rows]);
+            await inbox.getByText("Live arrival", { exact: true }).waitFor();
+          }
           for (const offset of [first.length, last]) {
             expect(await gateway.getRequests("sessions.list", req(offset))).toHaveLength(1);
           }
