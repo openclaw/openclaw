@@ -7,6 +7,7 @@ export function prepareThinkingProfileFixture(params: {
   modelId: string;
   wireModelId?: string;
   catalogCanonicalModelId?: string;
+  runtime?: string;
   level: NonNullable<ProviderDefaultThinkingPolicyContext["modelProfileDefaultThinkingLevel"]>;
 }): PreparedCandidateModelProfile {
   const profileId = "openclaw/thinking-fixture";
@@ -32,7 +33,7 @@ export function prepareThinkingProfileFixture(params: {
       providerId: params.provider,
       canonicalModelId: params.modelId,
       wireModelId: params.wireModelId,
-      runtime: "embedded",
+      runtime: params.runtime ?? "embedded",
       task: "chat",
     }),
     catalogCanonicalModelId: params.catalogCanonicalModelId,
