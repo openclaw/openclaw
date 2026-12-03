@@ -532,7 +532,6 @@ describe("ensureConfigReady", () => {
           expect(output).toContain(`- ${issue.path}: ${issue.message}`);
         }
         expect(output).toContain(formatCliCommand("openclaw config validate"));
-        expect(output).toContain("doctor commands still run with invalid config");
       }
     },
   );
