@@ -452,12 +452,15 @@ describe("cron service timer seam coverage", () => {
   ] as const)(
     "persists script state on $status runs only",
     async ({ status, error, revision, errors }) => {
-      const job = await runStoredScript(createDueScriptJob({ now }), {
-        status,
-        error,
-        stateChanged: true,
-        state: { revision: 2 },
-      });
+      const job = await runStoredScript(
+        { ...createDueScriptJob({ now }), delivery: { mode: "none" } },
+        {
+          status,
+          error,
+          stateChanged: true,
+          state: { revision: 2 },
+        },
+      );
       expect(job?.state.triggerState).toEqual({ revision });
       expect(job?.state.consecutiveErrors ?? 0).toBe(errors);
     },
