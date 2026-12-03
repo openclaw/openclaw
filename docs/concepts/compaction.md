@@ -396,8 +396,10 @@ view of recent history. OpenClaw omits the oldest whole turns, keeps tool calls
 with their results, and preserves the system instructions and current request.
 An oversized historical turn may be omitted in full. This fallback does not
 rewrite saved messages or count a failed attempt as successful compaction.
-It shows a notice even with compaction notifications disabled; resend any
-essential details from omitted history. The bound applies to selected history,
+A turn that omits history shows a notice even with compaction notifications
+disabled; resend any essential details from omitted history. A context engine
+whose assembled context already fits omits nothing, so its turns show no notice
+while saved history stays over the limit. The bound applies to selected history,
 not the fixed instructions, tool definitions, or current request.
 
 For direct Anthropic API-key routes, cleared turn-scoped runtime-context contents

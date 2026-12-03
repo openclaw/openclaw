@@ -44,6 +44,8 @@ export function createAgentRunEventHandler(params: {
     params.turn.opts?.allowProgressCallbacksWhenSourceDeliverySuppressed !== true;
 
   let modelWaitText: string | undefined;
+  // Each retried attempt prepares the bounded history again; warn once per turn.
+  let contextBoundedNoticeSent = false;
   const currentMessageId =
     params.turn.sessionCtx.MessageSidFull ?? params.turn.sessionCtx.MessageSid;
   const deliverCompactionNoticePayload = async (noticePayload: ReplyPayload, label: string) => {
@@ -290,7 +292,10 @@ export function createAgentRunEventHandler(params: {
       return;
     }
     if (phase === "context_bounded") {
-      await sendCompactionUserNotices("context_bounded");
+      if (!contextBoundedNoticeSent) {
+        contextBoundedNoticeSent = true;
+        await sendCompactionUserNotices("context_bounded");
+      }
       return;
     }
     if (phase === "start") {

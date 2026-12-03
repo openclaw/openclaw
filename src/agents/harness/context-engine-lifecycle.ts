@@ -32,6 +32,7 @@ import {
   attachCompactionAccountingRecorder,
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
+import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import { estimateRenderedLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { stripRuntimeContextCustomMessages } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -351,6 +352,7 @@ export async function prepareHarnessContextEnginePrompt(
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
+    onAgentEvent?: RunEmbeddedAgentParams["onAgentEvent"];
     warn: (message: string) => void;
   },
 ): Promise<PreparedHarnessContextEnginePrompt> {
@@ -371,6 +373,7 @@ export async function prepareHarnessContextEnginePrompt(
     };
   }
   let snapshot: ContextEngineAssemblySnapshot | undefined;
+  let omittedHistory = false;
   const prepared = await runWithHarnessSourceFence(params, async () => {
     const tokenBudget = resolveAssemblyHistoryTokenBudget(
       params,
@@ -383,19 +386,21 @@ export async function prepareHarnessContextEnginePrompt(
     const preassemblyMessages = pipelineMessages.slice();
     // Repair before the final byte bound: synthetic results also consume budget.
     // Keep both operations inside the retained source-authority fence.
-    const prepareAssembly = (assembled: AssembleResult) =>
-      boundContextEngineAssembly(
-        {
-          ...assembled,
-          messages: params.repairToolUseResultPairing
-            ? sanitizeToolUseResultPairingForModel(assembled.messages, params.isOpenAIResponsesApi)
-            : assembled.messages,
-        },
+    const prepareAssembly = (assembled: AssembleResult) => {
+      const messages = params.repairToolUseResultPairing
+        ? sanitizeToolUseResultPairingForModel(assembled.messages, params.isOpenAIResponsesApi)
+        : assembled.messages;
+      const bounded = boundContextEngineAssembly(
+        { ...assembled, messages },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
         undefined,
         params.clearsTurnScopedSystemUpdates,
       );
+      // The byte bound only drops a prefix; oversized saved history alone omits nothing.
+      omittedHistory = bounded.messages.length < messages.length;
+      return bounded;
+    };
     let bounded: AssembleResult;
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(
@@ -428,6 +433,14 @@ export async function prepareHarnessContextEnginePrompt(
   });
   if (snapshot) {
     recordContextEngineAssemblySnapshot(snapshot);
+  }
+  if (omittedHistory) {
+    // The turn observer is advisory. Its failure must not abort the turn.
+    try {
+      await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
+    } catch (error) {
+      params.warn(`bounded context notice failed: ${String(error)}`);
+    }
   }
   return prepared;
 }

@@ -229,12 +229,9 @@ export async function runSessionCompactionIfNeeded(
     }
     entry = compactionStore[compactionSessionKey] ?? entry;
   }
+  // Assembly, not stored bytes, decides whether a turn omits history and owns that notice.
   const shouldCompactByTranscriptBytes =
     exceedsTranscriptByteThreshold && !transcriptByteCompactionLatched;
-  if (transcriptByteCompactionLatched) {
-    await notifyCompaction("context_bounded");
-    assertActive();
-  }
   const projectedTokenCount = resolveProjectedPromptTokens(
     freshPersistedTokens,
     promptTokenEstimate,
@@ -432,7 +429,7 @@ export async function runSessionCompactionIfNeeded(
       if (exceedsTranscriptByteThreshold) {
         await recordCompactionAccounting(expectedSession, undefined, undefined, 0);
         assertActive();
-        await notifyCompaction("context_bounded");
+        await notifyCompaction("incomplete");
         return compactionStore[compactionSessionKey] ?? entry;
       }
       await notifyCompaction("incomplete");
@@ -473,10 +470,7 @@ export async function runSessionCompactionIfNeeded(
       followupRun: params.followupRun,
     });
     assertActive();
-    const notice = resolveCompactionCompletionNotice(
-      result,
-      Boolean(transcriptByteCompactionLatch),
-    );
+    const notice = resolveCompactionCompletionNotice(result);
     await notifyCompaction(notice.phase, notice.text);
     assertActive();
     entry = compactionStore[compactionSessionKey] ?? entry;

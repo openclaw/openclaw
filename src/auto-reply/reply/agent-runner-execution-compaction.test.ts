@@ -57,9 +57,11 @@ function expectNotices(reply: ReturnType<typeof vi.fn>, texts: string[], address
 }
 
 describe("executeAgentTurn: compaction events", () => {
-  it("warns about omitted seed history without claiming a compaction", async () => {
+  it("warns once per turn about omitted history without claiming a compaction", async () => {
     const onCompactionNoticePayload = vi.fn();
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+      // A retried attempt prepares the same bounded history again.
+      await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
       await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
       return { payloads: [{ text: "final" }], meta: {} };
     });

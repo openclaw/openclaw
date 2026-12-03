@@ -40,20 +40,13 @@ export function formatCompactionStatus(
       : undefined;
 }
 
-export function resolveCompactionCompletionNotice(
-  result: EmbeddedAgentCompactResult,
-  contextBounded: boolean,
-): { phase: CompactionNoticePhase; text?: string } {
+export function resolveCompactionCompletionNotice(result: EmbeddedAgentCompactResult): {
+  phase: CompactionNoticePhase;
+  text?: string;
+} {
   const details = parseCompactionDetails(result.result?.details);
   if (details?.qualityDegraded) {
-    const text = compactionNoticeText("degraded", details.summaryRefused);
-    return {
-      phase: "degraded",
-      text: contextBounded ? `${text}\n\n${COMPACTION_NOTICE_TEXT.context_bounded}` : text,
-    };
-  }
-  if (contextBounded) {
-    return { phase: "context_bounded" };
+    return { phase: "degraded", text: compactionNoticeText("degraded", details.summaryRefused) };
   }
   const before = result.result?.tokensBefore;
   const after = result.result?.tokensAfter;

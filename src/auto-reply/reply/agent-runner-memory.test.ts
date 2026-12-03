@@ -1658,7 +1658,7 @@ describe("runMemoryFlushIfNeeded", () => {
     expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
 
-  it("reports bounded context when server compaction leaves oversized history", async () => {
+  it("reports completion when server compaction leaves oversized history", async () => {
     await writeTranscript([
       { type: "message", message: { role: "user", content: "x".repeat(5_000) } },
     ]);
@@ -1681,9 +1681,7 @@ describe("runMemoryFlushIfNeeded", () => {
       onCompactionNotice,
     });
 
-    expect(onCompactionNotice.mock.calls.map(([phase]) => phase)).toEqual([
-      "start",
-      "context_bounded",
-    ]);
+    // Assembly reports an omission only when it bounds this history.
+    expect(onCompactionNotice.mock.calls.map(([phase]) => phase)).toEqual(["start", "end"]);
   });
 });

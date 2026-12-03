@@ -355,12 +355,9 @@ it.each([
       role: "toolResult",
       toolCallId: "call-50",
     });
-    expect(
-      createCompactionNoticePayload(resolveCompactionCompletionNotice(result, false)).text,
-    ).toContain("Context trimmed because the summarizer refused");
-    expect(
-      createCompactionNoticePayload(resolveCompactionCompletionNotice(result, true)).text,
-    ).toContain("Continuing with bounded recent context");
+    expect(createCompactionNoticePayload(resolveCompactionCompletionNotice(result)).text).toContain(
+      "Context trimmed because the summarizer refused",
+    );
   },
 );
 
