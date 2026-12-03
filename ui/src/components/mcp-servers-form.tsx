@@ -37,8 +37,8 @@ function suggestedSecretName(name: string): string {
 
 function RedirectAddress(props: { url: string }) {
   return (
-    <div class="mcp-server-form__redirect">
-      <code>{props.url}</code>
+    <div class="row">
+      <code class="settings-row__desc">{props.url}</code>
       <CopyButton text={props.url} idleLabel={t("common.copy")} />
     </div>
   );
@@ -58,7 +58,12 @@ function GatewayLinkRedirectAddress() {
     <Show when={status.client()} fallback={t("common.offline")}>
       <Errored fallback={(error) => <span role="alert">{formatUiError(error())}</span>}>
         <Loading on={status.requestKey()} fallback={t("common.loading")}>
-          <Show when={address()} fallback={t("common.loading")}>
+          <Show
+            when={address()}
+            fallback={
+              status.pending() ? t("common.loading") : t("mcpServers.ownAppRedirectUnavailable")
+            }
+          >
             {(url) => <RedirectAddress url={url()} />}
           </Show>
         </Loading>
@@ -180,15 +185,15 @@ export function McpServersForm(props: {
       </label>
       <Show when={transport() !== "stdio"}>
         <details
-          class="mcp-server-form__own-app"
+          class="stack"
           open={ownApp()}
           onToggle={(event) => void openOwnApp(event.currentTarget.open)}
         >
-          <summary>{t("mcpServers.ownAppToggle")}</summary>
+          <summary class="settings-row__title">{t("mcpServers.ownAppToggle")}</summary>
           <Show when={ownApp()}>
-            <p>
+            <div class="settings-row__desc">
               {t("mcpServers.ownAppIntro")} <LearnMoreLink url={OWN_APP_DOCS_URL} />
-            </p>
+            </div>
             <label>
               <span>{t("mcpServers.ownAppClientId")}</span>
               <input
@@ -259,7 +264,7 @@ export function McpServersForm(props: {
                   autocomplete="off"
                   disabled={disabled()}
                 />
-                <small>{t("mcpServers.ownAppSecretSaved")}</small>
+                <small class="settings-row__desc">{t("mcpServers.ownAppSecretSaved")}</small>
               </label>
             </Show>
             <div class="mcp-server-form__field">

@@ -451,6 +451,9 @@ it.each([false, true])("logs in and probes (pre-registered client: %s)", async (
         const stderr = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
         await expect(run("login", "fixture")).rejects.toMatchObject({ code: 1 });
         expect(stderr).toHaveBeenCalledWith(expect.stringContaining(secretRef.id));
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringMatching(/set .*environment variable.*try signing in again/i),
+        );
         vi.stubEnv(secretRef.id, clientSecret);
       }
       logs.length = 0;

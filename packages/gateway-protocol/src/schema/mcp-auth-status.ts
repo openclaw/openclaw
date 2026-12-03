@@ -9,7 +9,7 @@ export const McpAuthStatusParamsSchema = closedObject({});
 /** Saved shared sign-ins, not service health. The Gateway clock owns grant expiry. */
 export const McpAuthStatusResultSchema = closedObject({
   /** The callback this Gateway uses for shared sign-in links, even before a server is added. */
-  linkRedirectUrl: NonEmptyString,
+  linkRedirectUrl: Type.Optional(NonEmptyString),
   servers: Type.Array(
     closedObject({
       serverName: NonEmptyString,

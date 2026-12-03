@@ -105,6 +105,15 @@ suite.define(() => {
               : new URL("/oauth/provider/callback", page.url()).href;
           await form.getByText(expectedRedirect, { exact: true }).waitFor();
           await ownApp.tap();
+          if (entry === "composer") {
+            await gateway.setMethodResponse("mcp.authStatus", { servers: [] });
+            await ownApp.tap();
+            await form
+              .getByText("This version of OpenClaw doesn’t provide a redirect address.")
+              .waitFor();
+            expect(await form.getByRole("button", { name: "Copy", exact: true }).count()).toBe(0);
+            await ownApp.tap();
+          }
           await name.fill(existing);
           await target.fill("https://another.example.invalid/mcp");
           await add.tap();

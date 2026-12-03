@@ -82,6 +82,7 @@ const EXCLUDED_SCHEMA_EXPORTS = [
   "RuntimeTargetIssueSchema",
   "SecretInputSchema",
   "SecretRefSchema",
+  "SecretStoreNameSchema",
   "SessionCatalogLocatorSchema",
   "SessionCatalogShareRouteSchema",
   "SessionFileContentEncodingSchema",

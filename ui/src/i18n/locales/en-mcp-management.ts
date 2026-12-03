@@ -29,6 +29,7 @@ const enMcp = {
     ownAppSecretName: mcpRuntimeCopy.mcpServers.ownAppSecretName,
     ownAppSecretSaved: mcpRuntimeCopy.mcpServers.ownAppSecretSaved,
     ownAppRedirect: mcpRuntimeCopy.mcpServers.ownAppRedirect,
+    ownAppRedirectUnavailable: mcpRuntimeCopy.mcpServers.ownAppRedirectUnavailable,
     ownAppSecretFailed: mcpRuntimeCopy.mcpServers.ownAppSecretFailed,
     nameInvalid: mcpRuntimeCopy.mcpServers.nameInvalid,
     targetInvalid: mcpRuntimeCopy.mcpServers.targetInvalid,
