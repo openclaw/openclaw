@@ -175,6 +175,20 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
+    @Test @MainActor func sidebarApprovalReservesItsOwnLineAtAccessibilitySizes() {
+        func height(needsApproval: Bool, size: DynamicTypeSize) -> CGFloat {
+            let title = Text(verbatim: "Review the revised onboarding checklist before the release")
+                .font(OpenClawType.subheadMedium)
+                .lineLimit(1)
+                .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
+                .environment(\.dynamicTypeSize, size)
+            return UIHostingController(rootView: title).sizeThatFits(in: CGSize(width: 240, height: 400)).height
+        }
+        for size in [DynamicTypeSize.accessibility1, .accessibility5] {
+            #expect(height(needsApproval: true, size: size) > height(needsApproval: false, size: size))
+        }
+    }
+
     @Test @MainActor func `transcript skeleton sits on the default rows and grows with dynamic type`() {
         func height(_ typeSize: DynamicTypeSize) -> CGFloat {
             let controller = UIHostingController(
