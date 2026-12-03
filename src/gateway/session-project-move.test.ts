@@ -18,6 +18,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadSessionEntryReadOnly,
+  readLatestSessionTranscriptReport,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -49,10 +50,10 @@ it.each([
       () =>
         withGatewayToolCallerIdentity(caller, () =>
           expect(
-            createSessionProjectTool({ senderIsOwner: true, sessionId: "fixture" }).execute(
-              "retained-move",
-              { action: "move", projectId: "fixture" },
-            ),
+            createSessionProjectTool({ sessionId: "fixture" }).execute("retained-move", {
+              action: "move",
+              projectId: "fixture",
+            }),
           ).rejects.toThrow("Home"),
         ),
     );
@@ -307,7 +308,6 @@ it.each([
                           sandbox,
                           sessionId: "carry",
                           runId,
-                          senderIsOwner: true,
                           onYield: () => operation.completeWithAfterClearBarrier(settled.promise),
                         }).execute("move-project", {
                           action: "move",
@@ -372,6 +372,18 @@ it.each([
           priorWorkspace: { worktreeId: worktree.id, workspaceDir: state.workspaceDir },
         });
         expect(loadSessionEntryReadOnly(target)?.pendingWorktree).toBeUndefined();
+        expect(
+          await readLatestSessionTranscriptReport({ ...target, sessionId: "carry" }, [
+            "openclaw.project-move",
+          ]),
+        ).toEqual({
+          ok: true,
+          value: {
+            customType: "openclaw.project-move",
+            content: "Moved to the carry project",
+            details: { projectName: "carry" },
+          },
+        });
         expect(await requireGit(worktree.path, ["rev-parse", "HEAD"])).toBe(carriedCommit);
         // In a sandbox the clone's own filter runs there, as the agent; never on the host.
         for (const marker of where === "host" ? markers : markers.slice(1)) {

@@ -1014,7 +1014,9 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.isError, forKey: .isError)
         if self.isNestedToolActivity {
             try container.encode("openclaw.nested-tool.v1", forKey: .customType)
-        } else if self.role == "custom", self.customType == "run-failed-before-reply" {
+        } else if self.role == "custom",
+                  ["run-failed-before-reply", "openclaw.project-move"].contains(self.customType)
+        {
             try container.encodeIfPresent(self.customType, forKey: .customType)
         }
         if self.isOwnerAborted {

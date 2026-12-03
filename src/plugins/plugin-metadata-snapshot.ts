@@ -119,6 +119,12 @@ export function finalizePluginMetadataSnapshot(
 export function restorePluginMetadataSnapshot(
   snapshot: Omit<PluginMetadataSnapshot, "normalizePluginId">,
 ): PluginMetadataSnapshot {
+  // Worker cloning thaws data; restore the new scalar payload's isolation before hooks see it.
+  for (const plugin of snapshot.manifestRegistry.plugins) {
+    if (plugin.manifestModelDefaults) {
+      freezeTrustedJsonSnapshot(plugin.manifestModelDefaults);
+    }
+  }
   return finalizePluginMetadataSnapshot({
     ...snapshot,
     normalizePluginId: createPluginRegistryIdNormalizer(snapshot.index, {
