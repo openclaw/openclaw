@@ -92,15 +92,7 @@ export function classifyBetaPromotionComparison(
 
 export function assertReleaseVersionStamps(
   files,
-  {
-    baseSha,
-    headSha,
-    version,
-    sourceVersion,
-    sourcePackage,
-    readSourceFile,
-    readSourceFiles = undefined,
-  },
+  { baseSha, headSha, version, sourceVersion, sourcePackage, readSourceFile, readSourceFiles },
 ) {
   for (const file of files) {
     const path = file.filename;

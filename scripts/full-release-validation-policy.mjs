@@ -211,7 +211,10 @@ export function classifyReleaseEvidenceComparison(
   if (comparison?.status !== "ahead" || comparison?.merge_base_commit?.sha !== baseSha) {
     throw new Error("changelog-only release evidence reuse failed commit comparison");
   }
-  return classifyReleaseNotesDelta(comparison.files, version);
+  return classifyReleaseNotesDelta(
+    Array.isArray(comparison.files) ? comparison.files : [],
+    version,
+  );
 }
 
 export function classifyFinalReleaseDelta(
@@ -220,8 +223,9 @@ export function classifyFinalReleaseDelta(
 ) {
   const notes = files.filter((file) => isReleaseChangelogPath(file.filename));
   if (notes.length) {
-    if (!notes.some((file) => file.filename === selectedEntry))
+    if (!notes.some((file) => file.filename === selectedEntry)) {
       throw new Error("missing selected release notes");
+    }
     classifyReleaseNotesDelta(notes, version);
   }
   if (notes.length !== files.length) {
@@ -241,7 +245,6 @@ export function classifyFinalReleaseDelta(
 }
 
 function classifyReleaseNotesDelta(files, version) {
-  files = Array.isArray(files) ? files : [];
   const changedPaths = files.map((file) => file.filename);
   const legacy = changedPaths.length === 1 && changedPaths[0] === "CHANGELOG.md";
   const split = isSplitChangelogEvidenceDelta(changedPaths, version);

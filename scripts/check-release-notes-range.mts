@@ -15,8 +15,12 @@ export function checkFinalReleaseNotes({
   targetSha,
 }: Record<"rootDir" | "repository" | "tag" | "targetSha", string>) {
   const release = parseReleaseVersion(tag.slice(1));
-  if (!release) throw new Error("Invalid release tag: " + tag);
-  if (classifyReleaseTrain(release) !== "stable") return;
+  if (!release) {
+    throw new Error("Invalid release tag: " + tag);
+  }
+  if (classifyReleaseTrain(release) !== "stable") {
+    return;
+  }
   const notes = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag });
   const recordedTarget = parseContributionRecordProvenance(notes.record ?? notes.section)?.target;
   if (
@@ -26,7 +30,7 @@ export function checkFinalReleaseNotes({
   ) {
     throw new Error("The release notes need an audited record on the final release's history.");
   }
-  return inspectCandidateChangelogRange({
+  inspectCandidateChangelogRange({
     rootDir,
     repository,
     recordedTarget,
@@ -38,7 +42,8 @@ export function checkFinalReleaseNotes({
 
 if (import.meta.main) {
   const [tag, targetSha, repository] = process.argv.slice(2);
-  if (!tag || !targetSha || !repository)
+  if (!tag || !targetSha || !repository) {
     throw new Error("Expected tag, release SHA and repository.");
+  }
   checkFinalReleaseNotes({ rootDir: process.cwd(), tag, targetSha, repository });
 }

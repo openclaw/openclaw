@@ -301,7 +301,7 @@ export function inspectCandidateChangelogRange({
       });
     } catch (cause) {
       throw new Error(
-        `The release notes do not cover the final code: ${compareUrl}. Refresh the notes and contribution record at the final code SHA. ${cause instanceof Error ? cause.message : cause}`,
+        `The release notes do not cover the final code: ${compareUrl}. Refresh the notes and contribution record at the final code SHA. ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause },
       );
     }

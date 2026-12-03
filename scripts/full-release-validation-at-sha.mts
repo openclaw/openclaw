@@ -907,7 +907,9 @@ function validatePublishCandidateChangelog(
       targetSha,
       changelogPaths: checked.changelogPaths,
     });
-    if (range.latestChangeOutsideChangelog) console.warn("Changelog warning: " + range.summary);
+    if (range.latestChangeOutsideChangelog) {
+      console.warn("Changelog warning: " + range.summary);
+    }
     for (const diagnostic of checked.releaseNotesProvenance.diagnostics ?? []) {
       console.warn("Changelog warning: " + diagnostic);
     }
