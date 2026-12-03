@@ -5,6 +5,7 @@ import { coreChannelTestInclude } from "../../test/vitest/vitest.channel-paths.m
 import { cliProcessTestFiles } from "../../test/vitest/vitest.cli-process-paths.mjs";
 import { commandsLightTestFiles } from "../../test/vitest/vitest.commands-light-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "../../test/vitest/vitest.database-worker-core-paths.mjs";
+import { filterFilesByPatterns } from "../../test/vitest/vitest.include-patterns.ts";
 import {
   isSharedVitestExcludedPath,
   sharedVitestExcludePatterns,
@@ -106,10 +107,11 @@ const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
     "test/vitest/vitest.ui-e2e.config.ts",
     () => {
       const patterns = [...controlUiE2eTestGlobs, ...getUiE2eRealGatewayTestFiles()];
-      return scheduledTrackedTestFiles().filter(
-        (file) =>
-          patterns.some((pattern) => matchesGlob(file, pattern)) &&
-          !scheduledE2eExcludes().some((pattern) => matchesGlob(file, pattern)),
+      return filterFilesByPatterns(
+        scheduledTrackedTestFiles(),
+        patterns,
+        scheduledE2eExcludes(),
+        matchesGlob,
       );
     },
   ],
@@ -117,21 +119,22 @@ const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
     "test/vitest/vitest.e2e.config.ts",
     () => {
       const realGatewayFiles = getUiE2eRealGatewayTestFiles();
-      return scheduledTrackedTestFiles().filter(
-        (file) =>
-          [
-            "test/**/*.e2e.test.ts",
-            "src/**/*.e2e.test.ts",
-            "packages/**/*.e2e.test.ts",
-            "src/gateway/gateway.test.ts",
-            BUNDLED_PLUGIN_E2E_TEST_GLOB,
-          ].some((pattern) => matchesGlob(file, pattern)) &&
-          ![
-            ...scheduledE2eExcludes(),
-            ...tuiPtyTestFiles,
-            ...controlUiE2eTestGlobs,
-            ...realGatewayFiles,
-          ].some((pattern) => matchesGlob(file, pattern)),
+      return filterFilesByPatterns(
+        scheduledTrackedTestFiles(),
+        [
+          "test/**/*.e2e.test.ts",
+          "src/**/*.e2e.test.ts",
+          "packages/**/*.e2e.test.ts",
+          "src/gateway/gateway.test.ts",
+          BUNDLED_PLUGIN_E2E_TEST_GLOB,
+        ],
+        [
+          ...scheduledE2eExcludes(),
+          ...tuiPtyTestFiles,
+          ...controlUiE2eTestGlobs,
+          ...realGatewayFiles,
+        ],
+        matchesGlob,
       );
     },
   ],
