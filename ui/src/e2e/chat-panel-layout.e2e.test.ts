@@ -177,10 +177,10 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
   for (const center of boxes.tabControlCenters) {
     expect(center).toBe(boxes.tabs.y + boxes.tabs.height / 2);
   }
-  // Left/bottom docking reserves the 28px Panels toggle plus its 4px gap in the frame.
+  // The right dock reserves the header grip extension; other docks reserve the Panels toggle.
   expect(boxes.toolbar.x).toBe(boxes.toolbarFrame.x);
   expect(boxes.toolbar.y).toBe(boxes.toolbarFrame.y);
-  expect(boxes.toolbarFrame.right - boxes.toolbar.right).toBe(dock === "right" ? 0 : 32);
+  expect(boxes.toolbarFrame.right - boxes.toolbar.right).toBe(dock === "right" ? 6 : 32);
   for (const [header, content] of [
     [boxes.toolbarFrame, boxes.main],
     [boxes.tabs, boxes.side],

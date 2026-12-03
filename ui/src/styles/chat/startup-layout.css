@@ -1086,29 +1086,33 @@ openclaw-chat-sidebar-region,
   overflow: hidden;
 }
 
-.sidebar-region--open:not(.sidebar-region--expanded) {
+/* Desktop keeps the same tracks while the panel moves; other layouts split only when open. */
+.sidebar-region--open:not(.sidebar-region--desktop, .sidebar-region--expanded) {
   grid-template-columns: minmax(0, 1fr) auto minmax(0, var(--side-panel-width));
-  grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas: "main-header divider side-header" "main divider side";
-}
 
-.sidebar-region--left.sidebar-region--open:not(.sidebar-region--expanded) {
-  grid-template-columns: minmax(0, var(--side-panel-width)) auto minmax(0, 1fr);
-  grid-template-areas: "side-header divider main-header" "side divider main";
-}
+  &.sidebar-region--left {
+    grid-template-columns: minmax(0, var(--side-panel-width)) auto minmax(0, 1fr);
+    grid-template-areas: "side-header divider main-header" "side divider main";
+  }
 
-.sidebar-region--bottom.sidebar-region--open:not(.sidebar-region--expanded),
-.sidebar-region--narrow.sidebar-region--open:not(.sidebar-region--expanded) {
-  /* Fit saved heights to short task panes without consuming the main content row. */
-  --side-panel-max-height: calc(
-    (100% - 2 * var(--rail-header-height) - var(--sidebar-divider-size)) * 0.6
-  );
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto auto minmax(
-      0,
-      min(var(--side-panel-height), var(--side-panel-max-height))
+  &.sidebar-region--bottom,
+  &.sidebar-region--narrow {
+    /* Fit saved heights to short task panes without consuming the main content row. */
+    --side-panel-max-height: calc(
+      (100% - 2 * var(--rail-header-height) - var(--sidebar-divider-size)) * 0.6
     );
-  grid-template-areas: "main-header" "main" "divider" "side-header" "side";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto minmax(
+        0,
+        min(var(--side-panel-height), var(--side-panel-max-height))
+      );
+    grid-template-areas: "main-header" "main" "divider" "side-header" "side";
+  }
+
+  &.sidebar-region--narrow {
+    grid-template-rows: auto minmax(0, 1fr) auto auto minmax(0, 1fr);
+  }
 }
 
 .sidebar-region [data-region="main"] {
@@ -1167,10 +1171,6 @@ openclaw-chat-sidebar-region,
 .sidebar-column__divider[orientation="horizontal"]::after {
   inset-block: auto 0;
   transform: none;
-}
-
-.sidebar-region--narrow.sidebar-region--open:not(.sidebar-region--expanded) {
-  grid-template-rows: auto minmax(0, 1fr) auto auto minmax(0, 1fr);
 }
 
 .chat-pane-primary-column {
@@ -1312,9 +1312,10 @@ openclaw-chat-sidebar-region,
   padding-inline-end: var(--desktop-toggle-space);
 }
 
-.sidebar-region--desktop.sidebar-region--external-toggle.sidebar-region--right.sidebar-region--side-visible
+/* Keep the raised toolbar out of the header half of the resize target. */
+.sidebar-region--desktop.sidebar-region--right.sidebar-region--side-visible
   > .sidebar-region__header {
-  padding-inline-end: 0;
+  padding-inline-end: var(--sidebar-divider-size);
 }
 
 /* Reserve inside the full-width rail so its occupied-tab border continues
@@ -1334,20 +1335,21 @@ openclaw-chat-sidebar-region,
   );
 }
 
-.sidebar-region--desktop.sidebar-region--open:is(
-    :not(.sidebar-region--expanded),
-    .sidebar-region--expanded-side
-  ) {
+.sidebar-region--desktop.sidebar-region--side-visible {
   --desktop-side-reserve: var(--side-panel-width);
   --desktop-divider-reserve: var(--sidebar-divider-size);
   --desktop-header-reserve: var(--desktop-header-height);
   --desktop-panel-start: calc(100% - var(--desktop-panel-width));
-  grid-template-columns: minmax(0, 1fr) var(--desktop-divider-reserve) minmax(
-      0,
-      var(--desktop-side-reserve)
-    );
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas: "main-header divider side-header" "main divider side";
+}
+
+/* Only the header grip extends towards chat. The body leaves the scrollbar and preview clear. */
+.sidebar-region--desktop.sidebar-region--right {
+  --sidebar-divider-size: 6px;
+
+  .sidebar-column__divider::before {
+    inset-inline-start: -6px;
+    height: var(--desktop-header-height);
+  }
 }
 
 .sidebar-region--desktop.sidebar-region--left {
@@ -1358,15 +1360,8 @@ openclaw-chat-sidebar-region,
   grid-template-areas: "side-header divider main-header" "side divider main";
 }
 
-.sidebar-region--desktop.sidebar-region--left.sidebar-region--open:is(
-    :not(.sidebar-region--expanded),
-    .sidebar-region--expanded-side
-  ) {
+.sidebar-region--desktop.sidebar-region--left.sidebar-region--side-visible {
   --desktop-panel-start: 0px;
-  grid-template-columns: minmax(0, var(--desktop-side-reserve)) var(
-      --desktop-divider-reserve
-    ) minmax(0, 1fr);
-  grid-template-areas: "side-header divider main-header" "side divider main";
 }
 
 .sidebar-region--desktop.sidebar-region--bottom {
@@ -1384,17 +1379,9 @@ openclaw-chat-sidebar-region,
   grid-template-areas: "main-header" "main" "divider" "side-header" "side";
 }
 
-.sidebar-region--desktop.sidebar-region--bottom.sidebar-region--open:is(
-    :not(.sidebar-region--expanded),
-    .sidebar-region--expanded-side
-  ) {
+.sidebar-region--desktop.sidebar-region--bottom.sidebar-region--side-visible {
   --desktop-side-reserve: min(var(--side-panel-height), var(--side-panel-max-height));
   --desktop-panel-top: calc(100% - var(--desktop-panel-height) - var(--desktop-header-height));
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) var(--desktop-divider-reserve) var(
-      --desktop-header-reserve
-    ) minmax(0, var(--desktop-side-reserve));
-  grid-template-areas: "main-header" "main" "divider" "side-header" "side";
 }
 
 .sidebar-region--desktop [data-region="side"],

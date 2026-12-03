@@ -134,20 +134,22 @@ suite.define(() => {
 
         const [panelBox, sideBox] = await Promise.all([bounds(panel), bounds(sidePanel)]);
         expect(Math.abs(sideBox.x + sideBox.width - panelBox.x)).toBeLessThanOrEqual(1);
+        const thread = await bounds(page.locator(".chat-thread:visible"));
+        expect(panelBox.x - (thread.x + thread.width)).toBeCloseTo(6, 0);
         expect(
           await shellNav.evaluate((element) => getComputedStyle(element).borderInlineEndWidth),
         ).toBe("1px");
         expect((await lineStyle(navigation)).width).toBe("1px");
         await expectHoverLine(sidePanel, "width");
 
-        const pointerBounds = await sidePanel.boundingBox();
-        await page.mouse.move(pointerBounds!.x + pointerBounds!.width / 2, pointerBounds!.y + 80);
+        // The header remains draggable beyond the narrower body grip.
+        await page.mouse.move(panelBox.x - 10, sideBox.y + 20);
         await page.mouse.down();
         await expect.poll(() => sidePanel.getAttribute("class")).toContain("dragging");
         expect(await sidePanel.evaluate((element) => element.matches(":focus-visible"))).toBe(
           false,
         );
-        await page.mouse.move(pointerBounds!.x - 20, pointerBounds!.y + 80);
+        await page.mouse.move(panelBox.x - 30, sideBox.y + 20);
         await page.mouse.up();
 
         await navigation.focus();
