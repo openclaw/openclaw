@@ -36,8 +36,9 @@ conversation command or active-run control; valid captured notes remain saved.
 If you have not configured models and `tools.media.audio.enabled` is not `false`, OpenClaw auto-detects in this order and stops at the first working option:
 
 1. **Active reply model**, when its provider supports audio understanding.
-2. **Configured provider auth** — any `models.providers.*` entry with auth available for a provider that supports audio transcription. This is checked before local CLIs, so a configured API key always wins over a local binary on `PATH`.
-   Provider priority when multiple are configured: Groq, OpenAI, xAI, Deepgram, Google, SenseAudio, ElevenLabs, Mistral.
+2. **Configured provider auth** — any provider with auth available (a `models.providers.*` entry, an auth profile, or an environment key) whose plugin supports audio transcription. Bundled and installed plugins both count. This is checked before local CLIs, so a configured API key always wins over a local binary on `PATH`.
+   The examples on this page cover only some providers. Every provider whose plugin supports audio transcription works here, including [OpenRouter](/providers/openrouter#speech-to-text-inbound-audio) and [DeepInfra](/providers/deepinfra). The [provider support matrix](/nodes/media-understanding#provider-support-matrix) lists the bundled ones, and `openclaw capability audio providers` lists the audio providers on this host and which ones are configured.
+   Order: providers listed under `models.providers` come first, in config order. Other audio providers with auth available follow when their plugin declares an audio auto-detection priority, lowest priority first; ties break alphabetically by provider id. A provider without one, such as ClawRouter, runs only when it is listed under `models.providers` or in `tools.media.models`. To pick a provider yourself, add an audio entry to `tools.media.models`.
 3. **Local CLIs** (only if no provider auth resolved). OpenClaw builds an ordered fallback list:
    - `whisper-cli`, before CPU defaults only when an earlier model invocation in the current process observed Metal or CUDA
    - `sherpa-onnx-offline` on its default CPU provider (requires `SHERPA_ONNX_MODEL_DIR` with `tokens.txt`, `encoder.onnx`, `decoder.onnx`, and `joiner.onnx`)
@@ -71,9 +72,12 @@ The provider inventory reports the local fallback winner separately from global 
 OpenAI audio uses the standard `/v1/audio/transcriptions` endpoint with the
 selected API-key or ChatGPT/Codex OAuth profile. An OAuth login can transcribe
 when the account permits it; access, quota, and billing remain account-specific.
-The default model is `gpt-4o-transcribe`; configured models, prompts, and language
+The default model is `gpt-transcribe`; configured models, prompts, and language
 hints are sent through the same multipart request for either credential class.
 Custom endpoints and request overrides require an API-key profile.
+OpenClaw explicitly requests JSON for `gpt-transcribe`, including namespaced
+model IDs such as `openai/openai/gpt-transcribe`, so proxies such as LiteLLM
+do not default to the unsupported `verbose_json` format.
 
 Automatic selection can try another provider or local backend when the OpenAI
 plugin rejects authentication or configuration before uploading audio. The
@@ -136,7 +140,7 @@ installation, run them once for that agent.
          models: [
            {
              provider: "openai",
-             model: "gpt-4o-transcribe",
+             model: "gpt-transcribe",
              profile: "openai:audio",
              baseUrl: "https://api.openai.com/v1",
              capabilities: ["audio"],
@@ -154,8 +158,9 @@ installation, run them once for that agent.
 The `profile` field is not required when OpenClaw can unambiguously select a
 compatible API-key profile, but it is strongly recommended. Explicit selection
 keeps audio routing fixed if another OpenAI API-key profile exists now or
-is added later. The auth order still keeps the OAuth profile first for ordinary
-provider resolution.
+is added later. If the pinned key is rate-limited, that model entry reports the
+rate limit instead of retrying with an environment key. The auth order still
+keeps the OAuth profile first for ordinary provider resolution.
 
 <Warning>
 Do not set `models.providers.openai.apiKey` merely to enable transcription on an
@@ -172,7 +177,7 @@ provider-wide rather than scoped to the audio model entry.
   tools: {
     media: {
       models: [
-        { provider: "openai", model: "gpt-4o-transcribe", capabilities: ["audio"] },
+        { provider: "openai", model: "gpt-transcribe", capabilities: ["audio"] },
         {
           type: "cli",
           command: "whisper",
@@ -181,7 +186,7 @@ provider-wide rather than scoped to the audio model entry.
           capabilities: ["audio"],
         },
       ],
-      audio: { enabled: true, preferredModel: "openai/gpt-4o-transcribe" },
+      audio: { enabled: true, preferredModel: "openai/gpt-transcribe" },
     },
   },
 }
@@ -260,7 +265,7 @@ provider-wide rather than scoped to the audio model entry.
 - The built-in audio size cap is 20MB. An entry-level `maxBytes` override can change it; oversize audio is skipped for that model and the next entry is tried.
 - Audio files below 1024 bytes are skipped before provider/CLI transcription.
 - Default `maxChars` for audio is **unset** (full transcript). Set `tools.media.audio.maxChars` or per-entry `maxChars` to trim output.
-- OpenAI auto-detect default is `gpt-4o-transcribe`; set `model: "gpt-4o-mini-transcribe"` for a cheaper/faster option.
+- OpenAI auto-detect default is `gpt-transcribe`; set `model: "gpt-4o-mini-transcribe"` for a cheaper/faster option.
 - Transcript is available to templates as `{{Transcript}}`.
 - `tools.media.audio.echoTranscript` is off by default; `echoFormat` accepts a `{transcript}` placeholder.
 - Telegram echoes with an account, chat, and source message ID use the durable outbound queue to suppress same-source replays. Completed receipts are retained for 24 hours, capped at 2,000 receipts across Telegram transcript echoes; replay after pruning can echo again. If durable admission fails, the keyed echo is skipped while transcription and agent replies continue.

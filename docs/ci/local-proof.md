@@ -8,6 +8,11 @@ read_when:
 
 ## Local equivalents
 
+Changed-file, backport, and Plugin SDK comparisons acquire missing commit objects
+from `origin` with normal history negotiation before reading their trees. They
+retain the clone's blob filter, refs, and `FETCH_HEAD`; unavailable local ref names
+remain errors. Local-availability probes do not fetch implicitly.
+
 Strict managed commands join their process group and captured output before
 releasing temporary resources. A leader can exit before an unreferenced helper
 finishes responding to stdin EOF, so normal POSIX exit reserves half the existing
@@ -142,6 +147,43 @@ Missing active translations or resources, active placeholder drift, invalid
 artifact syntax, and other generated-output differences remain blocking. Generator sync
 and the standalone Android and Apple checks retain their strict behavior.
 
+### Independent full-check stages
+
+`pnpm check --stage <name>` selects from the existing `preflight`, `typecheck`,
+`lint`, and `policy` stages. Repeat the option to select several stages; execution
+keeps canonical order and runs each selected stage once. Omitting the option
+retains the complete check. `--base`, `--include-test-types`, and
+`--include-architecture` keep their usual meaning.
+
+The npm source preflight uses five isolated workers: ordered `preflight` and
+`policy` in one invocation, full production/test `typecheck`, core lint, plugin
+lint, and scripts lint with controller, i18n, stylesheet, and formatting checks.
+The lint workers reuse the canonical `--only` selectors; per-runner shard and
+memory limits stay unchanged. The aggregate source receipt requires every
+worker to succeed. This trades three extra checkout/install setups for overlap,
+not less source coverage or guaranteed full-release wall-time savings.
+
+Frozen sources whose successful help output does not advertise `--stage`, or
+whose lint runner lacks `--only` selectors, run the original complete check
+once in the guards worker instead. The other workers report an intentional
+no-op. Capability-probe failures remain failures.
+
+### Delegating changed compilers in CI
+
+`check:changed --delegate-compilers` retains the selected formatting, lint, guards,
+owner tests, and graph-boundary check. The changed-check planner exposes the removed
+compiler work as `delegatedTypeGraphs`; it does not infer compiler commands from
+printed output. Narrow core-test checks keep their shared boundary inventory inline.
+The aggregate `tsgo:all` project-reference build also stays inline.
+
+A CI caller must give `ci-check-plan` the same exact changed paths and base commit,
+with `typeGraphBoundaryOwner: "changed-check"`, then execute every returned type row
+through the native compiler runner. Pass those paths explicitly to `check:changed`
+so both planners use the same scope rather than a separate trivia-filtered diff.
+Keep noncompiler checks in the changed-check lane; do not also select a native lint
+lane. Compiler jobs and the changed-check job are all required for success. Omitting
+compiler jobs is not successful changed-file proof. The default CLI is unchanged.
+
 ### Opt-in compiler evidence
 
 Keep `pnpm check:timed` (or `check:changed --timed`) for stage timings and
@@ -266,9 +308,6 @@ pre-commit run zizmor --all-files
 
 ## Surface ratchets
 
-Release branches keep line limits non-blocking and skip line-count ratchets, except explicit pruning.
-Oxlint emits line-limit warnings rather than disabling the rules, so existing
-size suppressions remain valid while unused non-size suppressions still fail.
 Size, length, count, and measured performance limits are errors locally and
 warnings in GitHub Actions. `scripts/lib/check-limits.mts` owns this decision
 using GitHub's `GITHUB_ACTIONS=true` signal. `CI=1` alone does not soften checks:
@@ -276,86 +315,42 @@ local test runners and delegated local checks also set it. Each CI violation
 emits a file-associated GitHub warning at column zero and a job-summary entry.
 Docker proof wrappers carry the signal and relay their summaries to the runner.
 
-Oxlint keeps configured line caps and exclusions: 700 counted lines for ordinary
-TypeScript, 800 for JavaScript modules, and 1,000 for tests, with the existing
-explicit overrides. Standalone local lint reports errors. In `check:changed`,
-lint reports `max-lines` errors for selected changed files and warnings for
-untouched files included by a broader lint lane. The broad scan still reports
-semantic errors everywhere it runs. Empty or oversized change scopes, changes to
-lint configuration or dependencies, and configurations with inherited limits
-keep strict local enforcement. CI uses a temporary configuration that changes
-only enabled size-rule severity to warning. SwiftLint likewise
-reports native length, nesting, complexity, and count limits as CI warnings;
-semantic lint errors remain blocking.
-
-`pnpm check`, `pnpm check:changed`, and `pnpm check:line-cap-ratchet --base <commit>`
-reject new over-cap files and growth above inherited over-cap debt locally. The
-PR `checks-fast-baseline-ratchets` job reports this growth as warnings. Renames
-compare against the old path; unchanged or shrinking over-cap files pass the
-ratchet. Measurement uses oxlint's actual caps and comment/blank-line exclusions
-and neutralizes suppression directives only in temporary measurement copies.
-Current files are measured first; historical source and rename detection are
-needed only for files that still exceed their cap, avoiding unused blob downloads
-in partial clones.
-Main-push CI does not run the PR growth comparison; ordinary lint still reports
-all unsuppressed over-cap files.
+SwiftLint reports native character-length, nesting, complexity, and count limits
+as CI warnings; semantic lint errors remain blocking.
 
 `pnpm check:baseline-ratchets --base <commit> --no-merge-base` runs the CI
 ratchets in two managed child slots, retaining all results after ordinary
-failures. `RATCHET_PR_HEAD_SHA` adds the existing PR-only line-cap comparison.
-The database-worker inventory starts first and shares the runner with at most
-one smaller check; it never runs two semantic inventories concurrently. When
-the complete current and historical source snapshots have identical paths and
-contents, its fresh current analysis also supplies the comparison counts.
+failures.
+One slot runs the database-worker inventory, the database-dialect ratchet and
+the Plugin SDK surface budget in sequence, so their large TypeScript snapshots
+never overlap. The other slot runs smaller checks, including the Plugin SDK
+export check; both slots drain that queue once the large checks finish. Every PR
+runs both SDK checks: the SDK import closure reaches far outside
+`src/plugin-sdk`, so no changed-path rule can tell which changes move it.
+When current and historical source snapshots have identical paths and contents,
+the worker inventory reuses its fresh current analysis for comparison counts.
 Changed snapshots retain both full analyses and historical-cache validation.
 Frozen targets without the aggregate command retain their original commands.
 
-<a id="test-line-budget" />
+`pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
+pins outside the session-store owner. Direct `null`/`undefined` presence checks
+do not compare identities and are excluded; adjacent comparisons between IDs
+and explicit pin names still count. Its per-file allowlist may only shrink.
+After removing counted sites, run the checker with `--prune` and verify again
+without pruning.
 
-`pnpm check:test-lines-ratchet` compares total tracked test lines with the
-fixed integer in `config/test-lines-baseline.txt` plus the sum of tracked
-`config/test-lines-allocations/*.txt` records. Each record contains one
-non-negative integer, with optional `#` comments. For justified net regression
-growth, use a unique record and explain its necessity in the PR. Independent
-changes use separate records instead of editing the shared scalar.
+`pnpm check:provider-branching-ratchet` rejects growth in request and history
+branches keyed on a provider id, model id, API name or URL in `src/agents`,
+`packages/ai`, `packages/llm-core` and the provider replay helpers. Declare the
+behavior as model compat in the owning plugin instead. Its per-file allowlist
+may only shrink; after removing branches, run the checker with `--prune`.
 
-The checker counts literal newline bytes, like `wc -l`, in
-`*.test.{ts,tsx,mts,mjs,js,cjs}`, `*.test-support.ts`,
-`*test-helpers*`, and `**/test-support/**`. In `checks-fast-baseline-ratchets`, an
-over-ceiling tree fails only when this change's net test-line delta against the
-comparison base is positive; non-growing changes pass with an over-ceiling notice,
-while runs without a base retain the absolute ceiling check.
-
-When allocation keys or values change, positive effective-ceiling growth must
-not exceed positive net test-line growth against the same comparison base.
-This includes scalar changes in the same diff, prevents overlapping grants
-from counting the same growth twice, and does not forgive inherited debt.
-Comments do not change credit. Untracked records are ignored; `--staged` reads
-the index exactly. Scalar-only raises retain the explicit review-owned warning
-route and need approval under the
-[testing policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#baseline-and-expected-failure-exceptions).
-
-`pnpm check:test-lines-ratchet --prune` folds the measured total into the scalar
-and removes tracked allocation records, even at zero slack. The effective ceiling
-never increases; the scalar can rise when it absorbs existing allocations.
-Commit the scalar and record deletions together. Pruning refuses an over-budget
-tree or `--staged`, and preserves untracked files. A branch based before pruning
-can add credit only for its new test growth, not reuse the folded allocations.
-
-The max-lines suppression inventory and the environment-variable count budget
-must describe the tree, and that check blocks in GitHub Actions as well as
-locally: an unlisted suppression, a stale inventory entry, or an `OPENCLAW_*`
-count that differs from the budget fails everywhere. Warning-only drift on
-`main` would otherwise fail every later local check for unrelated branches.
-Growth of either inventory relative to the merge base follows the severity
-policy above. A renamed suppressed file moves its inventory entry. After removing
-a suppression, remove its stale entry from `config/max-lines-baseline.txt`, or
-run `pnpm check:max-lines-ratchet --prune`. Keep the inventory shrinking;
-warning status does not authorize new suppressions or higher caps. The
-environment budget counts distinct `OPENCLAW_*` names in production `src/`,
-`packages/`, and `extensions/` source, excluding tests and QA Lab. Update
-`config/env-var-count-budget.txt` in the change that adds or removes a name;
-raising it needs owner approval.
+The environment-variable budget counts distinct `OPENCLAW_*` names in authored
+production source under `src/`, `packages/`, and `extensions/`, excluding tests
+and QA Lab. If the count differs from `config/env-var-count-budget.txt`, the
+check fails both locally and in GitHub Actions. Update the budget in the same
+change that adds or removes a name. A repository maintainer can approve an
+increase; growth relative to the comparison base follows the severity policy above.
 
 The policy also covers numeric bundle, declaration, package, startup memory,
 CPU, timing, and test-root budgets. Measurements and thresholds are unchanged.
@@ -449,14 +444,23 @@ Local changed-test routing lives in `scripts/test-projects.test-support.mts` and
 
 Follow the canonical
 [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#proof-policy).
-For its remote exceptions, `.crabbox.yaml` defaults to `blacksmith-testbox`.
-That workflow hydrates credentials: untrusted contributor/fork code requires
+For its remote exceptions, `.crabbox.yaml` defaults to `boat` and local Actions
+hydration. The OpenClaw wrapper selects `class: fast` (8 vCPU / 16 GB) for new
+Boat leases unless sizing or an alternate `CRABBOX_CONFIG` is explicit. The
+repository keeps `class: standard`: native Crabbox uses 4 vCPU / 8 GB on Boat,
+and other providers retain their existing sizing. New AWS Linux builds require
+16 GiB by default ([remote proof](/reference/test/remote-proof)). Boat account environment secrets
+are disabled with `asciiBox.noEnv`; `asciiBox.noSnapshots` disables snapshots and
+`asciiBox.visibility: private` keeps new VMs private. The configured Crabbox
+environment allowlist still applies. Explicit Blacksmith Testbox workflows
+hydrate credentials: untrusted contributor/fork code requires
 secretless fork CI or sanitized direct AWS, never local execution or Testbox.
 The wrapper uses the bundled Crabbox plugin's binary manager. All providers and
-cloud-worker profiles require Crabbox 0.80.0 or newer. This includes task-owned
+cloud-worker profiles require Crabbox 0.83.2 or newer. This includes task-owned
 Testbox SSH teardown, which prevents persistent SSH masters from keeping idle
-Testboxes alive. Missing or older binaries use a verified managed 0.80.0 release
-before provider discovery or lease work. The original binary stays untouched.
+Testboxes alive, and verified Boat cleanup when stopping a VM deletes it. Missing
+or older binaries use a verified managed 0.83.2 release before provider discovery
+or lease work. The original binary stays untouched.
 
 For native Linux/WSL command-lifecycle or cancellation proof, verify the selected
 binary's runtime pack before allocating a lease. Use a complete matching Crabbox
@@ -473,15 +477,12 @@ Provider readiness and broker authentication still determine
 which configured backend can run the proof.
 The check workflow hydrates its pinned dispatch commit with a depth-1 checkout;
 the changed gate later reconstructs the exact merge base and synced final tree.
-Routine dispatched check leases request `blacksmith-16vcpu-ubuntu-2404` through
-`ci-check-testbox.yml`, with a 60-minute total GitHub job deadline including
+Standard dispatched check leases request `blacksmith-4vcpu-ubuntu-2404` through
+`ci-check-testbox.yml`, with a default 60-minute total GitHub job deadline including
 hydration. The explicit `ci-check-high-memory-testbox.yml` workflow requests
-`blacksmith-32vcpu-ubuntu-2404` and retains 240 minutes for memory-heavy full-suite
+`blacksmith-8vcpu-ubuntu-2404` and retains 240 minutes for memory-heavy full-suite
 gates. Select it only for a justified memory need, not merely for more time; see
 [Testbox runner sizing](/reference/test/remote-proof#testbox-runner-sizing).
-A native capacity check measured eight CPUs and 30.95 GiB of memory on the
-32-class, compared with 15.42 GiB on the 16-class. This supplies headroom for
-isolated runtime validation without increasing the number of jobs or workers.
 Workloads still admit work from observed resources; the runner label is not a
 capacity guarantee. PR hydration checks remain on `ubuntu-24.04`.
 
@@ -489,16 +490,16 @@ The outer GitHub deadline can terminate active SSH commands. Both profiles have
 a separate 15-minute idle limit; active SSH prevents idle expiry, not the outer
 job deadline. Individual test deadlines also remain separate limits. The standard
 workflow accepts an explicit `timeout_minutes` input up to 240 minutes, but
-managed Crabbox 0.80.0 does not forward arbitrary workflow inputs, including
+managed Crabbox 0.82.0 does not forward arbitrary workflow inputs, including
 `timeout_minutes`, and `--ttl` does not extend a Testbox job. Plan routine proof
 within its total-job budget rather than treating TTL or a larger runner as a
 deadline override.
 Sanitized AWS runs set `CRABBOX_ENV_ALLOW=CI`, pass
 `--no-hydrate`, and use a fresh temporary remote `HOME`; this prevents the repo
 `OPENCLAW_*` allowlist and existing auth profiles from reaching untrusted code.
-They use a newly warmed lease dedicated to that untrusted source, never a
-trusted or previously hydrated lease. Launch an installed trusted Crabbox
-binary from a clean trusted `main` checkout and fetch only the remote PR with
+Follow the [untrusted AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds)
+for a lease dedicated to that source, never a trusted or previously hydrated lease.
+Run the installed trusted Crabbox binary from clean `main` to fetch the remote PR with
 `--fresh-pr`; never execute the untrusted checkout's wrapper or config locally.
 Unset `CRABBOX_AWS_INSTANCE_PROFILE` and stop unless resolved
 `aws.instanceProfile` is empty. Before any install/test, use trusted
@@ -626,14 +627,15 @@ node scripts/crabbox-wrapper.mjs run --help | sed -n '1,120p'
 The repo wrapper validates the selected Crabbox binary and provider before running. In Codex worktrees or linked/sparse checkouts, avoid the local `pnpm crabbox:run` script because pnpm may reconcile dependencies before Crabbox starts; invoke the node wrapper directly instead:
 
 ```bash
-node scripts/crabbox-wrapper.mjs run --provider blacksmith-testbox --timing-json --shell -- "pnpm test <path-or-filter>"
+node scripts/crabbox-wrapper.mjs run --timing-json --shell -- "pnpm test <path-or-filter>"
 ```
 
 A supported sibling or `PATH` binary can run directly. The wrapper automatically
 replaces an outdated selection with the plugin-managed binary; rebuilding the
 sibling checkout is no longer a prerequisite for proof.
 
-The `blacksmith:` block in `.crabbox.yaml` pins the org, workflow, and job defaults.
+For explicitly selected Testbox proof, the `blacksmith:` block in `.crabbox.yaml`
+pins the org, workflow, and job defaults.
 The wrapper enforces workflow ref `main` while syncing the selected local source,
 so the explicit flags below are optional. Explicit clean-machine changed-gate parity:
 
@@ -730,8 +732,8 @@ mismatched tree, or silently switch providers.
 Untrusted contributor/fork code must use
 `CRABBOX_ENV_ALLOW=CI`, `--provider aws --no-hydrate`, and a fresh
 temporary remote `HOME` for every command; install dependencies inside that
-sanitized command before testing. Reuse only a newly warmed lease dedicated to
-the same untrusted source; never a trusted or previously hydrated lease. Never
+sanitized command before testing. Follow the [AWS build warmup](/reference/test/remote-proof#untrusted-aws-builds);
+reuse only its dedicated lease for the same untrusted source. Never
 execute the untrusted checkout's wrapper or config locally: launch the installed
 trusted Crabbox binary from clean trusted `main` and pass `--fresh-pr` on every
 run. Keep `CRABBOX_AWS_INSTANCE_PROFILE` unset, reject a non-empty resolved
@@ -747,19 +749,20 @@ Crabbox path before treating a direct Blacksmith run as maintainer proof.
 
 For admission/queue handling, follow the canonical proof policy above.
 For explicitly selected AWS capacity, use the
-[direct-provider commands](https://github.com/openclaw/openclaw/blob/main/.agents/skills/crabbox/references/operations.md#direct-aws).
+[direct-provider commands](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/references/providers-and-desktop.md#direct-aws).
 
-Under AWS pressure, avoid `class=beast` unless the task really needs 48xlarge-class CPU. A `beast` request starts at 192 vCPUs and is the easiest way to trip regional EC2 Spot or On-Demand Standard quota. The repo-owned `.crabbox.yaml` defaults to `class: standard`, on-demand market, and `capacity.hints: true` so brokered AWS leases print selected region/market, quota pressure, Spot fallback, and high-pressure class warnings. Use `fast` for heavier broad checks, `large` only after standard/fast are not enough, and `beast` only for exceptional CPU-bound lanes such as full-suite or all-plugin Docker matrices, explicit release/blocker validation, or high-core performance profiling. Do not use `beast` for `pnpm check:changed`, focused tests, docs-only work, ordinary lint/typecheck, small E2E repros, or Blacksmith outage triage. Use `--market on-demand` for capacity diagnosis so Spot market churn is not mixed into the signal.
+Under AWS pressure, avoid `class=beast` unless the task really needs 48xlarge-class CPU. A `beast` request starts at 192 vCPUs and is the easiest way to trip regional EC2 Spot or On-Demand Standard quota. The repo-owned `.crabbox.yaml` keeps `class: standard` for explicit AWS proof; on-demand market and `capacity.hints: true` retain AWS capacity diagnostics. Use `fast` for heavier broad checks, `large` only after standard/fast are not enough, and `beast` only for exceptional CPU-bound lanes such as full-suite or all-plugin Docker matrices, explicit release/blocker validation, or high-core performance profiling. Do not use `beast` for `pnpm check:changed`, focused tests, docs-only work, ordinary lint/typecheck, small E2E repros, or Blacksmith outage triage. Use `--market on-demand` for capacity diagnosis so Spot market churn is not mixed into the signal.
 
 `.crabbox.yaml` owns provider, sync, and GitHub Actions hydration defaults. Crabbox sync never transfers `.git`, so the hydrated Actions checkout keeps its own remote Git metadata instead of syncing maintainer-local remotes and object stores, and the repo config additionally excludes local runtime/build artifacts (such as `.artifacts` and test reports) that should never be transferred. `.github/workflows/crabbox-hydrate.yml` owns checkout, Node/pnpm setup, `origin/main` fetch, and the non-secret environment handoff for owned-cloud `crabbox run --id <cbx_id>` commands.
 
-Direct leases require Crabbox 0.80.0 or newer. TTL counts from creation, including hydration; idle timeout counts inactivity. The earlier deadline wins. Defaults are 30 minutes each, with a four-hour maximum unless an owner or organization override allows more. Effective policy may clamp requests and live leases; inspect the lease and read policy notices. The Azure `prewarm` and `changed` jobs request four hours total and 90 minutes idle explicitly. The hydration workflow's keepalive holds its Actions job open; it does not renew a Crabbox lease. `keep` and `stop: never` do not prevent expiry.
+Direct leases require Crabbox 0.83.2 or newer. TTL counts from creation, including hydration; idle timeout counts inactivity. The earlier deadline wins. Defaults are 30 minutes each, with a four-hour maximum unless an owner or organization override allows more. Effective policy may clamp requests and live leases; inspect the lease and read policy notices. The Boat `prewarm` and `changed` jobs request four hours total and 90 minutes idle explicitly. The hydration workflow's keepalive holds its Actions job open; it does not renew a Crabbox lease. `keep` and `stop: never` do not prevent expiry.
 
 Plain heartbeats, setup, synchronization, and desktop activity do not extend total lifetime. `run` may extend only while a command executes, subject to provider support, budget, and policy. Creation-fixed providers need sufficient TTL at allocation. `directLeases: deny` requires the configured coordinator route. Do not change providers to avoid that policy. `crabbox list --retained` adds kept terminal resources with unconfirmed cleanup to the default live listing; use exact-ID inspection and a waiting stop to prove cleanup.
 
 Linux hydration keeps physical workspace `node_modules` directories and pnpm's
-default `.pnpm` virtual store. Only the package-content store uses the persistent
-`/var/cache/crabbox/pnpm/store` volume; its fallback lives at
+default `.pnpm` virtual store. Providers with cache-volume support can persist the
+package-content store at `/var/cache/crabbox/pnpm/store`; Boat uses lease-local
+disk, not the optional 80/40-GB volumes. The fallback store lives at
 `.cache/openclaw-pnpm-store` beside the workspace dependencies. Ordinary POSIX
 sync preserves these ignored directories, so frozen reinstalls and later build
 commands use the same owned install. Hydration checks the tooling loader before

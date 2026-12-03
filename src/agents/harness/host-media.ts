@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
+import { resolveAttemptFsWorkspaceOnly } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
@@ -83,6 +84,13 @@ export function bindHarnessMedia(params: {
       sessionId: attempt.sessionId,
       channelId: attempt.messageChannel ?? attempt.messageProvider,
       accountId: attempt.agentAccountId,
+      workspaceOnly: resolveAttemptFsWorkspaceOnly({
+        config,
+        sessionAgentId: attempt.agentId,
+        requireWorkspaceOnly: attempt.requireWorkspaceOnly,
+        admittedRunContext: attempt.admittedRunContext,
+      }),
+      permissionMode: attempt.permissionMode,
       ...(attempt.sandbox?.enabled && attempt.sandbox.fsBridge
         ? {
             sandbox: {
@@ -111,9 +119,15 @@ export function bindHarnessMedia(params: {
     };
   }
   const prepareReplyMedia = bindHarnessReplyMedia(params);
+  const fitCurrentInput: AgentHarnessHostCapabilities["fitCurrentInput"] = async (request) => {
+    assertActive();
+    const { fitOversizedCurrentInput } = await import("./current-input-budget.js");
+    return await fitOversizedCurrentInput(request);
+  };
   return {
     capabilities: {
       resolveInputAttachmentMedia,
+      fitCurrentInput,
       ...(prepareContextMedia ? { prepareContextMedia } : {}),
       ...(prepareInputAttachments ? { prepareInputAttachments } : {}),
       ...(prepareReplyMedia ? { prepareReplyMedia } : {}),

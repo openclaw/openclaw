@@ -42,11 +42,67 @@ export const AGENT_RUN_RESTART_ABORT_ERROR_CODE = "OPENCLAW_RESTART_ABORT";
 const AGENT_RUN_SUPERSEDED_ABORT_ERROR_CODE = "AGENT_RUN_SUPERSEDED_ABORT";
 const AGENT_RUN_DIRECT_ABORT_ERROR_CODE = "OPENCLAW_DIRECT_ABORT";
 
-export function createAgentRunDirectAbortError(userInitiated?: boolean): Error {
+/**
+ * Why a run was cancelled. Every abort source names itself; `external_signal` is only for an
+ * abort signal that arrives from outside OpenClaw code and carries no cause.
+ */
+const CHAT_ABORT_DIAGNOSTIC_REASONS = [
+  "user-stop",
+  "rpc",
+  "stop",
+  "timeout",
+  "restart",
+  "archive",
+  "delete",
+  "authority-revoked",
+  "superseded",
+  "reset",
+  "agent-delete",
+  "subagent-kill",
+  "announce-expired",
+  "source-changed",
+  "placement-cancel",
+  "placement-reclaim",
+  "placement-move",
+  "provider-review",
+  "compact",
+  "rewind",
+  "talk",
+  "interrupt",
+  "watchdog",
+  "external_signal",
+] as const;
+export type ChatAbortDiagnosticReason = (typeof CHAT_ABORT_DIAGNOSTIC_REASONS)[number];
+/** An abort reason that names its cause. */
+export type CausedAbortError = Error & { readonly abortCause: ChatAbortDiagnosticReason };
+
+export function createAgentRunDirectAbortError(cause: ChatAbortDiagnosticReason): CausedAbortError {
   return Object.assign(createAbortError(AGENT_RUN_ABORTED_ERROR), {
     code: AGENT_RUN_DIRECT_ABORT_ERROR_CODE,
-    ...(userInitiated ? { userInitiated: true } : {}),
+    abortCause: cause,
+    ...(cause === "user-stop" ? { userInitiated: true } : {}),
   });
+}
+
+/** A plain abort, as `AbortController.abort()` without a reason, that still names its cause. */
+export function createCausedAbortError(cause: ChatAbortDiagnosticReason): CausedAbortError {
+  return Object.assign(createAbortError("This operation was aborted"), { abortCause: cause });
+}
+
+/** The cause an abort reason carries; typed restart, supersede and timeout reasons name theirs. */
+export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReason {
+  if (isAgentRunRestartAbortReason(reason) || isGatewayRestartDrainError(reason)) {
+    return "restart";
+  }
+  if (isAgentRunSupersededAbortReason(reason)) {
+    return "superseded";
+  }
+  const record = asOptionalRecord(reason);
+  const cause = CHAT_ABORT_DIAGNOSTIC_REASONS.find((member) => member === record?.abortCause);
+  if (cause) {
+    return cause;
+  }
+  return isSignalTimeoutReason(reason) ? "timeout" : "external_signal";
 }
 
 export function isAgentRunDirectAbortReason(value: unknown): boolean {
@@ -56,6 +112,35 @@ export function isAgentRunDirectAbortReason(value: unknown): boolean {
 /** Presentation fact from an explicit Stop; it never grants cancellation authority. */
 export function isUserInitiatedAgentRunAbortReason(value: unknown): boolean {
   return isAgentRunDirectAbortReason(value) && asOptionalRecord(value)?.userInitiated === true;
+}
+
+function directAbortStopReason(value: unknown): "stop" | "auth-revoked" | "aborted" {
+  const reason = asOptionalRecord(value)?.gatewayStopReason;
+  return reason === "auth-revoked"
+    ? "auth-revoked"
+    : reason === "rpc" || reason === "stop" || isUserInitiatedAgentRunAbortReason(value)
+      ? "stop"
+      : "aborted";
+}
+
+/** A late tool rejection can settle after Stop without having been caused by Stop. */
+export function isErrorFromAgentRunStop(error: unknown, signal?: AbortSignal): boolean {
+  try {
+    const reason: unknown = signal?.reason;
+    if (
+      !signal?.aborted ||
+      !isAgentRunDirectAbortReason(reason) ||
+      directAbortStopReason(reason) !== "stop"
+    ) {
+      return false;
+    }
+    return (
+      error === reason ||
+      (error instanceof Error && error.cause === reason && error.name === "AbortError")
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function createAgentRunRestartAbortError(): Error {
@@ -109,6 +194,8 @@ export function resolveAgentRunAbortLifecycleFields(signal: AbortSignal | undefi
     | typeof AGENT_RUN_ABORTED_STOP_REASON
     | typeof AGENT_RUN_RESTART_ABORT_STOP_REASON
     | typeof AGENT_RUN_SUPERSEDED_STOP_REASON
+    | "stop"
+    | "auth-revoked"
     | "timeout";
 } {
   if (!signal?.aborted) {
@@ -121,7 +208,9 @@ export function resolveAgentRunAbortLifecycleFields(signal: AbortSignal | undefi
         ? AGENT_RUN_SUPERSEDED_STOP_REASON
         : isSignalTimeoutReason(signal.reason)
           ? "timeout"
-          : AGENT_RUN_ABORTED_STOP_REASON;
+          : isAgentRunDirectAbortReason(signal.reason)
+            ? directAbortStopReason(signal.reason)
+            : AGENT_RUN_ABORTED_STOP_REASON;
   return {
     aborted: true,
     stopReason,
@@ -173,7 +262,7 @@ export function resolveAgentRunErrorLifecycleFields(
   }
   // A run-owned controller can stop work without aborting its caller's signal.
   if (isAgentRunDirectAbortReason(error)) {
-    return { aborted: true, stopReason: "aborted" };
+    return { aborted: true, stopReason: directAbortStopReason(error) };
   }
   if (isAgentRunRestartAbortReason(error)) {
     return { aborted: true, stopReason: AGENT_RUN_RESTART_ABORT_STOP_REASON };

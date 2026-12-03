@@ -14,11 +14,13 @@ import {
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import type { ChatMobileHost, MobileDetailsRoute } from "./chat-mobile-host.ts";
 import { ChatPaneBrowserAnnotationRender } from "./chat-pane-browser-annotation-render.ts";
+import { chatDetailsDockingLayout } from "./chat-snapshot-prewarm.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { listSubagents } from "./chat-subagent-wait.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import type { ChatDetailsElements } from "./components/chat-details-geometry.ts";
 import type { ChatDetailsProps } from "./components/chat-details-types.ts";
-import type { ChatDetailsElements, ChatDetailsViewProps } from "./components/chat-details.tsx";
+import type { ChatDetailsViewProps } from "./components/chat-details.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
 import {
   chatPullRequestId,
@@ -65,6 +67,14 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       backTo: { area: "details" },
     });
   };
+
+  /**
+   * Processes belong to a session row. A pane learns the row from the roster, its cached
+   * transcript or its history read; a main conversation has none until its first turn.
+   */
+  protected processesOpener(state: ChatPageHost, session: GatewaySessionRow | undefined) {
+    return session || state.currentSessionId ? this.showDetailsProcess : undefined;
+  }
 
   protected readonly returnToProcessDetails = () => {
     if (!this.state) {
@@ -295,14 +305,31 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           }
         : undefined;
     const detailsProgress = this.detailsProgressCardPresentation;
-    const cached = captureChatDetailsSnapshot(state);
+    const cached =
+      !selectedSession?.sessionId || selectedSession.sessionId === state.currentSessionId
+        ? captureChatDetailsSnapshot(state)
+        : undefined;
     const conversationMain =
       (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
       ? {
           elements,
+          dockingLayout: chatDetailsDockingLayout([
+            window.innerWidth,
+            this.context.navigation.snapshot.navWidth,
+            this.context.navigation.snapshot.navCollapsed,
+            this.context.theme.settings.chatSplitLayout,
+            this.paneId,
+            sidebarLayout,
+          ]),
           chat: merge(paneChatProps, detailsActions, detailsOutputs, {
+            sharing: selectedSession
+              ? this.collaboration.sharingStates.get(
+                  this.sessionSharingCacheKey(selectedSession.key),
+                )
+              : undefined,
             cachedDetails: cached?.details,
+            displayPullRequests: this.visibleDetailsPullRequests,
             sessionFactsReady:
               this.resourceSessionObservation()?.hasObserved === true &&
               state.sessionWorkspaceReadDisabledReason !== undefined,
@@ -384,7 +411,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 backTo: { area: "details" },
               });
             },
-            onOpenProcesses: this.showDetailsProcess,
+            onOpenProcesses: this.processesOpener(state, selectedSession),
           } satisfies Partial<ChatDetailsProps>),
           mobileBindings: {
             sharing: this.prepareSessionSharing(selectedSession, {
@@ -413,7 +440,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
           },
-          mobile: this.mergedChrome && !this.onBackToSubagents,
+          mobile: this.viewport?.mergedChrome === true && !this.onBackToSubagents,
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
@@ -424,6 +451,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
           conversationVisible,
           conversationMain,
+          emptySidebar: !sidebarLayout.open && !sidebarLayout.columns.length,
           externalTrigger: !conversationMain,
           setRef: (details) => {
             this.headerDetailsRef.value = details;

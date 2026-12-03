@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PRESENTATION_CHANGED_EVENT } from "../lib/presentation.ts";
 import { createInitializationContext } from "../pages/chat/chat-application-context.test-support.ts";
 import { threadFixture } from "../pages/chat/components/chat-transcript-fixture.test-support.tsx";
@@ -8,13 +8,81 @@ import {
   threadProps,
 } from "../pages/chat/components/chat-transcript.test-support.ts";
 import { render } from "../pages/chat/test-helpers/chat-transcript-native.tsx";
+import { mountSolid } from "../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
+import { PluginInlineView } from "./control-ui-inline-view.tsx";
 import { createViewRuntime, recordReplacement } from "./control-ui-view.test-support.ts";
 
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
 
-it("retires inline views when retained rows hide and remounts equal props on return", async () => {
+it("offers Retry without labeling a registered inline view unavailable", async () => {
+  const detail = recordReplacement("workspace", "Incident details");
+  const { context } = createViewRuntime(detail.view, { key: "review/incident@1" });
+  const registration = context.plugins.selectedReplacement("workspace");
+  Object.assign(context.plugins, {
+    registrations: () => [registration],
+    isLoading: () => false,
+    inlineViewLabel: () => "Incident",
+    errors: [],
+  });
+  const view = mountSolid(
+    () => (
+      <PluginInlineView
+        sessionKey="agent:main:incident"
+        block={{
+          type: "plugin_view",
+          pluginId: "review",
+          viewId: "incident",
+          version: 1,
+          toolName: "show_incident",
+          toolCallId: "incident-call",
+          payload: {},
+          summary: "Incident summary",
+        }}
+      />
+    ),
+    { wrapper: createSolidApplicationContextProvider(context).wrapper },
+  );
+  await waitForSolid(() => expect(view.getByText("Incident details")).toBeTruthy());
+  detail.contexts[0]!.reportError?.(new Error("Missing incident title"));
+  await waitForSolid(() =>
+    expect(view.getByRole("alert").textContent).toContain("Missing incident title"),
+  );
+  expect(view.queryByText(/This view is unavailable/)).toBeNull();
+  view.getByRole("button", { name: "Retry plugin view" }).click();
+  await waitForSolid(() => expect(view.getByText("Incident details")).toBeTruthy());
+});
+
+it.each([true, false])("uses the latest queued visibility from presented=%s", async (presented) => {
+  const Observer = globalThis.IntersectionObserver;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class extends Observer {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super(
+          (entries, observer) =>
+            callback(
+              entries.flatMap((entry) => [
+                {
+                  target: entry.target,
+                  boundingClientRect: entry.boundingClientRect,
+                  intersectionRect: entry.intersectionRect,
+                  rootBounds: entry.rootBounds,
+                  time: entry.time - 1,
+                  isIntersecting: false,
+                  intersectionRatio: 0,
+                },
+                entry,
+              ]),
+              observer,
+            ),
+          options,
+        );
+      }
+    },
+  );
   const { view, contexts, dispose } = recordReplacement("workspace", "Incident detail");
   const runtime = createViewRuntime(view);
   const registration = runtime.context.plugins.selectedReplacement("workspace")!;
@@ -53,7 +121,7 @@ it("retires inline views when retained rows hide and remounts equal props on ret
     ],
     {
       applicationContext,
-      presented: true,
+      presented,
       transcriptVisible: { owner: presentation, isPresented: () => visible },
     },
   );
@@ -61,8 +129,20 @@ it("retires inline views when retained rows hide and remounts equal props on ret
   try {
     rerender();
     transcript.start();
+    const initialRow = await waitForSolid(() => {
+      const row = container.querySelector(".chat-virtual-row");
+      expect(row).not.toBeNull();
+      return row;
+    });
+    if (!presented) {
+      flush();
+      expect(contexts).toHaveLength(0);
+      props.presented = true;
+      rerender();
+    }
     await waitForSolid(() => expect(contexts).toHaveLength(1));
     const row = container.querySelector(".chat-virtual-row");
+    expect(row).toBe(initialRow);
     const placeholder = container.querySelector(".chat-plugin-inline-view");
     expect(row).not.toBeNull();
     expect(placeholder?.textContent).toContain("Incident detail");

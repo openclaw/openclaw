@@ -14,7 +14,7 @@ const tabLookup = vi.hoisted(() => vi.fn());
 const routeState = vi.hoisted(() => ({
   profileCtx: {
     profile: {
-      driver: "openclaw" as const,
+      driver: "openclaw" as "extension" | "openclaw",
       name: "openclaw",
       cdpUrl: "http://127.0.0.1:18800",
       cdpIsLoopback: true,
@@ -30,6 +30,7 @@ const routeState = vi.hoisted(() => ({
 }));
 
 const cdp = vi.hoisted(() => ({
+  readCdpTargetCrashState: async () => false,
   captureScreenshot: vi.fn(),
   getDocumentIdentitiesViaCdp: vi.fn<
     (_opts?: unknown) => Promise<{ mainFrame?: string; frameTree?: string }>
@@ -134,6 +135,7 @@ const blocked = "browser navigation blocked by policy";
 const changed = "Frame changed while its browser snapshot was being captured; retry.";
 const roleQuery = { format: "ai", interactive: "true" };
 const snapshotState = () => ({
+  profiles: browserRuntime.profiles,
   resolved: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } },
 });
 const dialogState = (pending: { id: string; message: string }[] = []) => ({
@@ -382,6 +384,7 @@ describe("browser agent snapshot timeout routing", () => {
   beforeEach(() => {
     pwMocks.screenshot = true;
     cdp.captureScreenshot.mockReset();
+    routeState.profileCtx.profile.driver = "openclaw";
     routeState.profileCtx.profile.headless = false;
     browserRuntime.profiles.clear();
     pwMocks.connected = false;
@@ -425,6 +428,37 @@ describe("browser agent snapshot timeout routing", () => {
     expect(cdp.captureScreenshot).toHaveBeenCalledWith(
       expect.objectContaining({ headless: false }),
     );
+    pwMocks.connected = true;
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(pwMocks.takeScreenshotViaPlaywright).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+  });
+
+  it("passes headed mode for an extension relay profile, whose launch mode is never observed", async () => {
+    routeState.profileCtx.profile.driver = "extension";
+    routeState.profileCtx.profile.headless = false;
+    browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
+    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(cdp.captureScreenshot).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+    pwMocks.connected = true;
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(pwMocks.takeScreenshotViaPlaywright).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+  });
+
+  it("keeps an unobserved non-extension profile unresolved so headless captures still activate", async () => {
+    routeState.profileCtx.profile.driver = "openclaw";
+    routeState.profileCtx.profile.headless = false;
+    browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
+    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    expect((await screenshot()).statusCode).toBe(200);
+    const capture = cdp.captureScreenshot.mock.calls[0]?.[0] as { headless?: boolean } | undefined;
+    expect(capture?.headless).toBeUndefined();
   });
 
   it("rejects loose screenshot timeoutMs values before dispatching", async () => {

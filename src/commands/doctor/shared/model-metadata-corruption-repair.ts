@@ -1,8 +1,10 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ConfigAuditRecord } from "../../../config/io.audit.js";
+import { readRecentConfigAuditRecords, type ConfigAuditRecord } from "../../../config/io.audit.js";
+import { hashConfigRaw } from "../../../config/io.read-helpers.js";
 import { getRecord } from "../../../config/legacy.shared.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   providerModelEntries,
   resolveConfiguredModelCatalogOwnership,
@@ -64,7 +66,18 @@ function hasAuditProvenance(params: {
 }
 
 /** Repairs audit-proven model metadata written by the historical runtime-materialization bug. */
-export function repairGeneratedModelMetadataCorruption(params: {
+export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: ConfigFileSnapshot) {
+  return repairGeneratedModelMetadataCorruption({
+    config,
+    authoredRoot: snapshot.parsed,
+    configPath: snapshot.path,
+    currentHash: hashConfigRaw(snapshot.raw),
+    loadAuditRecords: () =>
+      readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
+  });
+}
+
+function repairGeneratedModelMetadataCorruption(params: {
   config: OpenClawConfig;
   authoredRoot: unknown;
   configPath: string;

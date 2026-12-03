@@ -1,5 +1,6 @@
-import type { Locator, Page } from "playwright";
+import type { Locator, Page, Request } from "playwright";
 import { expect, it } from "vitest";
+import { escapeMarkdownText } from "../../../src/shared/text/escape-markdown.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -74,7 +75,7 @@ async function selectText(text: Locator) {
 
 async function addComment(page: Page, source: Locator, comment: string) {
   await selectText(source);
-  await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to message").click();
+  await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to chat").click();
   const editor = page.getByRole("dialog", { name: "Comment", exact: true });
   await editor.getByRole("textbox").fill(comment);
   await editor.getByRole("textbox").press("Enter");
@@ -95,11 +96,13 @@ suite.define(() => {
           `DOM text UTF-16 range: [0, ${passage.length})`,
         ].join("\n"),
       ].join("\n\n");
-      let reads = 0;
+      const initialReads: Request[] = [];
       let tickets = 0;
+      let renewalStarted = false;
       const reread = createDeferred();
       await page.route("**/__openclaw__/assistant-media?**", async (route) => {
-        if (new URL(route.request().url()).searchParams.has("meta")) {
+        const params = new URL(route.request().url()).searchParams;
+        if (params.has("meta")) {
           const now = await page.evaluate(() => Date.now());
           await route.fulfill({
             json: {
@@ -109,8 +112,13 @@ suite.define(() => {
           });
           return;
         }
-        reads += 1;
-        if (reads > 1) {
+        // Mounting the history window can cancel and restart the initial reader.
+        const ticket = params.get("mediaTicket");
+        if (ticket === "annotation-1") {
+          initialReads.push(route.request());
+        } else {
+          expect(ticket).toBe("annotation-2");
+          renewalStarted = true;
           await reread.promise;
         }
         await route.fulfill({ contentType: "text/plain", body: legacyFile });
@@ -144,6 +152,7 @@ suite.define(() => {
       await quote.waitFor();
       await waitForChatScrollIdle(page);
       expect(await inline.textContent()).toContain(comment);
+      const readsBeforeRemount = initialReads.length;
       const before = await inline.boundingBox();
       expect(before).not.toBeNull();
       const thread = page.locator(".chat-thread");
@@ -160,8 +169,9 @@ suite.define(() => {
       try {
         for (const renewed of [false, true]) {
           if (renewed) {
+            expect(renewalStarted).toBe(false);
             await page.clock.fastForward(31_000);
-            await expect.poll(() => reads).toBeGreaterThan(1);
+            await expect.poll(() => renewalStarted).toBe(true);
           }
           await thread.evaluate((element) => {
             element.scrollTop = 0;
@@ -175,7 +185,8 @@ suite.define(() => {
           expect((await inline.boundingBox())?.height).toBe(before!.height);
           expect(await observation.evaluate((state) => state.sawLoading())).toBe(false);
           if (!renewed) {
-            expect(reads).toBe(1);
+            expect(initialReads).toHaveLength(readsBeforeRemount);
+            expect(initialReads.filter((request) => !request.failure())).toHaveLength(1);
           }
         }
       } finally {
@@ -196,17 +207,20 @@ suite.define(() => {
         async ({ page }) => {
           // Relative-label minute refreshes are separate from quote geometry and focus.
           await page.clock.setFixedTime(new Date("2026-10-25T09:19:30Z"));
-          const selected = `${passage} The selected deployment and rollback instructions must remain available in full.\nKeep the complete second line and the long identifier deployment_configuration_review_012345678901234567890123456789.`;
+          const prose =
+            "# enable_cache = true\n[manual]: https://example.com/manual\nKeep the complete deployment_configuration_review_012345678901234567890123456789.";
+          const code = "enable_cache = True";
+          const selected = `${prose}\n\n    ${code}`;
           const comment =
             "Keep all of the selected context.\nExplain the rollback steps before changing the deployment.";
-          const { source, gateway } = await openChat(page, selected);
-          await addComment(page, source, comment);
+          const { gateway } = await openChat(page, `~~~text\n${selected}\n~~~`);
+          await addComment(page, page.locator(".chat-bubble pre code"), comment);
           const params = await sendComment(page, gateway);
-          const quoted = selected
+          const quoted = prose
             .split("\n")
-            .map((line) => `> ${line}`)
+            .map((line) => `> ${escapeMarkdownText(line)}`)
             .join("\n");
-          expect(params.message).toBe(`${quoted}\n\n${comment}`);
+          expect(params.message).toBe(`${quoted}\n>\n>     ${code}\n\n${comment}`);
           await gateway.emitChatFinal({
             runId: params.idempotencyKey,
             sessionKey: params.sessionKey,
@@ -221,9 +235,9 @@ suite.define(() => {
           await waitForChatScrollIdle(page);
           const blockquote = page.locator(".chat-bubble blockquote");
           await blockquote.waitFor();
-          // The quoted passage keeps both lines; the comment follows as ordinary message text.
-          const quoteText = (await blockquote.textContent())?.replace(/\s+/g, " ").trim();
-          expect(quoteText).toBe(selected.replace(/\s+/g, " "));
+          // The quoted passage keeps all lines literal; the comment follows as ordinary message text.
+          expect((await blockquote.locator("p").textContent())?.trim()).toBe(prose);
+          expect((await blockquote.locator("pre code").textContent())?.trimEnd()).toBe(code);
           const bubble = page.locator(".chat-bubble").filter({ has: page.locator("blockquote") });
           expect(await bubble.textContent()).toContain(
             "Explain the rollback steps before changing",

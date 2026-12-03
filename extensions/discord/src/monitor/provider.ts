@@ -470,6 +470,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       guildEntries,
       allowFrom,
       dmPolicy,
+      channelRuntime: pluginChannelRuntime,
     };
     const components: BaseMessageInteractiveComponent[] = [
       createDiscordQuestionButton({
@@ -483,10 +484,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
         createDiscordModelPickerFallbackSelect,
       ].map((create) => create(commandContext)),
     ];
-    const activityButton = createDiscordActivityButton(
-      { ...componentContext, channelRuntime: pluginChannelRuntime },
-      applicationId,
-    );
+    const activityButton = createDiscordActivityButton(componentContext, applicationId);
     if (activityButton) {
       components.push(activityButton);
     }
@@ -566,10 +564,9 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
         DiscordVoiceResumedListener,
         DiscordVoiceStateUpdateListener,
       } = await import("../voice/listeners.js");
-      voiceManager = new DiscordVoiceManager({
-        ...monitorOptions,
-        scheduler,
-      });
+      // Voice reads config per use, so hot-reloaded media and model settings apply.
+      const { cfg: _startupConfig, ...voiceOptions } = monitorOptions;
+      voiceManager = new DiscordVoiceManager({ ...voiceOptions, readConfig, scheduler });
       setDiscordTranscriptsVoiceManager({
         accountId: account.accountId,
         manager: voiceManager,

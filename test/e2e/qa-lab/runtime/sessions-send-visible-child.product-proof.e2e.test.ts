@@ -1,4 +1,4 @@
-// Real-Gateway proof for #144265: a parent spawns a visible child in one
+// Real-Gateway proof: a parent spawns a visible child in one
 // direct-message turn and sends it a waited message in the next turn.
 import type { ServerResponse } from "node:http";
 import path from "node:path";
@@ -236,7 +236,6 @@ it("returns the waited reply inline without an announce run against the child", 
   cleanups.push(async () => expect((await owner.stop()).errors).toEqual([]));
   const gateway = await owner.start({
     repoRoot: REPO_ROOT,
-    initializeCurrentRuntimeState: true,
     // Source-mode startup exceeds the child Gateway's listen deadline.
     command: {
       executablePath: process.execPath,
@@ -300,6 +299,7 @@ it("returns the waited reply inline without an announce run against the child", 
   await waitForRun(provider.spawn);
   await waitUntilIdle();
   expect(provider.requests.filter((request) => request.kind === "child")).toHaveLength(1);
+  expect(provider.requests.filter((request) => request.kind === "parent")).toHaveLength(2);
 
   await sendTurn(PROMPT_SEND, PARENT_DONE);
   await waitForRun(provider.send);

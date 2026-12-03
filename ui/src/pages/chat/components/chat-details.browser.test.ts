@@ -4,10 +4,18 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { stubResizeObserver } from "../../../test-helpers/resize-observer.ts";
+import { createActiveSessionPlacement } from "../../../test-helpers/session-placement.ts";
 import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
-import { ChatDetailsDesktopBody } from "./chat-details-desktop-body.tsx";
-import { ChatDetailsEnvironment } from "./chat-details-environment.tsx";
+import { captureChatDetailsSnapshot } from "../chat-details-snapshot.ts";
+import {
+  cacheChatSessionSnapshot,
+  readChatSessionSnapshot,
+  type ChatMessageCache,
+} from "../session-message-cache.ts";
+import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
+import { loadChatDetailsEnvironmentBody } from "./chat-details-desktop-loader.ts";
 import type { ChatDetailsSession } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatDetails, type ChatDetailsViewProps } from "./chat-details.tsx";
@@ -134,6 +142,142 @@ afterEach(() => {
 });
 
 describe("chat Details presentation", () => {
+  it.each(["machine", "People"] as const)(
+    "shows known %s in automatically docked Details while history is pending",
+    async (section) => {
+      await page.viewport(1700, 900);
+      const { panel } = await fixture(
+        props({
+          progressCard: undefined,
+          desktopPresentation: {
+            peopleLabel: "People",
+            outputsLabel: "Outputs",
+            subagentsWorkingLabel: "Working",
+          },
+          selectedSession: {
+            key: card.sessionKey,
+            kind: "direct",
+            ...(section === "machine"
+              ? {
+                  placement: createActiveSessionPlacement({
+                    runner: { kind: "device", status: "offline" },
+                  }),
+                }
+              : {
+                  participants: [
+                    { identity: { type: "profile", id: "alex" }, label: "Alex" },
+                    { identity: { type: "profile", id: "sam" }, label: "Sam" },
+                  ],
+                }),
+          },
+        }),
+        1320,
+        false,
+        "desktop",
+        true,
+      );
+
+      await expect.poll(() => panel.classList.contains("chat-details--docked")).toBe(true);
+      if (section === "machine") {
+        // Wait for the shared lazy import rather than charging cold compilation to the DOM assertion.
+        await loadChatDetailsEnvironmentBody();
+      }
+      const selector =
+        section === "machine"
+          ? ".chat-environment__row"
+          : '[data-details-group="people"] > summary';
+      await expect
+        .poll(() => panel.querySelector(selector)?.textContent ?? "")
+        .toContain(section === "machine" ? "worker:device" : "People: 2.");
+      expect(getComputedStyle(panel).visibility).toBe("visible");
+    },
+  );
+
+  it("opens a read-only machine row while session content is pending", async () => {
+    const view = await fixture(
+      props({
+        progressCard: undefined,
+        selectedSession: {
+          key: card.sessionKey,
+          kind: "direct",
+          placement: createActiveSessionPlacement({
+            runner: { kind: "device", status: "offline" },
+          }),
+        },
+      }),
+      600,
+      false,
+      "desktop",
+      true,
+    );
+
+    expect(view.trigger.hidden).toBe(false);
+    view.trigger.click();
+    await expect.element(page.getByText("worker:device", { exact: true })).toBeVisible();
+  });
+
+  it("starts discovery without rendering an error in empty desktop Details", async () => {
+    const started = Promise.withResolvers<void>();
+    const observe = vi.fn(() => started.resolve());
+    const { element } = await fixture(
+      props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
+      600,
+      false,
+      "desktop",
+    );
+    await started.promise;
+    flush();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(element.querySelector(".lazy-view-error")).toBeNull();
+  });
+
+  it("retains docking after connection admits geometry measured while offline", async () => {
+    await page.viewport(1700, 900);
+    stubResizeObserver();
+    try {
+      const chatMessagesBySession: ChatMessageCache = new Map();
+      const host = {
+        assistantAgentId: "main",
+        chatMessagesBySession,
+        sessionKey: card.sessionKey,
+        currentSessionId: "details-1",
+        connected: false,
+        connectionEpoch: 0,
+        settings: { gatewayUrl: "wss://details.example" },
+        client: { recoveryScope: "account-a", recoveryScopeReady: true },
+      };
+      const target = { sessionKey: card.sessionKey };
+      cacheChatSessionSnapshot(host.chatMessagesBySession, host, target, {
+        messages: [],
+        pagination: { hasMore: false },
+        sessionId: host.currentSessionId,
+      });
+      const view = await fixture(
+        props({ connected: false, onDetailsSnapshot: captureChatDetailsSnapshot(host)!.write }),
+        1320,
+        false,
+        "desktop",
+        true,
+      );
+      const layout = JSON.stringify([1700]);
+      view.update({ dockingLayout: layout });
+      window.dispatchEvent(new Event("resize"));
+      flush();
+      const saved = () => readChatSessionSnapshot(host.chatMessagesBySession, host, target);
+      expect(saved()?.details?.docking).toBeUndefined();
+
+      host.connected = true;
+      view.updateChat({
+        connected: true,
+        onDetailsSnapshot: captureChatDetailsSnapshot(host)!.write,
+      });
+      flush();
+      expect(saved()?.details?.docking).toEqual({ layout, wide: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps unchanged resize targets and observes replaced refs in the same layout object", async () => {
     await page.viewport(1700, 900);
     const view = await fixture(props(), 1320, false, "desktop", true);
@@ -219,7 +363,7 @@ describe("chat Details presentation", () => {
   it.each([undefined, "desktop"] as const)(
     "reserves automatic Details before the first resize delivery (presentation: %s)",
     async (nativePresentation) => {
-      vi.stubGlobal("ResizeObserver", undefined);
+      stubResizeObserver();
       try {
         await page.viewport(1700, 900);
         const { conversation, panel } = await fixture(
@@ -243,7 +387,7 @@ describe("chat Details presentation", () => {
   );
 
   it.each(["transcript paint", "explicit open"] as const)(
-    "holds automatic content until %s and retains it through later hydration",
+    "keeps automatic Details quiet until %s and retains it through later hydration",
     async (release) => {
       // A cold lazy import must not accidentally satisfy the initial hold assertion.
       await import("./chat-details-session.tsx");
@@ -261,17 +405,34 @@ describe("chat Details presentation", () => {
         panel.getBoundingClientRect().left,
       );
       expect(panel.querySelector(".chat-details-session")).toBeNull();
+      expect(getComputedStyle(panel).visibility).toBe("hidden");
+      expect(getComputedStyle(panel).opacity).toBe("0");
 
       if (release === "transcript paint") {
         update({ contentPending: false });
       } else {
         open(trigger);
       }
+      flush();
+      const fade = panel
+        .getAnimations()
+        .find(
+          (animation) =>
+            animation instanceof CSSTransition && animation.transitionProperty === "opacity",
+        );
+      expect(fade).toBeDefined();
+      fade!.pause();
+      fade!.currentTime = Number(fade!.effect!.getTiming().duration) / 2;
+      expect(Number(getComputedStyle(panel).opacity)).toBeGreaterThan(0);
+      expect(Number(getComputedStyle(panel).opacity)).toBeLessThan(1);
+      fade!.finish();
       await expect.poll(() => panel.querySelector(".chat-details-session")).not.toBeNull();
+      expect(getComputedStyle(panel).visibility).toBe("visible");
       const session = panel.querySelector(".chat-details-session");
       update({ contentPending: true });
       flush();
       expect(panel.querySelector(".chat-details-session")).toBe(session);
+      expect(getComputedStyle(panel).visibility).toBe("visible");
       expect(panel.querySelector("openclaw-panel-loading-skeleton")).toBeNull();
     },
   );
@@ -379,34 +540,44 @@ describe("chat Details presentation", () => {
     panel.style.cssText = "position:relative;inset:auto;width:600px;max-width:none;height:400px";
     document.body.append(panel);
     mounted.push(panel, styles);
-    mountSolid(
-      () =>
-        createComponent(ChatDetailsDesktopBody, {
-          presented: true,
-          get children() {
-            return createComponent(ChatDetailsEnvironment, {
-              details: props({
-                detailsWorkspace: {
-                  root: "/workspace/details",
-                  label: null,
-                  branch: "feature/details",
-                },
-              }),
-              presented: true,
-              onOpenUncommitted: openChanges,
-              uncommitted: {
-                sessionKey: card.sessionKey,
+    const mountContent = () =>
+      mountSolid(
+        () =>
+          createComponent(ChatDetailsDesktopContent, {
+            presented: true,
+            dismissed: false,
+            cachedReady: true,
+            progressMenuRef: () => {},
+            onHideProgress: () => {},
+            chat: props({
+              progressCard: undefined,
+              detailsWorkspace: {
+                root: "/workspace/details",
+                label: null,
                 branch: "feature/details",
-                baseRef: "HEAD",
-                files: [{ path: "example.ts", status: "modified", additions: 3, deletions: 1 }],
-                additions: 3,
-                deletions: 1,
               },
-            });
-          },
-        }),
-      { container: panel },
-    );
+              environment: {
+                onOpenUncommitted: openChanges,
+                uncommitted: {
+                  sessionKey: card.sessionKey,
+                  branch: "feature/details",
+                  baseRef: "HEAD",
+                  files: [{ path: "example.ts", status: "modified", additions: 3, deletions: 1 }],
+                  additions: 3,
+                  deletions: 1,
+                },
+              },
+            }),
+          }),
+        { container: panel },
+      );
+    // Load the public boundary, then measure a fresh scroll owner before its first layout turn.
+    const prepared = mountContent();
+    await expect
+      .poll(() => panel.querySelector(".chat-environment__branch-controls button.chat-pr__diff"))
+      .not.toBeNull();
+    prepared.unmount();
+    mountContent();
     flush();
     const heading = panel.querySelector(".chat-details-desktop-section__heading")!;
     const expectHeadingInsets = () => {
@@ -420,10 +591,6 @@ describe("chat Details presentation", () => {
       panel.style.width = width + "px";
       expectHeadingInsets();
     }
-    // The Environment body loads lazily; capture its controls only after it renders.
-    await expect
-      .poll(() => panel.querySelector(".chat-environment__branch-controls button.chat-pr__diff"))
-      .not.toBeNull();
     const navigation = panel.querySelector<HTMLButtonElement>(
       ".chat-environment__branch-controls button.chat-pr__diff",
     )!;
@@ -607,6 +774,43 @@ describe("chat Details presentation", () => {
     flush();
     expect(sessionSection.checkVisibility()).toBe(true);
     expect(progressSection.open).toBe(false);
+  });
+
+  it("keeps wrapped progress steps compact when reopening desktop Details", async () => {
+    const { panel, trigger } = await fixture(
+      props({
+        progressCard: {
+          ...card,
+          steps: [
+            { step: "Map the review queue and check the reference layout", status: "completed" },
+            {
+              step: "Build the local dashboard and cross-check the open changes",
+              status: "in_progress",
+            },
+          ],
+        },
+      }),
+      700,
+      false,
+      "desktop",
+    );
+    const togglePanel = () => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      flush();
+    };
+    togglePanel();
+    const rows = () => [...panel.querySelectorAll(".session-progress-card__step")];
+    await expect.poll(() => rows().length).toBe(2);
+    await document.fonts.ready;
+    const heights = () => rows().map((row) => row.getBoundingClientRect().height);
+    const initial = heights();
+    expect(initial[0]).toBeGreaterThan(30);
+    togglePanel();
+    await expect.poll(() => getComputedStyle(panel).display).toBe("none");
+    togglePanel();
+    // Read the first painted layout, not the synchronous layout inside the click handler.
+    await new Promise(requestAnimationFrame);
+    expect(heights()).toEqual(initial);
   });
 
   it("constrains the popover to its conversation and above the composer after narrowing", async () => {

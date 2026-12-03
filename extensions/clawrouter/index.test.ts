@@ -182,6 +182,65 @@ describe("ClawRouter plugin", () => {
     },
   );
 
+  it.each([
+    ["a configured row", {}],
+    [
+      "a discovered row",
+      {
+        params: {
+          clawrouterRoute: {
+            api: "openai-responses",
+            baseUrl: "https://clawrouter.example/v1",
+            upstreamModel: "gpt-5.5",
+          },
+        },
+      },
+    ],
+  ] as const)("keeps optional tool inputs optional for %s on OpenAI Responses", async (_, row) => {
+    const payloads: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        payloads.push((await new Request(input, init).json()) as Record<string, unknown>);
+        const completed = { status: "completed", output: [], usage: { input_tokens: 1 } };
+        return new Response(
+          `data: ${JSON.stringify({ type: "response.completed", response: completed })}\n\n`,
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }),
+    );
+    const wrapped = provider.wrapStreamFn?.({
+      provider: "clawrouter",
+      modelId: "openai/gpt-5.5",
+      streamFn: streamSimple,
+    });
+    const parameters = {
+      type: "object",
+      properties: { document: { type: "string" }, recommendation: { type: "string" } },
+      required: ["document"],
+      additionalProperties: false,
+    };
+    const stream = await wrapped!(
+      streamModel(row),
+      {
+        messages: [{ role: "user", content: "Send the synthetic document", timestamp: 1 }],
+        tools: [{ name: "send_report", description: "Send a document", parameters }],
+      },
+      { apiKey: "synthetic-router-key", cacheRetention: "none" },
+    );
+    await stream.result();
+    // Omitted strictness makes OpenAI require every optional input.
+    expect(payloads[0]?.tools).toEqual([
+      {
+        type: "function",
+        name: "send_report",
+        description: "Send a document",
+        strict: false,
+        parameters,
+      },
+    ]);
+  });
+
   it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
     "%s preserves the catalog model identity through an Anthropic response",
     async (hook) => {
@@ -527,20 +586,33 @@ describe("ClawRouter plugin", () => {
     }
   });
 
-  it("surfaces catalog refresh failures", async () => {
+  it("keeps turns on their published model row while the catalog is unreachable", async () => {
     providerAuthRuntimeMocks.resolveApiKeyForProvider
-      .mockResolvedValueOnce({ apiKey: "decoy-token" })
-      .mockResolvedValueOnce({ apiKey: "changeme" });
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce(Response.json(LIVE_CATALOG))
-        .mockRejectedValueOnce(new Error("catalog unavailable")),
-    );
+      .mockResolvedValueOnce({ apiKey: "proxy-key" })
+      .mockResolvedValueOnce({ apiKey: "other-key" })
+      .mockResolvedValue({ apiKey: "proxy-key" });
+    const retry = Promise.withResolvers<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(LIVE_CATALOG))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"))
+      .mockRejectedValueOnce(new DOMException("request timed out", "TimeoutError"))
+      .mockReturnValueOnce(retry.promise);
+    vi.stubGlobal("fetch", fetchMock);
     const context = dynamicModelContext();
     await expectPrepared(context);
-    await expect(prepare(context)).rejects.toThrow("catalog unavailable");
+    // Another credential never receives the first credential's cached catalog.
+    await expect(prepare(context)).resolves.toBeUndefined();
+    // The cached catalog expires while ClawRouter is unreachable.
+    clearLiveCatalogCacheForTests();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    // Later turns do not wait for the retry, and only one retry runs at a time.
+    await expect(prepare(context)).resolves.toBeUndefined();
+    await expect(prepare(context)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    retry.resolve(Response.json(LIVE_CATALOG));
+    await vi.waitFor(expectPrepared);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it.each([
@@ -563,6 +635,17 @@ describe("ClawRouter plugin", () => {
       provider.buildReplayPolicy?.({ provider: "clawrouter", modelApi, modelId } as never),
     ).toMatchObject(expected);
   });
+
+  it("uses native reasoning for Gemini GenerateContent only", () => {
+    const context = { provider: "clawrouter", modelId: "google/gemini-4-neon" };
+    expect(
+      provider.resolveReasoningOutputMode?.({ ...context, modelApi: "google-generative-ai" }),
+    ).toBe("native");
+    expect(
+      provider.resolveReasoningOutputMode?.({ ...context, modelApi: "openai-completions" }),
+    ).toBeUndefined();
+  });
+
   function toolSchema(name: string, parameters: unknown) {
     return [{ name, description: "Test tool", parameters }];
   }

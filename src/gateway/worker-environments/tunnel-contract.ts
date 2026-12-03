@@ -252,6 +252,11 @@ type WorkerTurnLaunchRequest = {
 };
 
 export type WorkerWorkspaceTunnelHandle = {
+  integratePublication?: (
+    input: import("../repository-publication-integration.js").RepositoryPublicationIntegrationInput,
+  ) => ReturnType<
+    import("../repository-publication-integration.js").PrepareRepositoryPublicationIntegration
+  >;
   environmentId: string;
   ownerEpoch: number;
   launchTurn?: never;
@@ -285,6 +290,8 @@ export type WorkerTurnTunnelHandle = Omit<
   readLaunchToolNames(): Promise<readonly string[]>;
   /** The currently paired node has approved MCP execution on its local worker transport. */
   supportsLocalMcp?(): Promise<boolean>;
+  /** Actual connected supervisor support; the installed bundle is checked separately. */
+  supportsRequesterProcessStop?(): Promise<boolean>;
   launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
 };
 

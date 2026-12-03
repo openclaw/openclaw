@@ -2,10 +2,10 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { ExtensionContext } from "openclaw/plugin-sdk/agent-sessions";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import * as agentSessions from "./sessions/index.js";
+import * as agentSessions from "./sessions/compaction/compaction.js";
 
-vi.mock("./sessions/index.js", async () => {
-  const actual = await vi.importActual<typeof agentSessions>("./sessions/index.js");
+vi.mock("./sessions/compaction/compaction.js", async () => {
+  const actual = await vi.importActual<typeof agentSessions>("./sessions/compaction/compaction.js");
   return {
     ...actual,
     generateSummary: vi.fn(),
@@ -33,7 +33,7 @@ function makeMessage(index: number): AgentMessage {
 
 async function runSummary(
   messageCount: number,
-  overrides: Partial<Omit<SummarizeInput, "messages" | "signal">> = {},
+  overrides: Partial<Omit<SummarizeInput, "messages" | "signal">>,
 ) {
   return await summarizeCompactionHistory({
     ...summarizeBase,

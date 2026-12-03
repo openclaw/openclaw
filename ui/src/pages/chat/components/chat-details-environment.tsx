@@ -6,24 +6,30 @@ import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-detail
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
+import { loadChatDetailsEnvironmentBody } from "./chat-details-desktop-loader.ts";
 import {
   animateDetailsDesktopEntrance,
   ChatDetailsDesktopSection,
 } from "./chat-details-desktop-section.tsx";
 import "./chat-details-environment-desktop.css";
+import {
+  detailsEnvironmentChanges,
+  detailsEnvironmentLive,
+  detailsEnvironmentWork,
+  hasEnvironmentTextChanges,
+} from "./chat-details-environment-data.ts";
 import type { ChatDetailsEnvironmentDesktopProps } from "./chat-details-types.ts";
-import { hasEnvironmentTextChanges } from "./chat-environment-content.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { createChatMachinePresentation } from "./chat-pane-placement.tsx";
-import { retainedPublication, showWorkRow } from "./chat-pull-requests.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
 
-const ChatDetailsEnvironmentBody = lazy(() => import("./chat-details-environment-body.tsx"), {
+const ChatDetailsEnvironmentBody = lazy(loadChatDetailsEnvironmentBody, {
   export: "ChatDetailsEnvironmentBody",
 });
-export const preloadChatDetailsEnvironment = ChatDetailsEnvironmentBody.preload;
+// Prepare the lazy binding before Desktop measures its expanded sections.
+void ChatDetailsEnvironmentBody.preload().catch(() => undefined);
 
 export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps) {
   const workspace = () => props.details.detailsWorkspace;
@@ -36,7 +42,6 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
     () => props.placement ?? {},
   );
   const machine = createChatMachinePresentation(placement);
-  const machineMenu = () => props.placement && machine()?.showPlacementMenu;
   // Only a placed environment establishes another executor. execNode/deviceFolder
   // alone cannot distinguish the Gateway host from a separate computer.
   const host = () =>
@@ -61,37 +66,9 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
       </span>
     );
   }
-  const changes = () => {
-    const result = props.uncommitted;
-    return result && !result.unavailableReason && hasEnvironmentTextChanges(result)
-      ? result
-      : undefined;
-  };
-  const published = () => props.work?.publication?.result?.status === "published";
-  const work = () => {
-    const candidate = props.work;
-    // The Gateway omits branch facts when this checkout has a live PR. Keep
-    // uncertain attempts recoverable; a completed failure is not another publish offer.
-    if (
-      !candidate ||
-      published() ||
-      (!candidate.branch &&
-        !candidate.publication?.locked &&
-        candidate.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft"))
-    ) {
-      return undefined;
-    }
-    const publication = candidate.publication;
-    return showWorkRow(candidate) ||
-      (retainedPublication(publication) &&
-        (publication?.result?.status !== "published" || publication.error))
-      ? candidate
-      : undefined;
-  };
-  const live = createMemo(() => ({
-    branch: workspace()?.branch ?? work()?.branch?.branch,
-    worktree: Boolean(session()?.worktree),
-  }));
+  const changes = () => detailsEnvironmentChanges(props.uncommitted);
+  const work = () => detailsEnvironmentWork(props.work);
+  const live = createMemo(() => detailsEnvironmentLive(props.details, work()?.branch?.branch));
   const facts = () =>
     (!props.details.sessionFactsReady && props.details.cachedDetails?.environment) || live();
   const branchName = () => facts().branch;
@@ -105,13 +82,13 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
     return result && hasEnvironmentTextChanges(result) ? result : undefined;
   };
   const hasContent = createMemo(() =>
-    Boolean(machineMenu() || host() || branchName() || work() || facts().worktree || changes()),
+    Boolean(props.placement || host() || branchName() || work() || facts().worktree || changes()),
   );
   // Capture cache availability before the first asynchronous arrival.
   const [initiallyEmpty] = createSignal<boolean>((previous) => previous ?? !hasContent());
   // Empty sections must keep reading even when the saved disclosure choice is closed.
   const requestUncommitted = createMemo(() =>
-    props.presented && visible() && (expanded() || !hasContent())
+    (props.observing ?? props.presented) && visible() && (expanded() || !hasContent())
       ? props.onRequestUncommitted
       : undefined,
   );
@@ -177,7 +154,7 @@ export function ChatDetailsEnvironment(props: ChatDetailsEnvironmentDesktopProps
                   {...props}
                   placement={placement}
                   expanded={expanded()}
-                  machineMenu={machineMenu()}
+                  machineMenu={Boolean(props.placement)}
                   host={host()}
                   branchName={branchName()}
                   worktree={facts().worktree}

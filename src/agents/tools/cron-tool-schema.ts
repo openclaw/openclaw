@@ -5,9 +5,11 @@ import {
   AutomationOutcomeSchema,
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
-import { CRON_MANAGEMENT_METHODS } from "../../gateway/cron-creator-authority-grant.js";
+import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";
+import { isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
@@ -16,7 +18,36 @@ import {
   optionalStringEnum,
   stringEnum,
 } from "../schema/typebox.js";
+import type { CronToolOptions } from "./cron-tool.types.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
+
+/** Only config and session facts shape the listing; execution enforces each turn's authority. */
+export function resolveCronToolListing(
+  opts: CronToolOptions | undefined,
+  config: CronToolOptions["config"],
+) {
+  const callerScoped = !isCronModelManagementAllowed(config);
+  const selfRemoveOnly =
+    Boolean(opts?.selfRemoveOnlyJobId?.trim()) &&
+    (!opts?.agentSessionKey?.trim() || isCronSessionKey(opts.agentSessionKey));
+  return { callerScoped, selfRemoveOnly };
+}
+
+export const CRON_CREATION_PLAN_MAX_SLOTS = 24;
+export const CronCreationSlotsSchema = Type.Array(
+  Type.Object(
+    {
+      slotId: Type.String({ minLength: 1, maxLength: 64 }),
+      name: Type.String({ minLength: 1, maxLength: 200 }),
+    },
+    { additionalProperties: false },
+  ),
+  {
+    minItems: 1,
+    maxItems: CRON_CREATION_PLAN_MAX_SLOTS,
+    description: "Plan: ordered slots, with distinct IDs and user-facing names.",
+  },
+);
 
 export const REMINDER_CONTEXT_MESSAGES_MAX = 10;
 export const CRON_TOOL_LIST_MAX_LIMIT = 200;
@@ -24,12 +55,13 @@ export const CRON_TOOL_LIST_MAX_LIMIT = 200;
 // Spell out job properties for the model-facing schema; runtime validation
 // still happens in normalizeCronJob* to avoid nested union schemas. One object
 // schema serves both add (full job) and update (partial patch; null clears) so
-// the near-duplicate shape ships once per prompt instead of twice (#121606).
+// the near-duplicate shape ships once per prompt instead of twice.
 
 const CRON_ACTIONS = [
   "status",
   "list",
   "get",
+  "plan",
   "add",
   "update",
   "remove",
@@ -58,7 +90,8 @@ const CRON_RUN_MODES = ["due", "force"] as const;
 
 type CronToolSchemaOptions = {
   agentSessionKey?: string;
-  management?: "only" | "also";
+  /** Gateway-wide management fields; omitted when config limits every turn to caller scope. */
+  management?: boolean;
   allowCommandJobs?: boolean;
   selfRemoveOnly?: boolean;
   activeRun?: boolean;
@@ -371,7 +404,7 @@ const cronToolSchemas = createCachedToolSchema({
   key: (options?: CronToolSchemaOptions) =>
     JSON.stringify([
       options?.triggersEnabled !== false,
-      options?.management ?? null,
+      options?.management === true,
       options?.allowCommandJobs !== false,
       options?.selfRemoveOnly === true,
       options?.activeRun === true,
@@ -383,11 +416,7 @@ const cronToolSchemas = createCachedToolSchema({
 
 function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
   const triggersEnabled = options?.triggersEnabled !== false;
-  const management = Boolean(options?.management);
-  const managementOnly = options?.management === "only";
-  const actions = managementOnly
-    ? CRON_MANAGEMENT_METHODS.map((method) => method.slice(5))
-    : CRON_ACTIONS;
+  const management = options?.management === true;
   const job = Type.Optional(
     Type.Object(
       {
@@ -431,7 +460,18 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
             Type.Null(),
           ]),
         ),
-        idleOnly: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+        cyberAccessProgram: Type.Optional(
+          Type.Union([CyberAccessProgramSchema, Type.Null()], {
+            description:
+              "Access for this scheduled agent turn: standard, daybreak_blue, or daybreak_red. Subject to current role and account grants at execution. Null clears the override.",
+          }),
+        ),
+        idleOnly: Type.Optional(
+          Type.Union([Type.Boolean(), Type.Null()], {
+            description:
+              "True waits for agent-wide quiet, including other cron jobs and foreground sessions, not just the target session; continuations may defer indefinitely on busy shared agents. False/unset uses normal admission; null clears.",
+          }),
+        ),
         ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
         sessionTarget: Type.Optional(
           Type.String({
@@ -461,9 +501,8 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       },
       {
         additionalProperties: true,
-        description: managementOnly
-          ? "Partial update: only supplied fields change; null clears."
-          : 'Job fields. action="add": full job. action="update": partial patch — only supplied fields change; null clears.',
+        description:
+          'Job fields. action="add": full job. action="update": partial patch — only supplied fields change; null clears.',
       },
     ),
   );
@@ -472,10 +511,10 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       action: stringEnum(
         options?.selfRemoveOnly
           ? [
-              ...actions.filter((action) =>
+              ...CRON_ACTIONS.filter((action) =>
                 CRON_SELF_ACTIONS.some((allowed) => allowed === action),
               ),
-              ...(!managementOnly && options.activeRun
+              ...(options.activeRun
                 ? [
                     "scratch_get",
                     "scratch_set",
@@ -484,9 +523,36 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
                   ]
                 : []),
             ]
-          : actions,
+          : CRON_ACTIONS,
       ),
       ...gatewayCallOptionSchemaProperties(),
+      ...(!options?.selfRemoveOnly
+        ? {
+            names: Type.Optional(
+              Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
+                minItems: 1,
+                maxItems: CRON_CREATION_PLAN_MAX_SLOTS,
+                description:
+                  "Plan: supply all automation names from the request in order, even for one job.",
+              }),
+            ),
+            position: optionalPositiveIntegerSchema({
+              maximum: CRON_CREATION_PLAN_MAX_SLOTS,
+              description: "Add: one-based position in your plan; omit for a single job.",
+            }),
+            slots: Type.Optional(CronCreationSlotsSchema),
+            planId: Type.Optional(
+              Type.String({
+                description: "Optional explicit binding for callers using slots instead of names.",
+              }),
+            ),
+            slotId: Type.Optional(
+              Type.String({
+                description: "Optional explicit slot binding; not needed with names and position.",
+              }),
+            ),
+          }
+        : {}),
       includeDisabled: Type.Optional(
         Type.Boolean({ description: "List: false by default; true includes disabled saved jobs." }),
       ),
@@ -496,9 +562,9 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       offset: optionalNonNegativeIntegerSchema({
         description:
-          'Offset for action="list" or action="runs"; use nextOffset to load the next page',
+          "Use nextOffset for the next list, runs, or scratch_get page (scratch_get also requires expectedRevision).",
       }),
-      job: managementOnly ? Type.Optional(Type.Omit(job, ["declarationKey", "owner"])) : job,
+      job,
       toolsAllowMode: Type.Optional(
         Type.Literal("exact", {
           description:
@@ -509,6 +575,10 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       id: Type.Optional(Type.String()),
       content: Type.Optional(Type.Union([Type.String({ maxLength: 262144 }), Type.Null()])),
       expectedRevision: optionalNonNegativeIntegerSchema(),
+      maxChars: optionalPositiveIntegerSchema({
+        description:
+          "scratch_get: smaller page size in UTF-16 units for retrying a cut read at the same offset.",
+      }),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
       in: Type.Optional(
@@ -532,9 +602,8 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       ),
       agentId: Type.Optional(
         Type.String({
-          description: managementOnly
-            ? 'Agent filter for action="list".'
-            : 'List filter for `action: "list"`; wake target override for `action: "wake"` (defaults to the calling agent when omitted on wake)',
+          description:
+            'List filter for `action: "list"`; wake target override for `action: "wake"` (defaults to the calling agent when omitted on wake)',
         }),
       ),
       sessionKey: Type.Optional(
@@ -549,22 +618,16 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
   if (options?.selfRemoveOnly) {
     return Type.Pick(schema, [
       "action",
-      "gatewayUrl",
-      "gatewayToken",
       "timeoutMs",
       "includeDisabled",
       "jobId",
       "id",
-      ...(managementOnly
-        ? []
-        : [
-            "in",
-            "runId",
-            ...(options.activeRun ? ["content", "expectedRevision", "outcome", "summary"] : []),
-          ]),
+      "in",
+      "runId",
+      ...(options.activeRun
+        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
+        : []),
     ]);
   }
-  return managementOnly
-    ? Type.Omit(schema, ["in", "text", "mode", "contextMessages", "sessionKey", "runId"])
-    : schema;
+  return schema;
 }

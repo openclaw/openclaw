@@ -3,10 +3,7 @@ import {
   findNormalizedProviderValue,
   normalizeProviderIdForAuth,
 } from "@openclaw/model-catalog-core/provider-id";
-import {
-  hasNonEmptyString as hasSecret,
-  normalizeLowercaseStringOrEmpty,
-} from "@openclaw/normalization-core/string-coerce";
+import { hasNonEmptyString as hasSecret } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
@@ -15,6 +12,7 @@ import type {
   ProviderModelRouteCandidate,
 } from "../plugin-sdk/provider-model-types.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
+import { createProviderModelRoutesResolver } from "../plugins/provider-model-routes.js";
 import { isValidSecretRef } from "../secrets/ref-contract.js";
 import {
   listExternalCliSyncProviderIds,
@@ -49,6 +47,7 @@ import {
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { createCliRuntimeModelAuthEvaluator } from "./model-auth-availability.cli-runtime.js";
 import { createOAuthRefreshAuthority } from "./model-auth-availability.oauth-refresh.js";
+import { projectOpenAIModelAuth } from "./model-auth-availability.openai.js";
 import { createRuntimeCredentialOverlay } from "./model-auth-availability.runtime-overlay.js";
 import type {
   ModelAuthAvailability,
@@ -82,11 +81,6 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import {
-  createOpenAIModelRoutesResolver,
-  resolveConfiguredOpenAIAuthMode,
-  selectOpenAIModelRouteAuth,
-} from "./openai-model-routes.js";
-import {
   buildProviderModelAuthDirectSource,
   buildProviderModelAuthSourcePlan,
   fromProviderModelAuthReadiness,
@@ -97,9 +91,16 @@ import {
 import {
   resolveProviderModelRouteAuthRequirement,
   selectProviderModelAuthSources,
+  selectProviderModelRouteAuth,
   type ProviderModelAuthSourceSelection,
 } from "./provider-model-route-auth.js";
-import { modelMatchesProviderModelRoute } from "./provider-model-route.js";
+import {
+  createProviderModelAuthRoutesResolver,
+  matchesProviderModelRouteMaterialization,
+  providerModelRouteMaterializationRespectsAuthFence,
+  resolveProviderModelRouteAccountEntitlement,
+  retainProviderModelRouteFenceProfiles,
+} from "./provider-model-route-fence.js";
 
 export type {
   ModelAuthAvailabilityEvaluation,
@@ -184,21 +185,12 @@ export function createModelAuthAvailabilityResolver(
     : params.authStore;
   const runtimeStore =
     params.preparedRuntimeAuthStore ?? getRuntimeAuthProfileStoreSnapshotCore(params.agentDir);
-  const { overlay: runtimeCredentialOverlay, hydratedProfileIds } = createRuntimeCredentialOverlay({
+  const runtimeCredentials = createRuntimeCredentialOverlay({
     cfg: params.cfg,
+    authStore: store,
     runtimeStore,
     now,
   });
-  const orderProfiles = runtimeStore
-    ? Object.fromEntries(
-        Object.entries(store.profiles).map(([profileId, credential]) => [
-          profileId,
-          runtimeCredentialOverlay(profileId, credential),
-        ]),
-      )
-    : store.profiles;
-  const orderStore =
-    orderProfiles === store.profiles ? store : { ...store, profiles: orderProfiles };
   const { aliasMap, envCandidateMap, authEvidenceMap } = resolveProviderEnvAuthLookupMaps({
     config: params.cfg,
     workspaceDir: params.workspaceDir,
@@ -213,7 +205,10 @@ export function createModelAuthAvailabilityResolver(
   ) {
     synthetic.add("codex");
   }
-  const resolveRoutes = (params.routeResolverFactory ?? createOpenAIModelRoutesResolver)({
+  const resolveOpenAIProviderRoutes =
+    params.resolveOpenAIProviderRoutes ??
+    createProviderModelRoutesResolver({ provider: OPENAI_PROVIDER_ID, config: params.cfg, env });
+  const resolveRoutes = createProviderModelAuthRoutesResolver({
     config: params.cfg,
     agentId: params.agentId,
     primaryModel: resolveDefaultModelForAgent({
@@ -224,10 +219,12 @@ export function createModelAuthAvailabilityResolver(
     }),
     resolveProfileAuthMode: (profileId) => store.profiles[profileId]?.type,
     resolveProfileAuthFlow: (profileId) => {
-      const credential = orderStore.profiles[profileId];
+      const credential = runtimeCredentials.orderStore.profiles[profileId];
       return credential?.type === "oauth" ? credential.authFlow : undefined;
     },
     env,
+    routeResolverFactory: params.routeResolverFactory,
+    resolveOpenAIProviderRoutes,
   });
   const envCache = new Map<string, ReturnType<typeof resolveProviderEnvAuthEvidence>>();
   const orderCache = new Map<string, AuthProfileOrderResolution>();
@@ -291,7 +288,7 @@ export function createModelAuthAvailabilityResolver(
     const resolution = prependAuthProfilePin(
       resolveAuthProfileOrderWithMetadata({
         cfg: params.cfg,
-        store: orderStore,
+        store: runtimeCredentials.orderStore,
         provider: normalized,
         preferredProfile: preferredProfileId,
         forModel,
@@ -313,7 +310,7 @@ export function createModelAuthAvailabilityResolver(
     if (cached) {
       return cached;
     }
-    const credential = orderStore.profiles[profileId];
+    const credential = runtimeCredentials.orderStore.profiles[profileId];
     const authFlow = credential?.type === "oauth" ? credential.authFlow : undefined;
     const facts = authFlow
       ? {
@@ -359,7 +356,7 @@ export function createModelAuthAvailabilityResolver(
       profileId !== undefined &&
       !resolveAuthProfileEligibility({
         cfg: params.cfg,
-        store: orderStore,
+        store: runtimeCredentials.orderStore,
         provider: normalizeProvider(provider),
         profileId,
         now,
@@ -382,7 +379,7 @@ export function createModelAuthAvailabilityResolver(
     ) {
       return false;
     }
-    if (hydratedProfileIds.has(profileId)) {
+    if (runtimeCredentials.hydratedProfileIds.has(profileId)) {
       return (
         credential.type !== "token" || credential.expires === undefined || credential.expires > now
       );
@@ -419,7 +416,7 @@ export function createModelAuthAvailabilityResolver(
     if (!storedCredential) {
       return false;
     }
-    const credential = runtimeCredentialOverlay(profileId, storedCredential);
+    const credential = runtimeCredentials.overlay(profileId, storedCredential);
     if (!profileEligibleForReadOnlyAvailability(provider, profileId, credential)) {
       return false;
     }
@@ -475,7 +472,7 @@ export function createModelAuthAvailabilityResolver(
     }
     const binding = target.pinnedProfileId ? { kind: "none" as const } : providerBinding(provider);
     if (binding.kind === "profile") {
-      const credential = runtimeCredentialOverlay(binding.profileId, binding.credential);
+      const credential = runtimeCredentials.overlay(binding.profileId, binding.credential);
       const availability =
         !profileInCooldown(binding.profileId, target) &&
         profileEligibleForReadOnlyAvailability(
@@ -523,7 +520,7 @@ export function createModelAuthAvailabilityResolver(
       if (!modeAllowed(provider, target, configuredBearerMode)) {
         return withMode(configuredBearerMode, binding.evidence, false);
       }
-      if (hasUsableCustomProviderApiKey(params.cfg, provider, env)) {
+      if (hasUsableCustomProviderApiKey(params.cfg, provider, env, sourceConfig)) {
         return withMode(configuredBearerMode, binding.evidence, true);
       }
       const managed = typeof apiKey === "string" && isSecretRefHeaderValueMarker(apiKey);
@@ -710,7 +707,8 @@ export function createModelAuthAvailabilityResolver(
     const configuredAuth = pinned ? undefined : configured?.auth;
     const binding = pinned ? { kind: "none" as const } : providerBinding(provider);
     const markerUsable =
-      binding.kind === "marker" && hasUsableCustomProviderApiKey(params.cfg, provider, env);
+      binding.kind === "marker" &&
+      hasUsableCustomProviderApiKey(params.cfg, provider, env, sourceConfig);
     const hasDirectMaterial = binding.kind === "literal" || markerUsable || apiKeyRef !== null;
     const required =
       configuredAuth === "aws-sdk" ||
@@ -736,13 +734,12 @@ export function createModelAuthAvailabilityResolver(
       authorization:
         evaluation.evidence === "environment" && !hasDirectMaterial ? "ambient" : "declared",
     });
-    const hasDirectFallback = hasDirectMaterial || (!pinned && direct.evidence !== "none");
     return {
       binding,
       direct,
       evaluation,
       hasDirectMaterial,
-      hasDirectFallback,
+      hasDirectFallback: hasDirectMaterial || (!pinned && direct.evidence !== "none"),
       markerUsable,
       required,
     };
@@ -893,7 +890,7 @@ export function createModelAuthAvailabilityResolver(
       };
     }
     const pluginAuth = isPluginAuthProvider(provider);
-    if (pluginAuth || provider !== OPENAI_PROVIDER_ID || invalidProfilePin(provider, ref)) {
+    if (pluginAuth || invalidProfilePin(provider, ref)) {
       return {
         ...resolveProviderEvaluation(provider, ref),
         routeResolution: null,
@@ -903,7 +900,7 @@ export function createModelAuthAvailabilityResolver(
     const modelLock = ref.requiredProfileId?.trim();
     const configuredAuthMode = ref.pinnedProfileId
       ? undefined
-      : resolveConfiguredOpenAIAuthMode(params.cfg);
+      : resolveMergedModelProviderConfig(params.cfg, provider)?.auth;
     const awsSdkTerminal = !modelLock && configuredAuthMode === "aws-sdk";
     const baseTarget = prepareAuthTarget(provider, ref);
     const basePolicy = directPolicy(provider, baseTarget);
@@ -913,15 +910,17 @@ export function createModelAuthAvailabilityResolver(
         : undefined;
     const routeProfileId = modelLock || ref.pinnedProfileId || bindingProfileId;
     const routeResolution = resolveRoutes({
+      provider,
       ...ref,
       pinnedAuthRequirement: routeProfileId
         ? profileRequirement(provider, routeProfileId)
         : resolveProviderModelRouteAuthRequirement(configuredAuthMode),
     });
     if (!routeResolution) {
-      // Provider policy owns route validation. Null preserves the legacy fallback
-      // signal without rebuilding a partial OpenAI policy in core.
-      return { availability: undefined, routeResolution: null };
+      // A prepared target is a complete ref, so the provider-only path skips the model scan.
+      return provider === OPENAI_PROVIDER_ID
+        ? { availability: undefined, routeResolution: null }
+        : { ...resolveProviderEvaluation(provider, baseTarget), routeResolution: null };
     }
     if (routeResolution.kind === "incompatible") {
       return { availability: false, routeResolution };
@@ -939,16 +938,13 @@ export function createModelAuthAvailabilityResolver(
       fact: RuntimeAuthMaterialization,
       route: ProviderModelRouteCandidate,
     ) =>
-      route.runtimePolicy?.compatibleIds.some(
-        (runtimeId) => runtimeId.trim().toLowerCase() === fact.runtimeOwnerId,
-      ) === true &&
-      route.api.toLowerCase() === fact.modelApi &&
-      route.requestTransportOverrides === fact.requestTransportOverrides &&
-      modelMatchesProviderModelRoute({
+      matchesProviderModelRouteMaterialization({
         provider,
-        api: fact.modelApi,
-        baseUrl: fact.modelBaseUrl,
+        fact,
         route,
+        authRequirement: fact.authProfileId
+          ? profilePolicyFacts(provider, fact.authProfileId).authRequirement
+          : undefined,
       });
     const materialized =
       !modelLock &&
@@ -1025,24 +1021,41 @@ export function createModelAuthAvailabilityResolver(
         profileIds = [evidenceProfileId];
       }
     }
-    const sourcePlan = sourcePlanForTarget(
+    const sourcePlan = retainProviderModelRouteFenceProfiles({
+      resolution: routeResolution,
+      configuredAuthMode: automaticRouteAuthMode,
       provider,
-      ref,
-      policy,
-      orderResolution,
-      (profileId) =>
-        targetForMode(
-          profileMode(profileId),
-          profilePolicyFacts(provider, profileId).authRequirement,
+      config: params.cfg,
+      store: runtimeCredentials.orderStore,
+      now,
+      storedProfiles: store.profiles,
+      preferredProfileId: ref.pinnedProfileId ?? ref.preferredProfileId,
+      resolveProfile: (id) =>
+        profileSource(
+          provider,
+          id,
+          targetForMode(profileMode(id), profilePolicyFacts(provider, id).authRequirement),
         ),
-      {
-        profileLock: modelLock,
-        boundProfileId: bindingProfileId,
-        profileIds,
-        preserveProfilePriority: Boolean(ref.pinnedProfileId),
-      },
-    );
+      sourcePlan: sourcePlanForTarget(
+        provider,
+        ref,
+        policy,
+        orderResolution,
+        (profileId) =>
+          targetForMode(
+            profileMode(profileId),
+            profilePolicyFacts(provider, profileId).authRequirement,
+          ),
+        {
+          profileLock: modelLock,
+          boundProfileId: bindingProfileId,
+          profileIds,
+          preserveProfilePriority: Boolean(ref.pinnedProfileId),
+        },
+      ),
+    });
     const syntheticCodexOwnsAuth =
+      provider === OPENAI_PROVIDER_ID &&
       !modelLock &&
       !ref.preferredProfileId &&
       !ref.pinnedProfileId &&
@@ -1058,7 +1071,8 @@ export function createModelAuthAvailabilityResolver(
           (runtimeId) => runtimeId.trim().toLowerCase() === "codex",
         ),
       );
-    const routeAuthDecision = selectOpenAIModelRouteAuth({
+    const routeAuthDecision = selectProviderModelRouteAuth({
+      provider,
       resolution: routeResolution,
       sourcePlan,
       configuredAuthMode: automaticRouteAuthMode,
@@ -1068,61 +1082,34 @@ export function createModelAuthAvailabilityResolver(
         ? { allowNativeAuthOnSingleRoute: true }
         : {}),
     });
-    const subscriptionSelection =
-      routeResolution.routes.length > 1 &&
-      routeAuthDecision.kind === "selected" &&
-      routeAuthDecision.selection.kind === "selected" &&
-      routeAuthDecision.selection.route.authRequirement === "subscription"
-        ? routeAuthDecision.selection
-        : undefined;
-    const accountListedModelIds =
-      subscriptionSelection &&
-      params.accountListedModelIds?.(
-        provider,
-        subscriptionSelection.source.kind === "profile"
-          ? subscriptionSelection.source.profileId
-          : undefined,
-      );
-    if (
-      subscriptionSelection &&
-      accountListedModelIds &&
-      !accountListedModelIds.has(normalizeLowercaseStringOrEmpty(ref.modelId))
-    ) {
-      // The ready account listing did not return this dual-route id, so its subscription route
-      // is not entitled. A usable Platform credential keeps today's selection and preference.
-      const [firstPlatformRoute, ...restPlatformRoutes] = routeResolution.routes.filter(
-        (route) => route.authRequirement !== "subscription",
-      );
-      const platform = firstPlatformRoute
-        ? selectOpenAIModelRouteAuth({
-            resolution: { ...routeResolution, routes: [firstPlatformRoute, ...restPlatformRoutes] },
-            sourcePlan,
-            configuredAuthMode: automaticRouteAuthMode,
-          })
-        : undefined;
-      if (platform?.kind !== "selected" || platform.selection.kind !== "selected") {
-        // No reason code: the account is signed in, so sign-in or API-key guidance would mislead.
-        return {
-          availability: false,
-          routeResolution,
-          selectedRoute: subscriptionSelection.route,
-        };
-      }
+    const accountEntitlement = resolveProviderModelRouteAccountEntitlement({
+      provider,
+      modelId: ref.modelId,
+      resolution: routeResolution,
+      sourcePlan,
+      decision: routeAuthDecision,
+      configuredAuthMode: automaticRouteAuthMode,
+      accountListsModel: params.accountListsModel,
+    });
+    if (accountEntitlement) {
+      return accountEntitlement;
     }
     // Past route success proves readiness; the current selector still owns billing preference.
-    const preferredSelection =
-      routeAuthDecision.kind === "selected" &&
-      routeAuthDecision.selection.kind === "selected" &&
-      routeAuthDecision.selection.route.authRequirement ===
-        routeResolution.preferredAuthRequirement &&
-      routeAuthDecision.selection.route.authRequirement !==
-        resolveProviderModelRouteAuthRequirement(
-          materialized?.authMode,
-          materialized?.authProfileId
+    if (
+      materialized &&
+      providerModelRouteMaterializationRespectsAuthFence({
+        resolution: routeResolution,
+        sourcePlan,
+        decision: routeAuthDecision,
+        configuredAuthMode: automaticRouteAuthMode,
+        materializedRequirement: resolveProviderModelRouteAuthRequirement(
+          materialized.authMode,
+          materialized.authProfileId
             ? profilePolicyFacts(provider, materialized.authProfileId).authRequirement
             : undefined,
-        );
-    if (materialized && !preferredSelection) {
+        ),
+      })
+    ) {
       const selectedRoute = routeResolution.routes.find((route) =>
         materializationMatchesRoute(materialized, route),
       );
@@ -1178,82 +1165,19 @@ export function createModelAuthAvailabilityResolver(
         evidence: "synthetic",
       };
     }
-    if (routeAuthDecision.kind !== "selected") {
-      const rejectedSource =
-        routeAuthDecision.kind === "rejected" ? routeAuthDecision.source : undefined;
-      const projectRejectedSource =
-        routeAuthDecision.kind === "rejected" &&
-        rejectedSource &&
-        (routeAuthDecision.reason === "all-cooldown" || rejectedSource.readiness === "unavailable")
-          ? rejectedSource
-          : undefined;
-      const rejectedRequirement = resolveProviderModelRouteAuthRequirement(
-        rejectedSource?.mode,
-        rejectedSource?.authRequirement,
-      );
-      const rejectedRoute =
-        routeAuthDecision.kind === "rejected" ? routeAuthDecision.route : undefined;
-      const rejectedSourceRoute = rejectedRequirement
-        ? routeResolution.routes.find(
-            (candidate) => candidate.authRequirement === rejectedRequirement,
-          )
-        : undefined;
-      const selectedRoute =
-        rejectedRoute ??
-        rejectedSourceRoute ??
-        (routeResolution.routes.length === 1 ? routeResolution.routes[0] : undefined);
-      return {
-        ...(routeAuthDecision.kind === "rejected"
-          ? rejectedSourceEvaluation(routeAuthDecision.reason, sourcePlan, {
-              ...ref,
-              authRequirement:
-                rejectedRoute?.authRequirement ??
-                (routeResolution.routes.length === 1 ? selectedRoute?.authRequirement : undefined),
-            })
-          : { availability: false }),
-        ...(sourcePlan.kind === "automatic" &&
-        sourcePlan.profiles.kind === "empty" &&
-        !sourcePlan.profiles.explicitOrder &&
-        !policy.hasDirectFallback
-          ? { unavailableReason: policy.evaluation.unavailableReason }
-          : {}),
-        routeResolution,
-        ...(routeAuthDecision.kind === "rejected" && routeAuthDecision.authModeIncompatible
-          ? { availabilityAuthoritative: true as const }
-          : {}),
-        ...(projectRejectedSource
-          ? {
-              selectedProfileId: projectRejectedSource.profileId,
-              selectedAuthMode: projectRejectedSource.mode,
-              evidence: "profile" as const,
-            }
-          : {}),
-        ...(selectedRoute ? { selectedRoute } : {}),
-      };
-    }
-    const selectedRoute = routeAuthDecision.selection.route;
-    const evaluation = sourceEvaluation(
-      routeAuthDecision.selection,
-      provider,
-      { ...ref, ...selectedRoute },
-      policy.evaluation,
-    );
-    const syntheticSubscriptionRoute = routeResolution.routes.find(
-      (route) => route.authRequirement === "subscription",
-    );
-    if (syntheticCodexOwnsAuth && evaluation.availability !== true && syntheticSubscriptionRoute) {
-      return {
-        availability: undefined,
-        routeResolution,
-        evidence: "synthetic",
-      };
-    }
-    return {
-      ...evaluation,
-      availability: evaluation.availability ?? (evaluation.evidence ? undefined : false),
+    return projectOpenAIModelAuth({
+      routeAuthDecision,
       routeResolution,
-      selectedRoute,
-    };
+      sourcePlan,
+      ref,
+      directUnavailableReason: policy.evaluation.unavailableReason,
+      hasDirectFallback: policy.hasDirectFallback,
+      syntheticCodexOwnsAuth,
+      evaluateSource: (selection, target) =>
+        sourceEvaluation(selection, provider, target, policy.evaluation),
+      evaluateRejectedSource: (reason, target) =>
+        rejectedSourceEvaluation(reason, sourcePlan, target),
+    });
   };
   const withSelectedCredential = (
     provider: string,
@@ -1310,7 +1234,7 @@ export function createModelAuthAvailabilityResolver(
     addProviderDiscoveryProviderId(OPENAI_PROVIDER_ID);
   }
   const evaluateCliRuntimeAuth = createCliRuntimeModelAuthEvaluator(
-    { ...params, authStore: orderStore },
+    { ...params, authStore: runtimeCredentials.orderStore },
     evaluateModelAuth,
   );
   return {
@@ -1330,6 +1254,7 @@ export function createModelAuthAvailabilityResolver(
           modelApi: ref.api,
           modelBaseUrl: ref.baseUrl,
           env: params.env,
+          resolveOpenAIProviderRoutes,
         };
         configuredRuntimePolicy = resolveModelRuntimePolicy(policyParams);
         runtimeId = resolveAgentHarnessPolicy(policyParams, configuredRuntimePolicy).runtime;
@@ -1358,4 +1283,3 @@ export function createModelAuthAvailabilityResolver(
     resolveProviderAuthAvailability,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

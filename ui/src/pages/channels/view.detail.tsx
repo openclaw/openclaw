@@ -1,19 +1,20 @@
 import { asNullableRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
+import type { ChannelAccountSnapshot } from "../../api/types.ts";
 import { ChannelIcon } from "../../components/solid/channel-icon.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
+import { IconButton } from "../../components/solid/icon-button.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { channelSnapshotEntryIsActive, resolveChannelAccounts } from "../../lib/channels/index.ts";
-import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import "../../components/modal-dialog.tsx";
+import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ChannelSettingsSlot } from "./channel-settings-presentation.tsx";
 import { channelDetailPresentations } from "./detail-presentation.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
 import {
-  ChannelConfig,
   ChannelConfigActions,
   ChannelConfigFeedback,
   ChannelConfigStatus,
@@ -92,6 +93,19 @@ function failedProbeDetail(params: ChannelDetailParams) {
     : null;
 }
 
+function channelAccountTitle(channelId: string, account: ChannelAccountSnapshot): string {
+  if (channelDetailPresentations.get(channelId)?.accounts?.titleSource === "botUsername") {
+    const username = readStringField(
+      asNullableRecord(asNullableRecord(account.probe)?.bot),
+      "username",
+    )?.trim();
+    if (username) {
+      return formatUiExternalText(`@${username}`);
+    }
+  }
+  return formatUiExternalText(account.name) || account.accountId;
+}
+
 /**
  * Why it needs attention, once. An issue already says what to do, so the raw error
  * and the failed check behind it wait in Details.
@@ -99,11 +113,28 @@ function failedProbeDetail(params: ChannelDetailParams) {
 function ChannelProblem(params: ChannelDetailParams) {
   const owned = () => params.props.presentation.details.has(params.channelId);
   const issues = createMemo(() => channelIssues(params));
-  const severalAccounts = () =>
+  const accounts = createMemo(() =>
     resolveChannelAccounts(
       params.props.channels.channelsSnapshot?.channelAccounts,
       params.channelId,
-    ).length > 1;
+    ),
+  );
+  const issueAccountLabel = (id: string) => {
+    const account = accounts().find((row) => row.accountId === id);
+    if (!account) {
+      return formatUiExternalText(id);
+    }
+    if (accounts().length === 1) {
+      return null;
+    }
+    const title = channelAccountTitle(params.channelId, account);
+    const ambiguous =
+      title !== id &&
+      accounts().some(
+        (other) => other.accountId !== id && channelAccountTitle(params.channelId, other) === title,
+      );
+    return formatUiExternalText(ambiguous ? [title, id].join(" · ") : title);
+  };
   const fallback = createMemo(() => {
     const readError = params.props.channels.channelsError;
     if (readError) {
@@ -125,31 +156,31 @@ function ChannelProblem(params: ChannelDetailParams) {
       fallback={
         <Show when={fallback()}>
           {(problem) => (
-            <div class="callout danger" role="alert">
+            <InlineAlert tone="danger" role="alert">
               <Show when={problem().title}>
                 <strong>{problem().title}</strong>
               </Show>
               <Show when={problem().message}>
                 <div>{problem().message}</div>
               </Show>
-            </div>
+            </InlineAlert>
           )}
         </Show>
       }
     >
-      <div class="callout danger" role="note">
+      <InlineAlert tone="danger" role="note">
         <For each={issues()}>
           {(issue) => (
             <div class="channels-detail__issue">
-              <Show when={severalAccounts()}>
-                <strong>{formatUiExternalText(issue.accountId)}</strong>
+              <Show when={issueAccountLabel(issue.accountId)}>
+                {(label) => <strong>{label()}</strong>}
               </Show>
               <div>{formatUiExternalText(issue.message)}</div>
               {issue.fix ? <div>{formatUiExternalText(issue.fix)}</div> : undefined}
             </div>
           )}
         </For>
-      </div>
+      </InlineAlert>
     </Show>
   );
 }
@@ -172,21 +203,12 @@ function ChannelAccounts(params: ChannelDetailParams) {
     <Show when={shown()}>
       <div class="settings-group">
         <For each={accounts()} keyed={(account) => account.accountId}>
-          {(account) => {
-            const username = () =>
-              presentation()?.accounts?.titleSource === "botUsername"
-                ? readStringField(
-                    asNullableRecord(asNullableRecord(account().probe)?.bot),
-                    "username",
-                  )
-                : undefined;
-            return (
-              <ChannelAccount
-                title={username() ? `@${username()}` : account().name || account().accountId}
-                account={account()}
-              />
-            );
-          }}
+          {(account) => (
+            <ChannelAccount
+              title={channelAccountTitle(params.channelId, account())}
+              account={account()}
+            />
+          )}
         </For>
       </div>
     </Show>
@@ -249,7 +271,7 @@ function ChannelDetailFacts(params: ChannelDetailParams) {
   };
   return (
     <Show when={rows().length + connected().length > 0}>
-      <SettingsDisclosure title={t("channels.hub.details")}>
+      <SettingsDisclosure info title={t("channels.hub.details")}>
         <ChannelFacts rows={[...connected(), ...rows()]} />
       </SettingsDisclosure>
     </Show>
@@ -286,36 +308,32 @@ export function renderChannelDetail(params: {
             />
             {params.label}
           </h2>
-          <button
-            type="button"
+          <IconButton
+            size={28}
             class="oc-dialog__close"
-            aria-label={t("common.close")}
+            icon="x"
+            label={t("common.close")}
+            tooltip={false}
             onClick={() => params.onClose()}
-          >
-            <Icon name="x" />
-          </button>
+          />
           <ChannelDetailStatus channelId={params.channelId} props={params.props} />
         </div>
         <div class="oc-dialog__body channels-detail__body">
           <ChannelProblem channelId={params.channelId} props={params.props} />
-          {owned() ? (
-            <ChannelSettingsSlot
-              channelId={params.channelId}
-              presentation={params.props.presentation.details}
-            />
-          ) : (
-            <>
-              <ChannelAccounts channelId={params.channelId} props={params.props} />
-              <ChannelConfig channelId={params.channelId} props={params.props} />
-            </>
-          )}
+          <Show when={!owned()}>
+            <ChannelAccounts channelId={params.channelId} props={params.props} />
+          </Show>
+          <ChannelSettingsSlot
+            channelId={params.channelId}
+            presentation={params.props.presentation.details}
+          />
           {renderChannelPairingDetail(params.channelId, params.props)}
           <Show when={!owned()}>
             <ChannelDetailFacts channelId={params.channelId} props={params.props} />
           </Show>
         </div>
         <ChannelConfigFeedback channelId={params.channelId} props={params.props} />
-        <openclaw-modal-actions class="channels-detail__footer">
+        <openclaw-modal-actions class="oc-dialog__footer channels-detail__footer">
           <ChannelConfigStatus channelId={params.channelId} props={params.props} />
           <a
             class="btn btn--sm"
@@ -328,7 +346,7 @@ export function renderChannelDetail(params: {
           <button
             type="button"
             class="btn btn--sm"
-            title={params.props.canAdmin ? "" : t("channels.hub.adminRequired")}
+            title={params.props.canAdmin ? "" : t("channels.hub.adminRequiredTooltip")}
             disabled={!params.props.canAdmin || !params.props.channels.connected}
             onClick={() => params.onSetup()}
           >

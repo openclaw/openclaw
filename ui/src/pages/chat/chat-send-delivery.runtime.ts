@@ -49,10 +49,20 @@ import { refreshChatSessionListForTarget } from "./chat-session.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { formatConnectError } from "./connect-error.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
-import { adoptStartedChatRun, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
+import {
+  adoptStartedChatRun,
+  hasDirectSessionRun,
+  reconcileChatRunLifecycle,
+} from "./run-lifecycle.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
+// The transport already depends on the drain. Outbox wakeups load them through one entry.
+export {
+  flushStoredChatOutbox,
+  resumeStoredChatOutboxes,
+  scheduleStoredChatOutboxDrain,
+} from "./chat-outbox-drain.ts";
 export { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 
 export async function sendPreparedChatQueueItem(
@@ -283,9 +293,12 @@ export async function sendPreparedChatQueueItem(
             );
           }
         }
+        const steersSessionRun =
+          prepared.queueMode === "steer" && !host.chatRunId && hasDirectSessionRun(host);
         const ack = await requestChatSend(host, {
           message,
           workContext: prepared.workContext,
+          appContext: prepared.appContext,
           mentions: submitted.mentions,
           attachments: attachments.length ? attachments : undefined,
           runId,
@@ -349,11 +362,12 @@ export async function sendPreparedChatQueueItem(
           return "failed";
         }
         // Publish accepted run activity before retiring its queued progress across an await.
-        // Steering keeps the active run; only an explicit interrupt replaces it here.
+        // Steering keeps the active run, including one this pane only knows from its session
+        // row (an automation turn); only a new run or an explicit interrupt is adopted here.
         if (
           isNonTerminalAgentRunStatus(ack.status) &&
           isVisible() &&
-          (!host.chatRunId || prepared.queueMode === "interrupt")
+          ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt")
         ) {
           adoptStartedChatRun(host, ack.runId, startedAt);
         }

@@ -44,6 +44,12 @@ aborts package-file reads and stops and joins prerequisite subprocesses. Doctor
 closes its owned resources, records the signal exit status, and lets Node exit
 naturally so V8 can finish worker cleanup safely.
 
+If a command-owned handle nobody closed keeps Doctor or `openclaw update repair`
+alive after its work has settled, stderr names the active resources 10 seconds
+later and, on Linux and macOS, the process ends with `SIGTERM` (exit status 143).
+That line means the command's work finished; include it in any bug report. On
+Windows the line is reported and the process keeps waiting.
+
 Before maintenance begins, package-root discovery, source-config loading, and
 Tailscale prerequisite inspection each have a 60-second asynchronous wait limit.
 A timeout names the phase and recommends `OPENCLAW_DEBUG=1 openclaw doctor --lint`
@@ -110,7 +116,14 @@ manual allowlist rules unchanged. Rerun affected workflows and choose
 Explicit repair stops the matching managed Gateway and checks Gateway, state,
 and agent-database ownership before taking read-only schema snapshots. It
 excludes other processes during repair, then restarts the same service once
-and verifies readiness. Policy refresh preserves the installed launcher and
+and verifies readiness. Doctor prints why it stopped the Gateway and, after the
+verified restart, how long it was stopped. While restoring the service, Doctor
+rechecks update admission at each restoration step, before each service-manager
+operation that changes the service (definition install, start or restart) and,
+on systemd, right before each start or restart command. It no longer rereads
+the update ledger at every read-only service-manager query; the service
+operation lock Doctor holds keeps other updaters from controlling the service
+meanwhile. Policy refresh preserves the installed launcher and
 environment. Separately, [eligible installation drift](/cli/doctor/recovery#gateway-service-recovery)
 in a previously running service is reconciled through the native installer.
 Automatic installation refresh covers installation-only drift; other operator
@@ -175,7 +188,10 @@ prepares the selected root's client credentials, required source schema, and pen
 local service-runtime intent migration. Runtime pins retain their exact stored values;
 conflicting migration inputs stop preparation before the native app can select an old
 Gateway runtime against newer state. It does not run health checks or control
-services. Add `--json` for a completion report.
+services. Add `--json` for a completion report. The macOS app uses the
+`--client-credentials macos-identity` form only for a separate versioned SQLite
+identity source: it verifies shared-state ownership and migrates local credentials
+without selecting a remote database or preparing Gateway service pins.
 
 If a replacement host retains PostgreSQL state but loses `client/credentials.sqlite`,
 restore the matching credential backup when available. Without a backup, run:
@@ -207,15 +223,19 @@ openclaw doctor --fix --full-integrity-check
 
 The default can miss an index/table mismatch in an untouched table. Explicit
 verification, recovery, and compaction keep their existing checks. See
-[migration integrity checks](/install/updating#migration-integrity-checks) for
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks) for
 the coverage and installed-updater boundary.
 
-Update-time Doctor runs startup-required repairs before optional inspections.
-When the installed updater supports post-restart inspections, Doctor moves
+Native release updates settle at Gateway readiness without running a post-activation
+Doctor subprocess. Run `openclaw doctor --lint` to inspect the running install.
+
+Legacy update-time Doctor runs startup-required repairs before optional inspections.
+When the installed legacy updater supports post-restart inspections, Doctor moves
 lint-backed, inspection-only checks out of the stopped Gateway window. The
 updater runs them after restart and saves their findings in the
-`post-activation doctor inspections` result step. Findings or an incomplete
-inspection remain advisory and do not fail an otherwise successful update.
+`post-activation doctor inspections` result step. Planned deferrals are progress,
+not warning findings. Findings or an incomplete inspection remain advisory and
+do not fail an otherwise successful update.
 Repairs, migrations, readiness gates, and checks without equivalent lint
 coverage keep their existing ordering. Older installed updaters keep the
 inspections in their original Doctor pass.
@@ -398,7 +418,9 @@ improvements**; refresh them before expiration to avoid an interruption. After
 an accepted OAuth refresh, Doctor reports the remaining credential state rather
 than the pre-refresh warning. Normal Doctor combines identical credential findings
 across checked stores and names stores only when the finding affects a subset.
-Read-only JSON and lint reports retain each store's path. See [OAuth](/concepts/oauth).
+On PostgreSQL, `doctor --repair` checks agent-local credentials even when no
+`auth.order` is configured. Read-only JSON and lint reports retain each store's
+path. See [OAuth](/concepts/oauth).
 
 Browser findings distinguish missing executables, launch prerequisites, and
 unsupported Chrome versions from optional setup. Healthy browser and manual

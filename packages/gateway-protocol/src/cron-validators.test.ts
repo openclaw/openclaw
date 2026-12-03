@@ -69,6 +69,15 @@ describe("cron protocol validators", () => {
     },
   );
 
+  it.each([{ declarationKey: "brief" }, { owner: { agentId: "ops" } }])(
+    "keeps add-only %j out of update patches",
+    (fields) => {
+      expect(isAdd(add(fields))).toBe(true);
+      checkUpdate(fields).toBe(false);
+      expect(formatValidationErrors(isUpdate.errors)).toContain("unexpected property");
+    },
+  );
+
   it.each([
     ["schedule", {}, ["stream", "every"]],
     ["schedule", { kind: "not-a-schedule" }, ["stream", "every"]],
@@ -96,6 +105,9 @@ describe("cron protocol validators", () => {
       job,
       { ...job, deliveryPreview },
       { created: true, job, deliveryPreview },
+      { ...job, warning: "Operator grant cannot be retained" },
+      { created: true, job, warning: "Operator grant cannot be retained" },
+      { created: false, job, warning: "Operator grant cannot be retained" },
     ]) {
       expect(Value.Check(CronAddResultSchema, result)).toBe(true);
     }

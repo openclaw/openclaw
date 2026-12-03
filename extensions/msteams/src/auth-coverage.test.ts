@@ -1,5 +1,5 @@
 // Exercise the Teams SDK's real JWT validators against locally signed tokens and JWKS.
-// Internal SDK imports pin audience validation and the v1 Entra issuer regression (#76262).
+// Internal SDK imports pin audience validation and the v1 Entra issuer regression.
 // HTTP routing is covered by monitor.lifecycle.test.ts.
 
 import { createServer, type Server } from "node:http";

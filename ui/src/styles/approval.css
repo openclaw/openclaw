@@ -1,6 +1,22 @@
 /* Full approval-page styles; loaded with the lazy page chunk. The shell boot
  * subset lives in approval-boot.css and must stay in the entry stylesheet. */
 
+/* Unavailable approvals share the Gateway's status anatomy and app theme. */
+.approval-page.approval-page--unavailable {
+  display: block;
+  padding: 0;
+}
+
+.approval-page--unavailable .gateway-connection-view {
+  width: 100%;
+  height: 100%;
+}
+
+.approval-page__status-brand {
+  padding-top: 14.5px;
+  color: var(--text-strong);
+}
+
 .approval-page__backdrop {
   position: fixed;
   z-index: 0;
@@ -125,6 +141,10 @@
 
 .approval-page__heading {
   margin: 16px 0 18px;
+}
+
+.approval-page__heading h1 {
+  width: fit-content;
 }
 
 .approval-page__heading h1,
@@ -334,6 +354,10 @@
   text-align: center;
 }
 
+.question-page .chat-question-summary {
+  text-align: start;
+}
+
 .approval-page__state p {
   margin-inline: auto;
 }
@@ -346,12 +370,11 @@
 }
 
 .approval-page__spinner {
+  --spinner-art: var(--spinner-mask-large);
   width: 34px;
   height: 34px;
   margin-bottom: 20px;
   color: var(--accent);
-  background: currentColor;
-  mask: var(--spinner-mask-large);
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
 }
@@ -575,14 +598,6 @@
     border-color: var(--border-strong);
   }
 
-  /* Own answer is one more choice among the radios, so it takes their round marker. */
-  .question-page
-    .chat-question-panel:has(.chat-question-panel__option[role="radio"])
-    .chat-question-panel__option--other
-    .chat-question-panel__option-marker {
-    border-radius: var(--radius-full);
-  }
-
   .question-page .chat-question-panel .input {
     min-height: 44px;
     padding-block: 9px;
@@ -646,7 +661,6 @@
     border-radius: 0;
     background: none;
     font-size: var(--control-ui-text-md);
-    text-align: start;
   }
 
   .question-page .chat-question-summary__prompt {

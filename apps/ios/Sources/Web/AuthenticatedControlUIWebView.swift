@@ -52,7 +52,12 @@ enum AuthenticatedControlUI {
         default:
             components.scheme = "http"
         }
-        components.percentEncodedPath = self.pagePath(basePath: components.percentEncodedPath, path: path)
+        // Discovered and host:port routes carry no mount; the Gateway advertises it in hello-ok.
+        let urlPath = components.percentEncodedPath
+        let basePath = urlPath.isEmpty || urlPath == "/"
+            ? config.controlUiBasePath?.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? urlPath
+            : urlPath
+        components.percentEncodedPath = self.pagePath(basePath: basePath, path: path)
         components.fragment = nil
         let encodedItems = queryItems.compactMap { item -> String? in
             guard let name = Self.percentEncodedQueryComponent(item.name) else { return nil }
@@ -127,8 +132,9 @@ enum AuthenticatedControlUI {
     {
         guard let config, let pageURL else { return nil }
         var payload: [String: Any] = ["gatewayUrl": config.url.absoluteString]
-        let token = config.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let password = config.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credentials = config.operatorCredentials
+        let token = credentials.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let password = credentials.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let storedToken = storedOperatorToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let usesNativeConnectAuth = Self.storedOperatorAuthorization(
             config: config,
@@ -344,9 +350,19 @@ final class DashboardEmbedCompatibility {
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
     @ObservationIgnored private var markerTask: Task<Void, Never>?
     @ObservationIgnored private weak var loadedWebView: WKWebView?
+    /// A Gateway HTTP error that replaced the document; the host shows a native page with Reload.
+    private(set) var httpErrorStatus: Int?
 
     var needsGatewayUpgrade: Bool {
         self.deadlineReached && !(self.receivedStatus && self.hasEmbedMarker)
+    }
+
+    func didReceiveHTTPError(statusCode: Int) {
+        self.httpErrorStatus = statusCode
+    }
+
+    func reload() {
+        self.httpErrorStatus = nil
     }
 
     func beginDocument() -> UUID {
@@ -600,6 +616,18 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void)
     {
+        if let externalURL = self.externalNavigationURL(
+            to: navigationAction.request.url,
+            sourceURL: navigationAction.sourceFrame.request.url,
+            sourceIsMainFrame: navigationAction.sourceFrame.isMainFrame,
+            targetIsMainFrame: navigationAction.targetFrame?.isMainFrame,
+            navigationType: navigationAction.navigationType)
+        {
+            decisionHandler(.cancel)
+            // Open only the destination URL, never the authenticated WebKit request.
+            UIApplication.shared.open(externalURL)
+            return
+        }
         let decision = self.navigationDecision(
             to: navigationAction.request.url,
             isMainFrame: navigationAction.targetFrame?.isMainFrame)
@@ -615,8 +643,12 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
     {
+        // Access admission decides first; a response it admits may still be a Gateway error page.
+        let httpErrorStatus = self.mainFrameHTTPErrorStatus(
+            navigationResponse.response,
+            isMainFrame: navigationResponse.isForMainFrame)
         guard self.accessCookie != nil else {
-            decisionHandler(.allow)
+            self.allowResponse(httpErrorStatus: httpErrorStatus, decisionHandler: decisionHandler)
             return
         }
         guard self.isAccessAdmissionCurrent() else {
@@ -629,7 +661,7 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
               let responseURL = response.url,
               GatewayTLSAuthority(url: responseURL) == self.expectedOrigin
         else {
-            decisionHandler(.allow)
+            self.allowResponse(httpErrorStatus: httpErrorStatus, decisionHandler: decisionHandler)
             return
         }
         Task {
@@ -640,12 +672,36 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
                     decisionHandler(.cancel)
                     return
                 }
-                decisionHandler(.allow)
+                self.allowResponse(httpErrorStatus: httpErrorStatus, decisionHandler: decisionHandler)
             } catch {
                 self.retireAccess(in: webView)
                 decisionHandler(.cancel)
             }
         }
+    }
+
+    private func allowResponse(
+        httpErrorStatus: Int?,
+        decisionHandler: @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
+    {
+        guard let embedCompatibility, let httpErrorStatus else {
+            decisionHandler(.allow)
+            return
+        }
+        decisionHandler(.cancel)
+        embedCompatibility.didReceiveHTTPError(statusCode: httpErrorStatus)
+    }
+
+    /// Gateway errors such as a disabled Control UI or assets still being prepared arrive as
+    /// plain text; HTML error pages (for example a proxy's sign-in page) stay in the web view.
+    /// The navigation action policy already keeps the main frame on the Gateway's origin.
+    private func mainFrameHTTPErrorStatus(_ response: URLResponse, isMainFrame: Bool) -> Int? {
+        guard isMainFrame,
+              let response = response as? HTTPURLResponse,
+              response.statusCode >= 400
+        else { return nil }
+        let mimeType = response.mimeType?.lowercased()
+        return mimeType == "text/html" || mimeType == "application/xhtml+xml" ? nil : response.statusCode
     }
 
     func webView(
@@ -700,6 +756,30 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         case .reject:
             completionHandler(.cancelAuthenticationChallenge, nil)
         }
+    }
+
+    func externalNavigationURL(
+        to candidateURL: URL?,
+        sourceURL: URL?,
+        sourceIsMainFrame: Bool,
+        targetIsMainFrame: Bool?,
+        navigationType: WKNavigationType) -> URL?
+    {
+        guard self.usesNativeEmbed,
+              self.allowedMainFramePathPrefix == nil,
+              let expectedOrigin = self.expectedOrigin,
+              navigationType == .linkActivated,
+              sourceIsMainFrame,
+              targetIsMainFrame != false,
+              let sourceURL,
+              GatewayTLSAuthority(url: sourceURL) == expectedOrigin,
+              let candidateURL,
+              ["https", "http"].contains(candidateURL.scheme?.lowercased() ?? ""),
+              candidateURL.host?.isEmpty == false,
+              candidateURL.user == nil, candidateURL.password == nil,
+              GatewayTLSAuthority(url: candidateURL) != expectedOrigin
+        else { return nil }
+        return candidateURL
     }
 
     func navigationDecision(

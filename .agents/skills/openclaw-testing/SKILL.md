@@ -15,9 +15,9 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
   to exact-head CI. Require its success before marking ready or merging. This
   changes proof timing only, not publication authority, source trust, credentials,
   owner approval, or merge gates.
-  Automatic CI skips drafts. For a trusted canonical branch, use the existing
-  `ci.yml` manual dispatch with `target_ref` set to the full pushed head SHA
-  (`ghx workflow run ci.yml --repo openclaw/openclaw --ref main -f target_ref=<sha>`).
+  Automatic CI skips drafts. For a trusted canonical PR targeting `main`, use
+  `scripts/pr ci-dispatch <PR>`. This maintainer-only route binds the pushed head
+  and selects PR-shaped CI through the existing workflow qualification.
   Verify the selected checkout SHA and successful `build-artifacts` job cover the
   required build. CI's `build:ci-artifacts` omits full declaration emission. Keep
   uncovered proof pending. A skipped job or workflow-ref SHA is not build proof.
@@ -38,18 +38,16 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - **Never rerun or re-push just for green.** Fix real failures; read available
   CI failure classification before attributing red.
 
-- Prove changed contract, complete required gates, finish. Broaden/repeat only for
-  changed inputs, failures, or named unresolved risk.
+- Reuse valid proof; complete required gates within user/host limits. Broaden
+  or repeat for changed inputs, failures or named risks. Report gaps.
 - Follow scoped `AGENTS.md`; authoring/reviewing tests: use
   [boundary guide](../../../docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary)
   and [test-audit](../test-audit/SKILL.md).
 
 ## Select the proof
 
-- Select proof for touched contract; reuse valid proof (rerun for changed inputs or missing coverage); finish workflow's required gates within user/host limits; report unrun checks and gaps. Prove user-visible behavior through real flow when feasible; external APIs need live contract proof; isolated mock-Gateway harness = valid channel boundary proof. Docs-only: docs sanity and `git diff --check`.
-
 - Runtime defect: reproduce real entry point; rerun it + relevant siblings.
-- Trusted source: `pnpm changed:lanes --json`, focused tests + targeted typecheck/lint/format; `pnpm check:changed` = optional smart local check.
+- Trusted source: use `pnpm changed:lanes --json` to select lanes; `pnpm check:changed` is optional.
 - Public SDK/plugin contract: representative consumers, not all-plugin sweep.
 - Build output, lazy imports, package boundaries: include `pnpm build` or the
   repository CI build that covers the changed contract. Record uncovered
@@ -59,12 +57,12 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - Docs only: relevant docs/link/format checks + `git diff --check`; no runtime tests.
 
 - Read on demand: [local commands](../../../docs/reference/test.md),
-  [Crabbox](../crabbox/SKILL.md), [OpenClaw remote setup](../../../docs/reference/test/remote-proof.md),
+  [Crabbox](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md), [OpenClaw remote setup](../../../docs/reference/test/remote-proof.md),
   [package/Docker proof](references/package-and-docker.md),
   [release CI](../release-openclaw-ci/SKILL.md),
   [plugin release matrix](../release-openclaw-plugin-testing/SKILL.md),
   [Docker authoring](../openclaw-docker-e2e-authoring/SKILL.md), channel skill/
-  [Control UI E2E](../control-ui-e2e/SKILL.md).
+  [Control UI E2E](../control-ui-e2e/SKILL.md)/[iOS E2E](../ios-e2e/SKILL.md).
 - An isolated mock-Gateway harness is valid channel boundary proof; state live
   gaps. Prove user-visible behavior through the real flow when feasible;
   external APIs require live contract proof. Read the scoped channel/platform
@@ -77,16 +75,17 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## Source and state boundaries
 
 - Never execute untrusted contributor/fork code, wrappers, config locally.
-  Use secretless fork CI or sanitized direct AWS through Crabbox; never
-  credential-hydrated Testbox. Credentialed execution: maintainer approval after
-  review required; never hydrate untrusted lease.
+  Use secretless fork CI or the [AWS build warmup](../../../docs/reference/test/remote-proof.md#untrusted-aws-builds)
+  from trusted `main`: `node scripts/crabbox-wrapper.mjs warmup --provider aws`
+  with the required isolation flags. Never use a credential-hydrated Testbox.
+  Credentialed execution: maintainer approval after review required; never hydrate untrusted lease.
 - Isolated state + free port. Never restart, edit, or test operator Gateway/real
   data without explicit per-task approval. Preserve unrelated processes and
   shared dependency installs.
 - Concurrent test/check commands: separate `OPENCLAW_VITEST_FS_MODULE_CACHE_PATH`
   values or run serially; checks can run Vitest too. Repository wrappers only,
   never raw Vitest. Prepared linked worktrees: `node scripts/run-vitest.mjs <file>
-  --maxWorkers=1` avoids pnpm reconciliation; PR CI runs the broad checks.
+  --maxWorkers=1` avoids pnpm reconciliation.
 
 ## CI failures
 
@@ -108,14 +107,8 @@ decisions only when each entry is verified against source and the PR records its
 reason (for example, tool-owned metadata in an upgrade snapshot while user data
 stays exact). Never mask a real regression or user-data change. Blanket or
 unverified exceptions need approval. Exact shrink-only ratchet updates are
-maintenance. A fix PR may add a separate tracked
-`config/test-lines-allocations/<change>.txt` record for exactly its own justified
-net regression-test lines when the squash body states the reason. Keep the shared
-scalar unchanged so independent grants merge. The checker bounds effective
-ceiling growth against actual LF growth and preserves inherited debt. Other
-raises, including scalar-only reconciliation, need approval. See the
-[cost budget](../../../docs/help/testing/writing-tests.md#cost-budget) for record
-format and pruning.
+maintenance. For test runtime costs, see the
+[cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
 
 For module mocks, follow the
 [fixture contract](../../../docs/help/testing/fixtures.md#module-mocks-and-export-completeness).

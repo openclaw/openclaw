@@ -87,9 +87,9 @@ pauses new plugin calls, and waits up to 60 seconds for in-flight work while the
 previous generation stays active. If the work does not finish, the reload fails
 once, resumes calls, and leaves services and channels running. Otherwise, it stops
 services and channels, drains remaining work, and completes shutdown and disposal
-before registering the replacement. Other plugin instances remain active. If
-registration or pre-publication activation fails, the Gateway attempts
-a fresh registration using the captured previous code and config automatically.
+before registering the replacement. Other plugin instances remain active.
+Once services and channels begin stopping, a failure before publication can trigger
+an automatic attempt to register the captured previous code with its previous config.
 Recovery restores the active runtime; it does not rewrite externally edited config files.
 If cleanup or recovery also fails, the error reports that recovery could not
 complete. Failures after publication remain visible on the accepted generation.
@@ -167,9 +167,9 @@ enabled plugins require fresh consent when the new artifact declares additional
 capabilities; unchanged or narrower
 surfaces can refresh an existing valid acceptance. Updating a disabled
 plugin preserves disablement and defers any required consent until enablement.
-Reinstalling through `plugins install` also preserves an authored `enabled: false`,
-but requires consent before committing the install when no valid acceptance can
-be reused. Run `openclaw plugins enable <plugin-id>` to activate it afterward.
+Installing again after uninstall enables the removed plugin by default. Installing over an
+existing disabled plugin keeps it disabled; use `openclaw plugins enable <plugin-id>` to
+turn it back on. Both installs require consent when no valid acceptance can be reused.
 
 Already-enabled third-party legacy installations remain usable without an initial review;
 disabling and re-enabling them requires consent. Setup rechecks consent when
@@ -204,7 +204,14 @@ Doctor uses the same source checks and review before installing or adopting a re
 noninteractive repair, review and install the plugin with the explicit flag
 above, then rerun doctor.
 
-Chat installs and enablement use the same capability consent. When consent is
+You can also ask your regular agent to install a plugin in Telegram or another
+messaging channel. The `openclaw` setup tool keeps non-ClawHub source review and
+any required capability approval in that chat, then uses the Gateway's plugin
+lifecycle to install and apply the change. This does not require enabling the
+`/plugins` command. Conversation-access grants are separate config changes;
+accepting declared capabilities does not grant conversation access.
+
+The optional `/plugins` chat commands use the same capability consent. When consent is
 required, review the capabilities in the reply, then rerun the same command
 with `--accept-capabilities`:
 
@@ -448,6 +455,11 @@ the preview names the package owner and all siblings that will be removed. The
 managed install directory is removed once unless you pass `--keep-files`. With a
 running Gateway, ordinary uninstall waits for the package's runtime owners to
 stop before removing files and returns after the new inventory is applied.
+
+When a provider plugin serves your selected default model, the Control UI warns
+before uninstalling it. Choose **Choose another model** to keep the plugin installed
+and open **Models**, or confirm **Remove** to uninstall it without changing your
+saved model selection. No replacement provider is chosen automatically.
 
 Template Add installs plugins as shared dependencies. Deleting an agent created by
 Add does not uninstall its plugins. Before uninstalling a plugin, check which

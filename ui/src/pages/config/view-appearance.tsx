@@ -11,6 +11,7 @@ import {
 import { BUILTIN_THEMES } from "../../../../packages/gateway-protocol/src/theme.ts";
 import { controlUiAccentInk } from "../../app/accent-contrast.ts";
 import { UI_APPEARANCE_DEFAULTS } from "../../app/settings.ts";
+import type { CatalogTheme } from "../../app/theme-catalog.ts";
 import type { ThemeName } from "../../app/theme.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
+import { createSettingsTargetReveal } from "../../lib/reactive/settings-target-arrival.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { AppearanceBackground } from "./appearance-background.tsx";
 import { formatThemeValidationError } from "./custom-theme-import.ts";
@@ -81,11 +83,35 @@ const ACCENT_PRESETS = [
 ] as const;
 
 /* Builtin cards preview their real palette (chip colors live in config.css,
-   mirrored from the base.css theme blocks). Plugin cards use the live palette.
+   mirrored from the base.css theme blocks). Catalog cards use their cached palette.
    Only the inactive custom import card falls back to the download icon. */
-function ThemeCardVisual(props: { id: ThemeName; activeTheme: ThemeName; selected: boolean }) {
+function ThemeCardVisual(props: {
+  id: ThemeName;
+  activeTheme: ThemeName;
+  selected: boolean;
+  palette?: CatalogTheme["palette"];
+}) {
+  const previewStyle = createMemo(() => {
+    const palette = props.palette;
+    if (!palette) {
+      // Catalog cards stay neutral until their own palette is available.
+      return props.id.includes("/")
+        ? {
+            "--theme-chip-bg": "var(--bg-hover)",
+            "--theme-chip-accent": "var(--muted)",
+            "--theme-chip-accent-2": "var(--muted)",
+          }
+        : undefined;
+    }
+    return {
+      "--theme-chip-bg": `light-dark(${palette.light.bg}, ${palette.dark.bg})`,
+      "--theme-chip-ink": `light-dark(${palette.light.text}, ${palette.dark.text})`,
+      "--theme-chip-accent": `light-dark(${palette.light.accent}, ${palette.dark.accent})`,
+      "--theme-chip-accent-2": `light-dark(${palette.light["accent-2"]}, ${palette.dark["accent-2"]})`,
+    };
+  });
   return (
-    <span class="settings-theme-card__swatch" aria-hidden="true">
+    <span class="settings-theme-card__swatch" aria-hidden="true" style={previewStyle()}>
       <Show
         when={props.id !== "custom" || props.activeTheme === props.id}
         fallback={
@@ -146,6 +172,7 @@ export function AppearanceSection(props: ConfigProps) {
     const message = props.customThemeImportMessage;
     return message?.kind === "error" ? message : null;
   };
+  const revealThemeImport = createSettingsTargetReveal("local.theme");
   let focusFrame = 0;
   const showCustomThemeImport = () =>
     props.hasCustomTheme || props.customThemeImportExpanded === true;
@@ -165,7 +192,7 @@ export function AppearanceSection(props: ConfigProps) {
     });
   }
   onSettled(() => {
-    if (showCustomThemeImport()) {
+    if (showCustomThemeImport() && !revealThemeImport()) {
       focusImporter();
     }
     return () => cancelAnimationFrame(focusFrame);
@@ -295,6 +322,7 @@ export function AppearanceSection(props: ConfigProps) {
         </Show>
         <div class="settings-group">
           <SettingsRow
+            setting="local.themeMode"
             title={t("common.colorMode")}
             stackedOnNarrow={true}
             control={
@@ -324,14 +352,19 @@ export function AppearanceSection(props: ConfigProps) {
               />
             }
           />
-          <div class="settings-row settings-row--stacked">
+          <div
+            id="local.theme"
+            class="settings-row settings-row--stacked"
+            role="group"
+            aria-label={t("configView.appearance.theme")}
+          >
             <div class="settings-theme-grid">
               <For each={themeOptions()} keyed={(entry) => entry.id}>
                 {(opt) => (
                   <button
                     class={[
                       "settings-theme-card",
-                      `settings-theme-card--${opt().id.includes("/") ? "custom" : opt().id}`,
+                      `settings-theme-card--${opt().id.includes("/") ? "catalog" : opt().id}`,
                       { "settings-theme-card--active": opt().id === presentedTheme().id },
                     ]}
                     aria-pressed={
@@ -361,6 +394,7 @@ export function AppearanceSection(props: ConfigProps) {
                       id={opt().id}
                       activeTheme={presentedTheme().id}
                       selected={opt().id === presentedTheme().id}
+                      palette={props.themeCatalog?.palettes?.get(opt().id)}
                     />
                     <span class="settings-theme-card__label">{opt().label}</span>
                   </button>
@@ -368,15 +402,15 @@ export function AppearanceSection(props: ConfigProps) {
               </For>
             </div>
           </div>
-          {showCustomThemeImport() ? (
-            <div class="settings-row settings-row--stacked">
+          {showCustomThemeImport() || revealThemeImport() ? (
+            <div id="local.customTheme" class="settings-row settings-row--stacked">
               <div
                 class="settings-theme-import"
                 onFocusIn={() => props.onCustomThemeImportFocus?.()}
               >
                 <div class="settings-theme-import__head">
                   <div class="settings-row__text">
-                    <span class="settings-row__title">
+                    <span class="settings-row__title" id="local.customTheme-title">
                       {t("configView.appearance.importFromTweakcn")}
                     </span>
                     <span class="settings-row__desc">
@@ -473,6 +507,7 @@ export function AppearanceSection(props: ConfigProps) {
           ) : undefined}
           <div id={APPEARANCE_SETTINGS_TARGET_IDS.accent}>
             <SettingsRow
+              setting="local.accent"
               title={t("configView.appearance.accent")}
               description={<span id="settings-accent-status">{accentSelectionName()}</span>}
               stackedOnNarrow={true}

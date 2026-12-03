@@ -139,7 +139,9 @@ only topology changes and dirty or missing exact identities return to the
 existing read-only SQLite path.
 
 JSON `collection.notCollected` names fields that were not inspected and explains
-why. Online status leaves workspace and bootstrap checks unknown, including
+why. If the Gateway rejects the status request, the report gives that error for
+the missing configuration fields instead of saying the Gateway does not provide them.
+Online status leaves workspace and bootstrap checks unknown, including
 `agents.bootstrapPendingCount: null`. It returns `channelSummary: []` without
 loading channel plugins and records `channelSummary` in `collection.notCollected`.
 An empty list there means the field was not collected, not that no channels are
@@ -305,6 +307,10 @@ If local session state requires Doctor, status prints any installation drift to 
   unavailable message with guidance to check the file path and permissions.
 
 ## Plugin health
+
+A plugin that failed to load appears in a **Plugins not loaded** overview row
+(`failedPlugins` in JSON). The Gateway keeps serving without it, keeps its config and
+data, and retries it on the next start. Run `openclaw doctor` for the load error.
 
 Plugin-health collection warns when persisted quarantine records cannot be read
 and continues with the available health information. The inventory may be

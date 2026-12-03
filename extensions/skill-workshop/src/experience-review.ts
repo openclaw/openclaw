@@ -72,7 +72,7 @@ export async function runSkillExperienceReview(
       }),
       tools: REVIEW_TOOLS,
       runId,
-      // The fork's 120 s is a default; a review gets the agent's own run timeout.
+      // A review runs as long as the agent's own run timeout allows.
       timeoutMs: runtime.agent.resolveAgentTimeoutMs({ cfg: config }),
       signal,
       onSettled: async (outcome) => {
@@ -107,15 +107,12 @@ export async function runSkillExperienceReview(
               );
         }
         if (!outcome.ok) {
-          if (learningOff.signal.aborted) {
-            throw learningOff.signal.reason;
-          }
-          if (outcome.cancelled || options.abortSignal?.aborted) {
-            // The model aborts with a plain error; normalize the outcome so the scheduler reports
-            // an expected cancellation rather than a review failure.
-            throw Object.assign(new Error("Skill experience review was stopped by the user."), {
-              name: "AbortError",
-            });
+          signal.throwIfAborted();
+          if (outcome.cancelled) {
+            // The fork can stop on a source change or Gateway drain without a caller abort.
+            const reason = new Error(formatErrorMessage(outcome.error), { cause: outcome.error });
+            reason.name = "AbortError";
+            throw reason;
           }
           throw outcome.error instanceof Error
             ? outcome.error

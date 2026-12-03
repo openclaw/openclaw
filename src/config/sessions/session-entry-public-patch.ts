@@ -1,8 +1,9 @@
+import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function generationValidPrivateFieldsForSameSession(
-  existingEntry: InternalSessionEntry | undefined,
+  existingEntry: SessionEntryWithForkRequesterInput | undefined,
   nextSessionId: string | undefined,
   nextLifecycleRevision: string | undefined,
 ): Partial<InternalSessionEntry> | undefined {
@@ -13,16 +14,26 @@ function generationValidPrivateFieldsForSameSession(
   ) {
     return undefined;
   }
-  const state: Partial<InternalSessionEntry> = {
+  const state: Partial<SessionEntryWithForkRequesterInput> = {
+    ...(existingEntry.forkRequesterUserEntryId
+      ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
+      : {}),
+    ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),
     ...(existingEntry.priorWorkspace ? { priorWorkspace: existingEntry.priorWorkspace } : {}),
+    ...(existingEntry.scheduledMemoryParent
+      ? { scheduledMemoryParent: existingEntry.scheduledMemoryParent }
+      : {}),
     ...(existingEntry.cliHistoryBoundary
       ? { cliHistoryBoundary: existingEntry.cliHistoryBoundary }
       : {}),
     ...(existingEntry.activeWriterRunId !== undefined
       ? { activeWriterRunId: existingEntry.activeWriterRunId }
+      : {}),
+    ...(existingEntry.lifecycleRestartScope !== undefined
+      ? { lifecycleRestartScope: existingEntry.lifecycleRestartScope }
       : {}),
     ...(existingEntry.lifecycleRunId !== undefined
       ? { lifecycleRunId: existingEntry.lifecycleRunId }

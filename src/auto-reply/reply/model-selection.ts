@@ -12,11 +12,15 @@ import {
 } from "../../agents/agent-scope.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
 import { clearSessionAuthProfileOverride } from "../../agents/auth-profiles/session-override.js";
+import { assertModelSupportsChat } from "../../agents/failover/error.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   normalizeProviderId,
   normalizeModelRef,
@@ -69,9 +73,16 @@ type ThinkingDefaultSelection = {
   agentRuntime?: string | null;
 };
 
+type ResolvedReplyThinkingDefault = {
+  level: ThinkLevel;
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  preparedThinkingCatalog?: ModelCatalog;
+};
+
 type ModelSelectionState = {
   provider: string;
-  model: string;
+  /** Undefined when nothing configured or selected a model; only inference needs one. */
+  model: string | undefined;
   requestedRouteResolution: ModelFallbackRouteResolution;
   modelPolicy: ModelVisibilityPolicy;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -88,6 +99,10 @@ type ModelSelectionState = {
     selection?: ThinkingDefaultSelection,
   ) => Promise<ModelCatalog | undefined>;
   resolveDefaultThinkingLevel: (selection?: ThinkingDefaultSelection) => Promise<ThinkLevel>;
+  resolvePreparedThinkingDefault: (
+    selection: ThinkingDefaultSelection,
+    preparedModelProfile: PreparedCandidateModelProfile,
+  ) => Promise<ResolvedReplyThinkingDefault>;
   hasConfiguredThinkingDefault?: boolean;
   /** Default reasoning level from model capability: "on" if model has reasoning, else "off". */
   resolveDefaultReasoningLevel: (selection?: ThinkingDefaultSelection) => Promise<"on" | "off">;
@@ -148,11 +163,13 @@ export async function createModelSelectionState(params: {
   parentSessionKey?: string;
   storePath?: string;
   defaultProvider: string;
-  defaultModel: string;
+  /** Undefined when the agent has no configured model. */
+  defaultModel: string | undefined;
   primaryProvider?: string;
   primaryModel?: string;
   provider: string;
-  model: string;
+  /** Undefined when nothing configured or selected a model; only inference needs one. */
+  model: string | undefined;
   hasModelDirective: boolean;
   skipStoredModelOverride?: boolean;
   /** One-shot scheduled model selection never changes the stored session preference. */
@@ -163,7 +180,6 @@ export async function createModelSelectionState(params: {
   const operatorAuthority = params.operatorAuthority;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
-    operatorAuthority.assertCurrent();
   }
   const timingEnabled = isDiagnosticFlagEnabled("ingress.timing", params.cfg);
   const startMs = timingEnabled ? Date.now() : 0;
@@ -209,7 +225,7 @@ export async function createModelSelectionState(params: {
       cfg,
       catalog,
       defaultProvider,
-      defaultModel: { provider: defaultProvider, model: defaultModel },
+      defaultModel: defaultModel ? { provider: defaultProvider, model: defaultModel } : undefined,
       agentId: params.agentId,
       ...runtimeModelNormalization,
     });
@@ -218,10 +234,9 @@ export async function createModelSelectionState(params: {
   const hasConfiguredModels =
     Object.keys(agentCfg?.models ?? {}).length > 0 ||
     Object.keys(agentEntry?.models ?? {}).length > 0;
-  const defaultModelVisibleByWildcard = visibilityPolicy.allowsByWildcard({
-    provider: defaultProvider,
-    model: defaultModel,
-  });
+  const defaultModelVisibleByWildcard =
+    defaultModel !== undefined &&
+    visibilityPolicy.allowsByWildcard({ provider: defaultProvider, model: defaultModel });
   const configuredModelCatalog = mergePreparedConfiguredCatalog({
     configured: [...visibilityPolicy.configuredCatalog],
     prepared: params.preparedModelCatalog?.entries,
@@ -286,6 +301,7 @@ export async function createModelSelectionState(params: {
       normalizeProviderId(override.provider ?? "") === OPENAI_PROVIDER_ID &&
       normalizeProviderId(primaryProvider) === OPENAI_PROVIDER_ID &&
       primaryHarnessPolicy.runtime === "codex" &&
+      primaryModel !== undefined &&
       normalizeModelRef(OPENAI_PROVIDER_ID, override.model, runtimeModelNormalization).model ===
         normalizeModelRef(OPENAI_PROVIDER_ID, primaryModel, runtimeModelNormalization).model;
     // Reapplying the current selection must not fight an explicit override.
@@ -318,7 +334,7 @@ export async function createModelSelectionState(params: {
     );
   }
 
-  if (params.hasResolvedTurnModelOverride) {
+  if (params.hasResolvedTurnModelOverride && model) {
     // Scheduled payload choices are explicit, so re-admission must reject revoked models.
     const selection = { provider, model };
     if (!visibilityPolicy.allows(selection)) {
@@ -339,6 +355,14 @@ export async function createModelSelectionState(params: {
     (!params.hasModelDirective || !operatorAuthority?.modelPolicy)
   ) {
     const key = buildModelCatalogRef(storedOverrideRef.provider, storedOverrideRef.model);
+    if (!params.hasModelDirective && !params.hasResolvedTurnModelOverride) {
+      // Preserve the saved selection when discovery withdraws chat support.
+      assertModelSupportsChat(
+        findSelectedCatalogEntry({ catalog: visibilityPolicy.catalog, ...storedOverrideRef })
+          ?.inference?.chat,
+        storedOverrideRef,
+      );
+    }
     const overrideAllowed =
       (effectiveStoredModelOverride?.source === "session" &&
         hasSessionAutoModelSelection(sessionEntry)) ||
@@ -357,7 +381,7 @@ export async function createModelSelectionState(params: {
       // The child's policy cannot clear the parent's choice.
       resetModelOverrideRef = key;
       resetModelOverrideReason = "disallowed";
-    } else if (shouldResetOverride) {
+    } else if (shouldResetOverride && primaryModel !== undefined) {
       const initialSessionEntry = { ...sessionEntry };
       const nextSessionEntry = { ...sessionEntry };
       const { updated } = applyModelOverrideToSessionEntry({
@@ -374,7 +398,6 @@ export async function createModelSelectionState(params: {
             sessionKey,
             initialEntry: initialSessionEntry,
             entry: nextSessionEntry,
-            commitGuard: operatorAuthority?.assertCurrent,
           });
           if (
             persistence.status === "lifecycle-invalidated" ||
@@ -408,6 +431,10 @@ export async function createModelSelectionState(params: {
     params.provider === storedOverrideRef?.provider &&
     params.model === storedOverrideRef.model
   ) {
+    if (primaryModel === undefined) {
+      // The refused pin was the only model; no configured primary can replace it.
+      throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
+    }
     provider = primaryProvider;
     model = primaryModel;
   }
@@ -459,9 +486,10 @@ export async function createModelSelectionState(params: {
     }
   }
 
+  // With no model selected, policy has nothing to admit; commands still run and inference refuses.
   const skipResolveSelection =
     params.hasModelDirective || modelSelectionLocked || usesStoredAutomaticSelection;
-  if (!skipResolveSelection) {
+  if (!skipResolveSelection && model) {
     const allowedInitialSelection = visibilityPolicy.resolveSelection({
       provider,
       model,
@@ -476,7 +504,7 @@ export async function createModelSelectionState(params: {
     ({ provider, model } = allowedInitialSelection);
   }
   let operatorModelOverride = false;
-  if (!params.hasModelDirective) {
+  if (!params.hasModelDirective && model) {
     const selection = modelSelectionLocked
       ? { provider, model }
       : resolveOperatorModelDefault({
@@ -527,7 +555,6 @@ export async function createModelSelectionState(params: {
         credential: profile,
       });
     const assertSelectionCurrent = () => {
-      operatorAuthority?.assertCurrent();
       if (
         sessionStore[sessionKey] !== sessionEntry ||
         sessionEntry.sessionId !== selection.sessionId ||
@@ -598,10 +625,14 @@ export async function createModelSelectionState(params: {
         }),
     };
   };
+  const currentSelection = model ? { provider, model } : undefined;
   const thinkingCatalogs = new Map<string, ModelCatalog>();
   const resolveThinkingCatalog = async (
-    selection: ThinkingDefaultSelection = { provider, model },
+    selection: ThinkingDefaultSelection | undefined = currentSelection,
   ) => {
+    if (!selection) {
+      return undefined;
+    }
     const { agentRuntime } = resolveThinkingSelection(selection);
     const key = JSON.stringify([selection.provider, selection.model, agentRuntime]);
     let catalog = thinkingCatalogs.get(key);
@@ -625,51 +656,90 @@ export async function createModelSelectionState(params: {
   };
 
   const defaultThinkingLevels = new Map<string, ThinkLevel>();
-  const resolveDefaultThinkingLevel = async (
-    selection: ThinkingDefaultSelection = { provider, model },
-  ) => {
+  const resolveThinkingDefaultSelection = async (
+    selection: ThinkingDefaultSelection,
+    previous?: PreparedCandidateModelProfile,
+  ): Promise<ResolvedReplyThinkingDefault> => {
+    const previousContext = previous?.modelProfile.resolved.context;
+    // A filtered primary probe keeps its requested route while the allowed model supplies defaults.
+    const selectedProfile =
+      previousContext?.providerId === selection.provider &&
+      previousContext.canonicalModelId === selection.model
+        ? previous
+        : undefined;
     const thinkingSelection = resolveThinkingSelection(selection);
+    const thinkingParams = { cfg, agentId: params.agentId, ...thinkingSelection };
+    const configured = resolveConfiguredThinkingDefault(thinkingParams);
+    if (configured !== undefined) {
+      return { level: configured, preparedModelProfile: selectedProfile };
+    }
+    const catalog = await resolveThinkingCatalog(thinkingSelection);
+    // Reply inference and its ladder must use the same runtime-scoped row.
+    const row = selectedProfile ? findSelectedCatalogEntry({ ...selection, catalog }) : undefined;
+    const preparedModelProfile = selectedProfile
+      ? prepareCandidateModelProfile({
+          provider: selection.provider,
+          modelId: selection.model,
+          wireModelId: row?.id,
+          modelParams: row?.params,
+          runtime: thinkingSelection.agentRuntime,
+          policy: selectedProfile.policy,
+          previous: selectedProfile,
+        })
+      : undefined;
+    const profile = preparedModelProfile?.modelProfile.resolved;
+    const profileDefaultLevel = profile?.common?.behavior?.chat?.defaults?.reasoning?.level;
     const cacheKey = JSON.stringify([
       selection.provider,
       selection.model,
       thinkingSelection.agentRuntime,
+      profile?.context.providerId,
+      profile?.context.canonicalModelId,
+      profile?.context.wireModelId,
+      profile?.context.runtime,
+      preparedModelProfile?.catalogCanonicalModelId,
+      profile?.profileId,
+      profileDefaultLevel,
     ]);
-    const cached = defaultThinkingLevels.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-    const thinkingParams = { cfg, agentId: params.agentId, ...thinkingSelection };
-    const resolved =
-      resolveConfiguredThinkingDefault(thinkingParams) ??
+    const level =
+      defaultThinkingLevels.get(cacheKey) ??
       resolveThinkingDefault({
         ...thinkingParams,
-        catalog: await resolveThinkingCatalog(thinkingSelection),
+        catalog,
+        ...(row && profileDefaultLevel !== undefined ? { catalogResolver: () => row } : {}),
+        preparedModelProfile,
       });
-    defaultThinkingLevels.set(cacheKey, resolved);
-    return resolved;
+    defaultThinkingLevels.set(cacheKey, level);
+    return {
+      level,
+      preparedModelProfile,
+      preparedThinkingCatalog: preparedModelProfile ? catalog : undefined,
+    };
   };
 
+  const resolveDefaultThinkingLevel = async (
+    selection: ThinkingDefaultSelection | undefined = currentSelection,
+  ): Promise<ThinkLevel> =>
+    selection ? (await resolveThinkingDefaultSelection(selection)).level : "off";
+
   const hasConfiguredThinkingDefault =
-    resolveConfiguredThinkingDefault({
-      cfg,
-      agentId: params.agentId,
-      provider,
-      model,
-    }) !== undefined;
+    currentSelection !== undefined &&
+    resolveConfiguredThinkingDefault({ cfg, agentId: params.agentId, ...currentSelection }) !==
+      undefined;
 
   const resolveDefaultReasoningLevel = async (
-    selection: ThinkingDefaultSelection = { provider, model },
+    selection: ThinkingDefaultSelection | undefined = currentSelection,
   ): Promise<"on" | "off"> =>
-    resolveReasoningDefault({
-      provider: selection.provider,
-      model: selection.model,
-      catalog: await resolveThinkingCatalog(selection),
-    });
-  const selectedCatalogEntry = findSelectedCatalogEntry({
-    catalog: visibilityPolicy.catalog,
-    provider,
-    model,
-  });
+    selection
+      ? resolveReasoningDefault({
+          provider: selection.provider,
+          model: selection.model,
+          catalog: await resolveThinkingCatalog(selection),
+        })
+      : "off";
+  const selectedCatalogEntry =
+    currentSelection &&
+    findSelectedCatalogEntry({ catalog: visibilityPolicy.catalog, ...currentSelection });
   return {
     provider,
     model,
@@ -686,6 +756,7 @@ export async function createModelSelectionState(params: {
     modelPolicyRepairConfigPath: visibilityPolicy.allowRepairConfigPath,
     resolveThinkingCatalog,
     resolveDefaultThinkingLevel,
+    resolvePreparedThinkingDefault: resolveThinkingDefaultSelection,
     hasConfiguredThinkingDefault,
     resolveDefaultReasoningLevel,
     modelContextWindow: selectedCatalogEntry?.contextWindow,

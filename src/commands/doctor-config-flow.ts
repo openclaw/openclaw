@@ -1,12 +1,9 @@
-import { homedir } from "node:os";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntries, tryResolveSoleAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { configIncludeOwnsAgentRoster } from "../config/agent-roster-provenance.js";
-import { readRecentConfigAuditRecords } from "../config/io.audit.js";
-import { hashConfigRaw } from "../config/io.read-helpers.js";
 import {
   retainLegacyDefaultAgentId,
   tryGetLegacyDefaultAgentId,
@@ -22,7 +19,6 @@ import type { PreparedAgentDatabaseMigrationDiscovery } from "../infra/state-mig
 import type { LegacyStateMigrationStepReceipt } from "../infra/state-migrations.types.js";
 import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
 import { resolvePluginDoctorProviderRenames } from "../plugins/doctor-contract-registry.js";
-import { withPreparedPluginSetupRead } from "../plugins/plugin-setup-module.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { AutomaticHeartbeatRepairAdmission } from "./doctor-automatic-heartbeat-repair.js";
@@ -32,12 +28,14 @@ import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import { resolveDoctorRepairMode } from "./doctor-repair-mode.js";
 import { createWorkspaceAliasMigrationRepair } from "./doctor-workspace-alias.js";
 import { createDoctorChangesPanelSink } from "./doctor/changes-panel-sink.js";
+import type { CronBindingRenameProofs } from "./doctor/cron/inference-binding-rename.js";
 import { cronCodexRuntimePolicyTargetKey } from "./doctor/cron/store-migration.js";
 import * as notes from "./doctor/emit-notes.js";
-import { finalizeDoctorConfigFlow } from "./doctor/finalize-config-flow.js";
+import { doctorConfigRevision, finalizeDoctorConfigFlow } from "./doctor/finalize-config-flow.js";
 import {
   applyLegacyCompatibilityStep,
   applyRetiredConfigStep,
+  collectAdditionalPluginIssueLines,
   prepareDoctorConfigReferenceSource,
 } from "./doctor/shared/config-flow-steps.js";
 import {
@@ -119,10 +117,9 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
         preflight.deferredPluginMigrations?.map((pending) => pending.pluginId) ?? [],
     }),
   );
-  const runWithPluginMetadataSnapshot = pluginMetadataSnapshotScope.run;
   const runWithCurrentPluginMetadata = <T>(config: OpenClawConfig, run: () => T): T => {
     const soleAgentId = tryResolveSoleAgentId(config);
-    return runWithPluginMetadataSnapshot(
+    return pluginMetadataSnapshotScope.run(
       {
         config,
         workspaceDir: soleAgentId ? resolveAgentWorkspaceDir(config, soleAgentId) : undefined,
@@ -139,9 +136,11 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   const explicitSetPaths: string[][] = [];
   let shouldRepairCronCodexModelRefsAfterConfigWrite = false;
   let openAICodexAuthProfileIdMap: ReadonlyMap<string, string> | undefined;
+  let cronBindingRenameProofs: CronBindingRenameProofs | undefined;
   let modelRetirementRepairRan = false;
-  let modelRetirementOnly = false;
+  let modelRetirementBlockers = ["model-retirement"];
   let channelWorkObserved = false;
+  const configAdvisories: string[] = [];
   let retiredModelRefConfig: Pick<OpenClawConfig, "agents" | "models"> | undefined;
   const doctorFixCommand = formatCliCommand("openclaw doctor --fix");
   const changesPanelSink = createDoctorChangesPanelSink(shouldRepair);
@@ -211,6 +210,21 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       explicitSetPaths.push(["agents", "ownership"]);
     }
   }
+  if (snapshot.valid && state.candidate.models?.providers) {
+    const { offerOllamaCloudOutputCapRepair } = await import("./doctor-ollama-output-caps.js");
+    applyConfigMutation(
+      await offerOllamaCloudOutputCapRepair({
+        config: state.candidate,
+        authored: snapshot.authoredConfig ?? snapshot.sourceConfig,
+        cloudCatalog:
+          preflight.pluginMetadataSnapshot?.byPluginId.get("ollama")?.modelCatalog?.providers?.[
+            "ollama-cloud"
+          ],
+        prompter: params.prompter,
+      }),
+      `Run "${doctorFixCommand}" interactively to review the saved Ollama Cloud output cap.`,
+    );
+  }
   const { prepareSessionStoreOwnerRecovery } = await import("./doctor-session-store-owner.js");
   const sessionStoreOwnerRecovery = await prepareSessionStoreOwnerRecovery({
     config: state.candidate,
@@ -246,31 +260,12 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       (target) => !blockedTargets.has(cronCodexRuntimePolicyTargetKey(target)),
     );
   }
-  const pluginLegacyIssues = await (async () => {
-    if (snapshot.parsed === snapshot.sourceConfig) {
-      return [];
-    }
-    const { findDoctorLegacyConfigIssues } =
-      await import("./doctor/shared/legacy-config-issues.js");
-    return runWithCurrentPluginMetadata(state.candidate, () =>
-      withPreparedPluginSetupRead(() =>
-        findDoctorLegacyConfigIssues(snapshot.parsed, snapshot.parsed),
-      ),
-    );
-  })();
-  const seenLegacyIssues = new Set(
-    snapshot.legacyIssues.map((issue) => `${issue.path}:${issue.message}`),
-  );
-  const pluginIssueLines = pluginLegacyIssues
-    .filter((issue) => {
-      const key = `${issue.path}:${issue.message}`;
-      if (seenLegacyIssues.has(key)) {
-        return false;
-      }
-      seenLegacyIssues.add(key);
-      return true;
-    })
-    .map((issue) => `- ${issue.path}: ${issue.message}`);
+  const pluginIssueLines =
+    snapshot.parsed === snapshot.sourceConfig
+      ? []
+      : await runWithCurrentPluginMetadata(state.candidate, () =>
+          collectAdditionalPluginIssueLines(snapshot),
+        );
   const legacyIssueLines = [...legacyStep.issueLines, ...pluginIssueLines];
   if (
     pluginIssueLines.length > 0 &&
@@ -284,17 +279,10 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
   changesPanelSink.emit(legacyStep.changeLines);
 
-  const { repairGeneratedModelMetadataCorruption } =
+  const { repairSnapshotModelMetadata } =
     await import("./doctor/shared/model-metadata-corruption-repair.js");
   const modelMetadataRepair = runWithCurrentPluginMetadata(state.candidate, () =>
-    repairGeneratedModelMetadataCorruption({
-      config: state.candidate,
-      authoredRoot: snapshot.parsed,
-      configPath: snapshot.path,
-      currentHash: hashConfigRaw(snapshot.raw),
-      loadAuditRecords: () =>
-        readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
-    }),
+    repairSnapshotModelMetadata(state.candidate, snapshot),
   );
   applyConfigMutation(
     modelMetadataRepair,
@@ -518,7 +506,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
           env: process.env,
           blockedCodexProviderPlan,
           pluginMetadataSnapshotState,
-          runWithPluginMetadataSnapshot,
+          runWithPluginMetadataSnapshot: pluginMetadataSnapshotScope.run,
           ...(prompter
             ? {
                 onCapabilityConsent: createPluginCapabilityConsentPrompter({
@@ -535,7 +523,8 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       params.options.json !== true,
     );
     state = repairSequence.state;
-    configRepairWarnings.push(...repairSequence.warningNotes);
+    configRepairWarnings.push(...repairSequence.repairWarningNotes);
+    configAdvisories.push(...repairSequence.advisoryNotes);
     if (referenceSource) {
       referenceSource.installedPluginIdRecovery = new Map([
         ...installedPluginRecovery.recovery,
@@ -544,9 +533,10 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
     }
     pluginMetadataSnapshotState.current = repairSequence.pluginMetadataSnapshot;
     openAICodexAuthProfileIdMap = repairSequence.openAICodexAuthProfileIdMap;
+    cronBindingRenameProofs = repairSequence.cronBindingRenameProofs;
     retiredModelRefConfig = repairSequence.retiredModelRefConfig;
     modelRetirementRepairRan = repairSequence.modelRetirementRepairRan;
-    modelRetirementOnly = repairSequence.modelRetirementOnly;
+    modelRetirementBlockers = repairSequence.modelRetirementBlockers;
     if (repairSequence.authProfilesRepaired) {
       const { refreshGatewayAuthStateAfterAuthProfileRepair } =
         await import("./doctor/auth-profile-repair.js");
@@ -666,48 +656,47 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   // Later Doctor contributions and service finalization consume these callbacks.
   const resources = preparingResources.move();
 
-  const retirementOnlyBlocker =
-    (!modelRetirementOnly && "model-retirement") ||
-    (state !== preRetiredConfigState && "config-repair") ||
-    (!snapshot.exists && "config-missing") ||
-    (!snapshot.valid && "config-invalid") ||
-    (legacyStep.blocksWrite && "legacy-write-blocked") ||
-    (deferHeartbeat && "heartbeat-deferred") ||
-    (!preflight.preflightLegacyStateConfig && "preflight-unsettled") ||
-    (preflight.configChanged && "preflight-config-changed") ||
-    (preflight.stateMigrationUnsettled && "state-migration-unsettled") ||
-    (preflight.cronStoreSelectionUnresolved && "cron-selection-unresolved") ||
-    (Boolean(preflight.heartbeatMigrationSource) && "heartbeat-migration") ||
-    (Boolean(preflight.modelBillingRouteMigrationSource) && "billing-migration") ||
-    (configRepairWarnings.length > 0 && "repair-warning") ||
-    (mutableAllowlistWarnings.length > 0 && "mutable-allowlist-warning") ||
-    (pluginWarnings.length > 0 && "plugin-warning") ||
-    (Boolean(migrationResult.modelBillingRouteWarnings?.length) && "billing-warning") ||
-    (pluginMetadataSnapshotState.inventoryChanged && "plugin-inventory-changed") ||
-    (channelWorkObserved && "channel-work") ||
-    (providerRenames.length > 0 && "provider-renames") ||
-    (blockedCodexModelIdentities.size > 0 && "blocked-models") ||
-    (retiredPhoneControlCleanup.cleanupPending && "phone-cleanup") ||
-    (migrationResult.postSessionPluginMigrationPlanBound !== true && "session-plan-unbound") ||
-    (Boolean(migrationResult.postSessionPluginMigration?.step.refusal) && "session-plan-refused");
+  const retirementOnlyBlockers = [
+    ...modelRetirementBlockers,
+    state !== preRetiredConfigState && "config-repair",
+    !snapshot.exists && "config-missing",
+    !snapshot.valid && "config-invalid",
+    legacyStep.blocksWrite && "legacy-write-blocked",
+    deferHeartbeat && "heartbeat-deferred",
+    !preflight.preflightLegacyStateConfig && "preflight-unsettled",
+    preflight.configChanged && "preflight-config-changed",
+    preflight.stateMigrationUnsettled && "state-migration-unsettled",
+    preflight.cronStoreSelectionUnresolved && "cron-selection-unresolved",
+    Boolean(preflight.heartbeatMigrationSource) && "heartbeat-migration",
+    Boolean(preflight.modelBillingRouteMigrationSource) && "billing-migration",
+    configRepairWarnings.length > 0 && "repair-warning",
+    mutableAllowlistWarnings.length > 0 && "mutable-allowlist-warning",
+    pluginWarnings.length > 0 && "plugin-warning",
+    Boolean(migrationResult.modelBillingRouteWarnings?.length) && "billing-warning",
+    pluginMetadataSnapshotState.inventoryChanged && "plugin-inventory-changed",
+    channelWorkObserved && "channel-work",
+    providerRenames.length > 0 && "provider-renames",
+    blockedCodexModelIdentities.size > 0 && "blocked-models",
+    retiredPhoneControlCleanup.cleanupPending && "phone-cleanup",
+    migrationResult.postSessionPluginMigrationPlanBound !== true && "session-plan-unbound",
+    Boolean(migrationResult.postSessionPluginMigration?.step.refusal) && "session-plan-refused",
+  ].filter((blocker): blocker is string => Boolean(blocker));
 
   const configResult = {
     [Symbol.asyncDispose]: () => resources.disposeAsync(),
     ...finalized,
     cfg,
     heartbeatMigrationSource: preRetiredConfigState.candidate,
-    ...(shouldWriteConfig && sessionStoreOwnerRecovery.changes.length > 0
-      ? {
-          confirmedConfigSource: {
-            path: snapshot.path,
-            hash: snapshot.hash ?? hashConfigRaw(snapshot.raw),
-          },
-        }
-      : {}),
+    confirmedConfigSource:
+      shouldWriteConfig && sessionStoreOwnerRecovery.changes.length > 0
+        ? doctorConfigRevision(snapshot)
+        : finalized.confirmedConfigSource,
     ...(referenceSource ? { referenceSource } : {}),
     path: snapshot.path ?? CONFIG_PATH,
     shouldWriteConfig,
-    ...(configRepairWarnings.length ? { warnings: [...new Set(configRepairWarnings)] } : {}),
+    ...(configRepairWarnings.length || configAdvisories.length
+      ? { warnings: [...new Set([...configRepairWarnings, ...configAdvisories])] }
+      : {}),
     ...(shouldWriteConfig && pendingChangePanels.length > 0 ? { pendingChangePanels } : {}),
     sourceConfigValid: snapshot.valid,
     ...(legacyStep.partiallyValid === true ? { skipPluginValidationOnWrite: true } : {}),
@@ -728,14 +717,15 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       ? { blockedCodexModelIdentities: blockedCodexProviderPlan.blockedModelIdentities }
       : {}),
     ...(openAICodexAuthProfileIdMap ? { openAICodexAuthProfileIdMap } : {}),
+    ...(cronBindingRenameProofs?.size ? { cronBindingRenameProofs } : {}),
     ...(retiredModelRefConfig ? { retiredModelRefConfig } : {}),
     ...(providerRenames.length > 0 ? { providerRenames } : {}),
     modelRetirementRepairRan:
       modelRetirementRepairRan && !legacyStep.blocksWrite && (shouldWriteConfig || snapshot.valid),
-    retirementOnly: !retirementOnlyBlocker,
-    retirementOnlyBlocker: retirementOnlyBlocker || undefined,
+    retirementOnly: retirementOnlyBlockers.length === 0,
+    retirementOnlyBlockers,
     ...migrationResult,
-    runWithPluginMetadataSnapshot,
+    runWithPluginMetadataSnapshot: pluginMetadataSnapshotScope.run,
     invalidatePluginMetadataSnapshot,
   };
   return configResult;

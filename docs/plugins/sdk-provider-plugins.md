@@ -39,6 +39,15 @@ with the accepted harness IDs. Models stages those permissions on that
 agent in the same verified config commit as the runtime routing and plugin enable.
 Do not write a separate permission store or infer consent from successful login.
 
+`ProviderAuthContext.nodes` lets a sign-in method reach paired nodes, for example
+to finish a loopback redirect on the device that runs the browser. It offers
+`list` and `invoke` with the same shapes as `api.runtime.nodes`, except that
+`invoke` takes no `scopes` or `sessionKey`. It is present only when sign-in runs
+inside the Gateway (Control UI, chat `/login`, or `openclaw models auth login`
+against a running Gateway). Offline CLI sign-in leaves it undefined, so treat
+node access as optional. Each call goes through Gateway `node.invoke` command policy with the
+sign-in caller's authority.
+
 ## Checklist before you open a provider PR
 
 - **Live listing.** If the vendor has a model-list API, the provider lists the
@@ -54,7 +63,7 @@ Do not write a separate permission store or infer consent from successful login.
   the row to `src/plugins/contracts/catalog-thinking-profiles.contract.test.ts`.
   Use `compat.thinkingLevels` when the offered ladder differs from what the map implies.
 - **Live listing needs both halves.** The entry sets `catalog.liveModelDiscovery`
-  and the manifest declares `modelCatalog.discovery: { "<provider>": "refreshable" }`.
+  and the manifest declares `modelCatalog.discovery: { "<provider>": "refreshable" }` (equivalent to `runtime`).
   Without the manifest half, the Gateway never refreshes the provider and only
   catalog rows appear.
 - **Row IDs match the listing.** Use the ID the vendor's model list returns.
@@ -159,6 +168,9 @@ token requests and persistence; the listener deadline does not cancel that work.
 By default, the listener binds every loopback address resolved for the redirect
 hostname. `bindHostname` adds a loopback host. Use `bindOnlyHostname` instead to
 preserve a provider's exact Node bind host (`localhost`, `127.0.0.1`, or `::1`).
+Port `0` in `redirectUrl` asks for a free port; read the bound redirect from the
+returned `redirectUrl` and use it in both the authorization URL and the token
+exchange.
 
 ## Declare physical credential ownership
 
@@ -684,11 +696,30 @@ conversations, or transfer refresh grants to a transport.
 
 ## Provider stream decorators
 
+Provider model-profile policy has two optional synchronous hooks, also available
+from the existing `provider-policy-api` artifact:
+
+- `resolveModelProfileClasses` receives the selected provider and original model
+  ID, runtime, task, and existing classes. Return replacement classes or
+  `undefined` to preserve them. Preserve unrelated classes. This runs before one
+  profile selection; it does not select a provider, model, or credential.
+- `prepareModelProfileExtraParams` receives validated common chat defaults and
+  configured params after alias normalization. Return the full params object.
+  Lower defaults only when neither accepted spelling is an own property;
+  explicit `undefined`, `null`, and `false` retain their existing meaning.
+  Per-call overrides are applied afterward. This hook must not perform I/O.
+
+The host binds these hooks during selected-owner preparation and carries the
+resolved profile into request preparation. Status uses the same lightweight
+policy and profile resolver without starting a harness. A native prompt profile
+does not replace the original transport profile or provider owner.
+
 `wrapStreamFn` receives optional request context for provider-owned behavior:
 
 - `modelParams` contains only per-model params, with the current agent's model
   params taking precedence over default model params. Global and agent-wide
   params are excluded; `extraParams` still contains the merged request params.
+- `fallbackActive` is true when the current attempt uses a fallback model.
 - `modelCallUrgency` is the host's `foreground`, `normal`, or `background`
   classification. Translate it into provider-native scheduling hints only when
   the selected endpoint supports them and the operator has enabled the behavior.
@@ -711,12 +742,13 @@ explicit payload tiers, provider identity, credentials, and cancellation. It doe
 not attach native OpenAI headers or unrelated Responses defaults.
 
 ClawRouter qualifies these routes from the OpenAI provider's Responses catalog
-entries and preserves exact `pricing.serviceTiers[].id` values in private route
-metadata. Its lightweight picker policy and runtime hook share those facts: Fast
-requires advertised `priority`, and explicit Ultrafast requires `ultrafast`.
-Missing tier metadata never enables Fast by model name. Pricing tiers describe
-model capability, not key entitlement; the service remains authoritative and
-returns an unallowed-tier error without silently downgrading the request.
+entries. The picker and automatic fallback use `permittedServiceTiers` from the key's
+matching unified Responses offer. If the field is absent, they use the model's
+pricing tiers. When a ClawRouter model runs as a fallback, an Ultrafast
+preference steps down to Fast or Standard if permitted. The saved preference
+does not change. A direct Fast or Ultrafast request is not silently downgraded
+when the model supports that speed but the key does not. The plugin does not
+retry a service-tier rejection.
 
 Bundled adapters share `wrapProviderPayloadHook` and `mapAssistantMessageStream`
 through the existing private `provider-stream-shared` seam. Payload composition
@@ -732,6 +764,12 @@ reuse prepared input instead of cloning history. The wrapped caller hook still
 receives editable input when needed; its current requirements are checked per
 request, including live extension-handler registration and removal. This flag
 does not change callback order or the adapter's replacement/null policy.
+
+`stripReasoningReplayPayload` removes unsupported reasoning fields, blocks, and
+effort controls from a mutable outbound payload, retaining visible content and
+an empty-content placeholder. Native Go and qualified ClawRouter Go K2 Chat routes
+share it through `provider-stream-shared`; callers own model and route eligibility.
+Do not apply it to stored conversation history.
 
 `applyOpenAICompletionsToolReasoning` shares the native tools/reasoning wire
 policy with pass-through adapters through that private seam. Callers qualify
@@ -865,3 +903,12 @@ results with the native plugin's untrusted-content marking and result metadata.
 The native plugins and ClawRouter use the same codecs. Callers own credentials,
 endpoint admission, SSRF policy, cancellation, response limits and caching; a
 codec does not grant permission to execute an offer or establish its billing.
+
+The same family exports `buildResponsesSearchRequest`, `buildResponsesSearchPayload`,
+`requireResponsesSearchTextAndCitations` and
+`requireResponsesSearchTextCitationsAndInline`, with `ResponsesSearchResponse`.
+Native xAI tools and ClawRouter share this Responses text/citation codec. The
+request builder preserves the caller's qualified model, effort and tools and
+sets `store:false`; it does not authorize those inputs. Callers own terminal
+status, byte limits and billing. Inline offsets are opt-in and must have a
+qualified unit/mapping contract; ClawRouter does not enable them.

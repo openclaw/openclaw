@@ -351,7 +351,12 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
         ]),
       ).toMatchObject([
         {
-          sessionInfo: { hasActiveRun: true, status: "running", activeRunIds: ["mock-plan-run"] },
+          sessionInfo: {
+            key: "agent:main:main",
+            hasActiveRun: true,
+            status: "running",
+            activeRunIds: ["mock-plan-run"],
+          },
           inFlightRun: { runId: "mock-plan-run" },
         },
       ]);
@@ -471,27 +476,33 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
         await selectAllSidebarSessions(page);
         await page.getByText("OpenClaw work checkout", { exact: true }).click();
         await page.getByRole("button", { name: "Type a message first." }).waitFor();
+        const activePane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+        // The composer can mount before the selected session's history arrives.
+        await activePane
+          .locator(".chat-thread-inner")
+          .getByText("Mock work request: refactor the render guard and rerun the suite.", {
+            exact: true,
+          })
+          .waitFor();
         if (captureUiProof) {
           await page.screenshot({ path: path.join(artifacts, "chat.png") });
         }
         expect(await page.locator(".community-invite-card").count()).toBe(0);
-        expect(await page.getByText("Server updated", { exact: true }).count()).toBe(0);
-        const paneState = await page
-          .locator("openclaw-chat-pane.chat-pane-cache__pane--active")
-          .evaluate(async (pane) => {
-            const chatPane = pane as HTMLElement & {
-              transcriptReady: boolean;
-              updateComplete: Promise<unknown>;
-            };
-            await chatPane.updateComplete;
-            const constructor = customElements.get("openclaw-chat-pane");
-            return {
-              connected: chatPane.isConnected,
-              transcriptReady: chatPane.transcriptReady,
-              registered: constructor !== undefined,
-              upgraded: constructor !== undefined && chatPane instanceof constructor,
-            };
-          });
+        expect(await page.getByText("OpenClaw was updated", { exact: true }).count()).toBe(0);
+        const paneState = await activePane.evaluate(async (pane) => {
+          const chatPane = pane as HTMLElement & {
+            transcriptReady: boolean;
+            updateComplete: Promise<unknown>;
+          };
+          await chatPane.updateComplete;
+          const constructor = customElements.get("openclaw-chat-pane");
+          return {
+            connected: chatPane.isConnected,
+            transcriptReady: chatPane.transcriptReady,
+            registered: constructor !== undefined,
+            upgraded: constructor !== undefined && chatPane instanceof constructor,
+          };
+        });
         expect(paneState).toEqual({
           connected: true,
           transcriptReady: true,
@@ -679,8 +690,8 @@ describeStandaloneMockServer("standalone Control UI mock server", () => {
         const isolated = await isolatedPage(attachments.url, { serviceWorkers: "block" });
         context = isolated.context;
         const { page, origin, escaped } = isolated;
-        await page.goto(`${origin}/chat`, { waitUntil: "domcontentloaded" });
-        await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
+        await page.goto(attachments.url, { waitUntil: "domcontentloaded" });
+        await page.locator('[data-test-id="board-widget"]').first().waitFor();
         const result = await page.evaluate(async () => {
           const response = await fetch("/__fixtures/chat-attachments/sample-image.svg");
           const blob = await response.blob();

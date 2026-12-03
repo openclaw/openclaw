@@ -184,7 +184,12 @@ suite.define(() => {
         canStartTerminal: true,
         sessions: [],
       };
-      const node = { ...local, hostId: "node:builder", label: "Build machine", kind: "node" };
+      const node = {
+        ...local,
+        hostId: "node:builder",
+        label: "Alpine Research Station – North Ridge and Glacier Observatory",
+        kind: "node",
+      };
       const result = (hosts: (typeof local)[]) => ({
         catalogs: [{ ...cliAgentCatalog(true), id, label, hosts }],
       });
@@ -202,14 +207,22 @@ suite.define(() => {
       await gateway.emitGatewayEvent("node.runnerInventory.changed", { nodeId: "builder" });
       await destination.waitFor();
       await destination.selectOption(node.hostId);
+      if (id === "claude") {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const where = await page.getByText("Where", { exact: true }).boundingBox();
+        expect((await destination.boundingBox())!.y).toBeGreaterThanOrEqual(
+          where!.y + where!.height,
+        );
+      }
       const folder = page.getByRole("textbox", { name: "Existing absolute folder on this device" });
       await folder.fill("/workspace/native-project");
       expect(await page.getByRole("button", { name: "Refresh", exact: true }).count()).toBe(0);
 
       await gateway.setMethodResponse("sessions.catalog.list", result([local]));
       await gateway.emitGatewayEvent("presence", {
-        presence: [{ deviceId: "builder", reason: "disconnect" }],
+        presence: [{ deviceId: "builder", roles: ["node"], reason: "disconnect" }],
       });
+      await pollDisabled(destination.locator(`option[value="${node.hostId}"]`)).toBe(true);
       await pollCount(destination.locator("option")).toBe(2);
       await pollValue(destination).toBe(node.hostId);
       await pollValue(folder).toBe("/workspace/native-project");

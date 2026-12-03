@@ -6,10 +6,14 @@ export type RealtimeTranscriptionProviderConfig = Record<string, unknown>;
 
 /** Callback hooks emitted by realtime transcription sessions. */
 export type RealtimeTranscriptionSessionCallbacks = {
+  /** Synchronous live-authority check; failure requires aborting without finalization. */
+  assertCurrent?: () => void;
   onPartial?: (partial: string) => void;
   onTranscript?: (transcript: string) => void;
   onSpeechStart?: () => void;
   onError?: (error: Error) => void;
+  /** Signals that a requested close finished draining and no more transcripts will arrive. */
+  onClose?: () => void;
 };
 
 /** Runtime control surface for a realtime transcription session. */

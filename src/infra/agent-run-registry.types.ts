@@ -8,21 +8,29 @@ import type { AgentRunDelegatedAuthority } from "./agent-run-authority.types.js"
 
 export type AgentRunModel = { provider: string; model: string };
 
+/** Best-effort notice after this run's restart marker commits, before its transport closes. */
+export type RestartResumeNotice = (signal: AbortSignal) => Promise<void>;
+
 export type AgentRunEventState = { seq: number; terminalPublication?: symbol };
 
 export type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 
 /** Per-run metadata used to stamp events and gate Control UI visibility. */
 export type AgentRunContext = {
+  onRestartResumeSaved?: RestartResumeNotice;
   /** Trusted refusal fact consumed only by this run's existing terminal mutation. */
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   /** Queued reply delivery, rather than runtime execution, owns chat completion. */
   completionSource?: "reply-dispatch";
   /** Retained background work cannot add automatic delivery to a private run. */
   sessionEventDelivery?: false;
+  /** Scheduling provenance retained by a completion, not a cron execution grant. */
+  sessionEventScheduledOrigin?: true;
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;
+  /** The chat conversation this run's reply is delivered to; presentation only. */
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
   /** Owning run's sessionId; stamped onto lifecycle events. */
   sessionId?: string;
   /** Gateway lifecycle generation captured when the run was registered. */
@@ -33,11 +41,11 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */
   modelCallSequence?: { value: number };
-  /** Accepted human input owns a reply even when the run began as an optional wake. */
-  acceptedUserReply?: {
-    operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];
-    expectation: "required" | "result-required";
-  };
+  /**
+   * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
+   * Later candidates of this run continue the transcript instead of resubmitting input.
+   */
+  transcriptContinuation?: { unsettledTail: boolean };
   /** Active provider-owned local wait; cleared on first response or call settlement. */
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;
@@ -52,6 +60,8 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   /** Whether lifecycle events may update the shared session row. */
   projectSessionLifecycle?: boolean;
+  /** Publish the run lifecycle without counting it as new conversation activity. */
+  preserveSessionActivity?: true;
   /** Sticky diagnostic provenance only; never authorization for recovery work. */
   mainSessionRestartRecovery?: true;
   /** Active invocation state by job; admission permits one invocation per job. */
