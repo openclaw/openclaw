@@ -398,6 +398,8 @@ export {
   CronListParamsSchema,
   CronStatusParamsSchema,
   CronAcknowledgeFailureParamsSchema,
+  CronResolveAttentionParamsSchema,
+  CronResolveAttentionResultSchema,
   CronGetParamsSchema,
   CronAddParamsSchema,
   CronAddJobResultSchema,

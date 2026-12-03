@@ -82,6 +82,7 @@ export {
   isCronListParams,
   isCronStatusParams,
   isCronAcknowledgeFailureParams,
+  isCronResolveAttentionParams,
   isCronGetParams,
   isCronAddParams,
   isCronUpdateParams,

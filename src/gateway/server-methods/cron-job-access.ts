@@ -191,6 +191,7 @@ export function respondCronJobNotFound(
 
 type ScopedCronMethod =
   | "cron.acknowledgeFailure"
+  | "cron.resolveAttention"
   | "cron.get"
   | "cron.scratch.get"
   | "cron.scratch.set"

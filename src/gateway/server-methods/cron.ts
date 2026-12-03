@@ -34,6 +34,7 @@ import {
 import { retainCronControlSource } from "../cron-operator-source.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
+import { cronResolveAttentionHandler } from "./cron-resolve-attention.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
 import {
@@ -112,6 +113,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     },
   ),
   "cron.acknowledgeFailure": cronAcknowledgeFailureHandler,
+  "cron.resolveAttention": cronResolveAttentionHandler,
   ...cronScratchHandlers,
   "cron.add": cronAddHandler,
   "cron.bind": cronBindHandler,

@@ -20,6 +20,7 @@ import type { GatewayClient } from "./types.js";
 export function isHumanCronMutation(method: string): boolean {
   return (
     method === "cron.update" ||
+    method === "cron.resolveAttention" ||
     method === "cron.remove" ||
     method === "cron.run" ||
     method === "cron.scratch.set"

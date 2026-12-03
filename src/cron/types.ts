@@ -588,8 +588,8 @@ export type CronJobPatch = Partial<
   failureAlert?: CronFailureAlertPatch | false | null;
   state?: CronJobStateInput;
   /**
-   * Operator resolve for a retained blocked or needs_attention result: clears it when its atMs
-   * still matches, so a newer result keeps surfacing.
+   * Internal to cron.resolveAttention (never on the cron.update wire): clears a retained blocked
+   * or needs_attention result when its atMs still matches, so a newer result keeps surfacing.
    */
   resolveAttentionAtMs?: number;
 };

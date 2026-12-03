@@ -1550,6 +1550,11 @@ export function isCronAcknowledgeFailureParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").CronAcknowledgeFailureParamsSchema
 >;
+export function isCronResolveAttentionParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").CronResolveAttentionParamsSchema
+>;
 export function isCronGetParams(
   value: unknown,
 ): value is import("typebox").Static<typeof import("../../schema-modules.js").CronGetParamsSchema>;
