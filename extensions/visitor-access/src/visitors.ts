@@ -553,10 +553,10 @@ export class VisitorAccessService {
           }
         }
         const outcomes = await Promise.all(
-          selected.map(({ key }) => {
+          selected.map(async ({ key }) => {
             const state = this.grants.get(key);
             return state
-              ? this.endGrant(state, "Visitor access ended.")
+              ? await this.endGrant(state, "Visitor access ended.")
               : { status: "stopped" as const };
           }),
         );

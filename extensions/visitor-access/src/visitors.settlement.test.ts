@@ -56,13 +56,17 @@ describe("Visitor grant termination outcomes", () => {
       const original = visitorGrant("failure@example.com");
       const fixture = visitorFixture({ grants: [original], emails: [original.email] });
       await fixture.service.initialize();
-      if (mode === "provider") fixture.cloudflare.failWrites = true;
-      if (mode === "local expiry")
+      if (mode === "provider") {
+        fixture.cloudflare.failWrites = true;
+      }
+      if (mode === "local expiry") {
         vi.spyOn(fixture.store, "register").mockRejectedValueOnce(
           new Error("local expiry write failed"),
         );
-      if (mode === "local deletion")
+      }
+      if (mode === "local deletion") {
         vi.spyOn(fixture.store, "delete").mockRejectedValueOnce(new Error("local deletion failed"));
+      }
       await expect(fixture.revoke({ grantId: original.grantId })).rejects.toThrow();
       expect(fixture.grants.has(original.email)).toBe(true);
       const restarted = visitorFixture({
@@ -70,10 +74,17 @@ describe("Visitor grant termination outcomes", () => {
         emails: fixture.emails(),
       });
       await restarted.service.initialize();
-      if (mode === "local expiry") expect(restarted.authorize([original.email])).toBeDefined();
-      else expect(restarted.authorize([original.email])).toBeUndefined();
-      if (mode === "provider") expect(fixture.emails()).toContain(original.email);
-      if (mode === "local deletion") expect(fixture.emails()).not.toContain(original.email);
+      if (mode === "local expiry") {
+        expect(restarted.authorize([original.email])).toBeDefined();
+      } else {
+        expect(restarted.authorize([original.email])).toBeUndefined();
+      }
+      if (mode === "provider") {
+        expect(fixture.emails()).toContain(original.email);
+      }
+      if (mode === "local deletion") {
+        expect(fixture.emails()).not.toContain(original.email);
+      }
     },
   );
 
