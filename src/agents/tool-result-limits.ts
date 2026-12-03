@@ -77,7 +77,8 @@ export function toolResultFitsBudget(text: string, budget?: ToolResultBudget): b
   );
 }
 
-type ToolResultDelivery = "direct" | "value" | ((text: string) => string | undefined);
+// Code Mode value calls consume the whole value, so a model budget does not apply to them.
+type ToolResultDelivery = "direct" | "value";
 
 const toolResultDelivery = resolveGlobalSingleton(
   Symbol.for("openclaw.toolResultDelivery"),
@@ -91,25 +92,10 @@ export function runWithToolResultDelivery<T>(
   return toolResultDelivery.run(delivery, action);
 }
 
-/** Direct readers see the text itself; a dispatch reader supplies its actual envelope. */
-export function toolResultFitsDeliveryBudget(
-  text: string,
-  budget: ToolResultBudget,
-  maxBytes?: number,
-): boolean {
-  const delivery = toolResultDelivery.getStore();
-  const visible = typeof delivery === "function" ? delivery(text) : text;
-  return (
-    visible !== undefined &&
-    (maxBytes === undefined || Buffer.byteLength(visible) <= maxBytes) &&
-    toolResultFitsBudget(visible, budget)
-  );
-}
-
 export function assertCompleteToolResult(text: string, budget?: ToolResultBudget): void {
   if (
     toolResultDelivery.getStore() !== "value" &&
-    (!budget || !toolResultFitsDeliveryBudget(text, budget))
+    (!budget || !toolResultFitsBudget(text, budget))
   ) {
     throw new Error(
       "The complete tool result cannot fit this caller's direct output budget. Invoke the tool through Code Mode to consume its full value, or split the review into smaller changes.",

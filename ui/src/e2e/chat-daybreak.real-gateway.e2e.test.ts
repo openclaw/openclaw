@@ -471,6 +471,9 @@ suite.define(() => {
       const wait = (runId: string) =>
         call<{ status: string; error?: string }>("agent.wait", { runId, timeoutMs: 10_000 });
       const initialRequests = receipts.length;
+      programs = undefined;
+      expect(await catalog(control)).toBeUndefined();
+      programs = ["standard", "daybreak_blue"];
       const positive = await send(control, "Daybreak dispatch positive control.");
       expect((await wait(positive.runId)).status).toBe("ok");
       expect(receipts.slice(initialRequests)).toEqual([

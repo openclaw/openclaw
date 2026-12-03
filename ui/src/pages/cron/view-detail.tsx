@@ -5,7 +5,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
-import { resolveCronJobAttention } from "../../lib/cron-status.ts";
+import { isCronJobRunning, resolveCronJobAttention } from "../../lib/cron-status.ts";
 import { jobToForm } from "../../lib/cron/form.ts";
 import { formatCronCadence } from "../../lib/presenter.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -122,6 +122,11 @@ export function DetailView(
                   </Show>
                   <RunHistory
                     {...props}
+                    runsInProgress={
+                      isCronJobRunning(job())
+                        ? [{ ...job(), runningAtMs: job().state.runningAtMs }]
+                        : []
+                    }
                     title={t("cron.detail.historyTitle")}
                     emptyHint={historyEmptyHint()}
                     conditionActivity={conditionActivity()}

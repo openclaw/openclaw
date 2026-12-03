@@ -88,7 +88,8 @@ it.each(scenarios)(
       route: { agentId: "main", dmScope: "per-peer", sessionKey: "agent:main:mm" },
       thread: { sessionKey: "agent:main:mm", effectiveReplyToId: undefined },
       to: "channel:channel-1",
-      finalizeContext: (context: Record<string, unknown>) => context,
+      turn: () => ({}),
+      buildContext: (turn: Record<string, unknown>) => turn,
       createReplyPlan: () => ({
         replyOptions: {},
         replyPipeline: {},
@@ -247,6 +248,7 @@ it.each([
   vi.clearAllMocks();
   mocks.parseContext.mockReturnValue({ action: "providers", ownerUserId: "user-1" });
   mocks.authorize.mockResolvedValue({ ok: false, denyReason: "dm-pairing" });
+  mocks.buildEventPlan.mockResolvedValue({ turn: () => ({}) });
   const buildReply = vi.fn(buildPairingReply);
   const monitor = {
     account: { accountId: "default", config: {} },

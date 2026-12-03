@@ -1155,6 +1155,10 @@
   background: color-mix(in srgb, var(--text) 7%, var(--bg-content, var(--bg)));
 }
 
+.cron-run-entry--running {
+  cursor: default;
+}
+
 .cron-run-entry--highlighted {
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 75%, transparent);
 }

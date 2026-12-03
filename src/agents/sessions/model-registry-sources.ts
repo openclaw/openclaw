@@ -6,6 +6,7 @@ import { canAccess } from "../../infra/path-existence.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
+import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
@@ -235,10 +236,14 @@ export function readGeneratedPluginModelCatalogProviders<
           ...metadata,
           ...(model.compat?.supportedReasoningEfforts !== undefined
             ? {
-                compat: {
-                  ...(metadata.compat ?? model.compat),
-                  supportedReasoningEfforts: model.compat.supportedReasoningEfforts,
-                },
+                compat: mergeProfileDefaultOrigin(
+                  {
+                    ...(metadata.compat ?? model.compat),
+                    supportedReasoningEfforts: model.compat.supportedReasoningEfforts,
+                  },
+                  metadata.compat,
+                  model.compat,
+                ),
               }
             : {}),
           ...(row.cost ? {} : { cost: model.cost }),

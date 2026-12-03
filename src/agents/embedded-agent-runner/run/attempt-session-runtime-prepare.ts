@@ -281,13 +281,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         }),
       // A restored pin that already sends an on-demand tool keeps it direct on this turn.
       () =>
-        readSessionPinnedToolNames({
-          state: sessionPromptState,
-          routeKey: promptRouteKey,
-          toolPolicy: toolPolicyDigest,
-          entries: sessionManager[sessionManagerReadTranscriptBranch](),
-          historyBoundaryCount: sessionManager.getBoundaryCount(),
-        }),
+        attempt.memoryFlushPin
+          ? new Set(attempt.memoryFlushPin.tools.map((t) => t.name))
+          : readSessionPinnedToolNames({
+              state: sessionPromptState,
+              routeKey: promptRouteKey,
+              toolPolicy: toolPolicyDigest,
+              entries: sessionManager[sessionManagerReadTranscriptBranch](),
+              historyBoundaryCount: sessionManager.getBoundaryCount(),
+            }),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;
@@ -304,7 +306,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   // Assigned once the session exists; earlier prompt preparations keep their ranking.
   const sessionTools: { refresh?: () => void } = {};
   // A session fork sends its source's pinned prompt and tool list unchanged.
-  const forkPin = attempt.sessionForkRequest?.pin;
+  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
       ? async (nextPrompt: string, freshlyRendered = false) => {

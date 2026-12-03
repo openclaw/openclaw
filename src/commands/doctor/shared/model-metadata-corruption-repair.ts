@@ -77,7 +77,7 @@ export function repairSnapshotModelMetadata(config: OpenClawConfig, snapshot: Co
   });
 }
 
-export function repairGeneratedModelMetadataCorruption(params: {
+function repairGeneratedModelMetadataCorruption(params: {
   config: OpenClawConfig;
   authoredRoot: unknown;
   configPath: string;

@@ -182,7 +182,7 @@ const enCron = {
     form: {
       humanOwner: "Owner",
       humanOwnerHelp:
-        "The owner needs automation access to edit it. Changing the owner pauses the automation and removes access saved by the previous owner.",
+        "The owner can edit on this page if they have automation access. Choosing an owner doesn’t give their chats access to edit. Changing the owner pauses the automation and removes access saved by the previous owner.",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",

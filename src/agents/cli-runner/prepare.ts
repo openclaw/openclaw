@@ -1398,7 +1398,7 @@ async function prepareCliRunContextWithinReadFence(
             rawTranscriptReseedReason,
             nativeSessionId: reusableCliSessionId,
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
-            liveForkRequesterRunId: cliHistoryAdmission?.liveForkRequesterRunId,
+            liveForkRequester: cliHistoryAdmission?.liveForkRequester,
             tools: promptTools,
           });
     // Fresh native sessions receive only account-owned history via stdin.
@@ -1571,6 +1571,7 @@ async function prepareCliRunContextWithinReadFence(
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
+      forkReplay: sessionPromptContext?.forkReplay,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,

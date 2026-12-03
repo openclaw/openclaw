@@ -100,7 +100,7 @@ it("maps Groq reasoning to its wire contract on both completion paths", async ()
   }
 });
 
-it("registers Groq model and media providers", () => {
+it("registers Groq model and media providers", async () => {
   const captured = capturePluginRegistration(plugin);
   const [provider] = captured.providers;
   expect(provider).toMatchObject({
@@ -118,7 +118,21 @@ it("registers Groq model and media providers", () => {
       },
     ],
   });
-  expect(captured.modelCatalogProviders.map((entry) => entry.kinds)).toEqual([["text"]]);
+  expect(captured.modelCatalogProviders).toEqual([]);
+  assert(provider?.staticCatalog, "Expected Groq static provider catalog");
+  const staticCatalog = await provider.staticCatalog.run({
+    config: {},
+    env: {},
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+  });
+  assert(staticCatalog && "provider" in staticCatalog, "Expected Groq provider catalog result");
+  expect(staticCatalog.provider.models.map((model) => model.id)).toEqual([
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-safeguard-20b",
+    "qwen/qwen3.6-27b",
+  ]);
   expect(captured.mediaUnderstandingProviders).toEqual([
     {
       autoPriority: { audio: 20 },

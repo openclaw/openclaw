@@ -30,7 +30,6 @@ import {
 import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
 import {
   BETA_FINAL_EVIDENCE_REUSE_POLICY,
-  assertReleaseVersionStamps,
   classifyBetaPromotionComparison,
   isBetaPromotionPath,
 } from "./lib/release-beta-promotion.mjs";
@@ -217,34 +216,7 @@ export function classifyReleaseEvidenceComparison(
   );
 }
 
-export function classifyFinalReleaseDelta(
-  files,
-  { baseSha, headSha, version, packageVersion, selectedEntry, readSourceFile },
-) {
-  const notes = files.filter((file) => isReleaseChangelogPath(file.filename));
-  if (notes.length) {
-    if (!notes.some((file) => file.filename === selectedEntry)) {
-      throw new Error("missing selected release notes");
-    }
-    classifyReleaseNotesDelta(notes, version);
-  }
-  if (notes.length !== files.length) {
-    const sourcePackage = readSourceFile(baseSha, "package.json");
-    assertReleaseVersionStamps(
-      files.filter((file) => !isReleaseChangelogPath(file.filename)),
-      {
-        baseSha,
-        headSha,
-        version: packageVersion,
-        sourcePackage,
-        sourceVersion: JSON.parse(sourcePackage).version,
-        readSourceFile,
-      },
-    );
-  }
-}
-
-function classifyReleaseNotesDelta(files, version) {
+export function classifyReleaseNotesDelta(files, version) {
   const changedPaths = files.map((file) => file.filename);
   const legacy = changedPaths.length === 1 && changedPaths[0] === "CHANGELOG.md";
   const split = isSplitChangelogEvidenceDelta(changedPaths, version);

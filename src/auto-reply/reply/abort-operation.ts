@@ -234,6 +234,8 @@ function combineChannelStopCaptures(
 /** Scope adapter only: cancellation and acceptance belong to the captured Stop kernel. */
 export function abortSessionRunTargetWithOutcome(params: {
   capture: ChannelStopCapture | (() => ChannelStopCapture);
+  commandTarget: ChannelStopCapture;
+  onTargetStopped?: () => void;
   assertCurrent?: () => void;
   hookContext: SessionStopHookContext;
   messageIdentity?: unknown;
@@ -310,6 +312,14 @@ export function abortSessionRunTargetWithOutcome(params: {
       }
     },
     onCancelled: (target) => {
+      const selected = params.commandTarget.controller;
+      if (
+        "mailbox" in target
+          ? selected.activeInputs.includes(target)
+          : selected.operations.includes(target)
+      ) {
+        params.onTargetStopped?.();
+      }
       const capture = resolveCapture();
       // Raw preparation and active producers retain custody after the Stop acknowledgment.
       if (!capture.mcpSessionIds.has(target) && "mailbox" in target) {
@@ -600,6 +610,8 @@ export async function executeFastAbortRequest(
             const parentApplied = createDeferredCore<boolean>();
             stopState.execution = abortSessionRunTargetWithOutcome({
               capture: selectedCapture,
+              commandTarget: mainCapture,
+              onTargetStopped: params.isCommandTargetCurrent?.onTargetStopped,
               assertCurrent,
               retirements,
               stopChildren: async (applyParentStop) => {

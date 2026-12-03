@@ -120,6 +120,19 @@ it("keeps the session's tool choice in a cache prewarm", () => {
   expect(payload).toEqual(request());
 });
 
+it("retains pinned schema bytes when an equivalent rebuilt tool orders its fields differently", () => {
+  const tool = { ...createStubTool("write"), parameters: { type: "object", properties: {} } };
+  const pin = {
+    prefix: "System",
+    tools: [
+      { ...describeSessionToolDefinition(tool), parameters: { properties: {}, type: "object" } },
+    ],
+  };
+  const [listed] = listSessionForkTools(pin, [tool]);
+  expect(JSON.stringify(listed!.parameters)).toBe(JSON.stringify(pin.tools[0]!.parameters));
+  expect(listed!.execute).toBe(tool.execute);
+});
+
 it("replays only the source tool definitions when discovery changes before a cache prewarm", () => {
   const computer = {
     ...createStubTool("computer"),

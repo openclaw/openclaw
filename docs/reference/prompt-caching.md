@@ -78,12 +78,11 @@ With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
   disconnects, or changes its tools later reaches the model as an appended
   prompt update.
 
-These exceptions keep the earlier behavior, where `message`, `toolsAllow`, and
-sender policy filter the list: Tool Search off (`tools.toolSearch: false`) or
-disabled for a run (Code Mode, memory flush, and runs that disable Tool Search),
-`include` or `exclude` selections, and `mode: "directory"`. On these opt-out
-surfaces a later turn can still add a tool to the pinned list mid-session, for
-example `skills_read` or `skills_search`, by design.
+With Tool Search off (including Code Mode), selectors, or `mode: "directory"`,
+`message`, `toolsAllow`, and sender policy still filter the list. Later turns can
+add tools such as `skills_read`. A memory flush reuses matching session prompts
+and tools without widening what it can execute; overflow recovery and flushes
+without a usable pin keep their smaller request.
 
 A tool already in the pinned list keeps its pinned definition on every surface,
 including these. A turn that builds it with a different description or schema

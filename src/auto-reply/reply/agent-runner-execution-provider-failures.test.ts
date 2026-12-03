@@ -129,8 +129,8 @@ function createOpenAiServiceUnavailableError() {
 
 describe("executeAgentTurn: provider failures", () => {
   it.each([
-    { source: "admission", explicit: undefined, expected: ["medium", "high"] },
-    { source: "queue-reset", explicit: undefined, expected: ["medium", "high"] },
+    { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
+    { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
   ] as const)(
     "carries selected profiles and thinking intent through fallback ($source, $explicit)",
@@ -215,10 +215,10 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it.each([
-    { explicit: undefined, expected: ["off", "off"] },
+    { explicit: undefined, expected: ["off", "medium"] },
     { explicit: "high", expected: ["off", "high"] },
   ] as const)(
-    "preserves queued thinking through a non-reasoning candidate ($explicit)",
+    "uses the fallback default unless thinking was pinned on the non-reasoning candidate ($explicit)",
     async ({ explicit, expected }) => {
       const provider = "openai";
       const primary = "non-reasoner";

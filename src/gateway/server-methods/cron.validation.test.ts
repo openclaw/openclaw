@@ -1795,7 +1795,7 @@ describe("cron method validation", () => {
         { kind: "agentTurn", message: "new", toolsAllow: [] },
       ]) {
         await expect(edit({ enabled: true, payload })).rejects.toThrow(
-          "only a Gateway owner or an operator can change its prompt or tools",
+          "open it on the Automations page and choose Edit",
         );
       }
       expect((await loadCronStore(storePath)).jobs[0]).toEqual(seeded);

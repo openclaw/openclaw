@@ -1,3 +1,4 @@
+import { isOpenClawRuntimeContextCustomMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   selectQaActiveSessionTranscriptEvents,
   wrapPromptDataBlock,
@@ -78,7 +79,12 @@ export async function findSubagentHandoffReply(
     if (
       event.type === "reset" ||
       event.type === "compaction" ||
-      (event.type === "custom_message" && event.customType !== "openclaw.runtime-context")
+      (event.type === "custom_message" &&
+        !isOpenClawRuntimeContextCustomMessage({
+          role: "custom",
+          customType: event.customType,
+          details: event.details,
+        }))
     ) {
       delivered = false;
       continue;
@@ -101,7 +107,7 @@ export async function findSubagentHandoffReply(
         // The child completion message frames the result separately from the task.
         // This scenario has one child; another result in the wake is ambiguous.
         const [result, another] = extractGatewayMessageText(message).matchAll(
-          /^status: ([^\n]+)\n(Child result [^\n]*\n<prompt-data>\n[\s\S]*?\n<\/prompt-data>)$/gm,
+          /^status: ([^\n]+)\n(Child result:\n<prompt-data>\n[\s\S]*?\n<\/prompt-data>)$/gm,
         );
         if (!another && result?.[1] === "ok" && result[2] === resultBlock) {
           delivered = true;

@@ -213,12 +213,14 @@ async function expectMismatch(operation: Promise<unknown>) {
 
 describe("profile binding through an authenticated child Gateway", () => {
   it(
-    "fences rejected tool effects before and after a real profile merge on the original socket",
+    "fences rejected tool effects before a profile merge and after reconnecting as the survivor",
     { timeout: 240_000 },
     async () => {
       await runProfileWireProof(
         () => startQaMockOpenAiServer({ modelRefs: [MODEL_REF] }),
-        async ({ instance, provider, admin, alice, aliceId, bobId, createSession }) => {
+        async (fixture) => {
+          const { instance, provider, admin, aliceId, bobId, createSession } = fixture;
+          let { alice } = fixture;
           const key = await createSession("effects");
           const journal = async (): Promise<MockOpenAiRequestSnapshot[]> => {
             const response = await fetch(`${provider.baseUrl}/debug/requests?after=0`, {
@@ -307,10 +309,13 @@ describe("profile binding through an authenticated child Gateway", () => {
           await allowedTurn("PROFILE-BOUND-ALLOWED", aliceId);
           await allowedTurn("PROFILE-OMITTED-ALLOWED");
           await unchangedWrongAccount();
+          const closed = alice.waitForCloseCode();
           await admin.request("users.linkEmail", {
             email: SKILL_LIBRARY_ALICE,
             targetProfileId: bobId,
           });
+          await expect(closed).resolves.toBe(4001);
+          alice = await fixture.reconnectAlice();
           await expect(alice.request<Self>("users.self", {})).resolves.toMatchObject({
             profile: { id: bobId },
           });

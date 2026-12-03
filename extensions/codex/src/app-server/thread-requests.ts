@@ -162,7 +162,20 @@ export function buildCodexThreadConfiguration(
   params: CodexThreadConfigurationContext,
   options: CodexThreadConfigurationOptions,
 ) {
-  const runtimeConfig = buildCodexRuntimeThreadConfigForRun(params, options.config, {
+  const verbosity =
+    options.preparedRuntimePrompt?.modelProfile?.resolved.common?.behavior?.chat?.defaults
+      ?.generation?.verbosity;
+  // config/read materializes an unset verbosity as null. Authored native settings
+  // and own request values still win; Codex owns model support and its fallback.
+  const defaultVerbosity =
+    verbosity !== undefined &&
+    !Object.hasOwn(options.config ?? {}, "model_verbosity") &&
+    !Object.hasOwn(options.nativeConfig?.origins ?? {}, "model_verbosity") &&
+    options.nativeConfig?.config.model_verbosity == null;
+  const requestConfig = defaultVerbosity
+    ? { ...options.config, model_verbosity: verbosity }
+    : options.config;
+  const runtimeConfig = buildCodexRuntimeThreadConfigForRun(params, requestConfig, {
     ...options,
     directOnlyToolNamespaces: resolveDirectOnlyToolNamespaces(options.dynamicTools),
   });

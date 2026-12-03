@@ -94,6 +94,10 @@ cannot be made non-thinking by changing an effort label.
 6. Global default (`agents.defaults.thinkingDefault` in config).
 7. Fallback: provider-declared default when available; otherwise reasoning-capable models resolve to `medium` or the nearest supported non-`off` level for that model, and non-reasoning models stay `off`. For declared Qwen chat-template models, this fallback does not send a nested effort: the server keeps its template default until a turn, session, or configuration selects a level.
 
+When a chat turn falls back to a different model, an inline or session thinking
+choice carries over. With thinking set to default, OpenClaw resolves the default
+for the fallback model.
+
 ## Setting a model default
 
 Use `params.thinking` to set the default for one configured model without changing

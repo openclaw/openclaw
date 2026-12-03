@@ -585,7 +585,7 @@ export function createPersistentModelCatalogAccess(
       eligibleProviders.every((provider) => published.inventory?.providers.has(provider))
     ) {
       refreshExpiredModelCatalog();
-      return await acquireNativeCatalog();
+      return options.includeNative === false ? published.catalog : await acquireNativeCatalog();
     }
     const requestedProviders = [
       ...new Set((options.providerIds ?? eligibleProviders).map(normalizeProvider)),
@@ -604,7 +604,11 @@ export function createPersistentModelCatalogAccess(
     // The first unscoped demand must still acquire complete provider inventory.
     const fullRefresh =
       !options.providerIds && (!options.changedOnly || !published.inventory?.fullProviderDiscovery);
-    const includeNative = trigger === "request" && hasNativeCatalog && !options.changedOnly;
+    const includeNative =
+      trigger === "request" &&
+      hasNativeCatalog &&
+      !options.changedOnly &&
+      options.includeNative !== false;
     const demand = {
       providers: fullRefresh ? undefined : providers,
       nativeProviders: includeNative ? (options.providerIds ? requestedProviders : undefined) : [],
@@ -615,7 +619,10 @@ export function createPersistentModelCatalogAccess(
       return published.catalog ?? staticCatalog;
     }
     if (pending) {
-      if (coversCatalogAcquisition(pending, demand)) {
+      if (
+        coversCatalogAcquisition(pending, demand) &&
+        (options.includeNative !== false || pending.nativeProviders?.length === 0)
+      ) {
         return pending.promise;
       }
       await pending.promise.catch(() => undefined);

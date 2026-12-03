@@ -10,6 +10,31 @@ import type { SessionEntry } from "./types.js";
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
 
+export type CliForkReplay = {
+  checkpointSessionId: string;
+  checkpointId: string;
+  userEntryIds: ReadonlySet<string>;
+};
+
+export type OpeningCliFork = CliForkReplay & {
+  sourceSessionId: string;
+  successorSessionId?: string;
+};
+
+/** A fork can acquire its new native session ID before it records a new checkpoint. */
+export function resolveInheritedCliForkReplay(
+  binding: CliSessionBinding | undefined,
+  opening: OpeningCliFork | undefined,
+): CliForkReplay | undefined {
+  return opening &&
+    binding?.forkNextResume &&
+    binding.resumeCheckpointId === opening.checkpointId &&
+    (binding.sessionId === opening.sourceSessionId ||
+      binding.sessionId === opening.successorSessionId)
+    ? opening
+    : undefined;
+}
+
 export function readCliTranscriptRunMetadata(message: object) {
   return asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
 }

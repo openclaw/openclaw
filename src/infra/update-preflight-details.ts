@@ -118,9 +118,6 @@ export const UPDATE_PREFLIGHT_DETAILS = {
     "Another update executor owns this installation. Run openclaw update status; if no update is running, run openclaw update repair.",
 } as const;
 
-export const UPDATE_HANDOFF_BEFORE_TRANSFER_DETAIL =
-  "Gateway kept serving; handoff failed before ownership transfer";
-
 export function updatePreflightDetailMessage(code: string): string | undefined {
   return Object.entries(UPDATE_PREFLIGHT_DETAILS).find(([key]) => key === code)?.[1];
 }

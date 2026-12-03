@@ -34,6 +34,7 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
   const data = entry?.type === "custom" ? entry.data : undefined;
   return isRecord(data) && Array.isArray(data.tools)
     ? {
+        prefix: data.prefix,
         routeKey: data.routeKey,
         historyId: data.historyId,
         toolPolicy: data.toolPolicy,

@@ -31,6 +31,7 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
   resolveProviderRuntimePluginHandle,
@@ -85,7 +86,6 @@ import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
 import { resolveProjectedRequestPressure } from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
-import { lazyPromptMediaLocalRoots } from "./prompt-media-local-roots.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
 type PreparedProviderRuntimePluginHandle = ProviderRuntimePluginHandle & {
@@ -452,11 +452,10 @@ export function installEmbeddedAttemptContextGuards(input: {
       workspaceOnly: input.effectiveFsWorkspaceOnly,
       localRoots: input.effectiveFsWorkspaceOnly
         ? undefined
-        : lazyPromptMediaLocalRoots({
-            config: attempt.config,
+        : sessionMediaLocalRoots({
+            cfg: attempt.config,
             agentId: input.sessionAgentId,
             sessionWorkspaceDir: input.effectiveWorkspace,
-            sandbox: input.sandbox,
           }),
       sandbox:
         input.sandbox?.enabled && input.sandbox.fsBridge

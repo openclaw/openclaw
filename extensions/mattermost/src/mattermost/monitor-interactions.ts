@@ -5,7 +5,10 @@ import {
   createMattermostInteractionHandler,
   type MattermostInteractionResponse,
 } from "./interactions.js";
-import { authorizeMattermostCommandInvocation } from "./monitor-auth.js";
+import {
+  authorizeMattermostCommandInvocation,
+  type MattermostCommandTurn,
+} from "./monitor-auth.js";
 import { buildMattermostButtonInteractionMessageSid } from "./monitor-context.js";
 import { buildMattermostEventPlan } from "./monitor-event-plan.js";
 import { dispatchMattermostInteractionReply } from "./monitor-interaction-dispatch.js";
@@ -22,6 +25,27 @@ export function registerMattermostInteractions(params: {
   const { monitor } = params;
   const { account, cfg, client, core, pairing, resources, runtime } = monitor;
   const { resolveChannelInfo } = resources;
+  const authorizeClick = async (
+    channelId: string,
+    senderId: string,
+    senderName: string,
+    turn?: MattermostCommandTurn,
+  ) =>
+    await authorizeMattermostCommandInvocation({
+      account,
+      cfg,
+      senderId,
+      senderName,
+      channelId,
+      channelInfo: await resolveChannelInfo(channelId),
+      readStoreAllowFrom: pairing.readAllowFromStore,
+      allowTextCommands: core.channel.commands.shouldHandleTextCommands({
+        cfg,
+        surface: "mattermost",
+      }),
+      hasControlCommand: false,
+      turn,
+    });
   return registerPluginHttpRoute({
     path: params.interactionPath,
     fallbackPath: "/mattermost/interactions/default",
@@ -49,22 +73,12 @@ export function registerMattermostInteractions(params: {
         // current-policy decision at the point of effect, the same way the
         // model-picker handler does, instead of leaning on the transport's earlier
         // check.
-        const channelInfo = await resources.resolveChannelInfo(interaction.payload.channel_id);
-        const decide = async () =>
-          await authorizeMattermostCommandInvocation({
-            account,
-            cfg,
-            senderId: interaction.payload.user_id,
-            senderName: interaction.userName,
-            channelId: interaction.payload.channel_id,
-            channelInfo,
-            readStoreAllowFrom: pairing.readAllowFromStore,
-            allowTextCommands: core.channel.commands.shouldHandleTextCommands({
-              cfg,
-              surface: "mattermost",
-            }),
-            hasControlCommand: false,
-          });
+        const decide = () =>
+          authorizeClick(
+            interaction.payload.channel_id,
+            interaction.payload.user_id,
+            interaction.userName,
+          );
         const auth = await decide();
         if (!auth.ok) {
           // No Gateway I/O for a click current policy refuses; the prompt stays usable.
@@ -106,25 +120,35 @@ export function registerMattermostInteractions(params: {
         };
         return response;
       },
-      authorizeButtonClick: async ({ payload }) => {
-        const channelInfo = await resolveChannelInfo(payload.channel_id);
-        const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
-          cfg,
-          surface: "mattermost",
-        });
-        const decision = await authorizeMattermostCommandInvocation({
-          account,
-          cfg,
-          senderId: payload.user_id,
-          senderName: payload.user_name ?? "",
+      // A click's turn starts under the decision that admitted it; dispatch runs after the
+      // post update and the HTTP reply, so it never re-checks.
+      authorizeButtonClick: async ({ payload, post, actionId }) => {
+        const eventPlan = await buildMattermostEventPlan(monitor, {
           channelId: payload.channel_id,
-          channelInfo,
-          readStoreAllowFrom: pairing.readAllowFromStore,
-          allowTextCommands,
-          hasControlCommand: false,
+          senderId: payload.user_id,
+          postId: post.id || payload.post_id,
+          threadRootId: post.root_id,
+          dropLabel: "interaction dispatch",
         });
+        const messageId = buildMattermostButtonInteractionMessageSid({
+          postId: payload.post_id,
+          actionId,
+        });
+        const decision = await authorizeClick(
+          payload.channel_id,
+          payload.user_id,
+          payload.user_name ?? "",
+          eventPlan?.turn(messageId),
+        );
         if (decision.ok) {
-          return { ok: true };
+          return {
+            ok: true,
+            admitted: eventPlan && {
+              eventPlan,
+              messageId,
+              channelIngress: decision.channelIngress,
+            },
+          };
         }
         // An ignored click leaves the post alone. Echoing it back as an update
         // makes Mattermost re-issue the attachment's action ids, and every
@@ -138,41 +162,24 @@ export function registerMattermostInteractions(params: {
         };
       },
       dispatchButtonClick: async (button) => {
-        const sourcePostId = button.post.id || button.postId;
-        const interactionMessageSid = buildMattermostButtonInteractionMessageSid({
-          postId: button.postId,
-          actionId: button.actionId,
-        });
-        const eventPlan = await buildMattermostEventPlan(monitor, {
-          channelId: button.channelId,
-          senderId: button.userId,
-          postId: sourcePostId,
-          threadRootId: button.post.root_id,
-          dropLabel: "interaction dispatch",
-        });
-        if (!eventPlan) {
+        if (!button.admitted) {
           return;
         }
-        const { channelDisplay, kind } = eventPlan;
+        const { eventPlan, messageId, channelIngress } = button.admitted;
         const bodyText =
           agentControlText(button.callbackData) ??
           `[Button click: user @${button.userName} selected "${button.actionName}"]`;
-        const ctxPayload = eventPlan.finalizeContext({
-          Body: bodyText,
-          BodyForAgent: bodyText,
-          RawBody: bodyText,
-          CommandBody: bodyText,
-          ConversationLabel: `mattermost:${button.userName}`,
-          GroupSubject: kind !== "direct" ? channelDisplay || button.channelId : undefined,
-          SenderName: button.userName,
-          MessageSid: interactionMessageSid,
-          WasMentioned: true,
-          CommandAuthorized: false,
+        const ctxPayload = eventPlan.buildContext({
+          channelIngress,
+          messageId,
+          sender: { name: button.userName },
+          message: { rawBody: bodyText },
+          commandAuthorized: false,
         });
         await dispatchMattermostInteractionReply(monitor, eventPlan, {
           ctxPayload,
-          interactionMessageSid,
-          sourcePostId,
+          interactionMessageSid: messageId,
+          sourcePostId: button.post.id || button.postId,
           kind: "button-click",
         });
       },

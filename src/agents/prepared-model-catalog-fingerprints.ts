@@ -45,6 +45,7 @@ export function fingerprintPreparedModelCatalogPluginContext(
     workspaceDir: value.pluginMetadataSnapshot.workspaceDir ?? value.input.workspaceDir,
     allowGatewaySubagentBinding: value.input.allowGatewaySubagentBinding === true,
     preferBuiltPluginArtifacts: value.preferBuiltPluginArtifacts,
+    profileDefaultSources: value.profileDefaultSources ?? [],
     pluginFingerprint: fingerprintPreparedModelCatalogPlugins(
       value.pluginMetadataSnapshot,
       value.installedIndexFingerprint,

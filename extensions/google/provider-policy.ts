@@ -148,6 +148,8 @@ export function normalizeGoogleProviderConfig(
 export function resolveGoogleThinkingProfile({
   modelId,
   reasoning,
+  thinkingLevelMap,
+  modelProfileDefaultThinkingLevel,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
   const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
@@ -165,8 +167,17 @@ export function resolveGoogleThinkingProfile({
     { id: "high" },
   ];
 
+  // Only adopt the implicit Medium when the row offers it. Declining keeps the
+  // reply and standalone fallback rules when metadata disables reasoning or Medium.
+  const requestedDefaultLevel =
+    reasoning === true &&
+    modelProfileDefaultThinkingLevel === "medium" &&
+    thinkingLevelMap?.medium !== null
+      ? modelProfileDefaultThinkingLevel
+      : undefined;
   return {
     levels,
+    ...(requestedDefaultLevel !== undefined ? { requestedDefaultLevel } : {}),
     ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }

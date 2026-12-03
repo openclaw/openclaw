@@ -925,6 +925,11 @@ describe("google-interactions provider", () => {
 
   it.each([
     {
+      modelId: "gemini-3.5-flash",
+      reasoning: "medium" as const,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
       modelId: "gemini-2.5-flash",
       reasoning: "low" as const,
       expected: { thinking_level: "low", thinking_summaries: "auto" },
@@ -969,6 +974,7 @@ describe("google-interactions provider", () => {
       ).result();
 
       const request = requestJson(fetchMock.mock.calls[0]?.[1]?.body);
+      expect(request).toHaveProperty("model", modelId);
       expect(request).toHaveProperty("generation_config", { ...expected, top_p: 0.4, seed: 7 });
     },
   );

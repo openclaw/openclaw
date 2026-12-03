@@ -1299,7 +1299,9 @@ non-operator roles is admin-only even when those sessions can otherwise use
 
 For paired-device token sessions, management is self-scoped unless the caller
 has `operator.admin`: a non-admin caller sees only its own pairing entries, and
-can approve, reject, rotate, revoke, or remove only its own device entry.
+can approve, reject, rotate, revoke, or remove only its own device entry. This
+holds on every transport: a device token used as the bearer on a Gateway HTTP
+plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
 
 ## Node pairing approvals
 

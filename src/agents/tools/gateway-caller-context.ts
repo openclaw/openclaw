@@ -245,7 +245,7 @@ export function captureGatewayForkRequester(sessionKey: string, agentId: string)
   }
   return {
     userEntryId: caller.userTurnEntryId,
-    runId: caller.agentId === agentId ? caller.operationalRunInstance?.runId : undefined,
+    run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
   };
 }
 

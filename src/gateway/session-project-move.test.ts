@@ -50,10 +50,10 @@ it.each([
       () =>
         withGatewayToolCallerIdentity(caller, () =>
           expect(
-            createSessionProjectTool({ senderIsOwner: true, sessionId: "fixture" }).execute(
-              "retained-move",
-              { action: "move", projectId: "fixture" },
-            ),
+            createSessionProjectTool({ sessionId: "fixture" }).execute("retained-move", {
+              action: "move",
+              projectId: "fixture",
+            }),
           ).rejects.toThrow("Home"),
         ),
     );
@@ -308,7 +308,6 @@ it.each([
                           sandbox,
                           sessionId: "carry",
                           runId,
-                          senderIsOwner: true,
                           onYield: () => operation.completeWithAfterClearBarrier(settled.promise),
                         }).execute("move-project", {
                           action: "move",

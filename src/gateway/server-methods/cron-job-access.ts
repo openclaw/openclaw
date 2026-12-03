@@ -64,9 +64,7 @@ export function resolveCronScopedToolEditRefusal(params: {
     return job.owner?.sessionKey
       ? "This automation belongs to another conversation or account. Only its owner, a Gateway " +
           "owner or an operator can change its prompt or tools; you can create a new automation here instead."
-      : "This automation has no recorded owner, so only a Gateway owner or an operator can change " +
-          "its prompt or tools (for example on the Automations page). You can still enable, " +
-          "disable, reschedule or remove it, or create a new automation here.";
+      : operatorRefusalText("automation-edit-chat-unrecorded", "change this automation");
   }
   return requiresExplicitAgentRuntimeToolsAllow({ job: nextJob, callerScope }) &&
     !isLegacyCreatorPromptUpdate(job, patch)

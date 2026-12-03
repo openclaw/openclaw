@@ -194,6 +194,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
       "mobile_ui",
       "openclaw",
       "intent",
+      "session_project",
       "sessions",
     ];
     expect([args.pluginToolDenylist, args.inheritedToolDenylist]).toEqual([denied, denied]);

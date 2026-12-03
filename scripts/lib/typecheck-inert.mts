@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
+import { isCodeFile } from "../check-file-utils.ts";
 import { createNativeTypeScriptParser } from "./native-typescript.mts";
 import { walkTypeScriptTokens } from "./ts-guard-utils.mts";
 
@@ -95,7 +96,9 @@ export function findTypecheckInertSources(
   changes: readonly SourceChange[],
   commentsOnly = false,
 ): string[] {
-  const candidates = changes.filter((change) => TYPESCRIPT_PATH.test(change.path));
+  const candidates = changes.filter(
+    (change) => TYPESCRIPT_PATH.test(change.path) || (commentsOnly && isCodeFile(change.path)),
+  );
   try {
     using parser = createNativeTypeScriptParser();
     const sources = candidates.flatMap((change, index) =>

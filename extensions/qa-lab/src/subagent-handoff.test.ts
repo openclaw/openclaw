@@ -184,7 +184,13 @@ it.each([
   },
 );
 it("credits a settled result across custom transcript entries", async () => {
-  expect((await runHandoff({ withCustomEntries: true })).status).toBe("pass");
+  const barrier = {
+    type: "custom_message",
+    customType: "openclaw.system-update",
+    details: { kind: "runtime-context", turnScoped: true },
+    display: false,
+  };
+  expect((await runHandoff({ withCustomEntries: true, barrier })).status).toBe("pass");
 });
 it("credits a settled result when public history projects a different entry ID", async () => {
   expect((await runHandoff({ fault: "projected reply ID" })).status).toBe("pass");
@@ -196,6 +202,11 @@ it.each([
     customType: "plugin-notification",
     content: "Start another task.",
     display: true,
+  },
+  {
+    type: "custom_message",
+    customType: "openclaw.system-update",
+    details: { kind: "prompt-update" },
   },
   { type: "reset", firstKeptEntryId: "request" },
   { type: "compaction", firstKeptEntryId: "request", summary: "Earlier task." },

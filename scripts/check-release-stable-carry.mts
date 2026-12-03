@@ -14,6 +14,7 @@ export function checkPublishedStableCarry(
   currentLatest: string,
   historyRoot = process.cwd(),
   toolingRoot?: string,
+  candidateRoot = historyRoot,
 ) {
   if (currentLatest === tag) {
     return;
@@ -43,7 +44,12 @@ export function checkPublishedStableCarry(
       `npm latest moved from ${previous} to ${currentLatest}. Refresh publication evidence.`,
     );
   }
-  const notes = loadPublicationReleaseNotes({ rootDir: historyRoot, targetSha, tag, toolingRoot });
+  const notes = loadPublicationReleaseNotes({
+    rootDir: candidateRoot,
+    targetSha,
+    tag,
+    toolingRoot,
+  });
   const record = notes.record ?? notes.section;
   if (frozenStableBaseline(tag, record) !== previous) {
     throw new Error(
@@ -62,7 +68,7 @@ export function checkPublishedStableCarry(
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [path, tag, sha, latest, historyRoot, toolingRoot] = process.argv.slice(2);
+  const [path, tag, sha, latest, historyRoot, toolingRoot, candidateRoot] = process.argv.slice(2);
   if (!path || !tag || !sha || !latest) {
     throw new Error("Pass the manifest, release tag, target SHA and current npm latest tag.");
   }
@@ -73,5 +79,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     latest,
     historyRoot,
     toolingRoot,
+    candidateRoot,
   );
 }

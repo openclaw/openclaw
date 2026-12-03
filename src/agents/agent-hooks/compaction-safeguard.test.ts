@@ -659,7 +659,7 @@ it("passes compaction instructions to providers and preserves suffix context", a
   expect(summarize).not.toHaveBeenCalled();
   const providerInput = mockCallArg(providerSummarize);
   expect(providerInput.customInstructions).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-  expect(providerInput.customInstructions).toContain("<untrusted-text>");
+  expect(providerInput.customInstructions).toContain("<prompt-data>");
   expect(providerInput).toMatchObject({
     previousSummary: "previous provider summary",
     customInstructions: expect.stringContaining("Keep milestone names."),

@@ -548,6 +548,14 @@ OpenClaw's `models list --all` display currently executes static catalogs
 only for bundled provider plugins, with an empty config, empty env, and no
 agent/workspace paths.
 
+Both builders are called without arguments. Context-aware implementations use
+the existing `catalog.run(ctx)` and `catalog.staticRun(ctx)` hooks. Their optional
+`ctx.manifestModelDefaults` contains deeply frozen model IDs and
+`compat.defaultThinkingLevel` values from host-admitted bundled profile
+associations. The provider must explicitly consume those defaults; the host
+does not replace custom output. No bundled association is enabled by this
+prerequisite.
+
 If your auth flow also needs to patch `models.providers.*`, aliases, and
 the agent default model during onboarding, use the preset helpers from
 `openclaw/plugin-sdk/provider-onboard`. For registered connection-only setup,

@@ -262,10 +262,10 @@ function ownsTranscriptGesture(event: Event, direction: number, transcript: HTML
 }
 
 export class TranscriptHistoryInput {
-  private touchY: number | null = null;
+  private touchOrigin: { x: number; y: number } | null = null;
 
   reset(): void {
-    this.touchY = null;
+    this.touchOrigin = null;
   }
 
   readBoundaryDirection(event: Event, margin: number, transcript: HTMLElement | null): -1 | 0 | 1 {
@@ -307,22 +307,29 @@ export class TranscriptHistoryInput {
       return HISTORY_DOWNWARD_KEYS.has(event.key) || event.key === " " ? 1 : 0;
     }
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
-      const touchY = event.touches.length === 1 ? (event.touches[0]?.clientY ?? null) : null;
+      const touch = event.touches.length === 1 ? event.touches[0] : undefined;
       if (event.type === "touchstart") {
-        this.touchY = touchY;
+        this.touchOrigin = touch ? { x: touch.clientX, y: touch.clientY } : null;
         return 0;
       }
-      if (event.type === "touchend" || event.type === "touchcancel" || touchY === null) {
-        this.touchY = null;
+      if (event.type === "touchend" || event.type === "touchcancel" || !touch) {
+        this.reset();
         return 0;
       }
-      const previousTouchY = this.touchY;
-      if (previousTouchY !== null && Math.abs(touchY - previousTouchY) >= HISTORY_TOUCH_INTENT_PX) {
-        this.touchY = touchY;
-        const direction = touchY > previousTouchY ? -1 : 1;
-        return transcript !== null && ownsTranscriptGesture(event, direction, transcript)
-          ? direction
-          : 0;
+      const origin = this.touchOrigin;
+      if (origin) {
+        const dy = touch.clientY - origin.y;
+        if (Math.abs(touch.clientX - origin.x) > Math.abs(dy)) {
+          return 0;
+        }
+        if (Math.abs(dy) >= HISTORY_TOUCH_INTENT_PX) {
+          origin.x = touch.clientX;
+          origin.y = touch.clientY;
+          const direction = dy > 0 ? -1 : 1;
+          return transcript !== null && ownsTranscriptGesture(event, direction, transcript)
+            ? direction
+            : 0;
+        }
       }
     }
     return 0;

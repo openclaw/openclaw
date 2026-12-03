@@ -58,6 +58,9 @@ Reasons to prefer it over a one-off provider wrapper:
     describe
     providers
 
+  music
+    providers
+
   web
     search
     fetch
@@ -202,7 +205,7 @@ Notes:
 - `image generate` and `image edit` accept positive numeric `W:H` aspect ratios, including `7:5` and `1.5:1`. Malformed values such as `16x9`, `16/9`, or `0:5` fail before a provider request or output file is created.
 - `--output-format png --background transparent` with `--model openai/gpt-image-1.5` gives transparent-background OpenAI PNG output; `--openai-background` is an OpenAI-specific alias for the same hint. Providers that do not declare background support report it as an ignored override (see `ignoredOverrides` in the [JSON envelope](#json-output)).
 - `--quality low|medium|high|auto` works for providers that support image-quality hints, including OpenAI. OpenAI also accepts `--openai-moderation low|auto`.
-- `image providers --json` lists which bundled image providers are discoverable, configured, selected, and which generation/edit capabilities each exposes.
+- `image providers --json` (and `video providers`, `music providers`) lists the providers in the order generation tries them: `selected` is the first one tried, `available` means generation would use it (configured as a media model, or ready with credentials), and each row shows its generation/edit capabilities.
 - `image generate --model <provider/model> --json` is the narrowest live smoke for image-generation changes:
 
   ```bash

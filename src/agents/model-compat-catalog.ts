@@ -1,6 +1,10 @@
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
+import {
+  copyProfileDefaultOrigin,
+  mergeProfileDefaultOrigin,
+} from "../plugins/provider-manifest-defaults.js";
 
 type ModelTransportRoute = {
   api?: unknown;
@@ -86,7 +90,7 @@ export function withoutOverriddenThinkingProfile(
     return catalogCompat;
   }
   const { defaultThinkingLevel: _default, thinkingLevels: _levels, ...rest } = catalogCompat;
-  return rest;
+  return copyProfileDefaultOrigin(rest, undefined);
 }
 
 /** Catalogs own route defaults; operator reasoning declarations take precedence. */
@@ -122,25 +126,33 @@ export function resolveCatalogOwnedModelCompat(params: {
     configured?.reasoningEffortMap === undefined
   ) {
     return Object.keys(thinkingOverrides).length > 0
-      ? { ...params.catalogCompat, ...thinkingOverrides }
+      ? mergeProfileDefaultOrigin(
+          { ...params.catalogCompat, ...thinkingOverrides },
+          params.catalogCompat,
+          configured,
+        )
       : params.catalogCompat;
   }
-  return {
-    ...withoutOverriddenThinkingProfile(params.catalogCompat, configured),
-    ...(efforts !== undefined
-      ? { supportedReasoningEfforts: efforts, supportsReasoningEffort: efforts.length > 0 }
-      : configured?.supportsReasoningEffort !== false &&
-          (Object.keys(configured?.reasoningEffortMap ?? {}).length > 0 ||
-            (configured?.supportsReasoningEffort === true &&
-              params.catalogCompat?.supportedReasoningEfforts?.length === 0))
-        ? { supportedReasoningEfforts: undefined, supportsReasoningEffort: true }
+  return mergeProfileDefaultOrigin(
+    {
+      ...withoutOverriddenThinkingProfile(params.catalogCompat, configured),
+      ...(efforts !== undefined
+        ? { supportedReasoningEfforts: efforts, supportsReasoningEffort: efforts.length > 0 }
+        : configured?.supportsReasoningEffort !== false &&
+            (Object.keys(configured?.reasoningEffortMap ?? {}).length > 0 ||
+              (configured?.supportsReasoningEffort === true &&
+                params.catalogCompat?.supportedReasoningEfforts?.length === 0))
+          ? { supportedReasoningEfforts: undefined, supportsReasoningEffort: true }
+          : {}),
+      ...(configured?.supportsReasoningEffort !== undefined
+        ? { supportsReasoningEffort: configured.supportsReasoningEffort }
         : {}),
-    ...(configured?.supportsReasoningEffort !== undefined
-      ? { supportsReasoningEffort: configured.supportsReasoningEffort }
-      : {}),
-    ...(configured?.reasoningEffortMap !== undefined
-      ? { reasoningEffortMap: configured.reasoningEffortMap }
-      : {}),
-    ...thinkingOverrides,
-  };
+      ...(configured?.reasoningEffortMap !== undefined
+        ? { reasoningEffortMap: configured.reasoningEffortMap }
+        : {}),
+      ...thinkingOverrides,
+    },
+    params.catalogCompat,
+    configured,
+  );
 }

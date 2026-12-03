@@ -109,7 +109,7 @@ export async function buildDiscordNativeInteractionContext(params: {
         messageId: interactionId,
         inboundEventKind: "user_request",
       },
-      event: { kind: "native-command", mayPair: false },
+      event: { kind: "native-command", authMode: "none", mayPair: false },
       dmPolicy: "allowlist",
       groupPolicy: "allowlist",
       allowFrom,

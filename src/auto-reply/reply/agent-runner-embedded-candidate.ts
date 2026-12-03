@@ -39,6 +39,7 @@ import {
 export async function runEmbeddedFallbackCandidate(
   params: AgentFallbackCandidateCommonParams & {
     candidateAgentRuntime: string;
+    candidateThinkingExplicit?: boolean;
     effectiveRun: AgentFallbackCandidateCommonParams["candidateRun"];
     directBlockDeliveries: DirectBlockDelivery[];
     getLifecycleGeneration: () => string;
@@ -83,6 +84,7 @@ export async function runEmbeddedFallbackCandidate(
     ...params.candidateRun,
     ...params.candidateFastMode,
     thinkLevel: params.candidateThinkLevel,
+    thinkingExplicit: params.candidateThinkingExplicit,
   };
   const runBaseParams = await buildEmbeddedRunExecutionParams({
     run: candidateRun,

@@ -117,7 +117,7 @@ async function runSchedulingFixture(
     if (kind === "recurring" || index === 0) {
       delete entry.payload.toolsAllow;
     } else {
-      entry.payload.toolsAllow = index === 1 ? ["*"] : index === 2 ? ["read", "exec"] : [];
+      entry.payload.toolsAllow = index === 1 ? ["*"] : index === 2 ? ["group:fs"] : [];
     }
     return { action: "add", job: entry };
   });
@@ -128,6 +128,10 @@ async function runSchedulingFixture(
   let recurringReads = 0;
   let historyReads = 0;
   const removed: string[] = [];
+  const authorKey =
+    kind === "authority"
+      ? "agent:qa:qa-channel:group:group:qa-cron-authority"
+      : `agent:qa:qa-channel:direct:dm:cron-model-author-${suffix}`;
   const call = vi.fn(async (method: string, params: { id?: string; sessionKey?: string }) => {
     if (method === "chat.history") {
       historyReads += 1;
@@ -135,11 +139,7 @@ async function runSchedulingFixture(
       if (options.historyError && (historyReads === 1 || options.persistentHistoryError)) {
         throw options.historyError;
       }
-      expect(params.sessionKey).toBe(
-        kind === "authority"
-          ? "agent:qa:qa-channel:group:group:qa-cron-authority"
-          : `agent:qa:qa-channel:direct:dm:cron-model-author-${suffix}`,
-      );
+      expect(params.sessionKey).toBe(authorKey);
       return {
         messages:
           historyReads === 1 && options.initialHistoryCallCount !== undefined
@@ -164,7 +164,14 @@ async function runSchedulingFixture(
       if (restarted) {
         options.mutateRestartedJobs?.(visible);
       }
-      return { jobs: [...visible, job("background-maintenance", 99)] };
+      return {
+        jobs:
+          params.sessionKey === authorKey
+            ? visible
+            : params.sessionKey
+              ? []
+              : [...visible, job("background-maintenance", 99)],
+      };
     }
     if (method === "cron.runs") {
       if (params.id === "job-0") {
@@ -285,9 +292,9 @@ describe("scheduling YAML canonical tool proof", () => {
       const { result, restarted, removed } = await runSchedulingFixture(kind, "nested", {
         mutateCalls: (calls) => {
           assert.ok(calls[0]);
-          calls.unshift(structuredClone(calls[0]));
+          calls.unshift({ action: "plan" }, structuredClone(calls[0]));
         },
-        errorCallIndexes: [0],
+        errorCallIndexes: [1],
       });
       expect(result.status).toBe("pass");
       expect(restarted).toBe(true);
@@ -333,7 +340,7 @@ describe("scheduling YAML canonical tool proof", () => {
           calls.push({ action: "run", jobId: "job-0" });
         },
       }),
-    ).rejects.toThrow(/expected exactly two/);
+    ).rejects.toThrow(/unexpected automation action/);
   });
 
   it.each([
@@ -392,19 +399,19 @@ describe("scheduling YAML canonical tool proof", () => {
     ).rejects.toThrow(message);
   });
 
-  it.each(["authority", "recurring"] as const)("rejects extra %s add calls", async (kind) => {
-    await expect(
-      runSchedulingFixture(kind, "nested", {
-        mutateCalls: (calls) => {
-          assert.ok(calls[0]);
-          calls.push(structuredClone(calls[0]));
-          if (kind === "recurring") {
-            calls.unshift({ action: "list", includeDisabled: true });
-          }
-        },
-      }),
-    ).rejects.toThrow(/expected exactly (four|two)/);
-  });
+  it.each(["authority", "recurring"] as const)(
+    "rejects extra or missing stored %s jobs",
+    async (kind) => {
+      for (const mutateJobs of [
+        (jobs: Job[]) => jobs.push(job("unexpected", 98)),
+        (jobs: Job[]) => jobs.pop(),
+      ]) {
+        await expect(runSchedulingFixture(kind, "nested", { mutateJobs })).rejects.toThrow(
+          /expected exactly .* new jobs/,
+        );
+      }
+    },
+  );
 
   it.each(["authority", "recurring"] as const)("rejects a non-add %s action", async (kind) => {
     await expect(
@@ -414,7 +421,7 @@ describe("scheduling YAML canonical tool proof", () => {
           calls[0].action = "run";
         },
       }),
-    ).rejects.toThrow(/(omitted-policy|exactly two)/);
+    ).rejects.toThrow(/(omitted-policy|unexpected automation action)/);
   });
 
   it.each([

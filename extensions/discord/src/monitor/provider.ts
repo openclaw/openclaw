@@ -470,6 +470,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       guildEntries,
       allowFrom,
       dmPolicy,
+      channelRuntime: pluginChannelRuntime,
     };
     const components: BaseMessageInteractiveComponent[] = [
       createDiscordQuestionButton({
@@ -483,10 +484,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
         createDiscordModelPickerFallbackSelect,
       ].map((create) => create(commandContext)),
     ];
-    const activityButton = createDiscordActivityButton(
-      { ...componentContext, channelRuntime: pluginChannelRuntime },
-      applicationId,
-    );
+    const activityButton = createDiscordActivityButton(componentContext, applicationId);
     if (activityButton) {
       components.push(activityButton);
     }

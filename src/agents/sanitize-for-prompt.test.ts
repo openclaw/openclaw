@@ -1,9 +1,5 @@
 import { expect, it } from "vitest";
-import {
-  hasPromptUnsafeControlCharacter,
-  wrapPromptDataBlock,
-  wrapUntrustedPromptDataBlock,
-} from "./sanitize-for-prompt.js";
+import { hasPromptUnsafeControlCharacter, wrapPromptDataBlock } from "./sanitize-for-prompt.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 function promptData(params: Omit<Parameters<typeof wrapPromptDataBlock>[0], "label">) {
@@ -92,7 +88,8 @@ it("bounds verbatim prompt data without splitting an escaped tag", () => {
   ).toBe("ok &lt;[cut]");
 });
 
-it("keeps the legacy untrusted-text tag for existing callers", () => {
-  const block = wrapUntrustedPromptDataBlock({ label: "Additional context", text: "Keep <tag>" });
-  expect(block).toContain("<untrusted-text>\nKeep &lt;tag&gt;\n</untrusted-text>");
+it("labels a prompt data block with its source only", () => {
+  expect(wrapPromptDataBlock({ label: "Additional context", text: "Keep <tag>" })).toBe(
+    "Additional context:\n<prompt-data>\nKeep &lt;tag&gt;\n</prompt-data>",
+  );
 });
