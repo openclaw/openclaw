@@ -119,8 +119,9 @@ export function buildGatewayCronService(params: {
   // same explicit opt-in while omitted config keeps the guard strict.
   const webhookSsrfPolicy = mergeSsrFPolicies(params.cfg.cron?.webhookSsrfPolicy);
 
-  const { resolveCronAgent, resolveCronTarget, deferSessionEvent, enqueueSessionEvent } =
-    createGatewayCronTargetResolver(env, cronLogger, scheduledGatewayContextResolver);
+  const getStoreKey = (): string => cron.getStoreKey();
+  const { resolveCronAgent, resolveCronTarget, ...sessionEventDeps } =
+    createGatewayCronTargetResolver(env, cronLogger, scheduledGatewayContextResolver, getStoreKey);
 
   const defaultAgentId = tryResolveAmbientOwnerAgentId(params.cfg);
   const resolveSessionStorePath = (agentId?: string) =>
@@ -194,7 +195,7 @@ export function buildGatewayCronService(params: {
         createCronStreamSandboxExecutor({
           scheduler: params.scheduler,
           storePath,
-          storeKey: cron.getStoreKey(),
+          storeKey: getStoreKey(),
           getRuntimeConfig,
           getJob: (id) => cron.getJob(id),
           assertCurrent: () => {
@@ -383,8 +384,7 @@ export function buildGatewayCronService(params: {
     resolveOriginDeliveryContext: (opts) =>
       resolveGatewayCronOriginDeliveryContext(opts, resolveCronTarget),
     runSchedulerOwned,
-    enqueueSessionEvent,
-    deferSessionEvent,
+    ...sessionEventDeps,
     ...createGatewayCronAgentDeps({
       deps: params.deps,
       storePath,
