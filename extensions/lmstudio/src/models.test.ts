@@ -251,6 +251,17 @@ describe("lmstudio-models", () => {
     },
   );
 
+  it("keeps an interrupted model list on the connection retry path", async () => {
+    const interrupted = new Error("socket closed");
+    const response = new Response(
+      new ReadableStream({ start: (stream) => stream.error(interrupted) }),
+    );
+    await expect(fetchModels(async () => response)).resolves.toMatchObject({
+      reachable: false,
+      error: interrupted,
+    });
+  });
+
   it.each([false, true])("caps discovery timeout with guarded=%s", async (guarded) => {
     const response = Response.json({ models: [] });
     guardedFetch.mockResolvedValue({ response, release: vi.fn(async () => undefined) });

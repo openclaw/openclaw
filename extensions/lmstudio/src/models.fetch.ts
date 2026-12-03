@@ -22,6 +22,7 @@ import { buildLmstudioAuthHeaders } from "./runtime.js";
 
 const log = createSubsystemLogger("extensions/lmstudio/models");
 const LMSTUDIO_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
+const LMSTUDIO_MALFORMED_MODEL_LIST = "LM Studio model list: malformed JSON response";
 
 function redactLmstudioLoadError(value: string, headers: Record<string, string> | undefined) {
   return redactProviderResponseErrorText(
@@ -156,7 +157,7 @@ export async function fetchLmstudioModels(params: {
       );
       const validModels = models.filter(isRecord);
       if (models.length > 0 && validModels.length === 0) {
-        throw new Error("LM Studio model list: malformed JSON response");
+        throw new Error(LMSTUDIO_MALFORMED_MODEL_LIST);
       }
       return {
         reachable: true,
@@ -164,6 +165,9 @@ export async function fetchLmstudioModels(params: {
         models: validModels,
       };
     } catch (error) {
+      if (!(error instanceof Error) || error.message !== LMSTUDIO_MALFORMED_MODEL_LIST) {
+        throw error;
+      }
       return { reachable: true, status: response.status, models: [], error };
     } finally {
       await release();
