@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
   CompactionAccountingFact,
-  RunEmbeddedAgentInternalParams,
+  SourceReplyRunParams,
 } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
@@ -56,7 +56,7 @@ export async function runEmbeddedFallbackCandidate(
 }> {
   const turn = params.turn;
   const resolveReplyDeliveryFacts: NonNullable<
-    RunEmbeddedAgentInternalParams["resolveReplyDeliveryFacts"]
+    SourceReplyRunParams["resolveReplyDeliveryFacts"]
   > = async (minimumAssistantMessageIndex) => {
     let source: ReplyDeliveryState = "pending";
     const terminal = await resolveTerminalReplyDelivery({
@@ -129,7 +129,7 @@ export async function runEmbeddedFallbackCandidate(
     });
     let eventHandler: ReturnType<typeof createAgentRunEventHandler> | undefined;
     const result = await params.timing.measure("embedded_run", () => {
-      const embeddedRunParams: RunEmbeddedAgentInternalParams = {
+      const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
         beforeRecoveryCompaction: async (recovery) => {
           if (turn.recoveryMemoryFlushAttempted) {
@@ -318,6 +318,10 @@ export async function runEmbeddedFallbackCandidate(
         resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
           (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
         resolveReplyDeliveryFacts,
+        confirmSourceProgress:
+          !turn.opts?.resolveReplyDelivery && !turn.opts?.resolveReplyDeliveryFacts
+            ? true
+            : undefined,
         onBlockReplyFlush:
           turn.blockStreamingEnabled && turn.blockReplyPipeline
             ? async () => {

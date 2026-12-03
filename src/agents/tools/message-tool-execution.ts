@@ -244,6 +244,7 @@ function* createMessageToolSteps(
         authorization: trustedTurnContext,
         currentPromptReaction,
         sourceReplyOperation,
+        sourceReplyProgress,
         config: rawConfig,
         scheduledRead,
         assertDashboardReadCurrent,
@@ -696,17 +697,14 @@ function* createMessageToolSteps(
             currentSourceReply,
           );
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
-          if (
-            messageDelivery?.status === "settled" &&
-            !messageDelivery.partialDelivery &&
-            sourceReplyFinal !== false &&
-            !result.dryRun &&
-            currentSourceReply
-          ) {
-            messageDelivery.sourceReplyDelivered = true;
-            // A later stall cannot erase this answer; recovery and its notice read it.
-            sourceReplyOperation?.markSourceReplyDelivered();
-          }
+          embeddedMessageDelivery.recordSourceReplySettlement({
+            result,
+            delivery: messageDelivery,
+            currentSourceReply,
+            final: sourceReplyFinal,
+            operation: sourceReplyOperation,
+            progress: sourceReplyProgress,
+          });
           if (action === "poll-vote" && pollVoteEchoRoute && pollEchoSessionKey) {
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;
             recordPollVote(pollEchoSessionKey, pollVoteEchoRoute, details?.pollVotedOption);

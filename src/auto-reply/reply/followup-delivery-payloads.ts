@@ -1,11 +1,17 @@
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { setReplyPayloadMetadata, isRenderablePayload } from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
+import {
+  resolveFollowupReplyAnchor,
+  resolveFollowupSourceMessageId,
+} from "./queue/delivery-context.js";
+import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
 import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
@@ -24,6 +30,7 @@ type FollowupDeliveryRoute = {
   originatingReplyToMode?: ReplyToMode;
   originatingReplyThreading?: ReplyThreadingPolicy;
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
 };
 
@@ -35,6 +42,29 @@ type FollowupDeliveryOptions = {
   sentTexts?: string[];
   onDeliveredTerminalDuplicate?: () => void;
 };
+
+export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
+  return {
+    cfg: turn.config,
+    // Stable WhatsApp quote permission and Slack source anchors share the payload owner.
+    implicitReplyToId:
+      !turn.queued.originatingReplyToId &&
+      (turn.queued.originatingReplyThreading?.implicitCurrentMessage === "allow" ||
+        (normalizeMessageChannel(turn.queued.originatingChannel) === "slack" &&
+          resolveFollowupSourceMessageId(turn.queued)))
+        ? resolveFollowupReplyAnchor(turn.queued)
+        : undefined,
+    messageProvider: turn.queued.run.messageProvider,
+    originatingAccountId: turn.queued.originatingAccountId ?? turn.queued.run.agentAccountId,
+    originatingChannel: turn.queued.originatingChannel,
+    originatingChatType: turn.queued.originatingChatType,
+    originatingReplyToMode: turn.queued.originatingReplyToMode,
+    originatingReplyThreading: turn.queued.originatingReplyThreading,
+    originatingTo: turn.queued.originatingTo,
+    originatingDeliveryTo: turn.queued.originatingDeliveryTo,
+    originatingThreadId: turn.queued.originatingThreadId,
+  };
+}
 
 /** One threading budget for every deliverable batch of a queued answer. */
 export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
@@ -97,6 +127,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         messageProvider: replyMessageProvider,
         messagingToolSentTargets: options.sentTargets,
         originatingTo: params.originatingTo,
+        originatingDeliveryTo: params.originatingDeliveryTo,
         originatingThreadId: params.originatingThreadId,
         accountId,
         sentMediaUrls: options.sentMediaUrls,

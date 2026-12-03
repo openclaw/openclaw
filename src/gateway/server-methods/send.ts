@@ -58,12 +58,14 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-
 import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
 import {
   createMessageActionRuntimeAuthority,
+  projectGatewayMessageActionMediaAccess,
   resolveAgentRuntimeMessageActionAuthorization,
   resolveAgentRuntimeMessageActionConfig,
   resolveTrustedMessageActionToolContext,
 } from "./message-action-context.js";
 import {
   buildGatewayDeliveryPayload,
+  captureProgressPostMutation,
   createGatewayInflightAuthorityFailure,
   createGatewayInflightResult,
   createGatewayInflightSuccess,
@@ -117,6 +119,8 @@ export const sendHandlers: GatewayRequestHandlers = {
       authorization: trustedContext.messageActionAuthorization,
       assertClientUploadAllowed,
     });
+    const runId = client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId;
+    const settleMutation = captureProgressPostMutation(runId, request.action);
     const assertDirectAdapterHandoff = messageAuthority.assertDirectAdapterHandoff;
     const onPlatformSendDispatch = messageAuthority.onPlatformSendDispatch;
     const downstreamToolContext = trustedContext.toolContext
@@ -242,17 +246,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 requesterSenderUsername: trustedContext.requesterSenderUsername,
                 requesterSenderE164: trustedContext.requesterSenderE164,
               });
-              // Gateway actions receive policy-scoped roots/workspace only; the
-              // originating agent turn never delegates its host reader over RPC.
-              const mediaAccess = {
-                localRoots: resolvedMediaAccess.localRoots,
-                ...(resolvedMediaAccess.workspaceDir
-                  ? { workspaceDir: resolvedMediaAccess.workspaceDir }
-                  : {}),
-                ...(resolvedMediaAccess.blockedHostnames
-                  ? { blockedHostnames: resolvedMediaAccess.blockedHostnames }
-                  : {}),
-              };
+              const mediaAccess = projectGatewayMessageActionMediaAccess(resolvedMediaAccess);
               if (request.action === "send") {
                 await hydrateAttachmentParamsForAction({
                   cfg,
@@ -281,7 +275,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 idempotencyKey: request.idempotencyKey,
                 toolCallId: trustedContext.sourceReplyToolCallId,
                 sourceReplyFinal: trustedContext.sourceReplyFinal,
-                runId: client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId,
+                runId,
               };
               // Attachment preparation can outlive the admitted run.
               if (!authorize()) {
@@ -348,6 +342,9 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
+                if (result.kind === "action") {
+                  settleMutation?.(channel, accountId, result.toolResult);
+                }
               } else {
                 await messageAuthority.beforeDeliveryAttempt();
                 assertDirectAdapterHandoff?.();
@@ -367,6 +364,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   });
                 }
                 payload = extractToolPayload(handled);
+                settleMutation?.(channel, accountId, handled);
               }
               await scheduleDeliveredSourceReplyTranscriptMirror({
                 context,

@@ -63,6 +63,38 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
+it("keeps the accepted native post private and bound to Slack's physical destination", () =>
+  withSlackApi(
+    () => ({ ok: true, channel: "C456", ts: "222.2" }),
+    async (cfg, paths) => {
+      const result = await interactiveAction(
+        cfg,
+        "send",
+        {
+          to: "channel:C123",
+          message: "**finished**",
+          threadId: "111.1",
+          replyBroadcast: true,
+        },
+        undefined,
+        "team:T123:channel:C123",
+      );
+      expect(paths).toEqual([POST]);
+      expect(result.details).toMatchObject({
+        ok: true,
+        result: { messageId: "222.2", channelId: "C456" },
+      });
+      expect(result.content).toEqual([{ type: "text", text: JSON.stringify(result.details) }]);
+      expect(JSON.stringify(result)).not.toContain("finished");
+      expect(Reflect.get(result, Symbol.for("openclaw.messageAction.sentPost"))).toEqual({
+        channelId: "C456",
+        teamId: "T123",
+        messageIds: ["222.2"],
+        text: "*finished*",
+      });
+    },
+  ));
+
 it.each(["core", "DM", "native"])("rechecks authority after %s preparation", async (stage) => {
   const dm = stage === "DM";
   const to = dm ? "user:U123" : "channel:C123";
@@ -151,6 +183,7 @@ function interactiveAction(
   action: ChannelMessageActionContext["action"],
   params: Record<string, unknown>,
   assertDirectAdapterHandoff?: () => void,
+  currentChannelId = "channel:C_CURRENT",
 ) {
   return createSlackActions("slack").handleAction!({
     channel: "slack",
@@ -159,7 +192,7 @@ function interactiveAction(
     accountId: "default",
     requesterAccountId: "default",
     params,
-    toolContext: { currentChannelProvider: "slack", currentChannelId: "channel:C_CURRENT" },
+    toolContext: { currentChannelProvider: "slack", currentChannelId },
     assertDirectAdapterHandoff,
   });
 }

@@ -1,6 +1,13 @@
 import type { McpLoopbackToolCallStart } from "../../gateway/mcp-http.loopback-runtime.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import {
+  currentMessagingToolText,
+  getProgressPost,
+  projectMessagingToolText,
+} from "../embedded-agent-helpers/messaging-dedupe.js";
+import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
+import { visibleMessagingToolEvidence } from "../embedded-agent-messaging-evidence.js";
 import { extractMessagingToolSend } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingToolTargetEvidenceAction } from "../embedded-agent-messaging.js";
 import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
@@ -48,7 +55,8 @@ export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): stri
       send.threadId,
       send.threadImplicit,
       send.threadSuppressed,
-      send.text,
+      getProgressPost(send)?.messageIds,
+      currentMessagingToolText(send),
       send.mediaUrls,
     ]),
   );
@@ -66,7 +74,7 @@ export function extractCliMessagingContent(
     ...collectMessagingMediaUrlsFromToolResult(result),
   ].filter((url, index, all) => all.indexOf(url) === index);
   return {
-    ...(text ? { text } : {}),
+    ...projectMessagingToolText(text, readDeliveredMessageText(result)),
     ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
   };
 }
@@ -87,6 +95,30 @@ export function appendUniqueCliMessagingEvidence(
     }
     values.add(addition);
   }
+}
+
+export function projectVisibleCliMessagingEvidence(
+  recordedTargets: Iterable<MessagingToolSend>,
+  recordedTexts: ReadonlySet<string>,
+  deliveredViaTool: boolean,
+) {
+  const { messagingToolSentTargets: targets } = visibleMessagingToolEvidence(
+    [...recordedTargets],
+    [],
+  );
+  const texts = new Set(recordedTexts);
+  for (const target of targets) {
+    if (getProgressPost(target) && target.text) {
+      appendUniqueCliMessagingEvidence(texts, [target.text]);
+    }
+  }
+  return {
+    didDeliverSourceReplyViaMessageTool:
+      deliveredViaTool ||
+      targets.some((target) => getProgressPost(target)?.text && target.sourceReplyFinal === false),
+    messagingToolSentTexts: [...texts],
+    messagingToolSentTargets: targets,
+  };
 }
 
 export async function isPreparedCliInternalSourceReply(

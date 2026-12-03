@@ -10,6 +10,7 @@ import {
 } from "../../channels/plugins/message-action-dispatch.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   normalizeSessionKeyPreservingOpaquePeerIds,
@@ -23,6 +24,17 @@ import {
 } from "../message-action-turn-capability.js";
 import { createAgentRuntimeAuthorityGuard } from "./agent-runtime-authority.js";
 import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
+
+/** Gateway actions receive policy-scoped media paths, never the origin turn’s host reader. */
+export function projectGatewayMessageActionMediaAccess(
+  access: ReturnType<typeof resolveAgentScopedOutboundMediaAccess>,
+) {
+  return {
+    localRoots: access.localRoots,
+    ...(access.workspaceDir ? { workspaceDir: access.workspaceDir } : {}),
+    ...(access.blockedHostnames ? { blockedHostnames: access.blockedHostnames } : {}),
+  };
+}
 
 /** Redeem host-only message authority from a trusted local agent runtime. */
 export function resolveAgentRuntimeMessageActionAuthorization(

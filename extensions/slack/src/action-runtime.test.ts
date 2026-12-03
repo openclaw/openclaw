@@ -8,13 +8,13 @@ import { handleSlackAction, slackActionRuntime } from "./action-runtime.js";
 import { sendSlackMessage as sendSlackMessageThroughPublicOwner } from "./actions.js";
 import { parseSlackBlocksInput } from "./blocks-input.js";
 import { registerSlackInstallationState } from "./installation-identity-state.js";
-import type { SlackSendResult } from "./send.js";
+import type { SlackSendResult } from "./send-results.js";
 import { buildSlackThreadingToolContext } from "./threading-tool-context.js";
 
 const originalSlackActionRuntime = { ...slackActionRuntime };
 const deleteSlackMessage = vi.fn(async (..._args: unknown[]) => ({}));
 const downloadSlackFile = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-const editSlackMessage = vi.fn(async (..._args: unknown[]) => ({}));
+const applySlackMessageEdit = vi.fn(async (..._args: unknown[]) => "updated");
 const getSlackMemberInfo = vi.fn(async (..._args: unknown[]) => ({}));
 const listSlackEmojis = vi.fn(async (..._args: unknown[]) => ({}));
 const listSlackPins = vi.fn(async (..._args: unknown[]) => ({}));
@@ -160,7 +160,16 @@ it("scopes every message and pin write to the trusted current workspace", async 
   await sendText("created", {}, trustedContext);
   await act({ action: "editMessage", ...message, content: "updated" }, trustedContext);
   for (const action of ["deleteMessage", "pinMessage", "unpinMessage"]) {
-    await act({ action, ...message }, trustedContext);
+    const result = await act({ action, ...message }, trustedContext);
+    if (action === "deleteMessage") {
+      expect(result.details).toEqual({ ok: true });
+      expect(result.content).toEqual([{ type: "text", text: '{"ok":true}' }]);
+      expect(Reflect.get(result, Symbol.for("openclaw.messageAction.appliedMutation"))).toEqual({
+        ...message,
+        accountId: "default",
+        teamId: "T123",
+      });
+    }
   }
   expectSend(
     0,
@@ -168,7 +177,7 @@ it("scopes every message and pin write to the trusted current workspace", async 
     { mediaUrl: undefined, threadTs: undefined, blocks: undefined },
     "team:T123:channel:C123",
   );
-  expect(editSlackMessage).toHaveBeenCalledWith("C123", "123.456", "updated", {
+  expect(applySlackMessageEdit).toHaveBeenCalledWith("C123", "123.456", "updated", {
     ...scopedOptions(),
     blocks: undefined,
   });
@@ -318,7 +327,7 @@ beforeEach(() => {
   Object.assign(slackActionRuntime, originalSlackActionRuntime, {
     deleteSlackMessage,
     downloadSlackFile,
-    editSlackMessage,
+    applySlackMessageEdit,
     getSlackMemberInfo,
     listSlackEmojis,
     listSlackPins,
@@ -648,7 +657,7 @@ it("delivers a prepared presentation plan in order on one resolved thread", asyn
 it("edits blocks without requiring text", async () => {
   const blocks = [{ type: "section", text: { type: "mrkdwn", text: "updated" } }];
   await act({ action: "editMessage", ...message, blocks });
-  expect(editSlackMessage).toHaveBeenCalledWith("C123", "123.456", "", { cfg, blocks });
+  expect(applySlackMessageEdit).toHaveBeenCalledWith("C123", "123.456", "", { cfg, blocks });
 });
 
 it("keeps the batched reply thread available after a failed upload", async () => {
