@@ -13,6 +13,7 @@ import {
 } from "../../test-utils/turn-model-selection-differential.js";
 import type { AgentCommandOpts, AgentRunContext } from "./types.js";
 
+// mock-isolation: differential cases pin agent scope so verdicts depend only on the fixture.
 vi.mock("../agent-scope.js", () => ({
   clearAutoFallbackPrimaryProbeSelection: vi.fn(),
   hasLegacyAutoFallbackWithoutOrigin: () => false,
@@ -22,8 +23,8 @@ vi.mock("../agent-scope.js", () => ({
   resolveNativeModelPrimary: () => undefined,
   resolveSessionAgentId: () => "main",
 }));
+// mock-isolation: these differential cases seed the prepared store, not a persistent worker store.
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
-  // These differential cases seed the prepared store, not a persistent worker store.
   readSessionEntryReadOnlyInWorker: async () => undefined,
 }));
 vi.mock("../../auto-reply/thinking.js", () => ({

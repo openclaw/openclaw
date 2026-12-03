@@ -115,6 +115,7 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
       () => options?.pluginRegistry ?? createEmptyPluginRegistry(),
     ),
   }));
+  // mock-isolation: e2e runs use an in-memory prepared runtime instead of real catalog/worker state.
   vi.doMock("../prepared-model-runtime.js", () => {
     const acquire = async (
       input: PreparedModelRuntimeInput,
