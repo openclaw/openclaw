@@ -539,6 +539,59 @@ export function createControlUiSessionFixtures(
           );
         })
       : projectedSessions;
+    if (
+      spawnedBy &&
+      isRecord(params) &&
+      (params.subagentView === "working" || params.subagentView === "finished")
+    ) {
+      // The mock is serialized into the browser. Its rows supply the work and
+      // descendant flags that the Gateway would obtain from its registry.
+      const matching = childSessions.filter((row) => {
+        if (
+          !isRecord(row) ||
+          (row.classification !== "subagent" &&
+            !(typeof row.key === "string" && row.key.includes(":subagent:")))
+        ) {
+          return false;
+        }
+        const running = row.hasActiveRun === true && (!row.status || row.status === "running");
+        const working =
+          running ||
+          row.status === "queued" ||
+          (row.status === "running" && row.hasActiveRun !== false) ||
+          row.hasActiveSubagentRun === true ||
+          row.subagentRunState === "paused";
+        return (
+          working === (params.subagentView === "working") &&
+          (!options.archiveFiltering ||
+            archivedFilter === "all" ||
+            (row.archived === true) === (archivedFilter === "archived"))
+        );
+      });
+      // Explicit partial-response cases retain their server-owned boundaries.
+      if (
+        response.hasMore === true ||
+        response.nextOffset != null ||
+        Number(response.offset) > 0 ||
+        (response.totalCount != null && response.totalCount !== response.sessions.length)
+      ) {
+        return { ...response, sessions: matching, count: matching.length };
+      }
+      const offset = typeof params.offset === "number" ? params.offset : 0;
+      const limit = typeof params.limit === "number" ? params.limit : matching.length;
+      const sessions = matching.slice(offset, offset + limit);
+      const nextOffset = offset + sessions.length;
+      const hasMore = nextOffset < matching.length;
+      return {
+        ...response,
+        sessions,
+        count: sessions.length,
+        totalCount: matching.length,
+        offset,
+        hasMore,
+        nextOffset: hasMore ? nextOffset : null,
+      };
+    }
     // A complete fixture becomes a complete child window after local projection.
     // Partial pages retain their explicit server-owned pagination metadata.
     const completeChildFixture =

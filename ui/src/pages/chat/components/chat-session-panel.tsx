@@ -81,6 +81,7 @@ export function SessionPanelGroups<Row>(props: {
   keyFor: (row: Row) => unknown;
   children: (row: () => Row) => JSX.Element;
   finishedOpen: boolean;
+  hasMoreFinished?: boolean;
   onToggleFinished: () => void;
   finishedId?: string;
 }) {
@@ -108,7 +109,11 @@ export function SessionPanelGroups<Row>(props: {
           onClick={() => props.onToggleFinished()}
         >
           <span>
-            {t(`chat.${props.kind}Panel.finished`, { count: String(props.finished.length) })}
+            {t(`chat.${props.kind}Panel.finished`, {
+              count: props.hasMoreFinished
+                ? `${props.finished.length}+`
+                : String(props.finished.length),
+            })}
           </span>
           <Icon name={props.finishedOpen ? "chevronDown" : "chevronRight"} />
         </button>

@@ -11,10 +11,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
 import { getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import {
   SESSIONS_LIST_OWNER_LIMIT,
   SESSIONS_LIST_TRANSCRIPT_LIMIT,
 } from "../shared/session-list-limits.js";
+import { isUnfinishedSubagent } from "../shared/session-run-state.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -62,6 +64,10 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowSelection, sessionRowSelectionScopes } from "./session-row-selection.js";
 import { createSessionRuntimeResolution } from "./session-runtime-resolution.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
+import {
+  projectGatewaySessionActiveRun,
+  projectGatewaySessionRunState,
+} from "./session-utils-display.js";
 import { getSessionDefaults } from "./session-utils-model.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
@@ -470,6 +476,39 @@ export function prepareProjectedSessionList(params: {
     restrictProfileReferences: client !== undefined,
     viewerProfileId: identity,
     projectActiveRun: context ? (key) => presentation.active(prepared.getTarget(key)!)! : undefined,
+    subagentViewFor: opts.subagentView
+      ? (key) => {
+          const target = prepared.getTarget(key)!;
+          if (!isSubagentSessionKey(target.key)) {
+            return undefined;
+          }
+          // Branches need the recipient's visible descendant activity. Historical leaves
+          // can be classified from prepared run facts without materializing display rows.
+          let state;
+          if (projection.hasLogicalChildEntries(target)) {
+            const { row } = presentation.snapshot(
+              { key: target.key, agentId: target.agentId, storePath: target.storeTarget.storePath },
+              { rowMode: "compact" },
+            );
+            if (!row) {
+              return undefined;
+            }
+            state = row;
+          } else {
+            const { fields } = projectGatewaySessionRunState({
+              key: target.key,
+              entry: target.entry,
+              now,
+              rowContext: presentation.rowContext,
+            });
+            state = {
+              ...fields,
+              ...projectGatewaySessionActiveRun(presentation.active(target), fields.status),
+            };
+          }
+          return state.status === "queued" || isUnfinishedSubagent(state) ? "working" : "finished";
+        }
+      : undefined,
     entryFilter:
       (client === undefined || !presentation.sharing.entryFilter) &&
       opts.hasBoard === undefined &&

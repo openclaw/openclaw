@@ -229,6 +229,57 @@ it("selects current work before pagination and represents an isolated cron run o
   });
 });
 
+it("pages working child agents ahead of newer finished sessions within the parent scope", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const parent = "agent:main:dashboard:parent";
+    const other = "agent:main:dashboard:other";
+    const coordinator = "agent:work:subagent:coordinator";
+    const leaf = "agent:work:subagent:leaf";
+    const paused = "agent:main:subagent:paused";
+    const finished = "agent:main:subagent:finished";
+    const failed = "agent:main:subagent:failed";
+    for (const [key, owner, updatedAt, status] of [
+      [coordinator, parent, 3, "done"],
+      [leaf, coordinator, 2, "done"],
+      [paused, parent, 1, "done"],
+      [finished, parent, 100, "done"],
+      [failed, parent, 101, "failed"],
+      ["agent:main:dashboard:persistent", parent, 102, "done"],
+      ["agent:main:subagent:unrelated", other, 103, "done"],
+    ] as const) {
+      const agentId = key.startsWith("agent:work:") ? "work" : "main";
+      await upsertSessionEntryCore(
+        {
+          agentId,
+          sessionKey: key,
+          storePath: resolvePhysicalSessionStorePath({ agentId }, config),
+        },
+        { sessionId: key, updatedAt, visibility: "shared", spawnedBy: owner, status },
+      );
+    }
+    await addReadSubagent("paused-run", paused, parent, {
+      pauseReason: "sessions_yield",
+      endedAt: 3,
+      endedReason: "subagent-complete",
+    });
+    await addReadSubagent("leaf-run", leaf, coordinator);
+    const query = { spawnedBy: parent, limit: 1 };
+    const working = await list({ ...query, subagentView: "working" });
+    expect(working).toMatchObject({ totalCount: 2, nextOffset: 1, count: 1 });
+    const last = await list({ ...query, subagentView: "working", offset: 1 });
+    expect(last).toMatchObject({ totalCount: 2, hasMore: false, count: 1 });
+    const rows = [...working.sessions, ...last.sessions];
+    expect(rows.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(true);
+    expect(rows.find((row) => row.key === paused)?.subagentRunState).toBe("paused");
+    const history = await list({ ...query, subagentView: "finished", limit: 10 });
+    expect(history.sessions.map((row) => row.key).toSorted()).toEqual([failed, finished]);
+    expect(history.totalCount).toBe(2);
+  });
+});
+
 it.each(["global", "unknown"] as const)(
   "keeps %s activity with its agent when physical stores share a session ID",
   async (sessionKey) => {

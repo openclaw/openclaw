@@ -46,10 +46,14 @@ export type ChatSubagentsPanelDesktopProps = {
   emptyLoading?: boolean;
   error: string | null;
   hasResult: boolean;
+  hasMore: boolean;
+  hasMoreFinished: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => Promise<void>;
   nativeSnapshot?: SubagentsPanelData["nativeSnapshot"];
   nativeError?: SubagentsPanelData["nativeError"];
   active: boolean;
-  /** Whether Show more has revealed the complete Done list, not its disclosure. */
+  /** Whether Show more has revealed all loaded Done families. */
   doneExpanded?: boolean;
   onDoneExpandedChange?: (expanded: boolean) => void;
   onRefresh: () => void;
@@ -302,6 +306,33 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
     return result;
   });
   const visible = (group: Group) => families().filter(([root]) => groupFor(root) === group);
+  const firstHiddenDone = () => !allDone() && visible("done")[10]?.[0].session.key;
+  const showMore = async (source: HTMLButtonElement) => {
+    const currentScope = scope();
+    const hidden = firstHiddenDone();
+    const previouslyShown = new Set(openButtons.keys());
+    setNavigation((draft) => {
+      draft.doneOpen = true;
+      draft.showAllDone = true;
+    });
+    props.onDoneExpandedChange?.(true);
+    if (!hidden) {
+      await props.onLoadMore();
+    }
+    onSettled(() => {
+      if (scope() !== currentScope || !props.active) {
+        return;
+      }
+      const focused = source.ownerDocument.activeElement;
+      if (focused !== source && focused !== source.ownerDocument.body) {
+        return;
+      }
+      const nextKey = hidden || [...openButtons.keys()].find((key) => !previouslyShown.has(key));
+      (nextKey ? openButtons.get(nextKey) : source.isConnected ? source : content)?.focus({
+        preventScroll: true,
+      });
+    });
+  };
   const shownGroups = createMemo(() => groups.filter((group) => visible(group).length > 0));
   const open = (row: SubagentsPanelRow, source: HTMLButtonElement) => {
     setNavigation((draft) => {
@@ -337,7 +368,8 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
           fallback={
             !props.nativeSnapshot &&
             !props.nativeError &&
-            ((props.loading && !props.hasResult) || (props.hasResult && !props.error)) && (
+            ((props.loading && !props.hasResult) ||
+              (props.hasResult && !props.hasMore && !props.error)) && (
               <Show
                 when={props.loading && !props.hasResult}
                 fallback={
@@ -378,7 +410,10 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
                     }
                   >
                     <span>{t("chat.subagentsPanel.desktopFilter.done")}</span>
-                    <span class="subagents-desktop__count">{visible("done").length}</span>
+                    <span class="subagents-desktop__count">
+                      {visible("done").length}
+                      {props.hasMoreFinished ? "+" : ""}
+                    </span>
                     <Icon name={navigation.doneOpen ? "chevronDown" : "chevronRight"} />
                   </button>
                 </Show>
@@ -408,32 +443,20 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
                       )}
                     </For>
                   </div>
-                  <Show when={group() === "done" && !allDone() && visible("done").length > 10}>
-                    <button
-                      class="subagents-desktop__more"
-                      type="button"
-                      onClick={() => {
-                        const key = visible("done")[10]?.[0].session.key;
-                        const currentScope = scope();
-                        setNavigation((draft) => {
-                          draft.showAllDone = true;
-                        });
-                        props.onDoneExpandedChange?.(true);
-                        onSettled(() => {
-                          const button = key ? openButtons.get(key) : undefined;
-                          if (scope() === currentScope && props.active && button?.isConnected) {
-                            button.focus({ preventScroll: true });
-                          }
-                        });
-                      }}
-                    >
-                      {t("chat.subagentsPanel.desktopShowMore")}
-                    </button>
-                  </Show>
                 </Show>
               </section>
             )}
           </For>
+        </Show>
+        <Show when={(navigation.doneOpen && firstHiddenDone()) || props.hasMore}>
+          <button
+            class="subagents-desktop__more"
+            type="button"
+            disabled={props.loadingMore}
+            onClick={(event) => void showMore(event.currentTarget)}
+          >
+            {t("chat.subagentsPanel.desktopShowMore")}
+          </button>
         </Show>
       </div>
     </div>

@@ -36,7 +36,6 @@ import {
 } from "./subagents-panel-children.ts";
 import { buildToolStreamIdentity, toolStreamIdentityRunId } from "./tool-stream-identity.ts";
 
-const HISTORY_CONCURRENCY = 2;
 const MAX_RETAINED_CALLS = 1024;
 
 export type SubagentsPanelRow = {
@@ -60,8 +59,6 @@ export type SubagentsPanelInput = {
 };
 
 type Metrics = SubagentActivitySnapshot & {
-  identity: string;
-  pending: boolean;
   read: boolean;
   liveToolObserved: boolean;
   preparedCalls: Set<string>;
@@ -70,19 +67,6 @@ type Metrics = SubagentActivitySnapshot & {
 
 function runIdentity(row: GatewaySessionRow): string {
   return JSON.stringify([row.sessionId, row.lastRunId, row.activeRunIds, row.status]);
-}
-
-function createMetrics(identity: string): Metrics {
-  return {
-    identity,
-    calls: new Map(),
-    complete: false,
-    pending: false,
-    read: false,
-    liveToolObserved: false,
-    preparedCalls: new Set(),
-    unidentifiedCall: false,
-  };
 }
 
 export class SubagentsPanelData {
@@ -110,6 +94,10 @@ export class SubagentsPanelData {
     return this.lifetime.promise;
   }
   hasResult = false;
+  hasMore = false;
+  hasMoreFinished = false;
+  hasCompleteRoster = false;
+  loadingMore = false;
 
   private input: SubagentsPanelInput | null = null;
   private scope: ReturnType<SessionCapability["captureConnectionScope"]> = null;
@@ -121,7 +109,8 @@ export class SubagentsPanelData {
   private disposed = false;
   private sessions: GatewaySessionRow[] = [];
   private metrics = new Map<string, Metrics>();
-  private historyReads = 0;
+  private inspectedKey: string | null = null;
+  private metricsRead?: { metrics: Metrics; controller: AbortController };
   private stopping = new Set<string>();
   private readonly messageSubscriptions = new Map<string, Set<SessionMessageSubscription>>();
   private readonly narrationSource: Pick<
@@ -174,14 +163,19 @@ export class SubagentsPanelData {
   }
 
   sync(input: SubagentsPanelInput): void {
-    const changed =
+    const parentChanged =
       input.sessionKey !== this.input?.sessionKey ||
-      normalizeAgentId(input.agentId) !== normalizeAgentId(this.input?.agentId) ||
+      normalizeAgentId(input.agentId) !== normalizeAgentId(this.input?.agentId);
+    const changed =
+      parentChanged ||
       Boolean(input.includeDescendants) !== Boolean(this.input?.includeDescendants);
     if (!changed && input.presented === this.input?.presented) {
       return;
     }
     this.input = input;
+    if (parentChanged) {
+      this.inspectedKey = null;
+    }
     if (changed) {
       this.retire();
     }
@@ -236,6 +230,10 @@ export class SubagentsPanelData {
       // must retain children spawned on other configured agents.
       ...(parent.sessionKey === "global" ? { agentId: parent.agentId } : {}),
     };
+  }
+
+  async loadMore(): Promise<void> {
+    await this.children?.loadMore();
   }
 
   async refresh(): Promise<void> {
@@ -300,6 +298,10 @@ export class SubagentsPanelData {
     this.loading = snapshot.loading;
     this.failure = snapshot.error ? { kind: "read", message: snapshot.error } : null;
     this.hasResult = snapshot.hasResult;
+    this.hasMore = snapshot.hasMore;
+    this.hasMoreFinished = snapshot.hasMoreFinished;
+    this.hasCompleteRoster = snapshot.hasCompleteRoster;
+    this.loadingMore = snapshot.loadingMore;
     this.syncReadCompletion();
     const sampledAt = Date.now();
     const previous = new Map(this.sessions.map((row) => [row.key, row]));
@@ -307,25 +309,20 @@ export class SubagentsPanelData {
     this.sessions = snapshot.rows.map(({ session: row, depth }) => {
       this.depths.set(row.key, depth);
       const held = previous.get(row.key);
-      const sameSample =
-        held && runIdentity(held) === runIdentity(row) && held.runtimeMs === row.runtimeMs;
+      previous.delete(row.key);
+      const sameRun = held && runIdentity(held) === runIdentity(row);
+      if (!sameRun) {
+        this.metrics.delete(row.key);
+      }
+      const sameSample = sameRun && held.runtimeMs === row.runtimeMs;
       return Object.assign({}, row, {
         agentId: resolveUiSessionRowAgentId(row, this.input?.agentId ?? "main"),
         runtimeSampledAt:
           row.runtimeSampledAt ?? (sameSample ? held.runtimeSampledAt : undefined) ?? sampledAt,
       });
     });
-    const keys = new Set(this.sessions.map((row) => row.key));
-    for (const key of this.metrics.keys()) {
-      if (!keys.has(key)) {
-        this.metrics.delete(key);
-      }
-    }
-    for (const row of this.sessions) {
-      const identity = runIdentity(row);
-      if (this.metrics.get(row.key)?.identity !== identity) {
-        this.metrics.set(row.key, createMetrics(identity));
-      }
+    for (const removedKey of previous.keys()) {
+      this.metrics.delete(removedKey);
     }
     this.syncNarration();
     this.publish();
@@ -349,82 +346,116 @@ export class SubagentsPanelData {
     });
   }
 
+  inspect(sessionKey: string | null): void {
+    if (this.inspectedKey !== sessionKey) {
+      this.inspectedKey = sessionKey;
+      this.readMetrics();
+    }
+  }
+
+  private metricsFor(key: string): Metrics {
+    const held = this.metrics.get(key);
+    if (held) {
+      return held;
+    }
+    const metrics: Metrics = {
+      calls: new Map(),
+      complete: false,
+      read: false,
+      liveToolObserved: false,
+      preparedCalls: new Set(),
+      unidentifiedCall: false,
+    };
+    this.metrics.set(key, metrics);
+    return metrics;
+  }
+
   private readMetrics(): void {
-    if (!this.scope || !this.current(this.generation)) {
+    const row = this.inspectedKey
+      ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
+      : undefined;
+    const metrics = row && this.metricsFor(row.key);
+    if (this.metricsRead) {
+      if (this.metricsRead.metrics === metrics) {
+        return;
+      }
+      this.metricsRead.controller.abort();
+      this.metricsRead = undefined;
+    }
+    if (
+      !row ||
+      !metrics ||
+      metrics.read ||
+      !this.scope ||
+      !this.current(this.generation) ||
+      (isSessionRunStateActive(row) && !this.messageSubscriptions.has(row.key))
+    ) {
       return;
     }
-    for (const row of this.sessions) {
-      const metrics = this.metrics.get(row.key);
-      if (
-        !metrics ||
-        metrics.read ||
-        metrics.pending ||
-        this.historyReads >= HISTORY_CONCURRENCY ||
-        (isSessionRunStateActive(row) && !this.messageSubscriptions.has(row.key))
-      ) {
-        continue;
-      }
-      metrics.pending = true;
-      this.historyReads += 1;
-      const generation = this.generation;
-      const scope = this.scope;
-      const current = () => this.current(generation) && this.metrics.get(row.key) === metrics;
-      const requestKey = `subagent-panel\u0000${row.key}\u0000${row.sessionId ?? ""}`;
-      void requestSharedHistory(
-        null,
-        scope.client,
-        requestKey,
-        "chat.history",
-        row.key,
-        row.agentId,
-        this,
-        { isCurrent: current },
-      )
-        .then((history) => {
-          if (
-            !current() ||
-            isHistoryCursor(history) ||
-            !row.sessionId ||
-            historySessionId(history) !== row.sessionId
-          ) {
-            return;
-          }
-          const snapshot = readSubagentActivitySnapshot(history);
-          for (const [id, item] of metrics.calls) {
-            if (snapshot.calls.get(id)?.phase !== "end" || item.phase === "end") {
-              const prepared = metrics.preparedCalls.has(id);
-              const update = readSubagentToolEvent(
-                prepared ? "item" : "tool",
-                prepared ? item : { ...item, phase: item.phase === "end" ? "result" : item.phase },
-                snapshot.calls.get(id),
-              );
-              if (update) {
-                snapshot.calls.set(id, update);
-              }
+    const generation = this.generation;
+    const scope = this.scope;
+    const controller = new AbortController();
+    this.metricsRead = { metrics, controller };
+    const current = () =>
+      !controller.signal.aborted &&
+      this.current(generation) &&
+      this.metrics.get(row.key) === metrics;
+    const requestKey = `subagent-panel\u0000${row.key}\u0000${row.sessionId ?? ""}`;
+    void requestSharedHistory(
+      null,
+      scope.client,
+      requestKey,
+      "chat.history",
+      row.key,
+      row.agentId,
+      this,
+      { isCurrent: current, signal: controller.signal },
+    )
+      .then((history) => {
+        if (
+          !current() ||
+          isHistoryCursor(history) ||
+          !row.sessionId ||
+          historySessionId(history) !== row.sessionId
+        ) {
+          return;
+        }
+        const snapshot = readSubagentActivitySnapshot(history);
+        for (const [id, item] of metrics.calls) {
+          if (snapshot.calls.get(id)?.phase !== "end" || item.phase === "end") {
+            const prepared = metrics.preparedCalls.has(id);
+            const update = readSubagentToolEvent(
+              prepared ? "item" : "tool",
+              prepared ? item : { ...item, phase: item.phase === "end" ? "result" : item.phase },
+              snapshot.calls.get(id),
+            );
+            if (update) {
+              snapshot.calls.set(id, update);
             }
           }
-          if (snapshot.calls.size > MAX_RETAINED_CALLS) {
-            snapshot.calls.clear();
-            metrics.preparedCalls.clear();
-            snapshot.complete = false;
-          }
-          metrics.calls = snapshot.calls;
-          metrics.complete = snapshot.complete && !metrics.unidentifiedCall;
-          metrics.tool = snapshot.tool;
-        })
-        .catch(() => {
-          // Counts are optional. Explicit refresh retries unavailable history.
-        })
-        .finally(() => {
-          this.historyReads -= 1;
-          if (current()) {
-            metrics.pending = false;
-            metrics.read = true;
-            this.publish();
-          }
-          this.readMetrics();
-        });
-    }
+        }
+        if (snapshot.calls.size > MAX_RETAINED_CALLS) {
+          snapshot.calls.clear();
+          metrics.preparedCalls.clear();
+          snapshot.complete = false;
+        }
+        metrics.calls = snapshot.calls;
+        metrics.complete = snapshot.complete && !metrics.unidentifiedCall;
+        metrics.tool = snapshot.tool;
+      })
+      .catch(() => {
+        // Counts are optional. Explicit refresh retries unavailable history.
+      })
+      .finally(() => {
+        if (this.metricsRead?.controller !== controller) {
+          return;
+        }
+        this.metricsRead = undefined;
+        if (current()) {
+          metrics.read = true;
+          this.publish();
+        }
+      });
   }
 
   private handleEvent(event: GatewayEventFrame): void {
@@ -452,7 +483,7 @@ export class SubagentsPanelData {
           areUiSessionKeysEquivalent(candidate.key, info.key),
         );
         if (row) {
-          this.metrics.set(row.key, createMetrics(runIdentity(row)));
+          this.metrics.delete(row.key);
           this.publish();
           this.readMetrics();
         }
@@ -489,10 +520,7 @@ export class SubagentsPanelData {
       this.narration.handleEvent(event);
       return;
     }
-    const metrics = this.metrics.get(row.key);
-    if (!metrics) {
-      return;
-    }
+    const metrics = this.metricsFor(row.key);
     const fallback =
       !metrics.liveToolObserved && metrics.tool && !this.narration.read().tools.has(row.key);
     const activity = readSidebarToolActivity(stream, payload.data, metrics.tool);
@@ -678,6 +706,8 @@ export class SubagentsPanelData {
     this.readCompletion = null;
     this.readResult = Promise.resolve();
     this.generation += 1;
+    this.metricsRead?.controller.abort();
+    this.metricsRead = undefined;
     clearTimeout(this.nativeRefreshTimer);
     this.nativeRead = null;
     this.nativeSnapshot = undefined;
@@ -694,6 +724,10 @@ export class SubagentsPanelData {
     this.messageSubscriptions.clear();
     this.loading = false;
     this.hasResult = false;
+    this.hasMore = false;
+    this.hasMoreFinished = false;
+    this.hasCompleteRoster = false;
+    this.loadingMore = false;
     this.failure = null;
     this.syncNarration();
   }

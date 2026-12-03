@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { Errored, Loading, Show, createMemo, createSignal, isPending, latest } from "solid-js";
+import {
+  Errored,
+  Loading,
+  Show,
+  createMemo,
+  createSignal,
+  isPending,
+  latest,
+  onSettled,
+} from "solid-js";
 import type { ChatInputRegion } from "../../../app/chat-input-owner.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -147,6 +156,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           when={!data().hasResult && isPending(readiness.read)}
           fallback={
             data().hasResult &&
+            !data().hasMore &&
             !data().stopError && (
               <PanelEmptyState
                 presentation={props.mobile === true ? "mobile" : undefined}
@@ -170,7 +180,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         return previous &&
           !owner.loading &&
           ((owner.error && !owner.rows.length) ||
-            (owner.hasResult &&
+            (owner.hasCompleteRoster &&
               !owner.error &&
               !owner.rows.some((row) => row.session.key === previous.key)))
           ? null
@@ -311,6 +321,21 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             : undefined,
       };
     };
+    const MoreRows = () => (
+      <Show when={data().hasMore}>
+        <button
+          class="btn btn--sm chat-subagents__more"
+          type="button"
+          disabled={data().loadingMore}
+          onClick={() => {
+            setFinishedOpen(true);
+            void data().loadMore();
+          }}
+        >
+          {t("chat.subagentsPanel.desktopShowMore")}
+        </button>
+      </Show>
+    );
     const mobileRunning = createMemo(() =>
       props.mobile === true ? running().map(mobileItem) : [],
     );
@@ -371,6 +396,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                   </>
                 }
                 empty={<Empty />}
+                hasMore={data().hasMore}
+                hasMoreFinished={data().hasMoreFinished}
+                more={<MoreRows />}
               />
             </ReadBoundary>
           </div>
@@ -385,6 +413,10 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               emptyLoading={emptyLoading()}
               error={data().stopError}
               hasResult={data().hasResult}
+              hasMore={data().hasMore}
+              hasMoreFinished={data().hasMoreFinished}
+              loadingMore={data().loadingMore}
+              onLoadMore={() => data().loadMore()}
               nativeSnapshot={data().nativeSnapshot}
               nativeError={data().nativeError}
               active={!selected() && props.presented}
@@ -425,11 +457,12 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                     snapshot={data().nativeSnapshot}
                     error={data().nativeError}
                   />
-                  <Show when={data().rows.length} fallback={<Empty />}>
+                  <Show when={data().rows.length || data().hasMore} fallback={<Empty />}>
                     <SessionPanelGroups
                       kind="subagents"
                       running={running()}
                       finished={finished()}
+                      hasMoreFinished={data().hasMoreFinished}
                       keyFor={(row) => row.session.key}
                       finishedId={finishedId}
                       finishedOpen={finishedOpen()}
@@ -530,31 +563,40 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                       }}
                     </SessionPanelGroups>
                   </Show>
+                  <MoreRows />
                 </div>
               </ReadBoundary>
             </Show>
           }
         >
-          {(identity) => (
-            <openclaw-chat-pane
-              class="chat-subagents__detail-pane"
-              prop:paneId={props.paneId}
-              prop:presentationId={identity}
-              prop:sessionKey={selected()!.key}
-              prop:agentId={selected()!.agentId}
-              prop:inputRegion={props.inputRegion}
-              prop:viewport={{ mergedChrome: props.mobile === true }}
-              prop:compact={true}
-              prop:active={false}
-              prop:presented={props.presented}
-              prop:onBackToSubagents={() => setSelected(null)}
-              prop:onPaneSessionChange={(
-                _paneId: string,
-                key: string,
-                options?: PaneSessionChangeOptions,
-              ) => props.onSessionSelect?.(key, options)}
-            />
-          )}
+          {(identity) => {
+            // The mounted detail alone owns the optional history lookup.
+            onSettled(() => {
+              const owner = data();
+              owner.inspect(selected()?.key ?? null);
+              return () => owner.inspect(null);
+            });
+            return (
+              <openclaw-chat-pane
+                class="chat-subagents__detail-pane"
+                prop:paneId={props.paneId}
+                prop:presentationId={identity}
+                prop:sessionKey={selected()!.key}
+                prop:agentId={selected()!.agentId}
+                prop:inputRegion={props.inputRegion}
+                prop:viewport={{ mergedChrome: props.mobile === true }}
+                prop:compact={true}
+                prop:active={false}
+                prop:presented={props.presented}
+                prop:onBackToSubagents={() => setSelected(null)}
+                prop:onPaneSessionChange={(
+                  _paneId: string,
+                  key: string,
+                  options?: PaneSessionChangeOptions,
+                ) => props.onSessionSelect?.(key, options)}
+              />
+            );
+          }}
         </Show>
       </>
     );

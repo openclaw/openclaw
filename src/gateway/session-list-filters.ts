@@ -114,6 +114,7 @@ export type SessionListFilterParams = {
   involvingActorId?: string;
   ownerFirstActorId?: string;
   projectActiveRun?: SessionListActiveRunProjector;
+  subagentViewFor?: (key: string) => SessionsListParams["subagentView"];
   involvementKeys: (profileId: string, personal: boolean) => ReadonlySet<string>;
 };
 
@@ -494,6 +495,9 @@ export function filterSessionEntries(
       if (!keepSpawned) {
         continue;
       }
+    }
+    if (opts.subagentView && params.subagentViewFor?.(key) !== opts.subagentView) {
+      continue;
     }
     if (
       entry.snoozedUntil !== undefined &&

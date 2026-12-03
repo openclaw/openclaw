@@ -608,6 +608,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   return (
     query.archived === undefined &&
     !query.spawnedBy &&
+    !query.subagentView &&
     (query.boardFace ?? query.hasBoard) === undefined &&
     !query.activeMinutes &&
     !query.search &&

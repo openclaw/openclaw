@@ -86,7 +86,7 @@ function history(row: GatewaySessionRow, calls: number | unknown[] = 0): ChatHis
 }
 
 function fixture(
-  list: (params: Record<string, unknown>) => SessionsListResult,
+  list: (params: Record<string, unknown>) => SessionsListResult | Promise<SessionsListResult>,
   readHistory: (params: Record<string, unknown>) => unknown,
   readNative: (params: Record<string, unknown>) => unknown = () => ({ session: null }),
 ) {
@@ -181,11 +181,18 @@ function fixture(
 
 const view = (f: ReturnType<typeof fixture>) => f.data.rows[0];
 
-async function ready(
+async function ready(f: ReturnType<typeof fixture>, predicate = () => Boolean(view(f))) {
+  f.open();
+  await f.when(predicate);
+}
+
+async function inspectMetrics(
   f: ReturnType<typeof fixture>,
+  row: GatewaySessionRow,
   predicate = () => view(f)?.callCount?.count === 0,
 ) {
   f.open();
+  f.data.inspect(row.key);
   await f.when(predicate);
 }
 
@@ -216,7 +223,7 @@ describe("Subagents panel data ownership", () => {
       presented: true,
       includeDescendants: true,
     });
-    await f.data.readResult;
+    await f.when(() => f.data.rows.some((row) => row.session.key === reviewer.key));
     expect(f.data.rows.map((row) => [row.session.key, row.depth])).toEqual([
       [coordinator.key, 0],
       [reviewer.key, 1],
@@ -251,35 +258,61 @@ describe("Subagents panel data ownership", () => {
     expect(f.data.rows).toEqual([]);
   });
 
+  it("requests history only for the inspected child and keeps live activity on the list", async () => {
+    const running = runningChild("working");
+    const other = runningChild("other");
+    const rows = [running, other, child("finished")];
+    const reads: string[] = [];
+    const f = fixture(
+      (params) => page(params.spawnedBy ? rows : []),
+      (params) => {
+        const row = rows.find((candidate) => candidate.key === params.sessionKey)!;
+        reads.push(row.key);
+        return history(row, 2);
+      },
+    );
+    await ready(f, () => f.data.rows.some((entry) => entry.session.key === other.key));
+    await f.data.refresh();
+    expect(reads).toEqual([]);
+    f.publish(running, readItem({ toolCallId: "read-call" }));
+    expect(f.data.rows.find((row) => row.session.key === running.key)).toMatchObject({
+      activity: READING,
+      callCount: { count: 1, exact: false },
+    });
+
+    f.data.inspect(other.key);
+    await f.when(
+      () => f.data.rows.find((entry) => entry.session.key === other.key)?.callCount?.exact === true,
+    );
+    f.data.inspect(null);
+    await f.data.refresh();
+    expect(reads).toEqual([other.key]);
+  });
+
   it.each(["parent", "connection"])(
     "rejects late history after %s retirement",
     async (retirement) => {
-      const oldRows = [child("old-a"), child("old-b")];
-      const current = child("current", {
+      const old = runningChild("old");
+      const current = runningChild("current", {
         spawnedBy: retirement === "parent" ? otherParentKey : parentKey,
       });
-      const blocked = [createDeferred<ChatHistoryResult>(), createDeferred<ChatHistoryResult>()];
-      const readsStarted = createDeferred();
+      const blocked = createDeferred<ChatHistoryResult>();
+      const started = createDeferred();
       let initial = true;
-      let started = 0;
       const f = fixture(
-        (params) => page(params.spawnedBy ? (initial ? oldRows : [current]) : []),
+        (params) => page(params.spawnedBy ? [initial ? old : current] : []),
         (params) => {
-          const index = oldRows.findIndex((row) => row.key === params.sessionKey);
-          if (index < 0) {
-            return history(current);
+          if (params.sessionKey === old.key) {
+            started.resolve();
+            return blocked.promise;
           }
-          if (++started === 2) {
-            readsStarted.resolve();
-          }
-          return blocked[index]!.promise;
+          return history(current);
         },
       );
-      onTestFinished(() =>
-        blocked.forEach((gate, index) => gate.resolve(history(oldRows[index]!, 4))),
-      );
+      onTestFinished(() => blocked.resolve(history(old, 4)));
       f.open();
-      await readsStarted.promise;
+      f.data.inspect(old.key);
+      await started.promise;
       initial = false;
       if (retirement === "parent") {
         f.open(otherParentKey);
@@ -288,13 +321,14 @@ describe("Subagents panel data ownership", () => {
         expect(f.data.rows).toEqual([]);
         f.connection.publish({ phase: "connected" });
       }
-      blocked[0]!.resolve(history(oldRows[0]!, 4));
+      f.data.inspect(current.key);
       await f.when(() => view(f)?.session.key === current.key && view(f)?.callCount?.count === 0);
+      blocked.resolve(history(old, 4));
+      await blocked.promise;
       expect(f.data.rows.map((row) => [row.session.key, row.callCount])).toEqual([
         [current.key, { count: 0, exact: true }],
       ]);
       expect(f.data.error).toBeNull();
-      blocked[1]!.resolve(history(oldRows[1]!, 4));
     },
   );
 
@@ -311,7 +345,7 @@ describe("Subagents panel data ownership", () => {
       () => history(row),
     );
     await ready(f);
-    expect(f.subscriptions.has(row.key)).toBe(true);
+    await vi.waitFor(() => expect(f.subscriptions.has(row.key)).toBe(true));
     denied = true;
     await f.data.refresh();
     await f.released.promise;
@@ -321,39 +355,81 @@ describe("Subagents panel data ownership", () => {
 
     denied = false;
     // A shared roster refresh recovers the view without explicitly refreshing this panel.
-    await f.sessions.refreshList(childSessionListQuery(parentKey));
+    await Promise.all([
+      f.sessions.refreshList({
+        ...childSessionListQuery(parentKey),
+        subagentView: "working",
+        force: true,
+      }),
+      f.sessions.refreshList({
+        ...childSessionListQuery(parentKey, 10),
+        subagentView: "finished",
+        force: true,
+      }),
+    ]);
     await f.when(() => view(f)?.session.key === row.key);
     expect(f.data.error).toBeNull();
   });
 
-  it("loads older running children beyond the first page", async () => {
-    const finished = Array.from({ length: 20 }, (_, index) => child(`finished-${index}`));
+  it("shows older working children before the finished preview and only appends a requested page", async () => {
+    const finished = Array.from({ length: 32 }, (_, i) => child(`finished-${i}`));
     const last = runningChild("last", {
       key: "agent:research:subagent:last",
       agentId: "research",
       swarmGroupId: "parallel-audits",
     });
-    const persistent = child("persistent", {
-      key: "agent:main:dashboard:persistent",
-      classification: undefined,
-    });
+    const preview = createDeferred<SessionsListResult>();
     const f = fixture(
-      (params) =>
-        !params.spawnedBy
-          ? page([])
-          : params.offset === 21
-            ? page([last], { offset: 21, totalCount: 22 })
-            : page([...finished, persistent], { hasMore: true, nextOffset: 21, totalCount: 22 }),
-      (params) => history(params.sessionKey === last.key ? last : finished[0]!),
+      (params) => {
+        if (params.subagentView === "working") {
+          return page([last]);
+        }
+        if (params.subagentView !== "finished") {
+          return page([]);
+        }
+        const offset = Number(params.offset ?? 0);
+        const limit = Number(params.limit);
+        if (!offset) {
+          return preview.promise;
+        }
+        return page(finished.slice(offset, offset + limit), {
+          offset,
+          hasMore: offset + limit < finished.length,
+          nextOffset: offset + limit,
+          totalCount: finished.length,
+        });
+      },
+      () => history(last),
     );
+    const first = page(finished.slice(0, 10), {
+      hasMore: true,
+      nextOffset: 10,
+      totalCount: finished.length,
+    });
+    onTestFinished(() => preview.resolve(first));
     f.open();
-    await f.data.refresh();
+    await f.when(() => f.data.rows[0]?.session.key === last.key);
+    await f.data.readResult;
+    expect(f.data.rows).toHaveLength(1);
+    expect(f.data.rows[0]?.canStop).toBe(true);
+    expect(f.data.hasCompleteRoster).toBe(false);
+    preview.resolve(first);
+    await f.when(() => f.data.rows.length === 11);
+    const offsets = () =>
+      f.request.mock.calls.flatMap(([method, params]) =>
+        method === "sessions.list" && Number(asOptionalRecord(params)?.offset) > 0
+          ? [asOptionalRecord(params)?.offset]
+          : [],
+      );
+    expect(offsets()).toEqual([]);
+    expect(f.data.hasMore).toBe(true);
+    await Promise.all([f.data.loadMore(), f.data.loadMore()]);
+    expect(offsets()).toEqual([10]);
     expect(f.data.rows.map((row) => row.session.key)).toEqual([
-      ...finished.map((row) => row.key),
       last.key,
+      ...finished.slice(0, 20).map((row) => row.key),
     ]);
-    expect(f.data.rows.at(-1)?.canStop).toBe(true);
-    expect(f.data.loading).toBe(false);
+    expect(f.data.hasMore).toBe(true);
   });
 
   it("rejects a stale Stop target while allowing the current run to be stopped exactly", async () => {
@@ -406,7 +482,7 @@ describe("Subagents panel data ownership", () => {
   it("withdraws an exact count on an item-only live frame without losing public activity", async () => {
     const row = runningChild("activity");
     const f = rowFixture(() => row);
-    await ready(f);
+    await inspectMetrics(f, row);
     const data = readItem();
     const publish = (item: Record<string, unknown>, seq: number) =>
       f.publish(row, item, { event: "session.tool", seq, ts: 1000 + seq });
@@ -428,7 +504,7 @@ describe("Subagents panel data ownership", () => {
       },
     });
     const f = rowFixture(() => row);
-    await ready(f, () => view(f)?.callCount !== undefined);
+    await inspectMetrics(f, row, () => view(f)?.callCount !== undefined);
     expect(view(f)?.activity).toBe(row.observerDigest?.headline);
     const item = execItem("exec-item", "Retry failed benchmark targets");
     const publish = (data: Record<string, unknown>) => f.publish(row, data);
@@ -466,7 +542,7 @@ describe("Subagents panel data ownership", () => {
     );
     const publish = (runId: string, data: Record<string, unknown>) =>
       f.publish(row, data, { runId });
-    await ready(f, () => view(f)?.callCount?.count === 1);
+    await inspectMetrics(f, row, () => view(f)?.callCount?.count === 1);
     expect(view(f)?.activity).toBeUndefined();
     publish("previous-run", previous);
     expect(view(f)?.activity).toBeUndefined();
@@ -482,7 +558,7 @@ describe("Subagents panel data ownership", () => {
   it("ignores unrelated deltas without skipping lifecycle activity cleanup", async () => {
     let row = runningChild("streams");
     const f = rowFixture(() => row);
-    await ready(f);
+    await inspectMetrics(f, row);
     const publish = (runId: string, stream: string, data: Record<string, unknown>) =>
       f.publish(row, data, { runId, stream });
     publish(
