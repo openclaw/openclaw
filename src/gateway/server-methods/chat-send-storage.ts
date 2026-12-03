@@ -1,6 +1,7 @@
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
+import { SessionActorStorageAdmissionEndedError } from "../../infra/session-actor-storage-admission-error.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   resolveChatSendSessionKey,
@@ -31,7 +32,7 @@ export async function runChatSendWithStorage(
   let retained = false;
   const assertCurrent = () => {
     if (!active) {
-      throw new Error("Chat session storage admission ended");
+      throw new SessionActorStorageAdmissionEndedError();
     }
   };
   const binding = await acquireSessionActorStorage(

@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   account: vi.fn<typeof import("./agent-runner-result-accounting.js").accountFollowupTurn>(),
   deliver: vi.fn<typeof import("./followup-delivery.js").deliverFollowupDecision>(),
   execute: vi.fn<typeof import("./followup-turn-execution.js").executeFollowupTurn>(),
+  prepare: vi.fn<typeof import("./reply-agent-turn-preparation.js").prepareReplyAgentTurn>(),
   preflight: vi.fn<typeof import("./agent-runner-memory.js").runSessionCompactionIfNeeded>(),
   resolveDecision: vi.fn<typeof import("./followup-delivery.js").resolveFollowupDeliveryDecision>(),
 }));
@@ -50,12 +51,20 @@ vi.mock("./followup-turn-execution.js", async (importOriginal) => ({
   executeFollowupTurn: state.execute,
 }));
 
+vi.mock("./reply-agent-turn-preparation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./reply-agent-turn-preparation.js")>()),
+  prepareReplyAgentTurn: state.prepare,
+}));
+
 // mock-isolation: Exercise queue admission and source acceptance without starting a model runtime.
 vi.mock("./agent-runner-execution.js", () => ({
   executeAgentTurn: async () => createSettledExecution().execution,
 }));
 
 const { createFollowupRunner } = await import("./followup-runner.js");
+const { prepareReplyAgentTurn: prepareReplyAgentTurnOriginal } = await vi.importActual<
+  typeof import("./reply-agent-turn-preparation.js")
+>("./reply-agent-turn-preparation.js");
 
 function createQueuedRun(sessionKey: string): FollowupRun {
   const queued = createQueueTestRun({ prompt: "queued prompt" });
@@ -128,6 +137,8 @@ afterEach(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  state.prepare.mockReset();
+  state.prepare.mockImplementation(prepareReplyAgentTurnOriginal);
   state.account.mockResolvedValue(undefined);
   state.execute.mockResolvedValue(createSettledExecution());
   state.preflight.mockImplementation(async (params) => params.sessionEntry);
@@ -168,6 +179,17 @@ it("releases the admitted operation when source adoption fails", async () => {
   await drain(queued);
   expect(state.execute).toHaveBeenCalledOnce();
   expect(onAdopted).toHaveBeenCalledOnce();
+});
+
+it("does not retry mailbox work after its session storage admission ends", async () => {
+  const sessionKey = "agent:main:followup-storage-admission-ended";
+  const queued = createQueuedRun(sessionKey);
+  state.prepare.mockRejectedValueOnce(new Error("Chat session storage admission ended"));
+
+  await drain(queued);
+
+  expect(state.prepare).toHaveBeenCalledOnce();
+  expect(state.execute).not.toHaveBeenCalled();
 });
 
 it("suppresses a deferred compaction notice after preflight refreshes policy to deny", async () => {

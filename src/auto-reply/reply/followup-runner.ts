@@ -21,6 +21,7 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import { isSessionActorStorageAdmissionEndedError } from "../../infra/session-actor-storage-admission-error.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -459,7 +460,11 @@ export function createFollowupRunner(
       const authorityLost =
         queued.operatorAuthority?.signal?.aborted === true ||
         refusal !== undefined ||
-        causes.some((cause) => cause instanceof CronDeliveryAuthorityError);
+        causes.some(
+          (cause) =>
+            cause instanceof CronDeliveryAuthorityError ||
+            isSessionActorStorageAdmissionEndedError(cause),
+        );
       if (
         !authorityLost &&
         ((queued.run.internalEventExecution &&
