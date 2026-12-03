@@ -17,7 +17,7 @@ import {
   completeRequesterSettleWakeState,
   transitionRequesterSettleWakeState,
   ensureDeliveryState,
-  markSubagentDelivered,
+  clearSubagentPendingDelivery,
   recordRequesterDelivery,
 } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
@@ -117,6 +117,30 @@ function ownsRetiredCancellation(
   );
 }
 
+function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
+  Object.assign(ensureDeliveryState(subagent), {
+    status: "delivered",
+    disposition: "delivered",
+    deliveredAt,
+    announcedAt: deliveredAt,
+    lastDropReason: undefined,
+  });
+  clearSubagentPendingDelivery(subagent);
+}
+
+/** A batch member still owed its result has it in requester history: delivered. */
+export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
+  if (
+    !isSubagentPausedByYield(subagent) &&
+    subagent.expectsCompletionMessage !== false &&
+    ["pending", "in_progress", "failed", "suspended"].includes(
+      subagent.delivery?.status ?? "pending",
+    )
+  ) {
+    markDelivered(subagent, at);
+  }
+}
+
 /** The store appended the child's status to requester history; settle the owed delivery. */
 function prepareHistorySettledCompletion(
   expected: SubagentRunRecord,
@@ -133,7 +157,7 @@ function prepareHistorySettledCompletion(
   ) {
     return undefined;
   }
-  markSubagentDelivered(subagent, now);
+  markDelivered(subagent, now);
   Object.assign(ensureDeliveryState(subagent), { queueId: undefined });
   subagent.wakeOnDescendantSettle = undefined;
   return { subagent };
@@ -238,19 +262,10 @@ function mutateRequesterBatch(
     if (consumeSubagentPauseNotice(subagent)) {
       return { subagent };
     }
-    // A batch that missed its turn already has its status in requester history.
-    if (
-      !isSubagentPausedByYield(subagent) &&
-      subagent.expectsCompletionMessage === true &&
-      ["pending", "in_progress", "failed", "suspended"].includes(
-        subagent.delivery?.status ?? "pending",
-      )
-    ) {
-      markSubagentDelivered(
-        subagent,
-        (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
-      );
-    }
+    settleRequesterBatchMemberDelivery(
+      subagent,
+      (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
+    );
     return { subagent, retire: completeRequesterSettleWakeState(subagent) };
   });
   return commitCompletionMutations(database, mutations);

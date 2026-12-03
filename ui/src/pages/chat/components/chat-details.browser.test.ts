@@ -15,6 +15,7 @@ import {
   type ChatMessageCache,
 } from "../session-message-cache.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
+import { loadChatDetailsEnvironmentBody } from "./chat-details-desktop-loader.ts";
 import type { ChatDetailsSession } from "./chat-details-session.tsx";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { ChatDetails, type ChatDetailsViewProps } from "./chat-details.tsx";
@@ -141,6 +142,57 @@ afterEach(() => {
 });
 
 describe("chat Details presentation", () => {
+  it.each(["machine", "People"] as const)(
+    "shows known %s in automatically docked Details while history is pending",
+    async (section) => {
+      await page.viewport(1700, 900);
+      const { panel } = await fixture(
+        props({
+          progressCard: undefined,
+          desktopPresentation: {
+            peopleLabel: "People",
+            outputsLabel: "Outputs",
+            subagentsWorkingLabel: "Working",
+          },
+          selectedSession: {
+            key: card.sessionKey,
+            kind: "direct",
+            ...(section === "machine"
+              ? {
+                  placement: createActiveSessionPlacement({
+                    runner: { kind: "device", status: "offline" },
+                  }),
+                }
+              : {
+                  participants: [
+                    { identity: { type: "profile", id: "alex" }, label: "Alex" },
+                    { identity: { type: "profile", id: "sam" }, label: "Sam" },
+                  ],
+                }),
+          },
+        }),
+        1320,
+        false,
+        "desktop",
+        true,
+      );
+
+      await expect.poll(() => panel.classList.contains("chat-details--docked")).toBe(true);
+      if (section === "machine") {
+        // Wait for the shared lazy import rather than charging cold compilation to the DOM assertion.
+        await loadChatDetailsEnvironmentBody();
+      }
+      const selector =
+        section === "machine"
+          ? ".chat-environment__row"
+          : '[data-details-group="people"] > summary';
+      await expect
+        .poll(() => panel.querySelector(selector)?.textContent ?? "")
+        .toContain(section === "machine" ? "worker:device" : "People: 2.");
+      expect(getComputedStyle(panel).visibility).toBe("visible");
+    },
+  );
+
   it("opens a read-only machine row while session content is pending", async () => {
     const view = await fixture(
       props({

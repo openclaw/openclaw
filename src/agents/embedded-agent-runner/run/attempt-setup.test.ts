@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { startChatSendDiagnostics } from "../../../gateway/server-methods/chat-send-diagnostics.js";
@@ -20,6 +21,7 @@ import { log } from "../logger.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
+import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const resolveProviderRuntimePluginHandle = vi.hoisted(() => vi.fn());
@@ -166,19 +168,20 @@ describe("prepareEmbeddedAttemptSetup", () => {
     ).rejects.toThrow("Pass an agentId");
   });
 
-  it("hydrates recent history media from the prepared session agent workspace", async () => {
-    const workspaceDir = tempDirs.make("openclaw-attempt-history-");
-    const imagePath = path.join(workspaceDir, "photo.png");
-    await fs.writeFile(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
-    const agent = {} as {
+  function installSessionGuards(
+    workspaceDir: string,
+    outcomes?: Pick<EmbeddedRunAttemptParams, "allocateToolOutcomeOrdinal" | "onToolOutcome">,
+  ) {
+    const agent: {
       transformContext?: (messages: unknown[], signal?: AbortSignal) => Promise<unknown[]>;
-    };
+    } = {};
     const settingsManager = { getBlockImages: () => false };
     const guards = installEmbeddedAttemptContextGuards({
       activeSession: { agent, settingsManager } as never,
       agentDir: workspaceDir,
       attempt: {
         config: { agents: { entries: { marketing: { workspace: workspaceDir } } } },
+        ...outcomes,
         contextTokenBudget: 32_000,
         model: { input: ["text", "image"] },
         modelId: "gpt-5.4",
@@ -202,6 +205,39 @@ describe("prepareEmbeddedAttemptSetup", () => {
       sessionManager: {} as never,
       settingsManager: settingsManager as never,
     });
+    return { agent, guards };
+  }
+
+  it("retains the next local tool summary after two hosted results", () => {
+    const summaries = createTerminalToolPresentationTracker();
+    const { agent, guards } = installSessionGuards(tempDirs.make("openclaw-hosted-summary-"), {
+      allocateToolOutcomeOrdinal: summaries.allocateOrdinal,
+      onToolOutcome: summaries.observe,
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        providerToolResultObserver.get(agent)?.({
+          toolName: "web_search",
+          resultContentSource: "network",
+        });
+      }
+      const ordinal = summaries.allocateOrdinal();
+      summaries.observe({
+        toolCallOrdinal: ordinal,
+        terminalPresentation: "Automations scheduler status.",
+      });
+      expect(summaries.read()).toBe("Automations scheduler status.");
+      expect(ordinal).toBe(2);
+    } finally {
+      guards.remove();
+    }
+  });
+
+  it("hydrates recent history media from the prepared session agent workspace", async () => {
+    const workspaceDir = tempDirs.make("openclaw-attempt-history-");
+    const imagePath = path.join(workspaceDir, "photo.png");
+    await fs.writeFile(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
+    const { agent, guards } = installSessionGuards(workspaceDir);
     const message = attachRuntimePromptMediaFacts(
       castAgentMessage({ role: "user", content: [{ type: "text", text: "describe" }] }),
       [{ path: imagePath, contentType: "image/png" }],

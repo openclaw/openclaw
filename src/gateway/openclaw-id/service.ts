@@ -65,6 +65,8 @@ export type OpenClawIdEffects = {
    * the cut. Resolves with the number of runs it stopped.
    */
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
+  /** A committed canonical member-role reduction ends that person's work on every ingress. */
+  cancelProfileWork?: (profileId: string) => Promise<void>;
   /**
    * Closes these Gateway connections. The cause selects the close reason; it is
    * a membership removal unless the peer signed itself out.
@@ -189,16 +191,15 @@ export function createOpenClawIdService(params: {
 
   // The persisted authority, created once and not yet observed for People changes.
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
-    if (!authority) {
-      // Connection and run events can request the owner together during startup.
-      loadingAuthority ??= params.createAuthority
-        ? params.createAuthority()
-        : import("./authority.js").then(({ createOpenClawIdAuthority }) =>
-            createOpenClawIdAuthority(undefined, enabled),
-          );
-      authority = await loadingAuthority;
-    }
-    return authority;
+    // Connection and run events can request the owner together during startup.
+    loadingAuthority ??=
+      params.createAuthority?.() ??
+      import("./authority.js").then(({ createOpenClawIdAuthority }) =>
+        createOpenClawIdAuthority(undefined, enabled, async (profileId) =>
+          (await getEffects())?.cancelProfileWork?.(profileId),
+        ),
+      );
+    return (authority ??= await loadingAuthority);
   };
 
   const getAuthority = async (): Promise<OpenClawIdAuthority> => {
@@ -371,7 +372,7 @@ export function createOpenClawIdService(params: {
       const { reason: code, message } = key.refused;
       lastPublish = { state: "failed", code, message, retryable: false };
       peopleChanged();
-      return lastPublish;
+      return localPrincipals.observePublication(lastPublish);
     }
     const { signer } = key;
     const code = rebindPublication.code(enrollmentCode);
@@ -393,7 +394,7 @@ export function createOpenClawIdService(params: {
         signer,
         enrollmentCode: code,
       }));
-    lastPublish = outcome;
+    lastPublish = localPrincipals.observePublication(outcome);
     peopleChanged();
     ownerAttention.observePublication(outcome);
     // Mirror progress for this claw only: one unlinked meanwhile is gone from the record.
@@ -527,6 +528,7 @@ export function createOpenClawIdService(params: {
     authority: getAuthority,
     current: () => authority,
     enabled,
+    status: () => status,
     warn: (message) => params.log.warn(message),
   });
 

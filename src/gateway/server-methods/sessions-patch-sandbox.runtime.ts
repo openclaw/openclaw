@@ -146,7 +146,8 @@ function validateSessionPatchSandboxChange(params: {
     grantingConsent &&
     (!params.existingEntry ||
       params.patch.expectedSessionId !== params.existingEntry.sessionId ||
-      params.patch.expectedLifecycleRevision !== params.existingEntry.lifecycleRevision)
+      (params.patch.expectedLifecycleRevision ?? null) !==
+        (params.existingEntry.lifecycleRevision ?? null))
   ) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,

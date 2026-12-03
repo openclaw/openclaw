@@ -5,6 +5,8 @@ enum ChatInlineChipKind: Hashable, Sendable {
     case file
     case pullRequest
     case issue
+    /// A person the message names; drawn with their initials.
+    case person(profileID: String)
 
     var systemImage: String {
         switch self {
@@ -16,6 +18,7 @@ enum ChatInlineChipKind: Hashable, Sendable {
             #endif
         case .pullRequest: "arrow.triangle.pull"
         case .issue: "smallcircle.filled.circle"
+        case .person: "person.crop.circle"
         }
     }
 }
@@ -344,6 +347,7 @@ enum ChatMarkdownInlineChips {
         case github(kind: ChatInlineChipKind, url: URL, label: String)
         case file(ChatInlineFileReference)
         case session(URL)
+        case person(String)
     }
 
     private struct Chip {
@@ -368,7 +372,9 @@ enum ChatMarkdownInlineChips {
         for (link, range) in source.runs[\.link] {
             guard let link else { continue }
             let label = String(source[range].characters)
-            if let item = self.githubItem(link) {
+            if let profileID = ChatHumanMentions.profileID(link) {
+                chips.append(Chip(range: range, mark: .person(profileID)))
+            } else if let item = self.githubItem(link) {
                 let generated = label == link.absoluteString
                 let runs = source[range].runs
                 let plainLabel = runs.count == 1 && !self.isCode(runs.first?.inlinePresentationIntent)
@@ -430,6 +436,11 @@ enum ChatMarkdownInlineChips {
             case let .session(url):
                 var piece = AttributedString(source[chip.range])
                 piece.link = url
+                output.append(piece)
+            case let .person(profileID):
+                var piece = AttributedString(source[chip.range])
+                piece.inlinePresentationIntent = nil
+                piece[ChatInlineChipAttribute.self] = .person(profileID: profileID)
                 output.append(piece)
             case let .file(reference):
                 var piece = AttributedString(source[chip.range])
@@ -598,7 +609,21 @@ enum ChatMarkdownInlineChips {
             if let link {
                 let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
+                if case let .person(profileID) = kind {
+                    hasChip = true
+                    let name = String(attributed[range].characters)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+                    prefix = ChatInlineGlyph.initials(
+                        name,
+                        hue: OpenClawChatParticipantColors.hue(for: profileID),
+                        font: font,
+                        environment: environment)
+                        + SwiftUI.Text(verbatim: "\u{00A0}")
+                    text = text + prefix + slice.fontWeight(.semibold)
+                    continue
+                }
                 let asset: String? = switch kind {
+                case .person: nil
                 case .file: self.fileTarget(from: link).map { ChatInlineGlyph.fileAsset(for: $0.path) }
                 case .pullRequest: "inline-pullRequest"
                 case .issue: "inline-issue"

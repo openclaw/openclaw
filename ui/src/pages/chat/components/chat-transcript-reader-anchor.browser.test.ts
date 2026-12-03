@@ -436,7 +436,10 @@ it("keeps a new predecessor stable after another row's owned measurement", async
     return element;
   };
   const owned = column.appendChild(row(1, 150));
-  const retained = column.appendChild(row(2, 80));
+  const retained = column.appendChild(row(2, 150));
+  retained.style.height = "auto";
+  const message = retained.appendChild(document.createElement("div"));
+  message.style.height = "150px";
   viewport.scrollTop = 500;
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
     count: 100,
@@ -463,10 +466,11 @@ it("keeps a new predecessor stable after another row's owned measurement", async
     () => false,
   );
   prependAnchor.messageKeys = new Set(["2"]);
+  const layout = new TranscriptLayoutOwner(() => {});
   const anchor = new TranscriptReaderAnchor(
     {
       virtualizer,
-      layout: new TranscriptLayoutOwner(() => {}),
+      layout,
       offsetState: new TranscriptOffsetState(),
       renderer: { columnElement: column, queueAfterCommit: () => {} },
       initialRange: { pending: false },
@@ -484,14 +488,16 @@ it("keeps a new predecessor stable after another row's owned measurement", async
     viewport.remove();
   });
   rows.forEach((element) => anchor.observe(element));
-  await new Promise<void>((resolve) => {
-    const ready = new ResizeObserver(() => {
+  const originalSize = await new Promise<ResizeObserverEntry>((resolve) => {
+    const ready = new ResizeObserver((entries) => {
       ready.disconnect();
-      resolve();
+      resolve(entries[0]!);
     });
     onTestFinished(() => ready.disconnect());
     ready.observe(retained);
   });
+  virtualizer.resizeItem(2, layout.measureRow(retained, originalSize, virtualizer));
+  expect(virtualizer.itemSizeCache.get("2")).toBe(150);
   const top = retained.getBoundingClientRect().top;
   // The positioning owner measures and restores this row before native delivery.
   prependAnchor.capture(viewport, false, true);
@@ -515,5 +521,11 @@ it("keeps a new predecessor stable after another row's owned measurement", async
   });
   column.prepend(predecessor);
   column.style.top = "280px";
+  message.style.height = "210px";
   expect(await measured).toBe(top);
+  // The reader has seen the growth; the virtualizer still holds the earlier receipt.
+  const visible = layout.measureRow(retained, originalSize, virtualizer);
+  viewport.style.display = "none";
+  virtualizer.resizeItem(2, layout.measureRow(retained, originalSize, virtualizer));
+  expect([visible, virtualizer.itemSizeCache.get("2")]).toEqual([210, 150]);
 });

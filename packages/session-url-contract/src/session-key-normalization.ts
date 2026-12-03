@@ -5,9 +5,9 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { parseAgentSessionKeyParts, type ParsedAgentSessionKey } from "./session-key.js";
 
-// Signal group IDs (#82853) preserve one colon-free segment.
+// Signal group IDs preserve one colon-free segment.
 const SIGNAL_GROUP_ID_PATTERN = /(^|:)signal:group:([^:]+)/gi;
-// Matrix room/event IDs (#75670) preserve the tail, including nested ownership wrappers.
+// Matrix room/event IDs preserve the tail, including nested ownership wrappers.
 const MATRIX_ROOM_KEY_PATTERN = /^(?:(?:agent:[^:]*:)+:*)?matrix:(?:channel|group):/i;
 // A shared DM parent can be a named main key (including persisted custom keys).
 // Explicit channel routes must still match Matrix before preserving the $ event.

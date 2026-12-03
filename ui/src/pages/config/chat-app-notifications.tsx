@@ -12,6 +12,7 @@ import {
 } from "./chat-app-notifications-state.ts";
 import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
+import { sessionScope, sessionScopeOptions } from "./web-push-preferences.tsx";
 
 function detailLevel(value: string): WebPushDetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
@@ -48,9 +49,18 @@ export function ChatAppNotifications() {
           setting={`notifications.chatApps.enabled.${item()}`}
           disabled={disabled()}
           title={`${props.account.channelLabel} · ${props.account.senderId}`}
-          description={t("configView.notifications.chatAppsAccountHint", {
-            account: props.account.accountId,
-          })}
+          description={[
+            t("configView.notifications.chatAppsAccountHint", {
+              account: props.account.accountId,
+            }),
+            props.account.unreachable
+              ? t("configView.notifications.chatAppsUnreachable", {
+                  reason: props.account.unreachable,
+                })
+              : undefined,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
           checked={settings().enabled === true}
           onChange={(enabled) => void state.update(props.account, { enabled })}
         />
@@ -68,6 +78,21 @@ export function ChatAppNotifications() {
               ]}
               onChange={(value) =>
                 void state.update(props.account, { detailLevel: detailLevel(value) })
+              }
+            />
+            <SettingsSelectRow
+              setting={`notifications.chatApps.sessionScope.${item()}`}
+              disabled={disabled()}
+              title={t("configView.notifications.sessionScope")}
+              value={settings().sessionScope ?? "inherit"}
+              options={[
+                { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
+                ...sessionScopeOptions(),
+              ]}
+              onChange={(value) =>
+                void state.update(props.account, {
+                  sessionScope: value === "inherit" ? undefined : sessionScope(value),
+                })
               }
             />
             <For each={CHAT_APP_CATEGORIES}>

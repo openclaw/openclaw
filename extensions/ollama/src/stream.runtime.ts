@@ -41,6 +41,7 @@ import {
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_BASE_URL,
 } from "./defaults.js";
+import { isLocalOllamaBaseUrl } from "./discovery-shared.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { applyOllamaThinkingFloor } from "./model-reasoning.js";
 import { resolveOllamaBaseUrlForRun, resolveOllamaChatUrl } from "./provider-base-url.js";
@@ -70,6 +71,7 @@ import {
   createOllamaStreamCooperativeScheduler,
   throwIfOllamaStreamAborted,
 } from "./stream-scheduler.js";
+import { applyOllamaTerminalTiming } from "./stream-timing.js";
 import { normalizeOllamaToolCallName, wrapOllamaToolNames } from "./tool-name-aliases.js";
 import { normalizeOllamaToolSchema } from "./tool-schema.runtime.js";
 
@@ -278,6 +280,7 @@ function resolveUsageFallback(fallback: OllamaUsageFallback["input"]): number {
 
 type OllamaAssistantMessageBuildOptions = OllamaToolCallNameOptions & {
   sanitizeVisibleContent?: boolean;
+  localGeneration?: boolean;
 };
 
 function buildOllamaToolNameSet(tools: Tool[] | undefined): ReadonlySet<string> | undefined {
@@ -364,18 +367,7 @@ export function buildAssistantMessage(
       contextUsage,
     },
   });
-  const promptNs = asNonNegativeFiniteNumber(response.prompt_eval_duration);
-  const evalNs = asNonNegativeFiniteNumber(response.eval_duration);
-  const processingMs =
-    promptNs !== undefined && evalNs !== undefined
-      ? asNonNegativeFiniteNumber((promptNs + evalNs) / 1e6)
-      : undefined;
-  if (response.done && processingMs !== undefined) {
-    message.diagnostics = [
-      ...(message.diagnostics ?? []),
-      { type: "provider_timing", timestamp: Date.now(), details: { processingMs } },
-    ];
-  }
+  applyOllamaTerminalTiming(message, response, reportedOutputTokens, options.localGeneration);
   return message;
 }
 
@@ -759,6 +751,7 @@ function createRawOllamaStreamFn(
           const assistantMessage = buildAssistantMessage(finalResponse, modelInfo, usageFallback, {
             ...toolCallNameOptions,
             sanitizeVisibleContent: false,
+            localGeneration: localModel && !model.remote && isLocalOllamaBaseUrl(baseUrl),
           });
           closeThinkingBlock();
           closeTextBlock();
@@ -877,4 +870,3 @@ export function createConfiguredOllamaStreamFn(params: {
     ),
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -231,7 +231,11 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
     ).semantic;
   const profileFor = (config: string, group: NodeTestShardGroup) =>
     volumeDigest([config, environmentFor(group), context.runtimePolicy]);
-  const baselines = new Map<string, Map<string, Set<string>>>();
+  type RuntimeBaseline = {
+    files: Set<string>;
+    summary?: ReturnType<typeof summarizeNodeTestFiles>;
+  };
+  const baselines = new Map<string, Map<string, RuntimeBaseline>>();
   const unknownProfiles = new Set<string>();
   const pendingProfiles = new Map<string, NodeTestShardGroup[]>();
   let groups: NodeTestShardGroup[] = [];
@@ -270,16 +274,16 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
           unknownProfiles.add(profile);
           continue;
         }
-        const runtimes = baselines.get(profile) ?? new Map<string, Set<string>>();
+        const runtimes = baselines.get(profile) ?? new Map<string, RuntimeBaseline>();
         baselines.set(profile, runtimes);
         for (const entry of entries) {
           if (!entry) {
             continue;
           }
           const key = `${entry.runtime}/${entry.engine}`;
-          const files = runtimes.get(key) ?? new Set<string>();
-          entry.files.forEach((file) => files.add(file));
-          runtimes.set(key, files);
+          const baseline = runtimes.get(key) ?? { files: new Set<string>() };
+          entry.files.forEach((file) => baseline.files.add(file));
+          runtimes.set(key, baseline);
         }
       } catch {
         unknownProfiles.add(profile);
@@ -300,9 +304,10 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
         const baseline = unknownProfiles.has(profile)
           ? undefined
           : baselines.get(profile)?.get(`${selection.runtime}/${selection.engine}`);
+        // prepareBaseline finishes membership before any selected stripe reads it.
         const full =
-          baseline && selection.files.every((file) => baseline.has(file))
-            ? summarizeNodeTestFiles([...baseline])
+          baseline && selection.files.every((file) => baseline.files.has(file))
+            ? (baseline.summary ??= summarizeNodeTestFiles([...baseline.files]))
             : null;
         return [
           {
@@ -4322,6 +4327,10 @@ export function packNodeTestGroups<Group>(
   const exchange = (group: Group) => {
     for (const [leftIndex, left] of bins.entries()) {
       for (const right of bins.slice(leftIndex + 1)) {
+        // Swapping singletons only repeats the failed direct-placement checks.
+        if (left.length === 1 && right.length === 1) {
+          continue;
+        }
         for (const [leftSlot, leftGroup] of left.entries()) {
           for (const [rightSlot, rightGroup] of right.entries()) {
             const nextLeft: [Group, ...Group[]] = [...left];
@@ -4794,6 +4803,7 @@ export function packCompactNodeTestJobsToCapacity(
     runnerBackend: string;
     mainValidation?: boolean;
     estimateGroupSeconds: (group: NodeTestShardGroup) => number;
+    canShare?: (groups: NodeTestShardGroup[], timeoutMinutes: number) => boolean;
   },
 ): CompactNodeTestShard[] {
   if (jobs.length <= options.compactJobCap) {
@@ -4829,6 +4839,7 @@ export function packCompactNodeTestJobsToCapacity(
           continue;
         }
         const groups = [...first.groups, ...second.groups];
+        const timeoutMinutes = Math.min(first.timeoutMinutes ?? 60, second.timeoutMinutes ?? 60);
         const parallel = first.planConcurrency === 2 && second.planConcurrency === 2;
         const families = groups.map(compactStripeFamily).filter((family) => family !== undefined);
         const seconds = Math.ceil(
@@ -4854,6 +4865,7 @@ export function packCompactNodeTestJobsToCapacity(
                   )
                 : COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS) ||
           (parallel && testSeconds > COMPACT_SERIAL_NODE_TEST_JOB_SECONDS) ||
+          (options.canShare && !options.canShare(groups, timeoutMinutes)) ||
           (best && seconds >= best.merged.predictedSeconds!)
         ) {
           continue;
@@ -4869,7 +4881,7 @@ export function packCompactNodeTestJobsToCapacity(
             planConcurrency: parallel ? 2 : 1,
             env: { ...first.env, ...PINNED_COMPACT_GROUP_ENV },
             // A merge must not extend either contributing job's deadline.
-            timeoutMinutes: Math.min(first.timeoutMinutes ?? 60, second.timeoutMinutes ?? 60),
+            timeoutMinutes,
           },
         };
       }
@@ -5300,6 +5312,22 @@ function createCompactNodeTestShardBundles(
       compactPreparationSeconds(mode, options.runnerBackend)
     );
   };
+  const fitsRetryDeadline = (groups: NodeTestShardGroup[], timeoutMinutes?: number) => {
+    if (!priceRetry) {
+      return true;
+    }
+    const deadline =
+      timeoutMinutes ??
+      (groups.some((group) => !group.includePatterns)
+        ? COMPACT_WHOLE_NODE_TEST_TIMEOUT_MINUTES
+        : 60);
+    const mode = mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode));
+    // A hosted retry executes these children serially, even when native work overlaps.
+    const seconds =
+      groups.reduce((total, group) => total + prepareStripe(group).retrySeconds!, 0) +
+      compactPreparationSeconds(mode, "github");
+    return seconds <= deadline * 60;
+  };
   const isHostedToolingGroup = (group: NodeTestShardGroup) =>
     !group.requiresDist &&
     group.pretestBuildMode === undefined &&
@@ -5322,6 +5350,7 @@ function createCompactNodeTestShardBundles(
     (sharedFamily || hasDistinctStripeFamilies(groups)) &&
     (parallel || groups.length <= COMPACT_NODE_TEST_JOB_GROUPS) &&
     seconds(groups) <= secondsCap &&
+    fitsRetryDeadline(groups) &&
     (!parallel ||
       estimateParallelTestSeconds(groups, estimateStripeSeconds) <=
         COMPACT_SERIAL_NODE_TEST_JOB_SECONDS);
@@ -5874,7 +5903,9 @@ function createCompactNodeTestShardBundles(
                       ),
                   }),
               canShare: (groups) =>
-                groups.length <= COMPACT_NODE_TEST_JOB_GROUPS && hasDistinctStripeFamilies(groups),
+                groups.length <= COMPACT_NODE_TEST_JOB_GROUPS &&
+                hasDistinctStripeFamilies(groups) &&
+                fitsRetryDeadline(groups),
             }),
           finalJobs,
         )
@@ -5929,6 +5960,7 @@ function createCompactNodeTestShardBundles(
         runnerBackend: options.runnerBackend,
         mainValidation: options.mainValidation,
         estimateGroupSeconds: estimateStripeSeconds,
+        canShare: fitsRetryDeadline,
       });
     } else {
       throw new Error(
@@ -5951,16 +5983,8 @@ function createCompactNodeTestShardBundles(
   if (hostedTimeScale > 1) {
     const overdue = measuredJobs.find(
       (job) =>
-        Math.max(
-          job.predictedSeconds!,
-          priceRetry
-            ? job.groups.reduce(
-                (seconds, group) => seconds + prepareStripe(group).retrySeconds!,
-                0,
-              ) + compactPreparationSeconds(job.pretestBuildMode, "github")
-            : 0,
-        ) >
-        (job.timeoutMinutes ?? 60) * 60,
+        job.predictedSeconds! > (job.timeoutMinutes ?? 60) * 60 ||
+        !fitsRetryDeadline(job.groups, job.timeoutMinutes ?? 60),
     );
     if (overdue) {
       throw new Error(

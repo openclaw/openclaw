@@ -27,9 +27,12 @@ import {
 } from "./inbound-meta.text.js";
 
 const MAX_ACTIVE_GOAL_OBJECTIVE_CHARS = 200;
+export const OPTIONAL_CURRENT_MESSAGE_MARKER =
+  "[Current message - only respond if you have something useful to add]";
+
 const ACTIVE_GOAL_CONTEXT_PREFIX = "Active goal: ";
 const ACTIVE_GOAL_CONTEXT_SUFFIX =
-  " — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.";
+  " — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.";
 const INBOUND_SOURCE_MODALITIES = new Set(["text", "voice", "audio", "image", "video", "document"]);
 
 export function formatActiveGoalContext(sessionEntry?: SessionEntry): string | undefined {
@@ -72,7 +75,9 @@ function refreshActiveGoalContextText(
   if (!activeGoalContext) {
     return retained.join("\n\n");
   }
-  const markerIndex = retained.lastIndexOf(CURRENT_MESSAGE_MARKER);
+  const markerIndex = retained.findLastIndex(
+    (block) => block === CURRENT_MESSAGE_MARKER || block === OPTIONAL_CURRENT_MESSAGE_MARKER,
+  );
   // A thread marker can precede a separate inline current-message header.
   const anchorIndex =
     markerIndex >= 0
@@ -298,12 +303,13 @@ export function buildInboundMetaSystemPrompt(
 }
 
 /** Builds per-turn context with host-generated structural facts and untrusted human content. */
-export function buildInboundUserContextPrefix(
+export function buildInboundUserContext(
   ctx: TemplateContext,
   envelope?: EnvelopeFormatOptions,
   sessionEntry?: SessionEntry,
-): string {
+): { text: string; hasHistory: boolean } {
   const blocks: string[] = [];
+  let hasHistory = false;
   const appendJsonContext = (label: string, payload: unknown) => {
     blocks.push(formatContextJsonBlock(markInboundContextLabel(label), payload));
   };
@@ -518,6 +524,7 @@ export function buildInboundUserContextPrefix(
         const qualifiers = [order, relation].filter(Boolean).join(", ");
         const header = qualifiers ? `${label} (${qualifiers}):` : `${label}:`;
         blocks.push([markInboundContextLabel(header), ...lines].join("\n"));
+        hasHistory = true;
         continue;
       }
     }
@@ -553,6 +560,7 @@ export function buildInboundUserContextPrefix(
     });
     if (historyLines.length > 0) {
       blocks.push([markInboundContextLabel(historyLabel), ...historyLines].join("\n"));
+      hasHistory = true;
     }
   }
 
@@ -565,5 +573,5 @@ export function buildInboundUserContextPrefix(
     blocks.push(currentMessageContext);
   }
 
-  return blocks.join("\n\n");
+  return { text: blocks.join("\n\n"), hasHistory };
 }

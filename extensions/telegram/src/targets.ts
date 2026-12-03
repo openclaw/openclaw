@@ -1,4 +1,5 @@
 import type { ChannelMessagingAdapter } from "openclaw/plugin-sdk/core";
+import { collectErrorGraphCandidates, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 
 export type TelegramTarget = {
@@ -50,6 +51,32 @@ export function resolveTelegramDirectTarget(params: {
       }
     : undefined;
 }
+
+/** Telegram refuses a DM until the user has started the bot, and after they block it. */
+function describeTelegramDirectSendFailure(params: { error: unknown }): string | undefined {
+  const message = collectErrorGraphCandidates(params.error, (current) => [
+    current.cause,
+    current.error,
+  ])
+    .map((candidate) => formatErrorMessage(candidate))
+    .join("\n");
+  if (/bot was blocked by the user/i.test(message)) {
+    return "You blocked this Telegram bot. Unblock it in Telegram to get notifications here.";
+  }
+  if (/user is deactivated/i.test(message)) {
+    return "This Telegram account is deactivated.";
+  }
+  if (/bot can't initiate conversation with a user|chat not found/i.test(message)) {
+    return "Telegram won't let this bot message you until you open it in Telegram and press Start.";
+  }
+  return undefined;
+}
+
+/** How notifications reach one Telegram user: their DM, and why Telegram refused it. */
+export const telegramDirectMessaging = {
+  resolveDirectTarget: resolveTelegramDirectTarget,
+  describeDirectSendFailure: describeTelegramDirectSendFailure,
+};
 
 export function normalizeTelegramOutboundTarget(raw: string): string {
   const trimmed = raw.trim();

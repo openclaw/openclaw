@@ -18,7 +18,7 @@ import type { TypingController } from "./typing.js";
 type AgentDefaults = NonNullable<OpenClawConfig["agents"]>["defaults"];
 
 export type RunPreparedReplyParams = {
-  ctx: MsgContext;
+  ctx: MsgContext & { ReplyDeliveryTo?: string };
   sessionCtx: TemplateContext;
   conversation: PreparedReplyConversation;
   cfg: OpenClawConfig;

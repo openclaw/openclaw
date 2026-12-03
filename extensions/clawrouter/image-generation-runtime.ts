@@ -22,6 +22,7 @@ import {
 const MAX_EDIT_REQUEST_BYTES = 8 * 1024 * 1024;
 
 export { generateClawRouterGoogleImage } from "./image-google.js";
+export { generateClawRouterMiniMaxH3Image } from "./image-minimax-h3.js";
 
 export async function generateClawRouterImage(
   req: ImageGenerationRequest,

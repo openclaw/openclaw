@@ -256,7 +256,7 @@ struct RootTabs: View {
                 .onChange(of: layoutMode, initial: true) { _, mode in
                     self.updateSidebarLayout(mode)
                 }
-                // Single refresh owner: identity/session changes, scene activation,
+                // Single refresh owner: Gateway or agent changes, scene activation,
                 // and the periodic attention refresh all land here.
                 .task(id: self.sidebarRefreshID) {
                     guard self.scenePhase == .active else { return }
@@ -309,7 +309,6 @@ struct RootTabs: View {
     private var sidebarRefreshID: String {
         [
             self.appModel.chatViewModelIdentityID,
-            self.appModel.chatSessionKey,
             String(self.appModel.operatorAuthorityGeneration),
             self.scenePhase == .active ? "active" : "inactive",
         ].joined(separator: ":")

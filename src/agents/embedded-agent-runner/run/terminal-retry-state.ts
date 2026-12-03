@@ -3,8 +3,8 @@ import type { ConversationScribeWork } from "../../knowledge-conversation-scribe
 export const MAX_BEFORE_AGENT_FINALIZE_REVISIONS = 3;
 
 export type EmbeddedRunCompletionCheck = {
+  /** The latest plan this run saved still lists unfinished steps; reported on the run result. */
   unfinishedPlan: boolean;
-  checked: boolean;
   conversationScribe?: ConversationScribeWork;
 };
 
@@ -21,7 +21,7 @@ export type EmbeddedRunTerminalRetryState = {
 
 export function createEmbeddedRunTerminalRetryState(): EmbeddedRunTerminalRetryState {
   return {
-    completionCheck: { unfinishedPlan: false, checked: false },
+    completionCheck: { unfinishedPlan: false },
     reasoningOnlyAttempts: 0,
     emptyResponseAttempts: 0,
     textToolCallAttempts: 0,

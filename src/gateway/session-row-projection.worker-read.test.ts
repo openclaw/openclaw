@@ -78,7 +78,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function holdRowFacts(once = false) {
+function holdRowFacts(once: boolean) {
   const entered = createDeferredCore();
   const release = createDeferredCore();
   observeRowFacts(

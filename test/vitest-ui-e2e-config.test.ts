@@ -70,6 +70,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   model-catalog-partial-refresh.real-gateway model-connection-check.real-gateway
   model-add-provider-to-chat.real-gateway
   model-key-save-check.real-gateway
+  model-provider-auth-order.real-gateway
   model-provider-disconnect.real-gateway
   model-provider-remove-in-use.real-gateway
   model-picker-search.real-gateway
@@ -419,6 +420,9 @@ describe("Control UI E2E resource ownership", () => {
       )
       .toSorted();
     expectInventory(result, inventory);
+    expect(result.files).toContainEqual(
+      expect.objectContaining({ file: "ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts", phase: 1 }),
+    );
     // These HTTP/plugin fixtures share the invocation's native worker build.
     const workerBorrowers = new Set([
       "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
@@ -546,7 +550,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(64);
+      expect(parallel).toHaveLength(65);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

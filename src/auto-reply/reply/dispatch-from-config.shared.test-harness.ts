@@ -48,6 +48,9 @@ const mocks = vi.hoisted(() => ({
   tryFastApproveFromMessage: vi.fn<() => Promise<FastApproveResult>>(async () => ({
     handled: false,
   })),
+  tryRedeemChannelLinkCode: vi.fn<
+    () => Promise<{ handled: false } | { handled: true; reply: ReplyPayload }>
+  >(async () => ({ handled: false })),
 }));
 const globalMocks = vi.hoisted(() => ({
   logVerbose: vi.fn(),
@@ -321,6 +324,11 @@ vi.mock("./abort.runtime.js", async (importOriginal) => ({
 
 vi.mock("./fast-approve.runtime.js", () => ({
   tryFastApproveFromMessage: mocks.tryFastApproveFromMessage,
+}));
+
+// mock-isolation: Link-code redemption writes canonical identity state outside this dispatch fixture.
+vi.mock("./channel-link-code.runtime.js", () => ({
+  tryRedeemChannelLinkCode: mocks.tryRedeemChannelLinkCode,
 }));
 
 vi.mock("../../globals.js", async (importOriginal) => {

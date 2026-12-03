@@ -404,7 +404,7 @@ describe("WorkboardView", () => {
       container.querySelector(".workboard-card__session-marker .session-run-spinner"),
     ).toBeNull();
     expect(container.querySelector(".workboard-card__session-name")?.textContent?.trim()).toBe(
-      "Session",
+      "Untitled session",
     );
     flush();
     const trigger = expectDefined(

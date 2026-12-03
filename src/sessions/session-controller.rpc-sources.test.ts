@@ -143,7 +143,7 @@ it("cancels the exact claimed operation but retains retry custody until its prod
     expect(signal.aborted).toBe(true);
   });
   await started.promise;
-  expect(cancelSource(source.entry)).toBe(true);
+  expect(cancelSource(source.entry, undefined)).toBe(true);
   expect(isRpcSourceActive(source.entry)).toBe(false);
   source.cleanup();
   expect(rpcSourceTesting.get("active-source")).toBe(source.entry);
@@ -169,7 +169,7 @@ it("keeps byte-exact spaced protocol IDs distinct during cancellation and duplic
   const plain = reserve("run");
   const duplicate = registerSource(registration(" run ", spaced.target));
   expect(duplicate.registered).toBe(false);
-  expect(cancelSource(spaced.entry)).toBe(true);
+  expect(cancelSource(spaced.entry, undefined)).toBe(true);
   expect(plain.entry.input.abortSignal.aborted).toBe(false);
   spaced.cleanup();
   expect([...rpcSourceTesting].map(([runId]) => runId)).toEqual(["run"]);
@@ -325,7 +325,7 @@ it("retains collected siblings as retry identities after retiring cancellation u
     return run;
   });
   for (const source of originals) {
-    expect(cancelSource(source.entry)).toBe(false);
+    expect(cancelSource(source.entry, undefined)).toBe(false);
     expect(state(source.entry)).toMatchObject({ aborted: false, queued: false });
     expect(rpcSourceTesting.get(source.entry.input.protocolRunId!)).toBe(source.entry);
   }

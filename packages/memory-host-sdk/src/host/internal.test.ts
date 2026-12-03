@@ -629,6 +629,42 @@ describe("memory host SDK package internals", () => {
     }
   });
 
+  it.each([
+    { kind: "markdown", mutation: "deletion" },
+    { kind: "multimodal", mutation: "deletion" },
+    { kind: "markdown", mutation: "replacement" },
+  ] as const)("handles $mutation during the guarded $kind read", async ({ kind, mutation }) => {
+    const workspace = getTmpDir();
+    const filePath = path.join(workspace, kind === "markdown" ? "note.md" : "diagram.png");
+    await fs.writeFile(filePath, kind === "markdown" ? "hello" : "png");
+    const entry = expectDefined(
+      await buildFileEntry(filePath, workspace, multimodal),
+      "file entry",
+    );
+    const read =
+      kind === "markdown"
+        ? () => buildFileEntry(filePath, workspace)
+        : () => buildMultimodalChunkForIndexing(entry);
+    const realOpen = fs.open;
+    vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+      const handle = await realOpen(...args);
+      if (args[0] === filePath) {
+        // Change the real pathname after open, before the guarded read inspects it.
+        await fs.unlink(filePath);
+        if (mutation === "replacement") {
+          await fs.writeFile(filePath, "replacement");
+        }
+      }
+      return handle;
+    });
+
+    if (mutation === "deletion") {
+      await expect(read()).resolves.toBeNull();
+    } else {
+      await expect(read()).rejects.toMatchObject({ code: "path-mismatch" });
+    }
+  });
+
   it("builds multimodal chunks lazily and rejects changed files", async () => {
     const tmpDir = getTmpDir();
     const imagePath = path.join(tmpDir, "diagram.png");

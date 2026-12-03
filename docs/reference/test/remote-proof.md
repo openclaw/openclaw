@@ -17,20 +17,28 @@ host; expensive checks and busy or unqualified local hosts can use remote proof.
 Never execute untrusted repository tooling locally; use
 secretless fork CI or sanitized direct AWS, never credential-hydrated Testbox.
 
-Acquire only when the command is ready; reuse task-owned leases and stop them
-before handoff. Finish commands and cleanup before syncing or reusing a lease.
+Prefer a task-owned warm lease that meets the build’s memory and source-isolation
+requirements. Acquire only when the command is ready; stop the lease before
+handoff. Finish commands and cleanup before syncing or reusing a lease.
 
 Routine Linux proof defaults to Boat. The OpenClaw wrapper selects `class: fast`
 (8 vCPU / 16 GB) for new Boat leases unless sizing is explicit. The repository
 keeps `class: standard`, so direct native Crabbox uses 4 vCPU / 8 GB and other
 providers retain their existing sizing. An alternate `CRABBOX_CONFIG` also keeps
-its own sizing. `asciiBox.noEnv: true` excludes Boat account environment secrets at
-creation. `asciiBox.noSnapshots: true` disables snapshots and
+its own sizing. New AWS Linux `run` and `warmup` builds, meaning CI or release workloads or the
+repository's `openclaw-check` profile, also get `--min-memory-mib 16384`, so class fallback
+cannot select an undersized instance. Lease reuse, ready pools, exact types, `tiny` and
+`small` classes, explicit or higher configured minimums, and interactive or
+desktop workloads keep Crabbox's own sizing.
+
+`asciiBox.noEnv: true` excludes Boat account environment secrets at creation. `asciiBox.noSnapshots: true` disables snapshots and
 `asciiBox.visibility: private` keeps new VMs private. These settings do not scrub
 the VM disk or change Crabbox's configured environment allowlist. The CI and
 release workload policy tries Boat, Daytona, Azure, then AWS;
 Windows, macOS, interactive, desktop, and untrusted routes keep their own policy.
-Explicit Azure `prewarm` and `changed` jobs remain available.
+The `prewarm` and `changed` jobs use Boat `fast` (8 vCPU / 16 GB), matching
+the wrapper's normal proof size and retaining the former Azure presets' memory
+capacity. `prewarm` retains its lease; `changed` stops its lease after the check.
 
 Use the source wrapper for changed proof, rather than the retired
 `testbox-changed` job:
@@ -150,7 +158,15 @@ check.
 
 See [local commands](/reference/test/local) for focused development proof.
 
-For untrusted proof, lazily warm with `--provider aws`. Every run must set
+## Untrusted AWS builds
+
+For untrusted OpenClaw builds and tests, acquire the dedicated lease from clean,
+trusted `main` with `node scripts/crabbox-wrapper.mjs warmup --provider aws`
+and the public-network isolation flags below. The wrapper requests at least
+16 GiB at creation, including for Pond-tagged leases. If using the installed
+native client directly, pass `--min-memory-mib 16384` (or the higher required
+minimum) on `warmup`, **not** on the subsequent `run --id`. A Pond tag is not
+a size request. Every run must set
 `CRABBOX_ENV_ALLOW=CI`, pass `--provider aws --no-hydrate`, and use
 a fresh temporary remote `HOME` before installing dependencies or running
 tests. Use a newly warmed lease dedicated to that untrusted source; never reuse

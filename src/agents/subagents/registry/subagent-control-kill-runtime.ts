@@ -394,7 +394,8 @@ export async function mutateSubagentRunForKill(
       // active execution still follows the admission-then-abort sequence below.
       const preparationStop = cancelCapturedSessionControllerSource(capturedPreparation, {
         assertCurrent: killSettlement.assertClaimCurrent,
-        reason: createAgentRunDirectAbortError(),
+        reason: createAgentRunDirectAbortError("subagent-kill"),
+        cause: "subagent-kill",
         onCancelled: () => acceptance.accept(true),
       });
       acceptance.accept(preparationStop.activeCancelled > 0 && killSettlement.isCurrent());
@@ -411,7 +412,7 @@ export async function mutateSubagentRunForKill(
       if (exactRun) {
         for (const owned of captured.admissions) {
           killSettlement.assertClaimCurrent();
-          acceptance.accept(owned.interrupt(createAgentRunDirectAbortError()));
+          acceptance.accept(owned.interrupt(createAgentRunDirectAbortError("subagent-kill")));
         }
         const drained = await observeWait(
           "admission-drain",
@@ -431,7 +432,9 @@ export async function mutateSubagentRunForKill(
             owned.run !== undefined &&
             isSameSubagentRunOwner(subagentRuns.get(owned.run.runId), params.entry);
           try {
-            const interruptedRun = owned.interrupt(createAgentRunDirectAbortError())?.run;
+            const interruptedRun = owned.interrupt(
+              createAgentRunDirectAbortError("subagent-kill"),
+            )?.run;
             acceptance.accept(interruptedRun !== undefined && ownsSelectedRun);
           } finally {
             await owned.released;
@@ -559,7 +562,8 @@ export async function mutateSubagentRunForKill(
         const stopped = capturedStop
           ? cancelCapturedSessionControllerSource(capturedStop, {
               assertCurrent: killSettlement.assertClaimCurrent,
-              reason: createAgentRunDirectAbortError(),
+              reason: createAgentRunDirectAbortError("subagent-kill"),
+              cause: "subagent-kill",
               onCancelled: () => acceptance.accept(true),
             })
           : undefined;
@@ -595,6 +599,7 @@ export async function mutateSubagentRunForKill(
         if (!gatewaySourceSelection && !exactRun) {
           runtime.clearSessionQueues(
             [childSessionKey, sessionId],
+            "subagent-kill",
             target,
             selected,
             killSettlement.assertClaimCurrent,

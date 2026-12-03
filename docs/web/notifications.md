@@ -57,23 +57,46 @@ By default, approval request and resolution notifications and [OpenClaw ID accou
 
 Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
 
+**Agent finished** is sent only when an agent actually replied. A message addressed only to people doesn't start the agent, so it sends a mention but no **Agent finished**. An injected message doesn't send it either.
+
+**Sessions** chooses which sessions' **Agent finished** and agent question notifications reach you:
+
+- **Sessions involving me** (default): sessions you own, have prompted, or were mentioned in. This is the sidebar's [Involving me](/concepts/multi-user) filter for your signed-in profile, including **Hide from Involving me** and **Show in Involving me**.
+- **All sessions**: every session you can see.
+
+Either way, the Gateway rechecks that you can still see the session before it sends. Mentions and approvals that ask you personally always reach you, whatever **Sessions** is set to. Account security and **Scheduled task failures** aren't about one session, so **Sessions** doesn't apply to them. **Sessions** is an account default shared by browsers and chat apps; an installed app or a linked chat account can override it.
+
+Automation runs never send **Agent finished**, in browsers or chat apps. That covers runs in an automation's own session and runs an automation starts in an existing conversation. When you send a message into that run, its reply counts as an ordinary reply and notifies normally. A failed automation still alerts through **Scheduled task failures**.
+
 The detail levels are:
 
-- **Private** — generic attention text only.
-- **Names only** — may include a sanitized person, session, device, agent, task, or automation label.
-- **Detailed** — currently uses the same bounded, sanitized producer-owned labels. Message excerpts, raw prompts, command arguments, output, environment values, and errors never enter the push payload.
+- **Private** — a generic title, such as "Agent finished" or "Approval requested", and generic text only.
+- **Names only** — the title is the session's label. Without one, the title is the agent's name, "OpenClaw ID", or the automation's name. The text may include a sanitized person, device, task, or automation label.
+- **Detailed** — adds a short description of what happened, drawn from the conversation:
+  - **Agent finished**: one or two sentences from the [utility model](/gateway/config-agents/models) on what the agent did and whether anything is needed from you.
+  - **Agent has a question**: the question itself when it is short, otherwise a one-line gist from the utility model.
+  - **Someone mentions me**: a short excerpt of the mentioning message.
+  - **Approval requested**: the command, or the plugin approval's title.
 
-For browser **Agent finished** alerts, **Names only** and **Detailed** include the
-current explicit session label when the event has exactly one authoritative
-session target and the browser can read it. The label is sanitized and bounded
-by the existing notification-label policy. Unnamed sessions, multiple targets,
-and unavailable label metadata retain the agent-only fallback. Raw session keys,
-generated titles, and message text are never used as label fallbacks. **Private**
-remains generic. This does not change native macOS or mobile notifications.
+Detailed text is flattened to plain text, bounded, and passed through the same sanitizer as approval commands, which redacts secrets. The summary prompt tells the model never to include tool output, file contents, or secrets. Raw prompts, tool output, environment values, and errors never enter a notification at any level.
+
+The Gateway generates at most one summary per notification, only after a recipient with **Detailed** passes the access recheck, and reuses it for every browser and chat app. It waits at most 4 seconds. On a timeout, a refusal by the session owner's model policy, a disabled utility model, or any error, the notification is sent with the **Names only** wording instead; nothing retries. Summaries use the configured utility model chain, including its fallbacks, inside that same bound.
+
+For **Agent finished**, question, and approval alerts, **Names only** and **Detailed**
+use the current explicit session label as the title when the event has exactly one
+authoritative session target and the recipient can read it. Mentions use the
+mentioned conversation's title. The label is sanitized and bounded by the existing
+notification-label policy. Unnamed sessions, multiple targets, and unavailable
+label metadata fall back to the agent's display name, then its id. Raw session keys,
+generated titles, and message text are never used as label fallbacks. Browser
+approval alerts are titled with the agent's name. **Private** remains generic. This
+does not change native macOS or mobile notifications.
 
 On iPhone and iPad, Web Push is available only after two steps. First, install the Control UI with **Share → Add to Home Screen**. Then open that installed app. A normal Safari tab remains usable for the Control UI. In that tab, the Notifications page reports the install requirement. It does not attempt to dereference an unavailable `PushManager`.
 
 **Test all browsers** asks the Gateway to push a test message to every registered browser subscription. Tests intentionally check transport only. Approval requests are targeted to authorized device bindings. **Unsubscribe** removes the current browser's endpoint from the Gateway only when its paired device and user profile still own the subscription. It then unsubscribes locally. Reconnecting under another profile can transfer the browser subscription only with its existing subscription keys. Knowing an endpoint alone cannot change its owner or remove it.
+
+Browser notifications open inside the browser that subscribed. A browser that subscribed through the OpenClaw ID loader opens the page on the claw's OpenClaw ID address without a Gateway handoff. Otherwise it would be switched to `gateway.publicOrigin`, which it may not be able to reach.
 
 The Gateway sends Web Push directly to the browser vendor's push service. This works with a self-hosted Gateway and does not use the OpenClaw-hosted iOS relay.
 
@@ -81,7 +104,7 @@ The Gateway sends Web Push directly to the browser vendor's push service. This w
 
 After subscribing in a supported browser or installed Control UI PWA, turn on **Someone mentions me** under **Settings → Notifications**. The category is **off by default** and requires a signed-in Gateway profile. Account defaults can enable it across your devices. The current browser can override or mute it. These category controls appear for subscribed web clients, not the native macOS notification settings.
 
-Only browsers bound to the mentioned profile receive the alert. Each delivery rechecks the device, current profile and role, read scope, and session visibility. It then applies the category setting, quiet hours, and agent filter. Being online is not required. With **Private** detail, the alert says only that someone mentioned you in a conversation. **Names only** and **Detailed** may include the sanitized sender and session labels, never the message excerpt. Selecting it opens the session through the normal authenticated Control UI route.
+Only browsers bound to the mentioned profile receive the alert. Each delivery rechecks the device, current profile and role, read scope, and session visibility. It then applies the category setting, quiet hours, and agent filter. Being online is not required. With **Private** detail, the alert says only that someone mentioned you in a conversation. **Names only** may include the sanitized sender and session labels. **Detailed** adds a short, sanitized excerpt of the message. Selecting it opens the session through the normal authenticated Control UI route.
 
 Your [mentions Inbox](/concepts/multi-user#temporary-mentions-inbox) does not depend on Web Push permission or this setting. Its entries and dismissals survive Gateway restarts within the seven-day retention window. Opening the Inbox, reconnecting, or restarting the Gateway does not resend old entries as browser notifications. The service worker shows browser alerts. The live Inbox update does not create a second OS notification. Human mention alerts are not implemented through the native macOS or iOS/Android push paths.
 
@@ -106,15 +129,56 @@ Open **Settings → Notifications → Chat apps**. Each linked account is listed
 - Every account is **off** until you turn it on, including approval requests. A link establishes who you are; it is not consent to receive messages there.
 - Categories use your **Account defaults** unless the account overrides them. Quiet hours and the agent filter always come from the account defaults.
 - **Message detail** defaults to **Private** for chat apps, whatever the browser default is. Private messages say only what happened, such as "An agent has a question for you."
-- When the Gateway has a `gateway.publicOrigin`, each message ends with a link to the conversation, question, approval, or automation in the Control UI.
+- Each message links to the conversation, question, approval, or automation in the Control UI. The link's address is chosen when the message is sent:
+  - While [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access) serves the claw, the link uses the claw's OpenClaw ID address, `https://<name>-<account tag>.<loaderDomain>`. That means the claw is linked, its tunnel is running, its keys are accepted, and Discovery hasn't replaced its binding.
+  - Otherwise, the link uses `gateway.publicOrigin`.
+  - Without either, the message has no link.
 
-Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail and are logged once; OpenClaw does not retry them.
+  Both addresses keep `gateway.controlUi.basePath`, because the loader forwards paths and queries to the Gateway unchanged. A signed-out browser signs in first and then opens the linked page.
+
+### Message layout
+
+Chat app messages use OpenClaw's channel-neutral [message presentation](/plugins/message-presentation): a bold title that links into the Control UI, then the body. The title follows the detail level as described above. The chat bot already shows which agent is writing, so the message doesn't repeat it. The title opens the conversation, the question, or the approval. It only opens the Control UI; approving, denying, or answering never happens in the chat app. Without a link, such as when the Gateway has no public address, the title is plain bold text.
+
+Each channel renders the presentation natively where it can. For example, an **Agent finished** message at **Detailed** arrives in Slack as these blocks:
+
+```json
+[
+  {
+    "type": "section",
+    "text": {
+      "type": "mrkdwn",
+      "text": "*<https://claw.example/chat/research/login-fix|Login fix>*"
+    }
+  },
+  {
+    "type": "section",
+    "text": {
+      "type": "mrkdwn",
+      "text": "Fixed the redirect loop and pushed the branch. Nothing is needed from you."
+    }
+  }
+]
+```
+
+Telegram sends a bold link as the title, and Discord a bold Markdown link in message components. Session titles and summaries are escaped for each channel, so their punctuation shows as written and cannot break the link. A channel without rich message support receives the same content as plain text:
+
+```text
+Login fix
+Fixed the redirect loop and pushed the branch. Nothing is needed from you.
+https://claw.example/chat/research/login-fix
+```
+
+Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
+
+When a linked account can't be reached, its row under **Chat apps** says why, for example **Not delivered: Telegram won't let this bot message you until you open it in Telegram and press Start.** The Gateway logs the reason once, when it first appears, and clears it when a later message to that account succeeds. A reason that comes from a refused send is kept in Gateway memory, so after a restart it shows again only once the next send is refused. A link the channel can never reach, such as a Telegram username instead of the numeric user ID, shows its reason right away.
 
 Before every message, the Gateway rechecks that the link still exists, that your profile still exists, and that your current named operator role grants the notification's scopes and your current access to the session. Chat app delivery starts from a person, not a paired device, so it uses the profile's role only. Without named operator roles (`gateway.roles`), only alerts that need no access, such as the OpenClaw ID owner alert, are sent.
 
 Some notifications are skipped because you already see them:
 
 - The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
+- For **Agent finished**, the chat conversation the run's reply went to. A turn you start from a Slack DM already answers you there, so it sends no extra Slack DM; a turn you start from the Control UI in the same session still does, and so does a turn answered in a Slack channel. Browser notifications are unaffected.
 - Any session you are currently viewing in the Control UI.
 - Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
 
@@ -152,7 +216,7 @@ A row already in the Inbox when the Gateway starts is not sent again, so a resta
 
 ## Enable notifications in the macOS app
 
-The macOS app also asks automatically on your first chat send, but only while permission is **Not requested**. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.
+While permission is **Not requested**, the macOS app also asks automatically after the reply to your first chat message finishes, or right away when you start a session in the background. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.
 
 1. Open **Settings → Notifications** in the OpenClaw macOS app.
 2. Select **Enable notifications** while the permission shows **Not requested**.
@@ -208,6 +272,16 @@ subscribe again. Other failures retain the subscription. Failed events are not
 automatically retried; `retry=false` records that decision. A cleanup warning
 means removal failed, so the stale subscription may be attempted on the next
 event. Correct the reported storage problem before testing again.
+
+### A chat app account says Not delivered
+
+The reason comes from the chat app. For Telegram:
+
+- **Open it in Telegram and press Start**: you have never started this bot, so Telegram refuses to let it message you. Open the bot, press **Start**, and the next notification arrives. Linking through a DM pairing approval or a `link` code already does this, because you messaged the bot to link.
+- **You blocked this Telegram bot**: unblock the bot in Telegram.
+- **Use the numeric user ID**: the account was linked by username. Telegram bots can't open a DM by username; link the numeric user ID instead.
+
+In a [multi-account Telegram setup](/channels/telegram#multi-agent-account-ownership), each bot is a separate account: starting one bot does not let another message you.
 
 ### Tests arrive but approval requests do not
 

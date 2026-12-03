@@ -108,7 +108,7 @@ import { collectTelegramStatusIssues } from "./status-issues.js";
 import {
   normalizeTelegramChatId,
   parseTelegramTarget,
-  resolveTelegramDirectTarget,
+  telegramDirectMessaging,
 } from "./targets.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
 import {
@@ -382,7 +382,7 @@ export const telegramPlugin = createChatChannelPlugin({
       captureBoundConversationPermissions: captureTelegramBoundConversationPermissions,
       prepareOutboundConversationPermissionKeys: prepareTelegramOutboundConversationPermissionKeys,
       normalizeTarget: normalizeTelegramMessagingTarget,
-      resolveDirectTarget: resolveTelegramDirectTarget,
+      ...telegramDirectMessaging,
       resolveInboundConversation: ({ to, conversationId, threadId }) =>
         resolveTelegramInboundConversation({ to, conversationId, threadId }),
       resolveDeliveryTarget: resolveTelegramDeliveryTarget,
@@ -864,4 +864,3 @@ export const telegramPlugin = createChatChannelPlugin({
   },
   outbound: telegramChannelOutbound,
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
