@@ -8140,6 +8140,7 @@ class ChatController internal constructor(
           else -> visibleRemaining
         }
       val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
+
       suspend fun readOlder(limit: Int): ChatHistory =
         readPage(cursor, limit, null).also {
           if (it.sessionId != tail.sessionId || it.isDelta || it.olderCursor in seen) throw InvalidHistoryCursor()
