@@ -14,7 +14,7 @@ export function resolveEmbeddedSessionContextLimits(
   if (params.operation === "settled-tool-finalization") {
     // The finalizer answers for this turn alone under its own cache key, so its request may be
     // cut without breaking any append-only prefix. It stays within eight bytes per budget token
-    // and trades result bodies for the turn's request when screenshots fill it (#178300).
+    // and trades result bodies for the turn's request when screenshots fill it.
     return {
       maxBytes: Math.min(
         HISTORY_GUARD_BYTES,

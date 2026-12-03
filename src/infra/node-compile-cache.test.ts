@@ -100,6 +100,29 @@ it("does not activate native bytecode caching when disabled", async () => {
   await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("still scopes an inherited Gateway cache without a real launcher channel", async () => {
+  const root = await fileTree();
+  const { stdout } = await evalModule(
+    `
+    import { resolveOpenClawCompileCacheRespawnEnv } from ${JSON.stringify(helperUrl.href)};
+    const env = resolveOpenClawCompileCacheRespawnEnv({
+      directory: ${JSON.stringify(path.join(root, "candidate-cache"))},
+      foregroundGateway: true,
+    });
+    process.stdout.write(JSON.stringify(env));
+  `,
+    {
+      NODE_COMPILE_CACHE: path.join(root, "inherited-cache"),
+      OPENCLAW_LAUNCHER_IPC: "1",
+    },
+  );
+  expect(JSON.parse(stdout)).toMatchObject({
+    NODE_DISABLE_COMPILE_CACHE: "1",
+    OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: "gateway",
+    NODE_COMPILE_CACHE: path.join(root, "candidate-cache"),
+  });
+});
+
 async function maintainCompileCache(directory: string) {
   await run(process.execPath, [modulePath, "--maintain", directory], { env: {} });
 }

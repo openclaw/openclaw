@@ -167,7 +167,7 @@ function classifyIMessageSelfChat(
   const chatIdentifier = normalizeIMessageHandle(message.chat_identifier ?? "") || undefined;
   const destination = normalizeIMessageHandle(message.destination_caller_id ?? "") || undefined;
   const matchesThread = !isGroup && chatIdentifier != null && senderNormalized === chatIdentifier;
-  // A missing destination is ambiguous: ordinary DM rows can also match their sender (#63980).
+  // A missing destination is ambiguous: ordinary DM rows can also match their sender.
   return {
     isSelfChat: matchesThread && destination != null && destination === senderNormalized,
     isAmbiguousSelfThread: matchesThread && destination == null,

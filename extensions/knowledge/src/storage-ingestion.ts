@@ -11,6 +11,7 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
+import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
@@ -408,8 +409,10 @@ export class StorageIngestion extends StorageLifecycle {
       const publication: Plan | DuplicateRememberPlan = JSON.parse(prior.plan);
       const records = publication.records ?? ("record" in publication ? [publication.record] : []);
       const fullMatch = prior.intent === expected;
+      const partialDate = input.items.some((item) => isOccurrencePeriod(item.occurred_at));
       const batchMatch =
         !fullMatch &&
+        !partialDate &&
         !prefixed &&
         !publication.rememberPlan &&
         Boolean(receipt.items?.length) &&
@@ -446,7 +449,8 @@ export class StorageIngestion extends StorageLifecycle {
             "duplicateOnly" in publication,
           );
         }
-        if (fullMatch) {
+        // An older month- or year-only receipt did not certify which passage matched.
+        if (fullMatch && !partialDate) {
           const decisions = recordedRememberPlan(input, receipt, records);
           if (decisions) {
             return rememberOutput(decisions, restored);
