@@ -183,7 +183,7 @@ it("keeps agent visibility same-agent-only for cross-agent owned child rows", ()
     allowed: false,
     status: "forbidden",
     error:
-      "Session list visibility is restricted. Set tools.sessions.visibility=all to allow cross-agent access; use tools.agentToAgent to restrict permitted agent pairs.",
+      "Session list visibility is restricted. Set agents.entries.<id>.tools.sessions.visibility=all for the requesting agent, or tools.sessions.visibility=all if that agent has no override. Use tools.agentToAgent to restrict permitted agent pairs.",
   });
 });
 
