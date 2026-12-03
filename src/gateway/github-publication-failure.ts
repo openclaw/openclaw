@@ -113,6 +113,17 @@ export class GitHubPublicationWorkspaceChangedError extends GitHubPublicationKno
 }
 
 /** The session worktree has a branch checked out other than the branch this session publishes. */
+/** Publication probes `git var GIT_ATTR_*`; Git added those variables in 2.42, and an older binary is a host limit. */
+export class GitHubPublicationUnsupportedGitError extends GitHubPublicationKnownFailure {
+  constructor() {
+    super("This Git version does not support the attribute probes publication uses.", {
+      code: "unavailable",
+      nextAction:
+        "Upgrade Git to 2.42 or newer (`git var GIT_ATTR_GLOBAL` and `git var GIT_ATTR_SYSTEM` need it), then request publication again. Nothing was published and the workspace is unchanged.",
+    });
+  }
+}
+
 export class GitHubPublicationSessionBranchMismatchError extends GitHubPublicationKnownFailure {
   constructor(branches: { session: string; checkedOut: string }) {
     const { session, checkedOut } = branches;
