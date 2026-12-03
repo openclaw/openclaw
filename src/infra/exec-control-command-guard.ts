@@ -57,6 +57,30 @@ function isExecApprovalShellCommand(raw: string): boolean {
   );
 }
 
+// A command whose syntax the explainer could not verify still names a guarded command in
+// its raw text. Fail closed on that name instead of answering "unknown".
+const RAW_CONTROL_COMMAND_PATTERNS: ReadonlyArray<
+  readonly [UnsafeExecControlShellCommandKind, RegExp]
+> = [
+  [
+    "approve",
+    /\/approve(?:@[^\s]+)?\s+[A-Za-z0-9][A-Za-z0-9._:-]*\s+(?:allow-once|allow-always|always|deny)\b/iu,
+  ],
+  ["channel-login", /\bopenclaw\s+(?:channels|channel)\s+login\b/iu],
+  ["live-state-sqlite", /\bsqlite3(?:\.exe|\.cmd)?\b/iu],
+];
+
+function detectUnanalyzedExecControlShellCommand(
+  rawCommand: string,
+): UnsafeExecControlShellCommandKind | null {
+  for (const [kind, pattern] of RAW_CONTROL_COMMAND_PATTERNS) {
+    if (pattern.test(rawCommand)) {
+      return kind;
+    }
+  }
+  return null;
+}
+
 function normalizeCommandBaseName(token: string | undefined): string {
   if (!token) {
     return "";
@@ -273,13 +297,20 @@ export async function detectUnsafeExecControlShellCommand(
 ): Promise<UnsafeExecControlShellCommandKind | null> {
   const rawCommand = command.trim();
   let explanation: CommandExplanation | null = null;
+  let analysisIncomplete = false;
   try {
     explanation = await explainShellCommand(rawCommand);
   } catch (error) {
     if (error instanceof CommandExplanationWorkLimitError) {
-      return "incomplete-analysis";
+      // The work limit is an analysis failure; a raw control keyword still decides the verdict.
+      return detectUnanalyzedExecControlShellCommand(rawCommand) ?? "incomplete-analysis";
     }
     // Fall back to line-local shell splitting below.
+    analysisIncomplete = true;
+  }
+  if (!explanation?.ok) {
+    // Partial or failed syntax analysis cannot prove the command is safe.
+    analysisIncomplete = true;
   }
   const argvCandidates = (() => {
     if (explanation?.ok) {
@@ -288,7 +319,11 @@ export async function detectUnsafeExecControlShellCommand(
     }
     return normalizeStringEntries(rawCommand.split(/\r?\n/)).flatMap((line) => {
       const argv = splitShellArgs(line);
-      return argv ? buildCommandPayloadArgvCandidates(argv) : [[line]];
+      if (!argv) {
+        analysisIncomplete = true;
+        return [[line]];
+      }
+      return buildCommandPayloadArgvCandidates(argv);
     });
   })();
   const controlCandidates = uniqueStrings(argvCandidates.map((argv) => argv.join(" ")));
@@ -305,7 +340,7 @@ export async function detectUnsafeExecControlShellCommand(
       return "live-state-sqlite";
     }
   }
-  return null;
+  return analysisIncomplete ? detectUnanalyzedExecControlShellCommand(rawCommand) : null;
 }
 
 function rejectIncompleteCommandAnalysis(

@@ -1,12 +1,41 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   detectUnsafeExecControlShellCommand,
   rejectUnsafeExecControlShellCommand,
+  rejectUnsafeExecLiveStateSqliteShellCommand,
 } from "./exec-control-command-guard.js";
 
 function nestedCommandSubstitution(inner: string, depth: number): string {
   return "$( ".repeat(depth) + inner + " )".repeat(depth);
 }
+
+// Wrapper forms a dispatch wrapper can put in front of a guarded command. Every form
+// carries the command's argv, so all three guards must unwrap it.
+const wrapperForms: ReadonlyArray<readonly [string, (command: string) => string]> = [
+  ["time", (command) => `time ${command}`],
+  ["time -p", (command) => `time -p ${command}`],
+  ["nice -n", (command) => `nice -n 10 ${command}`],
+  ["nice adjustment", (command) => `nice -10 ${command}`],
+  ["ionice", (command) => `ionice -c2 -n7 ${command}`],
+  ["ionice separated", (command) => `ionice -c 2 -n 7 ${command}`],
+  ["timeout", (command) => `timeout 5s ${command}`],
+  ["timeout -k", (command) => `timeout -k 1 5 ${command}`],
+  ["nohup", (command) => `nohup ${command}`],
+  ["stdbuf -oL", (command) => `stdbuf -oL ${command}`],
+  ["stdbuf separated", (command) => `stdbuf -o L ${command}`],
+  ["setsid", (command) => `setsid ${command}`],
+  ["setsid -f", (command) => `setsid -f ${command}`],
+  ["flock -x", (command) => `flock -x /tmp/exec-guard.lock ${command}`],
+  ["flock bare", (command) => `flock /tmp/exec-guard.lock ${command}`],
+  ["xargs", (command) => `xargs -I{} ${command}`],
+  ["xargs arg-file", (command) => `xargs -a /tmp/exec-guard-args ${command}`],
+  ["eval", (command) => `eval '${command}'`],
+  ["heavy-run", (command) => `heavy-run ${command}`],
+  ["heavy-nice", (command) => `heavy-nice ${command}`],
+];
 
 describe("exec control command guard", () => {
   it("rejects a control command below deeply nested command substitutions", async () => {
@@ -26,4 +55,148 @@ describe("exec control command guard", () => {
       /exceeds the command explanation work limit/,
     );
   });
+
+  it.each(wrapperForms)("detects /approve behind a %s wrapper", async (_name, wrap) => {
+    await expect(
+      detectUnsafeExecControlShellCommand(wrap("/approve abc123 allow-once")),
+    ).resolves.toBe("approve");
+  });
+
+  it.each(wrapperForms)("detects channel login behind a %s wrapper", async (_name, wrap) => {
+    await expect(
+      detectUnsafeExecControlShellCommand(wrap("openclaw channels login --channel whatsapp")),
+    ).resolves.toBe("channel-login");
+  });
+
+  it.each(wrapperForms)(
+    "keeps ordinary commands behind a %s wrapper allowed",
+    async (_name, wrap) => {
+      await expect(detectUnsafeExecControlShellCommand(wrap("echo hi"))).resolves.toBeNull();
+    },
+  );
+
+  it("detects nested wrappers and shell chain constructs", async () => {
+    await expect(
+      detectUnsafeExecControlShellCommand("time nice -n 5 /approve abc123 deny"),
+    ).resolves.toBe("approve");
+    await expect(
+      detectUnsafeExecControlShellCommand(
+        "timeout 5 setsid openclaw channels login --channel whatsapp",
+      ),
+    ).resolves.toBe("channel-login");
+    await expect(
+      detectUnsafeExecControlShellCommand("echo hi; time /approve abc123 allow-once"),
+    ).resolves.toBe("approve");
+    await expect(
+      detectUnsafeExecControlShellCommand("echo start && eval 'openclaw channels login'"),
+    ).resolves.toBe("channel-login");
+  });
+
+  it("keeps the unwrapped verdict of an ordinary chain", async () => {
+    await expect(
+      detectUnsafeExecControlShellCommand("echo hi; time echo done"),
+    ).resolves.toBeNull();
+    await expect(
+      detectUnsafeExecControlShellCommand("xargs echo /approve abc123"),
+    ).resolves.toBeNull();
+    await expect(detectUnsafeExecControlShellCommand("ionice -p 1234")).resolves.toBeNull();
+  });
+
+  it("fails closed when the syntax cannot be analyzed", async () => {
+    await expect(
+      detectUnsafeExecControlShellCommand('/approve abc123 allow-once "unterminated'),
+    ).resolves.toBe("approve");
+    await expect(
+      detectUnsafeExecControlShellCommand('openclaw channels login "unterminated'),
+    ).resolves.toBe("channel-login");
+    await expect(
+      detectUnsafeExecControlShellCommand(
+        nestedCommandSubstitution("sqlite3 /state/state/openclaw.sqlite", 11_000),
+      ),
+    ).resolves.toBe("live-state-sqlite");
+    // No guarded command name in the raw text: the verdict stays "unknown".
+    await expect(detectUnsafeExecControlShellCommand('echo hi "unterminated')).resolves.toBeNull();
+  });
+
+  describe.skipIf(process.platform === "win32")(
+    "wrapped live OpenClaw state SQLite targets",
+    () => {
+      const tempDirs = createTempDirTracker();
+
+      afterEach(() => {
+        tempDirs.cleanup();
+      });
+
+      function databaseFixture() {
+        const root = tempDirs.make("openclaw-exec-guard-wrapper-");
+        const stateDir = path.join(root, "state");
+        const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+        fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+        fs.writeFileSync(databasePath, "fixture");
+        return { root, stateDir, databasePath };
+      }
+
+      it.each(wrapperForms)("detects a sqlite3 target behind a %s wrapper", async (_name, wrap) => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+
+        await expect(
+          detectUnsafeExecControlShellCommand(wrap(direct), { stateDir, workdir: root }),
+        ).resolves.toBe("live-state-sqlite");
+        // Negation control: the same command without the wrapper keeps its verdict.
+        await expect(
+          detectUnsafeExecControlShellCommand(direct, { stateDir, workdir: root }),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it.each(wrapperForms)("keeps an ordinary wrapped command allowed", async (_name, wrap) => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const direct = `cat ${JSON.stringify(databasePath)}`;
+
+        await expect(
+          detectUnsafeExecControlShellCommand(wrap(direct), { stateDir, workdir: root }),
+        ).resolves.toBeNull();
+      });
+
+      it("detects nested wrappers, chain constructs, and a wrapped offline copy", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
+        const context = { stateDir, workdir: root };
+
+        await expect(
+          detectUnsafeExecControlShellCommand(`time nice -n 5 ${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`timeout 5 env FOO=1 ${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`echo hi; nohup ${direct}`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`cd /tmp && eval '${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(`timeout 5 ${direct}; echo done`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `time sqlite3 /tmp/exec-guard-snapshot.sqlite`,
+            context,
+          ),
+        ).resolves.toBeNull();
+      });
+
+      it("rejects a wrapped target whose syntax cannot be analyzed", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+
+        await expect(
+          rejectUnsafeExecLiveStateSqliteShellCommand(
+            `time sqlite3 ${JSON.stringify(databasePath)} "unterminated`,
+            context,
+          ),
+        ).rejects.toThrow(/external sqlite3 cannot open databases/);
+      });
+    },
+  );
 });

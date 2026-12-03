@@ -11,6 +11,7 @@ import {
 import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
+import { parseInlineOptionToken } from "../inline-option-token.js";
 import {
   isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
@@ -35,34 +36,220 @@ function commandArgvKey(argv: readonly string[]): string {
   return argv.join("\0");
 }
 
+// Wrappers whose payload the guard's command candidates must see through. The
+// dispatch-wrapper owner (dispatch-wrapper-resolution.ts) tables the wrappers exec
+// approval resolves; it marks `ionice`, `setsid`, and combined `stdbuf -oL` blocked and
+// does not model the command behind `xargs`, `eval`, or the host `heavy-*` runners.
+// Widening that owner would change approval policy, so the guard-scoped grammar lives
+// here. A wrapper option the grammar does not model stays unresolved, never guessed.
+const MAX_WRAPPER_PAYLOAD_DEPTH = 32;
+
+type WrapperPayloadGrammar = {
+  flagOptions?: ReadonlySet<string>;
+  optionsWithValue?: ReadonlySet<string>;
+  optionalInlineValueOptions?: ReadonlySet<string>;
+  nonExecutingOptions?: ReadonlySet<string>;
+};
+
+const IONICE_TARGET_OPTIONS = new Set(["-P", "-p", "-u", "--pgid", "--pid", "--uid"]);
+
+const WRAPPER_PAYLOAD_GRAMMARS = new Map<string, WrapperPayloadGrammar>([
+  [
+    "ionice",
+    {
+      flagOptions: new Set(["-V", "-h", "-t", "--help", "--ignore", "--version"]),
+      optionsWithValue: new Set(["-c", "-n", "--class", "--classdata", ...IONICE_TARGET_OPTIONS]),
+      // -p/-P/-u act on a running process instead of starting a command.
+      nonExecutingOptions: IONICE_TARGET_OPTIONS,
+    },
+  ],
+  [
+    "setsid",
+    {
+      flagOptions: new Set(["-c", "-f", "-w", "--ctty", "--fork", "--wait"]),
+      nonExecutingOptions: new Set(["-V", "-h", "--help", "--version"]),
+    },
+  ],
+  [
+    // The dispatch owner resolves the separated `stdbuf -o L` form but not `-oL`.
+    "stdbuf",
+    {
+      optionsWithValue: new Set(["-e", "-i", "-o", "--error", "--input", "--output"]),
+    },
+  ],
+  [
+    "xargs",
+    {
+      flagOptions: new Set([
+        "-0",
+        "-l",
+        "-o",
+        "-p",
+        "-r",
+        "-t",
+        "-x",
+        "--exit",
+        "--interactive",
+        "--no-run-if-empty",
+        "--null",
+        "--open-tty",
+        "--verbose",
+      ]),
+      optionsWithValue: new Set([
+        "-E",
+        "-I",
+        "-L",
+        "-P",
+        "-a",
+        "-d",
+        "-n",
+        "-s",
+        "--arg-file",
+        "--delimiter",
+        "--eof",
+        "--max-args",
+        "--max-chars",
+        "--max-lines",
+        "--max-procs",
+        "--process-slot-var",
+        "--replace",
+      ]),
+      // Legacy -i/-e bind an optional value attached to the same token (`-i{}`).
+      optionalInlineValueOptions: new Set(["-e", "-i"]),
+    },
+  ],
+  // The host heavy-* runners publish no option grammar; only the plain
+  // `heavy-run <command>` form resolves, and an option-bearing form stays unresolved.
+  ["heavy-nice", {}],
+  ["heavy-run", {}],
+]);
+
+function scanWrapperPayloadCommandArgv(
+  argv: string[],
+  grammar: WrapperPayloadGrammar,
+): string[] | null {
+  let index = 1;
+  while (index < argv.length) {
+    const token = argv[index]?.trim() ?? "";
+    if (!token) {
+      return null;
+    }
+    if (token === "--") {
+      index += 1;
+      break;
+    }
+    if (token === "-" || !token.startsWith("-")) {
+      break;
+    }
+    if (token.startsWith("--")) {
+      const { name } = parseInlineOptionToken(token);
+      if (grammar.nonExecutingOptions?.has(name)) {
+        return null;
+      }
+      if (grammar.flagOptions?.has(name)) {
+        index += 1;
+        continue;
+      }
+      if (grammar.optionsWithValue?.has(name)) {
+        index += token.includes("=") ? 1 : 2;
+        continue;
+      }
+      return null;
+    }
+    let cursor = 1;
+    let step = 1;
+    while (cursor < token.length) {
+      const name = `-${token[cursor] ?? ""}`;
+      if (grammar.nonExecutingOptions?.has(name)) {
+        return null;
+      }
+      if (grammar.flagOptions?.has(name)) {
+        cursor += 1;
+        continue;
+      }
+      if (grammar.optionalInlineValueOptions?.has(name)) {
+        cursor = token.length;
+        continue;
+      }
+      if (grammar.optionsWithValue?.has(name)) {
+        if (cursor < token.length - 1) {
+          cursor = token.length;
+          continue;
+        }
+        step = 2;
+        cursor += 1;
+        continue;
+      }
+      return null;
+    }
+    index += step;
+  }
+  return index < argv.length ? argv.slice(index) : null;
+}
+
+/** The command argv behind one transparent wrapper level, or null while it stays hidden. */
+function resolveWrapperPayloadCommandArgv(argv: string[]): string[] | null {
+  const unwrapped = unwrapKnownDispatchWrapperInvocation(argv);
+  if (unwrapped.kind === "unwrapped") {
+    return unwrapped.argv.length > 0 ? unwrapped.argv : null;
+  }
+  const grammar = WRAPPER_PAYLOAD_GRAMMARS.get(normalizeExecutableToken(argv[0] ?? ""));
+  return grammar ? scanWrapperPayloadCommandArgv(argv, grammar) : null;
+}
+
+/** Shell payloads that `eval` carries as a string, split back into argv. */
+function resolveEvalPayloadArgvs(argv: string[]): string[][] {
+  if (normalizeExecutableToken(argv[0] ?? "") !== "eval") {
+    return [];
+  }
+  const payload = argv.slice(1).join(" ").trim();
+  if (!payload) {
+    return [];
+  }
+  const split = splitShellArgs(payload);
+  if (split && split.length > 0) {
+    return [split];
+  }
+  // Unbalanced quoting still names the payload's command tokens; keep the
+  // fail-closed direction instead of dropping the payload.
+  const fallback = payload.split(/\s+/u).filter((token) => token.length > 0);
+  return fallback.length > 0 ? [fallback] : [];
+}
+
 export function buildCommandPayloadArgvCandidates(
   argv: string[],
   seenArgv = new Set<string>(),
+  depth = 0,
 ): string[][] {
   const key = commandArgvKey(argv);
   if (seenArgv.has(key)) {
     return argv.length > 0 ? [argv] : [];
   }
   seenArgv.add(key);
+  const nested = (inner: string[]): string[][] =>
+    depth >= MAX_WRAPPER_PAYLOAD_DEPTH
+      ? [inner]
+      : buildCommandPayloadArgvCandidates(inner, seenArgv, depth + 1);
   const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
   const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
   const executableArgv = carriedArgv ?? assignmentStrippedArgv;
-  const carriedCandidates = carriedArgv
-    ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv)
-    : [];
+  const carriedCandidates = carriedArgv ? nested(carriedArgv) : [];
+  const wrapperPayloadArgv = resolveWrapperPayloadCommandArgv(executableArgv);
+  const wrapperPayloadCandidates = wrapperPayloadArgv ? nested(wrapperPayloadArgv) : [];
+  const evalCandidates = resolveEvalPayloadArgvs(executableArgv).flatMap(nested);
   const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
   const shellWrapperCandidates = shellWrapperPayload
     ? (() => {
         const innerArgv = splitShellArgs(shellWrapperPayload);
-        return innerArgv
-          ? buildCommandPayloadArgvCandidates(innerArgv, seenArgv)
-          : [[shellWrapperPayload]];
+        return innerArgv ? nested(innerArgv) : [[shellWrapperPayload]];
       })()
     : [];
   const seenCandidates = new Set<string>();
   return [
     ...(executableArgv.length > 0 ? [executableArgv] : []),
     ...carriedCandidates,
+    ...wrapperPayloadCandidates,
+    ...evalCandidates,
     ...shellWrapperCandidates,
   ].filter((candidate) => {
     if (candidate.length === 0) {

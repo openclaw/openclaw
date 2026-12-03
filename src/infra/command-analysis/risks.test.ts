@@ -141,6 +141,78 @@ describe("command-analysis risks", () => {
     );
   });
 
+  it("unwraps transparent wrapper payloads and eval strings into candidates", () => {
+    const sqlite = ["sqlite3", "db"];
+    expectPayloads(["time", "sqlite3", "db"], [["time", "sqlite3", "db"], sqlite]);
+    expectPayloads(["time", "-p", "sqlite3", "db"], [["time", "-p", "sqlite3", "db"], sqlite]);
+    expectPayloads(
+      ["nice", "-n", "10", "sqlite3", "db"],
+      [["nice", "-n", "10", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(
+      ["ionice", "-c2", "-n7", "sqlite3", "db"],
+      [["ionice", "-c2", "-n7", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(
+      ["timeout", "5s", "sqlite3", "db"],
+      [["timeout", "5s", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(["nohup", "sqlite3", "db"], [["nohup", "sqlite3", "db"], sqlite]);
+    expectPayloads(
+      ["stdbuf", "-oL", "sqlite3", "db"],
+      [["stdbuf", "-oL", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(
+      ["stdbuf", "-o", "L", "sqlite3", "db"],
+      [["stdbuf", "-o", "L", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(["setsid", "-f", "sqlite3", "db"], [["setsid", "-f", "sqlite3", "db"], sqlite]);
+    expectPayloads(
+      ["flock", "-x", "/tmp/l", "sqlite3", "db"],
+      [["flock", "-x", "/tmp/l", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(
+      ["xargs", "-I{}", "sqlite3", "db"],
+      [["xargs", "-I{}", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(["heavy-run", "sqlite3", "db"], [["heavy-run", "sqlite3", "db"], sqlite]);
+    expectPayloads(
+      ["eval", "sqlite3 db .tables"],
+      [
+        ["eval", "sqlite3 db .tables"],
+        ["sqlite3", "db", ".tables"],
+      ],
+    );
+    expectPayloads(
+      ["time", "nice", "-n", "5", "sqlite3", "db"],
+      [["time", "nice", "-n", "5", "sqlite3", "db"], ["nice", "-n", "5", "sqlite3", "db"], sqlite],
+    );
+    expectPayloads(["env", "FOO=1", "time", "sqlite3", "db"], [["time", "sqlite3", "db"], sqlite]);
+    // Negation control: a wrapper that hides no guarded command adds only its payload.
+    expectPayloads(
+      ["time", "echo", "hi"],
+      [
+        ["time", "echo", "hi"],
+        ["echo", "hi"],
+      ],
+    );
+    expectPayloads(
+      ["eval", "echo hi"],
+      [
+        ["eval", "echo hi"],
+        ["echo", "hi"],
+      ],
+    );
+    expectPayloads(["ionice", "-p", "1234"], [["ionice", "-p", "1234"]]);
+    expectPayloads(
+      ["nice", "-n", "5", "cat", "file"],
+      [
+        ["nice", "-n", "5", "cat", "file"],
+        ["cat", "file"],
+      ],
+    );
+  });
+
   it("checks both effective and original argv for segment inline eval", () => {
     const argv = ["sudo", "python3", "-c", "print(1)"];
     const executable = {
