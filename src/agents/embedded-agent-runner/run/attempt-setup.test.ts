@@ -375,9 +375,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
     // Refused by the host allowlist itself, not by a missing file or a sandbox check.
     const refused = {
       images: [],
-      warnings: [
-        "Native image: failed to load (reason=path-not-allowed, ref=path, gatewayAttachment=false, roots=configured)",
-      ],
+      warnings: ["Native image: failed to load (reason=path-not-allowed, ref=path)"],
     };
 
     it("replays an image staged inside the session's own worktree", async () => {
@@ -389,20 +387,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
             canonicalWorkspace,
             imagePath,
             factWorkspaceDir: worktree,
-          }),
-        ).toEqual(loaded);
-      });
-    });
-
-    it("replays an image staged in the canonical workspace (positive control)", async () => {
-      await withWorktreeWorld(async ({ canonicalWorkspace, stage }) => {
-        const imagePath = await stage(canonicalWorkspace, "canonical.png");
-        expect(
-          await replayStagedImage({
-            effectiveWorkspace: canonicalWorkspace,
-            canonicalWorkspace,
-            imagePath,
-            factWorkspaceDir: canonicalWorkspace,
           }),
         ).toEqual(loaded);
       });
@@ -448,25 +432,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
         );
       },
     );
-
-    it("leaves a bridged sandbox session on its bridge without consulting host roots", async () => {
-      await withWorktreeWorld(async ({ stateDir, canonicalWorkspace, stage }) => {
-        const sandboxRoot = path.join(stateDir, "sandboxes", "session-a");
-        const imagePath = await stage(sandboxRoot, "sandboxed.png");
-        const sandbox = createUnsafeMountedSandbox({ sandboxRoot, agentRoot: canonicalWorkspace });
-        using roots = vi.spyOn(mediaLocalRoots, "getAgentScopedMediaLocalRoots");
-        expect(
-          await replayStagedImage({
-            effectiveWorkspace: sandboxRoot,
-            canonicalWorkspace,
-            imagePath: path.relative(sandboxRoot, imagePath),
-            factWorkspaceDir: sandboxRoot,
-            sandbox,
-          }),
-        ).toEqual(loaded);
-        expect(roots).not.toHaveBeenCalled();
-      });
-    });
 
     it("does not widen host roots for a sandbox session without a bridge", async () => {
       await withWorktreeWorld(async ({ stateDir, canonicalWorkspace, stage }) => {

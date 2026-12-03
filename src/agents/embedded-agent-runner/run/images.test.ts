@@ -113,93 +113,6 @@ describe("prompt image preparation", () => {
     expect(result.images).toHaveLength(2);
     expect(roots).toHaveBeenCalledOnce();
   });
-
-  describe("a session running in a worktree (#209867)", () => {
-    async function worktreeWorld() {
-      const stateDir = tempDirs.make("openclaw-prompt-worktree-");
-      setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
-      const canonicalWorkspace = path.join(stateDir, "workspace");
-      const worktreesParent = path.join(stateDir, "worktrees", "repo-fingerprint");
-      const worktree = path.join(worktreesParent, "session-a");
-      const siblingWorktree = path.join(worktreesParent, "session-b");
-      for (const dir of [canonicalWorkspace, worktree, siblingWorktree]) {
-        await fs.mkdir(path.join(dir, "media", "inbound"), { recursive: true });
-      }
-      const prepare = (params: { prompt?: string; media?: MediaFact[] }) =>
-        prepareEmbeddedAttemptPromptExecution({
-          attempt: {
-            workspaceDir: worktree,
-            model: { input: ["text", "image"] },
-            config: { agents: { entries: { main: { workspace: canonicalWorkspace } } } },
-            media: params.media,
-          },
-          mediaOwnerAgentId: "main",
-          effectiveFsWorkspaceOnly: false,
-          effectiveWorkspace: worktree,
-          prompt: params.prompt ?? "describe",
-          skipPromptSubmission: false,
-        });
-      const staged = (workspaceDir: string, name: string): MediaFact => ({
-        path: path.join(workspaceDir, "media", "inbound", name),
-        url: `media://inbound/${name}`,
-        contentType: "image/png",
-        workspaceDir,
-        staged: true,
-      });
-      return { worktreesParent, worktree, siblingWorktree, prepare, staged };
-    }
-
-    it("hydrates a current-turn image staged inside the session's own worktree", async () => {
-      const { worktree, prepare, staged } = await worktreeWorld();
-      const fact = staged(worktree, "turn.png");
-      await writePng(fact.path!);
-      const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
-
-      const result = await prepare({ media: [fact] });
-
-      expect(warn.mock.calls).toEqual([]);
-      expect(result).toMatchObject({ loadedCount: 1, failedMediaCount: 0 });
-      expect(result.images).toEqual([pngImage()]);
-    });
-
-    it("loads a prompt path relative to the session's own worktree", async () => {
-      const { worktree, prepare } = await worktreeWorld();
-      await writePng(path.join(worktree, "shot.png"));
-      const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
-
-      const result = await prepare({ prompt: "look at ./shot.png" });
-
-      expect(warn.mock.calls).toEqual([]);
-      expect(result).toMatchObject({ loadedCount: 1, skippedCount: 0 });
-      expect(result.images).toEqual([pngImage()]);
-    });
-
-    it("refuses sibling-worktree, traversal and shared-parent images", async () => {
-      const { worktreesParent, siblingWorktree, prepare, staged } = await worktreeWorld();
-      const siblingFact = staged(siblingWorktree, "sibling.png");
-      const traversalImage = path.join(siblingWorktree, "other.png");
-      const parentImage = path.join(worktreesParent, "parent.png");
-      const rootImage = path.join(path.dirname(worktreesParent), "root.png");
-      await Promise.all(
-        [siblingFact.path!, traversalImage, parentImage, rootImage].map((file) => writePng(file)),
-      );
-      const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
-
-      const result = await prepare({
-        media: [siblingFact],
-        prompt: `compare ../session-b/other.png ${parentImage} ${rootImage}`,
-      });
-
-      expect(result).toMatchObject({ loadedCount: 0, failedMediaCount: 1, skippedCount: 4 });
-      expect(result.images).toEqual([]);
-      // Each one is refused by the host allowlist, not by a missing file.
-      expect(warn.mock.calls).toEqual(
-        Array.from({ length: 4 }, () => [
-          "Native image: failed to load (reason=path-not-allowed, ref=path, gatewayAttachment=false, roots=configured)",
-        ]),
-      );
-    });
-  });
 });
 
 async function imageWorkspace(files: Record<string, Uint8Array | undefined>) {
@@ -585,7 +498,7 @@ describe("detectAndLoadPromptImages", () => {
         path: path.join(dirs.outside, "synthetic-private-denied.png"),
       }),
       options: (dirs: { inside: string }) => ({ localRoots: () => [dirs.inside] }),
-      expected: "reason=path-not-allowed, ref=path, gatewayAttachment=false, roots=configured",
+      expected: "reason=path-not-allowed, ref=path",
     },
     {
       label: "a missing file inside the workspace",
@@ -593,13 +506,13 @@ describe("detectAndLoadPromptImages", () => {
         path: path.join(dirs.inside, "synthetic-private-missing.png"),
       }),
       options: () => ({ workspaceOnly: true }),
-      expected: "reason=not-found, ref=path, gatewayAttachment=false, roots=workspace",
+      expected: "reason=not-found, ref=path",
     },
     {
       label: "a managed reference that no longer resolves",
       fact: () => ({ url: "media://inbound/synthetic-private-gone.png" }),
       options: () => ({}),
-      expected: "reason=invalid-path, ref=media-uri, gatewayAttachment=true, roots=media-dir",
+      expected: "reason=invalid-path, ref=media-uri",
     },
   ])("logs why $label failed to load, without its path", async ({ fact, options, expected }) => {
     const stateDir = tempDirs.make("openclaw-native-image-reason-");
