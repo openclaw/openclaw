@@ -353,7 +353,7 @@ const collectManaged = async (params: Parameters<typeof openManaged>[0]) =>
 
 it("identifies a refused local daemon without blaming it for remote connection failures", async () => {
   for (const [baseUrl, port, redirected, message] of [
-    ["http://127.0.0.1:11434", 11434, false, "Ollama isn’t responding."],
+    ["http://127.0.0.1:11434", 11434, false, "Ollama isn’t responding. Check that it’s running."],
     ["http://127.0.0.1:11434", 3128, false, "fetch failed"],
     ["http://127.0.0.1:11434", 11434, true, "fetch failed"],
     ["http://ollama-host:11434", 11434, false, "fetch failed"],

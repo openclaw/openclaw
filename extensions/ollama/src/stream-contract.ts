@@ -3,7 +3,7 @@ import type { ProviderFailoverErrorContext } from "openclaw/plugin-sdk/plugin-en
 
 export const OLLAMA_INCOMPLETE_STREAM_ERROR = "Ollama API stream ended without a final response";
 export const OLLAMA_LOCAL_REFUSAL_TYPE = "ollama_local_connection_refused";
-export const OLLAMA_LOCAL_REFUSAL_MESSAGE = "Ollama isn’t responding.";
+export const OLLAMA_LOCAL_REFUSAL_MESSAGE = "Ollama isn’t responding. Check that it’s running.";
 
 export function isOllamaLocalRefusal(error: ProviderFailoverErrorContext): boolean {
   return (
