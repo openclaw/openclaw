@@ -1,10 +1,10 @@
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import { detectAndLoadPromptImages } from "./images.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
-import { lazyPromptMediaLocalRoots } from "./prompt-media-local-roots.js";
 
 type PromptExecutionAttempt = Pick<
   RunEmbeddedAgentParams,
@@ -55,11 +55,10 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
     workspaceOnly: input.effectiveFsWorkspaceOnly,
     localRoots: input.effectiveFsWorkspaceOnly
       ? undefined
-      : lazyPromptMediaLocalRoots({
-          config: attempt.config,
+      : sessionMediaLocalRoots({
+          cfg: attempt.config,
           agentId: input.mediaOwnerAgentId,
           sessionWorkspaceDir: input.effectiveWorkspace,
-          sandbox: input.sandbox,
         }),
     sandbox:
       input.sandbox?.enabled && input.sandbox.fsBridge
