@@ -512,6 +512,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/telegram/src/bot-message-dispatch.preview.telegram-http.test.ts",
   "extensions/telegram/src/bot-message-dispatch.progress-card.test.ts",
   "extensions/telegram/src/bot-message-dispatch.progress-lifecycle.telegram-http.test.ts",
+  "extensions/telegram/src/bot-message-dispatch.reasoning-leak.test.ts",
   "extensions/telegram/src/bot-message-dispatch.recovery.telegram-http.test.ts",
   "extensions/telegram/src/bot-message-dispatch.reply-targets.telegram-http.test.ts",
   "extensions/telegram/src/bot-native-command-dispatch.concurrency.test.ts",
