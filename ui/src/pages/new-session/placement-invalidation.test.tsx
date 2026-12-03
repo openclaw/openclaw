@@ -17,12 +17,26 @@ import {
   resetSubmissionMocks,
 } from "./draft-submission-flow.test-support.ts";
 import type { DraftSubmissionFlow } from "./draft-submission-flow.ts";
+import { mountPlacement } from "./placement.test-support.ts";
 import { mountProjectChip } from "./project-chip.test-support.tsx";
 import { createSubmissionAction, type SubmissionPresentation } from "./submission-action.ts";
 import { pickerParams } from "./where-chip.test-support.ts";
 import { WhereChip } from "./where-chip.tsx";
 
 afterEach(resetSubmissionMocks);
+
+it("reserves the checkout row before the initial agent roster request starts", () => {
+  const fixture = createDraftFixture({ agents: [] });
+  Object.assign(fixture.context.agents.state, {
+    agentsList: null,
+    agentsLoading: false,
+    agentsError: null,
+  });
+  const placement = mountPlacement(fixture);
+  expect(placement.querySelector("#new-session-where-trigger")).not.toBeNull();
+  expect(placement.querySelector("#new-session-project-trigger")).not.toBeNull();
+  expect(placement.querySelector(".new-session-page__checkout-loading")).not.toBeNull();
+});
 
 it("retains environment heading and device artwork through unrelated refreshes", async () => {
   const params = pickerParams(true, undefined, { cloudProfiles: [] });

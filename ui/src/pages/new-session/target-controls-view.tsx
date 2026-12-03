@@ -154,9 +154,12 @@ export function NewSessionPlaceControls(props: {
         });
     const whereState = resolveWhereChip(draftWhereChipParams(place, gateway, cloudProfiles));
     const agentRoster = context?.agents.state;
+    // The first connected paint can precede the roster request. Keep the
+    // initial placement geometry until that read has an outcome.
     const projectLabelPending = Boolean(
-      agentRoster?.agentsLoading &&
+      agentRoster &&
       !agentRoster.agentsList &&
+      !agentRoster.agentsError &&
       !workspacePath &&
       !place.folder &&
       !place.deviceFolder &&
