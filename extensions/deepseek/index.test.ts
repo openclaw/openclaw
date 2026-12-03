@@ -2,14 +2,174 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { Context, Model, StreamFunction } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearLiveCatalogCacheForTests,
+  type LiveModelCatalogFetchGuard,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { createProviderUsageFetch, makeResponse } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../test-support/message-fixtures.test-support.js";
 import deepseekPlugin from "./index.js";
+import { DEEPSEEK_MODEL_CATALOG } from "./models.js";
+import { applyDeepSeekConfig } from "./onboard.js";
 import { buildDeepSeekProvider } from "./provider-catalog.js";
+import discovery from "./provider-discovery.js";
 import { createDeepSeekV4ThinkingWrapper } from "./stream.js";
+
+const { catalogFetch } = vi.hoisted(() => ({ catalogFetch: vi.fn<LiveModelCatalogFetchGuard>() }));
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
+  fetchWithSsrFGuard: catalogFetch,
+}));
+
+afterEach(() => {
+  clearLiveCatalogCacheForTests();
+  catalogFetch.mockReset();
+});
+
+function catalogContext(): ProviderCatalogContext {
+  return {
+    config: {},
+    env: {},
+    resolveProviderApiKey: vi.fn(() => ({ apiKey: "synthetic-key" })),
+    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    manifestModelDefaults: {
+      models: [{ id: "deepseek-v4-flash", compat: { defaultThinkingLevel: "low" } }],
+    },
+  };
+}
+
+it("keeps standalone and onboarding defaults plain while captured values own catalog hooks", async () => {
+  const original = structuredClone(DEEPSEEK_MODEL_CATALOG);
+  const configured = applyDeepSeekConfig({ models: { mode: "replace" } });
+  const standalone = buildDeepSeekProvider();
+  expect(standalone.models).toBe(DEEPSEEK_MODEL_CATALOG);
+  expect(standalone.models.map((model) => model.compat?.defaultThinkingLevel)).toEqual([
+    "high",
+    "high",
+    "high",
+    "high",
+  ]);
+  expect(configured.models?.providers?.deepseek?.models).toEqual(
+    standalone.models.map(({ family: _family, ...model }) => model),
+  );
+  expect(standalone.models.flatMap((model) => Object.getOwnPropertySymbols(model.compat!))).toEqual(
+    [],
+  );
+
+  const ctx = catalogContext();
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  for (const hook of [provider.staticCatalog, discovery.staticCatalog]) {
+    const result = await hook!.run(ctx);
+    expect(
+      result && "provider" in result && result.provider.models[0]?.compat?.defaultThinkingLevel,
+    ).toBe("low");
+  }
+  expect(DEEPSEEK_MODEL_CATALOG).toEqual(original);
+  expect(ctx.resolveProviderApiKey).not.toHaveBeenCalled();
+  expect(catalogFetch).not.toHaveBeenCalled();
+});
+
+it("retains strict authenticated discovery and metadata with captured defaults", async () => {
+  const ctx = catalogContext();
+  const release = vi.fn(async () => {});
+  catalogFetch.mockResolvedValue({
+    response: Response.json({ data: [{ id: "deepseek-v4-flash" }, { id: "deepseek-v4-pro" }] }),
+    finalUrl: "https://api.deepseek.com/models",
+    release,
+  });
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  const result = await provider.catalog!.run(ctx);
+  expect(result && "provider" in result && result.provider.models).toMatchObject([
+    {
+      id: "deepseek-v4-flash",
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_000_000,
+      maxTokens: 384_000,
+      cost: { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 },
+      thinkingLevelMap: { xhigh: "high", max: "max" },
+      compat: { defaultThinkingLevel: "low", codeMode: "preferred" },
+    },
+    {
+      id: "deepseek-v4-pro",
+      reasoning: true,
+      input: ["text"],
+      contextWindow: 1_000_000,
+      maxTokens: 384_000,
+      cost: { input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 },
+      thinkingLevelMap: { xhigh: "high", max: "max" },
+      compat: { defaultThinkingLevel: "high", codeMode: "preferred" },
+    },
+  ]);
+  expect(ctx.resolveProviderApiKey).toHaveBeenCalledWith("deepseek");
+  expect(catalogFetch).toHaveBeenCalledOnce();
+  expect(catalogFetch.mock.calls[0]?.[0]).toMatchObject({
+    url: "https://api.deepseek.com/models",
+  });
+  expect(new Headers(catalogFetch.mock.calls[0]?.[0].init?.headers).get("Authorization")).toBe(
+    "Bearer synthetic-key",
+  );
+  expect(result?.outcomes).toMatchObject([
+    {
+      provider: "deepseek",
+      status: "ready",
+      modelIdCatalog: { modelIds: ["deepseek-v4-flash", "deepseek-v4-pro"] },
+    },
+  ]);
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("does not discover outside its provider scope or without credentials", async () => {
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  const ctx = catalogContext();
+  expect(await provider.catalog!.run({ ...ctx, providerIds: [] })).toBeNull();
+  expect(ctx.resolveProviderApiKey).not.toHaveBeenCalled();
+  expect(
+    await provider.catalog!.run({ ...ctx, resolveProviderApiKey: () => ({ apiKey: undefined }) }),
+  ).toBeNull();
+  expect(catalogFetch).not.toHaveBeenCalled();
+});
+
+it("keeps a successful empty account catalog empty", async () => {
+  catalogFetch.mockResolvedValue({
+    response: Response.json({ data: [] }),
+    finalUrl: "https://api.deepseek.com/models",
+    release: async () => {},
+  });
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  const result = await provider.catalog!.run(catalogContext());
+  expect(result && "provider" in result && result.provider.models).toEqual([]);
+  expect(result?.outcomes).toMatchObject([
+    { provider: "deepseek", status: "ready", modelIdCatalog: { modelIds: [] } },
+  ]);
+});
+
+it("keeps catalog cancellation unavailable without substituting static models", async () => {
+  const controller = new AbortController();
+  const reason = new Error("synthetic catalog cancelled");
+  let started!: () => void;
+  const fetching = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  catalogFetch.mockImplementation(async ({ signal }) => {
+    started();
+    return await new Promise<never>((_, reject) => {
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    });
+  });
+  const provider = await registerSingleProviderPlugin(deepseekPlugin);
+  const pending = provider.catalog!.run({ ...catalogContext(), signal: controller.signal });
+  await fetching;
+  controller.abort(reason);
+  expect(await pending).toEqual({
+    providers: {},
+    outcomes: [{ provider: "deepseek", status: "unavailable" }],
+  });
+});
 
 it.each([
   ["none", undefined],

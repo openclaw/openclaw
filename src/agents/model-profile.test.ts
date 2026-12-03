@@ -120,6 +120,39 @@ describe("OpenClaw model profiles", () => {
     ).toBe(baseProfileId);
   });
 
+  it("binds DeepSeek V4 Flash only to its direct embedded chat identity", () => {
+    const context = {
+      ...selectedContext,
+      providerId: "deepseek",
+      canonicalModelId: "deepseek-v4-flash",
+      wireModelId: "deepseek-v4-flash",
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe("openclaw/deepseek-v4-flash");
+    expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
+      baseProfileId,
+      "openclaw/deepseek-v4-flash",
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "high" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId: "openclaw/deepseek-v4-flash",
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    for (const other of [
+      { providerId: "openrouter" },
+      { canonicalModelId: "deepseek-v4-pro" },
+      { canonicalModelId: "deepseek-v4-flash-vision-exp" },
+      { canonicalModelId: "deepseek-flash" },
+      { runtime: "codex" },
+      { task: "transcription" },
+    ] as const) {
+      expect(resolveBuiltInModelProfile({ ...context, ...other }).resolved.profileId).toBe(
+        baseProfileId,
+      );
+    }
+  });
+
   it.each([
     { family: "sonnet", level: "high" },
     { family: "haiku", level: "medium" },
