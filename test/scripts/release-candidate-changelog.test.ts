@@ -132,6 +132,40 @@ describe("candidate publication changelog scope", () => {
     publish(f.commit());
   });
 
+  it("publishes test and prose changes without dismissing changes to the same shipped code", () => {
+    const f = createFixture();
+    const path = "src/reply.ts";
+    const writeReply = (reply: string) =>
+      f.write(path, reply + "\nexport const text = `hello\n// inside the reply`;\n");
+    f.write("package.json", '{"files":[]}');
+    writeReply("// A greeting.");
+    const audited = f.commit();
+    const freeze = (decisions = "") => f.writeSelected(clean, clean + decisions, false, audited);
+    const publish = (targetSha: string) =>
+      checkFinalReleaseNotes({
+        rootDir: f.root,
+        repository: "example/project",
+        tag: "v" + version,
+        targetSha,
+      });
+    freeze();
+    writeReply("// The initial greeting.");
+    f.write("test-fixtures/reply.json", "{}");
+    f.write("src/reply.test.ts", "// New examples");
+    publish(f.commit());
+    f.write(path, "export const text = `hello\n// new reply`;\n");
+    f.write("src/reply.test.ts", "// More examples");
+    const changed = f.commit();
+    expect(() => publish(changed)).toThrow("- " + changed + " freeze notes");
+    freeze(
+      "\nNot noted for v" + version + " " + changed + ": already described in the greeting note.",
+    );
+    publish(f.commit());
+    f.write(path, "// @ts-nocheck\nexport const text = `hello\n// new reply`;\n");
+    const directive = f.commit();
+    expect(() => publish(directive)).toThrow("- " + directive + " freeze notes");
+  });
+
   it.each([true, false])("ignores archived bot credits with split=%s", (split) => {
     const f = createFixture(version, split);
     const result = f.validate();

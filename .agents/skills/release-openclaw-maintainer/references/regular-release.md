@@ -207,8 +207,11 @@ qualification.
 
 During Code qualification, changes after the audited record produce a warning, not a refusal.
 Before publishing a regular stable tag, preflight and the publisher check the final
-Release SHA. If the delta is more than selected notes or verified version stamps,
-refresh the notes and record once at the final green Code SHA.
+Release SHA. Tests, test fixtures, ordinary JavaScript or TypeScript comments, selected notes and
+verified version stamps need no notes refresh. Review the listed changes. Refresh
+the notes and record once at the final green Code SHA, or explain an individual
+omission in the selected contribution record:
+`Not noted for vYYYY.M.PATCH <full commit SHA>: reason`. This decision does not waive product qualification.
 
 For either path, final SDK reports cover both
 beta and latest; publication selects the appropriate one. Run release-note,

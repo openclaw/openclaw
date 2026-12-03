@@ -1,8 +1,14 @@
-import {
-  gitIsAncestor,
-  inspectCandidateChangelogRange,
-} from "./lib/release-candidate-changelog.mts";
+import { execFileSync } from "node:child_process";
+import { isCodeFile } from "./check-file-utils.ts";
+import { classifyReleaseNotesDelta } from "./full-release-validation-policy.mjs";
+import { getChangedPathFacts } from "./lib/changed-path-facts.mjs";
+import { assertReleaseVersionStamps, isBetaPromotionPath } from "./lib/release-beta-promotion.mjs";
+import { gitIsAncestor } from "./lib/release-candidate-changelog.mts";
+import { isReleaseChangelogPath } from "./lib/release-changelog.mjs";
+import { isShippedStablePath, recordedReleaseDecisions } from "./lib/release-stable-carry.mts";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
+import { findTypecheckInertSources } from "./lib/typecheck-inert.mts";
+import { MACOS_INFO_PLIST, stampMacosInfoPlist } from "./release-version.ts";
 import {
   loadReleaseNotesForTag,
   parseContributionRecordProvenance,
@@ -22,7 +28,8 @@ export function checkFinalReleaseNotes({
     return;
   }
   const notes = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag });
-  const recordedTarget = parseContributionRecordProvenance(notes.record ?? notes.section)?.target;
+  const record = notes.record ?? notes.section;
+  const recordedTarget = parseContributionRecordProvenance(record)?.target;
   if (
     !recordedTarget ||
     !/^[0-9a-f]{40}$/u.test(recordedTarget) ||
@@ -30,14 +37,160 @@ export function checkFinalReleaseNotes({
   ) {
     throw new Error("The release notes need an audited record on the final release's history.");
   }
-  inspectCandidateChangelogRange({
-    rootDir,
-    repository,
-    recordedTarget,
-    targetSha,
-    changelogPaths: [notes.sourcePath, ...(notes.recordPath ? [notes.recordPath] : [])],
-    publication: { version: notes.version, release },
-  });
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: rootDir,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const readSourceFile = (sha: string, path: string) =>
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      git("show", sha + ":" + path),
+    );
+  const changes = (base: string, head: string) => {
+    const entries = git("diff", "--raw", "--no-renames", "-z", base, head).toString().split("\0");
+    const files = [];
+    for (let i = 0; i < entries.length - 1; i += 2) {
+      const meta = entries[i]!.slice(1).split(" ");
+      const [before, after] = meta;
+      const status = meta[4];
+      files.push({
+        filename: entries[i + 1]!,
+        status:
+          after === "100644" && status === "A"
+            ? "added"
+            : after === "100644" && before === after && status === "M"
+              ? "modified"
+              : "other",
+      });
+    }
+    return files;
+  };
+  const final = changes(recordedTarget, targetSha);
+  const changelog = final.filter(({ filename }) => isReleaseChangelogPath(filename));
+  if (changelog.length) {
+    if (!changelog.some(({ filename }) => filename === notes.sourcePath)) {
+      throw new Error("The release delta is missing the selected release notes.");
+    }
+    classifyReleaseNotesDelta(changelog, notes.version);
+  }
+  const review = new Map<string, string>();
+  for (const file of final) {
+    const { filename } = file;
+    const facts = getChangedPathFacts(filename);
+    if (
+      isReleaseChangelogPath(filename) ||
+      facts.isTestOnly ||
+      facts.isChangedLaneTest ||
+      facts.surface === "testFixture" ||
+      filename.startsWith("scripts/e2e/") ||
+      filename === "config/test-mock-exports-baseline.txt"
+    ) {
+      continue;
+    }
+    if (
+      file.status !== "other" &&
+      (filename === MACOS_INFO_PLIST || isBetaPromotionPath(filename, release.baseVersion))
+    ) {
+      try {
+        if (filename === MACOS_INFO_PLIST) {
+          if (
+            file.status !== "modified" ||
+            stampMacosInfoPlist(readSourceFile(recordedTarget, filename), release) !==
+              readSourceFile(targetSha, filename)
+          ) {
+            throw new Error("non-version change: " + filename);
+          }
+        } else {
+          const sourcePackage = readSourceFile(recordedTarget, "package.json");
+          assertReleaseVersionStamps([file], {
+            baseSha: recordedTarget,
+            headSha: targetSha,
+            version: release.baseVersion,
+            sourcePackage,
+            sourceVersion: JSON.parse(sourcePackage).version,
+            readSourceFile,
+            readSourceFiles: undefined,
+          });
+        }
+        continue;
+      } catch (error) {
+        review.set(filename, error instanceof Error ? error.message : String(error));
+      }
+    } else {
+      review.set(filename, "");
+    }
+  }
+  if (!review.size) {
+    return;
+  }
+  const packaged = new Set<string>(JSON.parse(readSourceFile(targetSha, "package.json")).files);
+  const scope = "Not noted for " + tag;
+  const named = recordedReleaseDecisions(record, scope);
+  const shipped: string[] = [];
+  const other: string[] = [];
+  const range = recordedTarget + ".." + targetSha;
+  let before = recordedTarget;
+  // Attribute the actual delta introduced on the release line, including merge resolutions.
+  for (const line of git(
+    "log",
+    "--first-parent",
+    "--ancestry-path",
+    "--reverse",
+    "--format=%H %s",
+    range,
+  )
+    .toString()
+    .trimEnd()
+    .split("\n")) {
+    const sha = line.slice(0, 40);
+    const parent = before;
+    before = sha;
+    if (named.has(sha)) {
+      continue;
+    }
+    const files = changes(parent, sha).filter(({ filename }) => review.has(filename));
+    if (!files.length) {
+      continue;
+    }
+    if (
+      files.every(
+        ({ filename, status }) =>
+          status === "modified" &&
+          isCodeFile(filename) &&
+          findTypecheckInertSources(
+            [
+              {
+                path: filename,
+                before: readSourceFile(parent, filename),
+                after: readSourceFile(sha, filename),
+              },
+            ],
+            true,
+          ).length > 0,
+      )
+    ) {
+      continue;
+    }
+    const reason = files.map(({ filename }) => review.get(filename)).find(Boolean);
+    (files.some(({ filename }) => isShippedStablePath(filename, packaged)) ? shipped : other).push(
+      "- " + line + (reason ? " (" + reason + ")" : ""),
+    );
+  }
+  if (shipped.length || other.length) {
+    throw new Error(
+      [
+        ...(shipped.length
+          ? ["Review these changes to shipped code for missing release notes:", ...shipped]
+          : []),
+        ...(other.length ? ["Other changes to review for release notes:", ...other] : []),
+        'Refresh the notes and contribution record, or record "' +
+          scope +
+          ' <full commit SHA>: <reason>" for each change that needs no note.',
+        "https://github.com/" + repository + "/compare/" + recordedTarget + "..." + targetSha,
+      ].join("\n"),
+    );
+  }
 }
 
 if (import.meta.main) {
