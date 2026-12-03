@@ -419,6 +419,7 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       expect(prompt.indexOf("<safe-external>")).toBeLessThan(
         prompt.indexOf("This is an unattended scheduled run"),
       );
+      expect(prompt).toContain("Your final reply is not sent to anyone.");
       expect(prompt).not.toContain("If this job is no longer needed");
       expect(prompt).not.toContain("the job's instructions win");
       expect(h.buildSafeExternalPromptMock).toHaveBeenCalledWith(
