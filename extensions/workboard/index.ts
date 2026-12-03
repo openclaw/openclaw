@@ -1,3 +1,4 @@
+import { ToolInputError } from "openclaw/plugin-sdk/code-mode-executor-runtime";
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/core";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -223,10 +224,10 @@ export default definePluginEntry({
             if (boards.length === 1 && board) {
               return board.id;
             }
-            throw new Error(
+            throw new ToolInputError(
               boards.length === 0
-                ? 'No Sessions board exists. Create one with workboard_board_create and kind: "sessions".'
-                : "boardId is required when more than one Sessions board exists. Use workboard_boards to choose one.",
+                ? 'No Sessions board exists. Create one on the Workboard page in Control UI, or use workboard_board_create with kind: "sessions" if that tool is available.'
+                : "boardId is required when more than one Sessions board exists. Select a Sessions board on the Workboard page in Control UI and pass the board ID from its URL, or use workboard_boards to list IDs if that tool is available.",
             );
           };
           const tools: AnyAgentTool[] = [
