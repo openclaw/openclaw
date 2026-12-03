@@ -983,6 +983,7 @@ esac
   });
   it.each([
     ["prefix", "npm"],
+    ["prefix", "runtime-unknown"],
     ["prefix", "release"],
     ["prefix", "resident"],
     ["prefix-other", "resident"],
@@ -1068,6 +1069,7 @@ esac
         gateway: { port: 28789, portSource: "service args" },
         service: {
           loaded: true,
+          runtime: { state: layout === "runtime-unknown" ? undefined : "active" },
           layout:
             layout === "unknown"
               ? undefined
@@ -1105,6 +1107,7 @@ esac
     const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
     if (
       servicePrefix !== "prefix" ||
+      (layout === "runtime-unknown" && process.platform === "linux") ||
       layout === "unknown" ||
       layout === "resident-foreign-release" ||
       layout === "resident-to-resident" ||

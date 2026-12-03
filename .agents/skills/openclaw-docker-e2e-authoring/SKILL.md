@@ -57,7 +57,7 @@ pnpm exec oxfmt --write <changed files>
 node --check <new .mjs files>
 bash -n <new .sh files>
 node scripts/run-vitest.mjs test/scripts/docker-e2e-plan.test.ts
-OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:<lane>
+pnpm test:docker:<lane>
 ```
 
 For real-provider lanes, run the matching live Docker script after deterministic

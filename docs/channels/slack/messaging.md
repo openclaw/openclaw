@@ -64,7 +64,7 @@ reply retains the settings it started with. The same behavior applies to account
 `channels.slack.streaming` controls live preview behavior:
 
 - `off`: disable live preview streaming.
-- `partial`: replace preview text with the latest partial output. Set this to restore the pre-2026.8.1 default, before `progress` became the default ([#122552](https://github.com/openclaw/openclaw/pull/122552)).
+- `partial`: replace preview text with the latest partial output. Set this to restore the pre-2026.8.1 default instead of `progress`.
 - `block`: append chunked preview updates.
 - `progress` (default): show structured progress in a reply thread using a native task card when Slack supports it, with a Block Kit session-card fallback. Outside reply threads, leave only the final answer by default.
 - `streaming.progress.toolProgress`: `progress` mode is quiet by default (`false`). Set `true` to add one task row per tool call on the native card, or tool activity, the plan checklist, and tool/file/time totals on the Block Kit card. Finished Block Kit cards retain only file diff totals. `streaming.preview.toolProgress` controls tool previews in `partial` and `block` modes (default: `true`).
@@ -94,7 +94,7 @@ In `progress` mode, turns without a reply-thread target post no preview or progr
 
 For threaded turns, including Agent View, Assistant View, and Slack-managed threads, Slack's native agent card remains the default: the whole turn is one streamed message that interleaves narration with a live plan/task card and finishes with the assistant's answer in that same message. The card shows authored plan steps when the agent publishes a plan, otherwise one stable work-summary row; approval requests get their own row. Intermediate tool failures and nonzero command exits are hidden by default, so successful answers do not accumulate failure or `Recovered: …` rows. With `progress.toolProgress: true`, it also shows per-tool task rows, including tool failures, alongside any authored plan. Routine updates coalesce at one-second intervals; approvals, visible failures, and completion bypass that delay. The card appears only once a turn does real work — tool or plan activity still running after a short delay — so a plain question is answered without one.
 
-Without an authored or explicit headline, native summary rows finish as **Completed** or **Failed**.
+While the turn runs, the work-summary row names the current activity: the latest running tool (with its command when `progress.commandText` is `raw`), otherwise `Thinking`. Once that activity has run for 30 seconds, the row adds its elapsed time, such as `Bash — sleep 660 · 9m 45s`, refreshed about every 15 seconds. Without an authored or explicit headline, native summary rows finish as **Completed** or **Failed**. If Slack has already closed the stream when a failed turn ends, OpenClaw posts a separate **Failed** card in the thread.
 
 Set `channels.slack.streaming.progress.nativeTaskCards` to `false` to fall back to the Block Kit session card. By default, this separate message shows commentary and text, including italic narration and reasoning, plus actionable approval requests. Only an explicitly configured progress `label` appears as a plain title. Finished cards keep the **Open in OpenClaw** or **Open work session** link when available. The card adds no emoji, bold text, or status headings in either mode, except a plain Failed line when the turn fails. A card is posted only once it has something to show, so a turn with only tool activity and no commentary shows no card by default. A working or successful card whose last visible row goes away, such as a resolved approval, is deleted instead of keeping stale rows. Failed turns keep their card marked Failed, even without an error reply; failed turns with no reply post a plain Failed card even if none appeared while working.
 
@@ -190,7 +190,7 @@ Set `progress.maxLines` to cap the task rows in each native message, including r
 
 #### Continuation messages
 
-Native progress turns, with or without reasoning, continue in a new message in the same thread when they approach Slack's size or row limits, or on the first update after the stream is eight minutes old. Slack closes native streams after about ten minutes, even when updates are still arriving.
+Native progress turns, with or without reasoning, continue in a new message in the same thread when they approach Slack's size or row limits, or once the stream is eight minutes old, even while a tool runs silently. Slack closes native streams after about ten minutes, even when updates are still arriving. If Slack ends a stream earlier, the card continues in a new message in the same thread.
 
 The old card closes as `Thinking, continued below` and the next opens as `Thinking, continued`. In-progress rows on the closed card are marked complete; this does not finish any tools still running. Their work continues on later messages, and plan steps are shown again when their status or title changes.
 

@@ -202,7 +202,6 @@ export async function bindConfigOwner(requestOwner: OwnerRequest, env: NodeJS.Pr
       restart?: unknown;
       restartPending?: unknown;
       billingRouteWarnings?: unknown;
-      warnings?: unknown;
     }>("config.patch", buildConfigOwnerPatch(change, current)).catch(async (error: unknown) => {
       if (!(await confirmSavedConfig(requestOwner, error))) {
         throw error;
@@ -218,9 +217,9 @@ export async function bindConfigOwner(requestOwner: OwnerRequest, env: NodeJS.Pr
           ? "The Gateway is restarting to apply it."
           : undefined,
       // Older Gateways omit the field; the owner computed it against its own credentials.
-      warnings: [result.billingRouteWarnings, result.warnings].flatMap((warnings) =>
-        Array.isArray(warnings) ? warnings.filter((warning) => typeof warning === "string") : [],
-      ),
+      warnings: Array.isArray(result.billingRouteWarnings)
+        ? result.billingRouteWarnings.filter((warning) => typeof warning === "string")
+        : [],
     };
   };
 }

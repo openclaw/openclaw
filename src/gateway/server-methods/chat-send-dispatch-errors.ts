@@ -95,7 +95,12 @@ export function resolveChatSendReturnedOutcome(params: {
   // Delivered warnings or source replies cannot replace either authoritative result.
   const runtimeClassification = runtimeOutcome
     ? classifyAgentRunTerminalOutcome(runtimeOutcome)
-    : recordedOutcome && (recordedOutcome === "failed" ? "failure" : "success");
+    : recordedOutcome &&
+      (recordedOutcome === "failed"
+        ? "failure"
+        : recordedOutcome === "aborted"
+          ? "cancellation"
+          : "success");
   const runtimeCancelled = runtimeClassification === "cancellation";
   const runtimeFailed = runtimeClassification === "failure" || runtimeClassification === "timeout";
   const returnedAgentErrorPayloads = deliveredReplies

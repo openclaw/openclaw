@@ -751,9 +751,7 @@ describe("devices inventory rendering", () => {
     expect(buttons).not.toContain("Remove…");
     expect(buttons).toContain("Rotate");
     expect(section.textContent).toContain("Manage people on the Access page");
-    expect(section.querySelector("a")?.getAttribute("href")).toBe(
-      "/plugin?plugin=openclaw-id-access&id=access",
-    );
+    expect(section.querySelector("a")?.getAttribute("href")).toBe("/access");
   });
 
   it("keeps roles and scopes no token carries", () => {

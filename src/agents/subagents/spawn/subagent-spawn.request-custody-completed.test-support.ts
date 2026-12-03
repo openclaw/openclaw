@@ -597,9 +597,12 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           const stopped = requireLastRespondCall(
             await stop(original.ownerConnId, mode === "retained-exact"),
           );
+          // An exact Stop cancels the retained commands and names the run they belong to.
           expect(stopped.slice(0, 2)).toEqual([
             true,
-            { ok: true, aborted: mode === "retained-exact", runIds: [] },
+            mode === "retained-exact"
+              ? { ok: true, aborted: true, runIds: [original.runId] }
+              : { ok: true, aborted: false, runIds: [] },
           ]);
         }
         if (mode !== "consumed-generation-replaced") {

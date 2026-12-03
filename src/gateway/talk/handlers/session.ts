@@ -20,7 +20,6 @@ import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-s
 import {
   projectInternalRealtimeVoicePublicConfig,
   resolveInternalRealtimeVoiceGatewayRelayLaunchError,
-  resolveRealtimeVoiceProviderBrain,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
@@ -51,6 +50,7 @@ import {
   buildTalkRealtimeConfig,
   buildTalkTranscriptionConfig,
   resolveConfiguredRealtimeTranscriptionProvider,
+  resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
 } from "../session-config.js";
 import {
@@ -278,7 +278,11 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           return respondInvalidRequest(respond, launchError);
         }
         const capabilities = resolution.capabilities;
-        const effectiveBrain = resolveRealtimeVoiceProviderBrain(capabilities);
+        // Shipped clients request agent-consult even for direct providers.
+        const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
+          capabilities,
+          "gateway-relay",
+        );
         if (brain === "none" && effectiveBrain !== "none") {
           return respondInvalidRequest(
             respond,
@@ -291,14 +295,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             "This realtime provider does not support forced agent consult routing",
           );
         }
-        // Existing clients send agent-consult for every realtime relay. For a
-        // direct provider, keep accepting it but report the actual brain used.
-        const controlSource =
-          effectiveBrain === "none"
-            ? "none"
-            : capabilities?.handlesAgentConsult === true
-              ? "delegation"
-              : "transcript";
         const providerInstructions = await resolveTalkRealtimeProviderInstructions({
           config: runtimeConfig,
           agentId,

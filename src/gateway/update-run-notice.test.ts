@@ -8,6 +8,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
+import { encodeRun } from "../infra/update-run-codec.js";
 import {
   createUpdateRun,
   finishUpdateRun,
@@ -153,10 +154,56 @@ describe("host-owned update notices", () => {
     expect(skipped.steps).toContainEqual(
       expect.objectContaining({ step: "notice:verifying", status: "skipped" }),
     );
-    expect(skipped.verification.noticeDelivered).toBe(false);
+    expect(skipped.verification.noticeDelivered).toBeUndefined();
     const recovered = await createUpdateRunNotifier(skipped, () => ({}), {});
     expect(await recovered(skipped, "verifying")).toEqual({ delivered: false, owned: false });
     expect(getUpdateRun(run.runId)).toEqual(skipped);
+  });
+
+  it.each(["succeeded", "failed", "skipped", "rolled-back"] as const)(
+    "keeps stored completion steps through compaction for %s",
+    async (status) => {
+      const initial = createUpdateRun({ trigger: "cli" });
+      const step = { step: "notice:finished", status: "skipped" as const };
+      const finished = finishUpdateRun(initial.runId, {
+        status,
+        reason: "managed-service-handoff-already-running",
+      })!;
+      const compacted = encodeRun(
+        {
+          ...finished,
+          steps: [
+            ...finished.steps,
+            step,
+            ...Array.from({ length: 80 }, (_, index) => ({
+              step: `warning:noise-${index}`,
+              status: "completed" as const,
+              detail: "x".repeat(2_000),
+            })),
+          ],
+        },
+        {},
+      );
+      expect(JSON.parse(compacted.steps_json)).toContainEqual(
+        expect.objectContaining({ step: "notice:finished", status: "skipped" }),
+      );
+    },
+  );
+
+  it("delivers a final notice after an intermediate destination skip", async () => {
+    const initial = createUpdateRun({
+      trigger: "cli",
+      origin: { sessionKey: target().sessionKey },
+    });
+    const verifying = recordUpdateRunPhase(initial.runId, "verifying");
+    const before = await createUpdateRunNotifier(verifying, () => ({}), {});
+    await before(verifying, "verifying");
+    expect(getUpdateRun(initial.runId)?.verification.noticeDelivered).toBeUndefined();
+    await seedSession();
+    const finished = finishUpdateRun(initial.runId, { status: "succeeded" })!;
+    const after = await createUpdateRunNotifier(finished, () => ({}), {});
+    expect(await after(finished, "finished")).toEqual({ delivered: true, owned: true });
+    expect(await messages()).toHaveLength(1);
   });
 
   it.each(["legacy", "recovered", "kept-serving", "pending"] as const)(
@@ -189,7 +236,11 @@ describe("host-owned update notices", () => {
         }),
       ).toMatchObject({ ok: true });
       const notify = await createUpdateRunNotifier(initial, () => ({}), {});
-      expect(await notify(finished, "finished")).toEqual({ delivered: terminal, owned: terminal });
+      if (terminal) {
+        expect(await notify(finished, "finished")).toEqual({ delivered: true, owned: true });
+      } else {
+        expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: false });
+      }
       expect(getUpdateRun(initial.runId)?.verification.noticeDelivered === true).toBe(terminal);
       expect(await messages()).toMatchObject([assistantMessage(previousText)]);
     },

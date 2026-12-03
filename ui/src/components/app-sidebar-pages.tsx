@@ -5,7 +5,6 @@ import {
   serializeSidebarEntry,
   SIDEBAR_NAV_ROUTES,
   titleForRoute,
-  USERS_SECTION_PLUGIN_PAGES,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -73,7 +72,7 @@ export function SidebarPagesMenu(props: {
         .map((item) => item.key),
     );
     return [...keys]
-      .filter((key) => !hidden.has(key) && !USERS_SECTION_PLUGIN_PAGES.has(key))
+      .filter((key) => !hidden.has(key))
       .map((key) => serializeSidebarEntry({ type: "plugin", key }));
   });
   // The list owns each keyed row; its link reads the current section reactively.
