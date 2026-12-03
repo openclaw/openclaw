@@ -65,6 +65,12 @@ suite.define(() => {
           },
         },
       });
+      const composer = page.locator(
+        ".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea",
+      );
+      const draft = "Keep my weekly report notes";
+      await page.goto(suite.server.baseUrl + "chat/main");
+      await composer.fill(draft);
       await page.goto(suite.server.baseUrl + "skills");
       const shelf = page.locator(".skill-installed-shelf");
       await shelf.waitFor();
@@ -81,16 +87,24 @@ suite.define(() => {
       expect(await header.textContent()).toContain("Broken links");
       const notice = page.locator(".callout", { hasText: "point to files that don't exist" });
       await notice.waitFor();
-      await notice.getByRole("button", { name: "Fix in chat", exact: true }).click();
-      const composer = page.locator(
-        ".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea",
-      );
+      const fix = notice.getByRole("button", { name: "Fix in chat", exact: true });
+      await gateway.setOperatorScopes(["operator.read"]);
+      await gateway.closeLatest();
+      await page
+        .getByText("You need admin access to change this skill.", { exact: true })
+        .waitFor();
+      expect(await fix.count()).toBe(0);
+      await gateway.setOperatorScopes(["operator.read", "operator.write", "operator.admin"]);
+      await gateway.closeLatest();
+      await fix.click();
       await expect
         .poll(() => composer.inputValue())
         .toBe(
           "Fix the broken links in my Diagram maker skill (/synthetic/workspace/skills/diagram-maker/SKILL.md). Point each link to a file that exists, or remove it.",
         );
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.goto(suite.server.baseUrl + "chat/main");
+      await expect.poll(() => composer.inputValue()).toBe(draft);
 
       await page.goto(suite.server.baseUrl + "settings/skills?agent=main");
       await page.getByText("Agent & workspace", { exact: true }).click();
