@@ -138,6 +138,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       provider: params.provider,
       modelId: params.modelId,
       wireModelId: params.model?.id,
+      modelParams: params.model?.params,
       runtime: harness,
       policy: profilePolicy,
     }).modelProfile;

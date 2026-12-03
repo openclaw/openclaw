@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -10,6 +11,7 @@ import { parseGenerationModelRef } from "../../packages/media-generation-core/sr
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { describeFailoverError, isFailoverError } from "../agents/failover-error.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
+import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -159,19 +161,6 @@ type CapabilityProviderCandidate = CapabilityModelProviderCandidate & {
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
 };
 
-function resolveCurrentDefaultProviderId(cfg?: OpenClawConfig): string {
-  const trimmed = resolveAgentModelPrimaryValue(cfg?.agents?.defaults?.model);
-  if (!trimmed) {
-    return DEFAULT_PROVIDER;
-  }
-  const slash = trimmed.indexOf("/");
-  if (slash <= 0) {
-    return DEFAULT_PROVIDER;
-  }
-  const provider = normalizeOptionalString(trimmed.slice(0, slash));
-  return provider || DEFAULT_PROVIDER;
-}
-
 type CapabilityFallbackParams = {
   cfg: OpenClawConfig;
   agentDir?: string;
@@ -184,7 +173,12 @@ function buildAutoCapabilityFallbackRefs(
 ): string[] {
   return buildCapabilityProviderDefaultRefs({
     providers: configuredProviders,
-    preferredProvider: resolveCurrentDefaultProviderId(params.cfg),
+    // Same chat-model resolution as every other default-model reader (aliases, agent config).
+    preferredProvider: resolveConfiguredModelRef({
+      cfg: params.cfg,
+      defaultProvider: DEFAULT_PROVIDER,
+    })?.provider,
+    normalizeProviderId,
   });
 }
 

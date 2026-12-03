@@ -93,7 +93,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     );
   }
 
-  protected readonly onSidebarPanelOpened = (slot: SidebarSlotId) => {
+  readonly onSidebarPanelOpened = (slot: SidebarSlotId) => {
     const destination = this.mobilePresentation.destination;
     const backTo = destination.area === "details" ? destination : undefined;
     this.navigateMobileHost({ area: "panels", slot, backTo });

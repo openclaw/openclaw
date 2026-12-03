@@ -87,10 +87,13 @@ function createPluginRouteRuntimeClient(
   const operatorAccessAuthority = requestAuth?.operatorAccessAuthority;
   // Work a relayed device starts here stays bound to that device, as on every other surface.
   const openclawIdPrincipal = requestAuth?.openclawIdPrincipal;
+  // A device token stays that device: method handlers see the same identity as on WebSocket.
+  const operatorDeviceTokenIdentity = requestAuth?.operatorDeviceTokenIdentity;
   const client: NonNullable<GatewayRequestOptions["client"]> = {
     connId: `plugin-http:${clientIp ?? "unknown"}`,
     ...(clientIp ? { clientIp } : {}),
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
+    ...(operatorDeviceTokenIdentity ? { isDeviceTokenAuth: true } : {}),
     ...(ingress && principal
       ? {
           remoteControlUiIngress: ingress,
@@ -100,13 +103,15 @@ function createPluginRouteRuntimeClient(
     ...(operatorRoleActor ||
     operatorAccessAuthority !== undefined ||
     principal ||
-    openclawIdPrincipal
+    openclawIdPrincipal ||
+    operatorDeviceTokenIdentity
       ? {
           internal: {
             ...(operatorRoleActor ? { operatorRoleActor } : {}),
             ...(operatorAccessAuthority !== undefined ? { operatorAccessAuthority } : {}),
             ...(principal ? { remoteIngressPrincipal: principal } : {}),
             ...(openclawIdPrincipal ? { openclawIdPrincipal } : {}),
+            ...(operatorDeviceTokenIdentity ? { operatorDeviceTokenIdentity } : {}),
           },
         }
       : {}),

@@ -206,7 +206,6 @@ src/agents/subagents/registry/subagent-registry-lifecycle-delivery.ts	1
 src/agents/tool-surface-plan.ts	2
 src/agents/tools/image-tool.ts	2
 src/agents/tools/manifest-capability-availability.ts	1
-src/agents/tools/media-tool-shared.ts	1
 src/agents/tools/pdf-native-providers.ts	1
 src/agents/tools/pdf-tool.helpers.ts	1
 src/agents/tools/pdf-tool.ts	4

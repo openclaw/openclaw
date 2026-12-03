@@ -446,14 +446,16 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               }).catalog;
             }
           }
+          const thinkingModel = findModelInCatalog(
+            candidateThinkingCatalog ?? [],
+            providerOverride,
+            modelOverride,
+          );
           const preparedModelProfile = prepareCandidateModelProfile({
             provider: providerOverride,
             modelId: modelOverride,
-            wireModelId: findModelInCatalog(
-              candidateThinkingCatalog ?? [],
-              providerOverride,
-              modelOverride,
-            )?.id,
+            wireModelId: thinkingModel?.id,
+            modelParams: thinkingModel?.params,
             runtime: candidateRuntime,
             policy: resolveProviderModelProfilePolicy({ provider: providerOverride }),
             previous: params.modelSelection.preparedModelProfile,
@@ -466,6 +468,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             level: candidateConfiguredThinkLevel,
             catalog: candidateThinkingCatalog,
             agentRuntime: candidateRuntime,
+            preparedModelProfile,
           });
           effectiveTurnThinkLevel = candidateThinkLevel;
           effectiveTurnThinkingCatalog = candidateThinkingCatalog;
