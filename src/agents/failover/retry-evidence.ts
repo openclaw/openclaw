@@ -179,7 +179,8 @@ export function shouldRetryFailoverSignal(params: {
 }): boolean {
   if (
     (params.classification?.kind === "reason" &&
-      params.classification.reason === "route_unavailable") ||
+      (params.classification.reason === "route_unavailable" ||
+        params.classification.reason === "model_load_failed")) ||
     !hasTransientRetryEvidence(params.signal)
   ) {
     return false;

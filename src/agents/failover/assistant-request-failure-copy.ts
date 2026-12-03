@@ -99,6 +99,8 @@ const ASSISTANT_REQUEST_FAILURE_COPY = {
     "The request took too long. Check the conversation for any completed work before trying again.",
   tls_certificate: `Couldn't connect securely to the AI service. ${ERROR_DETAILS_HINT}`,
   context_overflow: CONTEXT_OVERFLOW_ERROR_MESSAGE,
+  model_load_failed:
+    "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.",
   model_not_found:
     "This model was not found. Choose another model in the OpenClaw app or run `openclaw configure`.",
   session_expired:
@@ -139,7 +141,12 @@ export function renderAssistantRequestFailureCopy(
     facts.reason === "timeout" && typeof facts.status === "number" && facts.status >= 500
       ? "server_error"
       : facts.reason;
-  const copy = reason ? ASSISTANT_REQUEST_FAILURE_COPY[reason] : undefined;
+  const copy =
+    reason === "model_load_failed"
+      ? renderModelLoadFailureCopy({ reason })
+      : reason
+        ? ASSISTANT_REQUEST_FAILURE_COPY[reason]
+        : undefined;
   if (copy) {
     return `⚠️ ${copy}`;
   }
@@ -285,10 +292,14 @@ export function renderAssistantFormatFailureCopy(
 
 /** Render loading facts without trusting provider diagnostics or recovery instructions. */
 export function renderModelLoadFailureCopy(message: {
+  reason?: FailoverReason;
   model?: unknown;
   errorCode?: unknown;
   errorBody?: unknown;
 }): string | undefined {
+  if (message.reason === "model_load_failed") {
+    return ASSISTANT_REQUEST_FAILURE_COPY.model_load_failed;
+  }
   if (
     message.errorCode !== "model_load_failed" ||
     typeof message.errorBody !== "string" ||

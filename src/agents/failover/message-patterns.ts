@@ -1,6 +1,30 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 type ErrorPattern = RegExp | string;
 
+// These backend signatures identify model memory exhaustion, not an arbitrary
+// hosted 500 or OpenClaw's storage-worker memory failure. Allocation failures
+// need model loading/inference context; oMLX prefill guards remain separate.
+const MODEL_MEMORY_SIGNATURE_RE =
+  /\bmodel requires more system memory\b|\bCUDA(?: error:)? out of memory\b/i;
+const MODEL_EXECUTION_CONTEXT_RE =
+  /\b(?:(?:load(?:ing)?|run(?:ning)?) (?:the |a )?model|model (?:load(?:ing)?|loader|inference)|llama(?:\.cpp|-server|_[a-z_]+)|ggml_[a-z0-9_]+)\b/i;
+const MODEL_MEMORY_FAILURE_RE =
+  /\bout[ -]of[ -]memory\b|\b(?:insufficient|not enough) (?:(?:system|GPU|device|host) )?memory\b|\b(?:failed|unable) to allocate\b[^\r\n]{0,80}\b(?:memory|buffers?|graph)\b/i;
+
+export function isModelLoadMemoryErrorMessage(raw: string): boolean {
+  if (MODEL_MEMORY_SIGNATURE_RE.test(raw)) {
+    return true;
+  }
+  // Keep the memory failure near its model context, in either order.
+  const context = MODEL_EXECUTION_CONTEXT_RE.exec(raw);
+  return Boolean(
+    context &&
+    MODEL_MEMORY_FAILURE_RE.test(
+      raw.slice(Math.max(0, context.index - 160), context.index + context[0].length + 160),
+    ),
+  );
+}
+
 const EXECUTION_APPROVAL_FAILURE_MESSAGES = new Set([
   "Codex node execution approval expired before a decision. Retry the action and approve the new request.",
   "Codex node execution was denied. Retry the action and choose Allow once or Allow always to continue.",

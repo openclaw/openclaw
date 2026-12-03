@@ -252,6 +252,15 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         "openai/gpt-5.5 ended with a provider error: You've reached your Codex subscription usage limit. Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
     },
     {
+      name: "keeps model memory failures eligible for a different model",
+      provider: "ollama",
+      model: "qwen3:8b",
+      rawError: "500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+      reason: "model_load_failed",
+      message:
+        "ollama/qwen3:8b ended with a provider error: 500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    },
+    {
       // HTTP 500 is a server failure, not a timeout.
       name: "treats a provider 500 error payload as a fallback-eligible server_error",
       provider: "custom",

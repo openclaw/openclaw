@@ -711,6 +711,8 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
     `${provider} hasn't been responding. Please wait a moment before trying again.`,
   tls_certificate: authProfileUnavailableCopy,
   context_overflow: authProfileUnavailableCopy,
+  model_load_failed: (provider: string) =>
+    `${provider} could not load the model because it ran out of memory. Choose a smaller model or free up memory on the server.`,
   model_not_found: (provider: string) => `${provider} can't find the model you're using right now.`,
   session_expired: (provider: string) =>
     `Couldn't sign in to ${provider}. Your saved login looks expired or no longer works.`,

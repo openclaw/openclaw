@@ -35,6 +35,52 @@ const validationError = {
 };
 
 describe("failover classification", () => {
+  it.each([
+    "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    "CUDA out of memory. Tried to allocate 512 MiB",
+    "llama_model_load: failed to allocate memory",
+    "llama_model_load: unable to allocate CUDA0 buffer",
+    "llama_context: failed to allocate compute buffers",
+    "insufficient memory to load model",
+    "failed to load model: not enough system memory",
+    "process ran out of memory while loading model weights",
+    "llama-server reported out-of-memory during startup: allocation failed",
+  ])("does not replay a model memory failure even with HTTP 500: %s", (message) => {
+    const signal = { status: 500, message, provider: "ollama" };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "model_load_failed" });
+    expect(classifyFailoverReason(message, noPlugin)).toBe("model_load_failed");
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+  });
+
+  it("preserves model memory evidence carried only in the provider body", () => {
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 500,
+          message: "500 Internal Server Error",
+          details: ["model requires more system memory (10.2 GiB) than is available (5.1 GiB)"],
+        },
+        noPlugin,
+      ),
+    ).toEqual({ kind: "reason", reason: "model_load_failed" });
+  });
+
+  it.each([
+    "500 Internal Server Error",
+    "out of memory",
+    "insufficient memory",
+    "failed to allocate memory for the HTTP response",
+    "model endpoint failed: out of memory in request cache",
+    "oMLX memory guard aborted this request mid-prefill: process memory limit exceeded",
+    "oMLX prefill memory guard rejected this prompt",
+  ])("keeps unrelated HTTP 500s retryable: %s", (message) => {
+    const signal = { status: 500, message, provider: "openai" };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
   it.each([400, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
     const classification = classifyFailoverSignal(signal, {

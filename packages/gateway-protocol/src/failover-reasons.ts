@@ -11,6 +11,7 @@ export const FAILOVER_REASONS = [
   "tls_certificate",
   "context_overflow",
   "model_not_found",
+  "model_load_failed",
   "session_expired",
   "empty_response",
   "no_error_details",

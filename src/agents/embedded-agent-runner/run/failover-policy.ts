@@ -152,6 +152,7 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
       shouldFallback &&
       params.failoverReason !== "timeout" &&
       params.failoverReason !== "route_unavailable" &&
+      params.failoverReason !== "model_load_failed" &&
       params.failoverReason !== "tls_certificate";
   } else {
     if (
@@ -184,6 +185,7 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
       params.failoverFailure &&
       (params.failoverReason === "tls_certificate" ||
         params.failoverReason === "route_unavailable" ||
+        params.failoverReason === "model_load_failed" ||
         (params.failoverReason === "model_not_found" &&
           (/\b(?:unknown model|invalid model|model[_\-\s]?not[_\-\s]?found|is not a valid model id|models?[/\s:].{0,120}?(?:not found|does not exist|retired|deprecated|no longer available)|no endpoints found for)\b/i.test(
             params.errorMessage ?? "",

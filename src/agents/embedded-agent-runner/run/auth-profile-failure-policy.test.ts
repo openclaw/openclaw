@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 
 describe("resolveAuthProfileFailureReason", () => {
-  it.each(["route_unavailable", "server_error"] as const)(
+  it.each(["route_unavailable", "server_error", "model_load_failed"] as const)(
     "keeps %s out of shared credential health",
     (failoverReason) => {
       expect(resolveAuthProfileFailureReason({ failoverReason, providerStarted: true })).toBeNull();

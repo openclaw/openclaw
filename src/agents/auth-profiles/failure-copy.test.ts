@@ -28,6 +28,7 @@ const RECOVERY_BY_REASON = {
   tls_certificate: false,
   context_overflow: true,
   model_not_found: false,
+  model_load_failed: false,
   session_expired: true,
   empty_response: true,
   no_error_details: true,

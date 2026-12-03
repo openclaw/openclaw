@@ -34,6 +34,7 @@ const ERROR_TYPE_BY_REASON = {
   tls_certificate: "api_error",
   context_overflow: "invalid_request_error",
   model_not_found: "invalid_request_error",
+  model_load_failed: "api_error",
   session_expired: "invalid_request_error",
   empty_response: undefined,
   no_error_details: undefined,
