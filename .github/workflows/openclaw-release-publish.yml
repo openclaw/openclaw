@@ -2203,7 +2203,7 @@ jobs:
             exit 0
           fi
           # Verify every original qualified package after the child settles. Only
-          # the exact operator-approved deferrals may remain unpublished.
+          # authenticated ENEEDAUTH checkpoints or operator-approved deferrals may remain unpublished.
           if [[ -n "${PREPARED_NPM_ARTIFACT:-}" ]]; then
             node --import tsx --input-type=module <<'NODE'
           import { main } from './.release-harness/scripts/plugin-npm-prepared-release.mjs';
@@ -2212,6 +2212,7 @@ jobs:
             '--npm-dist-tag', env.RELEASE_NPM_DIST_TAG === 'extended-stable' ? 'extended-stable' : 'default',
             '--require-published', 'true',
             '--core-deferral-parent', 'true',
+            '--plugin-npm-child-run', env.CHILD_PLUGIN_NPM_RUN_ID,
             '--cache-dir', env.RUNNER_TEMP + '/core-roster-downloads',
             '--output-dir', env.RUNNER_TEMP + '/core-roster-packages',
             '--output', env.RUNNER_TEMP + '/core-roster.json',
