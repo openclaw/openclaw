@@ -1,4 +1,5 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import {
   applyModelOverrideWithAuthProfileCompatibility,
@@ -316,7 +317,8 @@ export async function setCodexConversationPermissions(params: {
     return `Codex permissions: ${formatPermissionsMode(entry.permissionMode)}.`;
   }
   if (!params.patchSessionPermissions) {
-    throw new Error("Session permission mutation requires an admitted command invocation.");
+    // Only verified entries carry operator authority for a permission write.
+    return operatorRefusalText("channel-unverified", "change Codex permissions");
   }
   // The Gateway owner persists the mode and retires/restarts the captured native run together.
   await params.patchSessionPermissions({
