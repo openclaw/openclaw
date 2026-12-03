@@ -342,3 +342,9 @@ describe("nested URL-like fallback redaction", () => {
     }
   });
 });
+
+it("redacts diagnostic URLs and keeps adjacent safe text intact", () => {
+  expect(
+    redactSensitiveUrlLikeString("retry http:proxy then https://user:secret@example.com/path"),
+  ).toBe("retry http:proxy then https://***:***@example.com/path");
+});
