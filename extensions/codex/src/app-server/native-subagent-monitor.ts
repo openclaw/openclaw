@@ -33,7 +33,6 @@ import {
   buildCodexNativeSubagentAgentPathKey as buildParentAgentPathKey,
   observeCodexNativeSubagentDeliveryReceipts,
   registerCodexNativeSubagentReceiptAlias,
-  type CodexNativeSubagentDeliveryReceipts,
 } from "./native-subagent-delivery-receipts.js";
 import {
   CodexNativeSubagentHistoryRecovery,
@@ -102,6 +101,7 @@ import {
   type NativeParentRegistration,
 } from "./native-subagent-parent-owner.js";
 import { matchesNativeAssignmentLifecycle } from "./native-subagent-pending-assignments.js";
+import { createCodexNativeSubagentReceiver } from "./native-subagent-receiver.js";
 import {
   CodexNativeSubagentRecoveryCoordinator,
   logRecoveryFailure,
@@ -120,6 +120,7 @@ class Monitor {
   private readonly historyRecovery: CodexNativeSubagentHistoryRecovery;
   private readonly completionDelivery: CodexNativeSubagentCompletionDelivery;
   private readonly turnObservation: CodexNativeSubagentTurnObservation;
+  private readonly receiver: ReturnType<typeof createCodexNativeSubagentReceiver>;
   private readonly recovery: CodexNativeSubagentRecoveryCoordinator;
   private readonly parentStates = new Map<string, ParentState>();
   private readonly admissionCustody: CodexNativeSubagentAdmissionCustody;
@@ -160,6 +161,17 @@ class Monitor {
   ) {
     this.interruptModelExecution = options.interruptModelExecution;
     this.interruptChildAndWait = options.interruptChildAndWait;
+    this.receiver = createCodexNativeSubagentReceiver({
+      knownChildren: this.knownChildren,
+      parentStates: this.parentStates,
+      childStates: this.childStates,
+      retiredParentStates: this.retiredParentStates,
+      isCurrentParent: (state) => this.isCurrentParent(state),
+      hasChildCustody: (state, threadId) => this.submissions.hasChildCustody(state, threadId),
+      registerAgentPath: (state, threadId, agentPath) =>
+        this.registerAgentPath(state, threadId, agentPath),
+      refreshWaitDependency: (state, threadId) => this.refreshWaitDependency(state, threadId),
+    });
     this.admissionCustody = new CodexNativeSubagentAdmissionCustody({
       parentStates: this.parentStates,
       knownChildren: this.knownChildren,
@@ -195,6 +207,8 @@ class Monitor {
       parents: this.parentStates,
       retiredParents: this.retiredParentStates,
       isParentThreadRetained: (parentThreadId) => this.parentThreadRetentions.has(parentThreadId),
+      awaitingSubmissionCustody: (state, child) =>
+        this.submissions.awaitingSubmissionCustody(state, child),
       unregisterChild: (child) => this.unregisterChild(child),
       abandon: (state, child, assertCurrent) =>
         this.assignments.abandon(state, child, assertCurrent),
@@ -265,12 +279,34 @@ class Monitor {
       parentOwner: (state, turnId) => this.resolveParentOwner(state, turnId),
       client: this.client,
       recovery: this.recovery,
+      registeredChild: (runId) => this.childStates.get(runId),
       knownChildren: this.knownChildren,
       currentChild: (id) => this.currentChild(id),
       currentModelExecution: (id) =>
         currentNativeModelExecution(id, this.parentStates, this.knownChildren, this.childStates),
-      restoreKnownChild: (state, assignment) => this.restoreKnownChild(state, assignment),
-      prepareReceiver: (state, threadId) => this.prepareReceiverChild(state, threadId),
+      restoreKnownChild: (state, assignment) => this.receiver.restoreKnownChild(state, assignment),
+      prepareReceiver: (state, threadId) => this.receiver.prepareReceiverChild(state, threadId),
+      acceptColdInput: (known, submissionId, completionCustody, end) => {
+        const current = this.currentChild(known.assignment.childThreadId);
+        if (
+          (current && current.nativeTurnId !== submissionId) ||
+          (!current && known.assignment.terminal)
+        ) {
+          return;
+        }
+        const child = this.registerChildThread(
+          known.parent,
+          end ? { ...known.assignment, nativeTurnId: submissionId } : known.assignment,
+          {
+            completionCustody,
+            expectedSubmissionId: submissionId,
+          },
+        );
+        if (child && end) {
+          child.nativeTurnState = end;
+          this.recordObservedChildTurn(known.parent, child);
+        }
+      },
       registerChild: (state, assignment, childOptions) =>
         this.registerChildThread(state, assignment, childOptions),
       admitFollowup: (known) => this.admitFollowupChild(known),
@@ -919,18 +955,11 @@ class Monitor {
       currentModelExecution: (id) =>
         currentNativeModelExecution(id, this.parentStates, this.knownChildren, this.childStates),
       admissions: this.admissionCustody.entries,
-      canPrepareReceiver: (state, threadId) => this.canPrepareReceiverChild(state, threadId),
+      canPrepareReceiver: this.receiver.canPrepareReceiverChild,
       retiredChildren: this.retiredChildren,
-      prepareReceiver: this.prepareReceiverChild.bind(this),
+      prepareReceiver: this.receiver.prepareReceiverChild,
       registerChildThread: this.registerChildThread.bind(this),
-      restoreCompletedReceiver: (state, childThreadId, { nativeTurnId, result }, agentPath) => {
-        const runId = codexNativeSubagentRunId(childThreadId);
-        this.restoreKnownChild(state, { runId, childThreadId, nativeTurnId }, [], true);
-        state.deliveryReceipts.record(runId, [childThreadId], result);
-        if (agentPath) {
-          this.registerAgentPath(state, childThreadId, agentPath);
-        }
-      },
+      restoreObservedReceiver: this.receiver.restoreObservedReceiver,
       admit: this.submissions.modelInputs.admitModelInput,
     });
   }
@@ -1064,7 +1093,14 @@ class Monitor {
     ) {
       const parent = this.resolveNativeParentState(readString(params, "threadId") ?? "");
       if (parent) {
-        this.submissions.observeOutput(parent, readString(params, "turnId"), params.item);
+        this.submissions.modelInputs.observeOutput(
+          parent,
+          readString(params, "turnId"),
+          params.item,
+        );
+        if (!parent.owners.size) {
+          this.completionDelivery.deliverDetached(parent);
+        }
         await this.submissions.settleWrites(parent);
         if (!this.isCurrentParent(parent)) {
           return;
@@ -1106,11 +1142,24 @@ class Monitor {
       return;
     }
     const childState = threadId && !pendingNativeTurn ? this.currentChild(threadId) : undefined;
+    if (
+      childState?.expectedSubmissionId &&
+      !childState.nativeTurnId &&
+      notificationTurnId &&
+      notificationTurnId !== childState.expectedSubmissionId
+    ) {
+      return;
+    }
     const nativeNotification = readCodexNativeSubagentNotification(notification);
     if (parent && canNativeParentConsumeCompletion(parent, readString(params, "turnId"))) {
       observeCodexNativeSubagentDeliveryReceipts({
         state: parent,
         notification: nativeNotification,
+        waited: parent.deliveryReceipts.observeWait(
+          notification,
+          () => this.resolveParentOwner(parent, readString(params, "turnId")),
+          (owner, id) => this.submissions.acknowledgedWaitChild(parent, owner, id),
+        ),
         knownChildren: this.knownChildren.values(),
         applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
       });
@@ -1321,6 +1370,7 @@ class Monitor {
       if (
         childState.terminal ||
         childState.nativeTurnId ||
+        childState.expectedSubmissionId ||
         readCodexNativeSubagentRunId(childState.runId)?.turnId ||
         this.knownChildren.get(childState.childThreadId)?.pendingTurns.length
       ) {
@@ -1357,15 +1407,24 @@ class Monitor {
     if (!state) {
       return false;
     }
-    const recovery = await this.historyRecovery.read(childState, {
-      resumeInterrupted: !childState.terminal,
-      initialAssignment: childState.recoverInitialAssignment,
-      recordedCompletion: childState.pendingCompletion,
-    });
+    // An opaque steer receipt is only a lookup hint until a native turn matches or starts.
+    const expected = !childState.nativeTurnId ? childState.expectedSubmissionId : undefined;
+    const recovery = await this.historyRecovery.read(
+      expected ? { ...childState, nativeTurnId: expected } : childState,
+      {
+        resumeInterrupted: !childState.terminal,
+        initialAssignment: childState.recoverInitialAssignment,
+        recordedCompletion: childState.pendingCompletion,
+      },
+    );
     // History is a best-effort snapshot; subsequent notifications and polls
     // reconcile a status change that overlaps this read.
     const live = !childState.terminal && this.childStates.get(childState.runId) === childState;
-    if (!live || !this.isCurrentParent(state)) {
+    if (
+      !live ||
+      !this.isCurrentParent(state) ||
+      (expected && (childState.nativeTurnId || !recovery.nativeTurnId))
+    ) {
       return false;
     }
     if (childState.completionCustody && !childState.completionCustody.isCurrent()) {
@@ -1527,76 +1586,6 @@ class Monitor {
     await this.completionDelivery.deliverPending(state, childState);
   }
 
-  private resolveChildReceiptOwner(
-    state: ParentState,
-    childThreadId: string,
-  ): CodexNativeSubagentDeliveryReceipts {
-    const known = this.knownChildren.get(childThreadId);
-    return known?.parent === state ? known.deliveryReceipts : state.deliveryReceipts;
-  }
-
-  /** Read-only eligibility; transferring observation still needs fresh native lineage. */
-  private canPrepareReceiverChild(state: ParentState, threadId: string): boolean {
-    const child = this.knownChildren.get(threadId);
-    const previous = child?.parent ?? this.parentStates.get(threadId);
-    if (previous === state) {
-      return true;
-    }
-    if (
-      !this.isCurrentParent(state) ||
-      (child &&
-        (!child.assignment.terminal ||
-          child.pendingTurns.length > 0 ||
-          this.submissions.hasChildCustody(child.parent, threadId)))
-    ) {
-      return false;
-    }
-    if (!previous) {
-      return true;
-    }
-    if (
-      this.retiredParentStates.has(previous) ||
-      !state.requesterSessionKey ||
-      previous.requesterSessionKey !== state.requesterSessionKey ||
-      !previous.historyOwner ||
-      !state.historyOwner ||
-      !matchesNativeAssignmentLifecycle(previous.historyOwner, state.historyOwner) ||
-      ![...state.owners.values()].some((owner) => owner.completionCustody?.isCurrent())
-    ) {
-      return false;
-    }
-    try {
-      state.assignmentStore?.assertCurrent();
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private prepareReceiverChild(
-    state: ParentState,
-    threadId: string,
-    nativeParentThreadId?: string,
-  ): boolean {
-    if (!this.canPrepareReceiverChild(state, threadId)) {
-      return false;
-    }
-    const known = this.knownChildren.get(threadId);
-    if (!known || known.parent === state) {
-      return true;
-    }
-    if (nativeParentThreadId !== known.nativeParentThreadId) {
-      return false;
-    }
-    // Only admitted input with freshly read lineage can transfer observation.
-    // Earlier results retain their original child state, custody, and receipts.
-    known.parent = state;
-    for (const agentPath of known.agentPaths) {
-      this.registerAgentPath(state, threadId, agentPath);
-    }
-    return true;
-  }
-
   private childAdmissionCancelled(
     state: ParentState,
     owner?: ParentOwner,
@@ -1631,6 +1620,7 @@ class Monitor {
       completionCustody?: AgentHarnessCompletionCustody;
       historyOwner?: ParentState["historyOwner"];
       observedTurns?: readonly NativeTurnObservation[];
+      expectedSubmissionId?: string;
     } = {},
   ): ChildState | undefined {
     const parentThreadId = state.parentThreadId;
@@ -1649,7 +1639,7 @@ class Monitor {
       // the child's terminal state; it must not recreate direct authority.
       return undefined;
     }
-    if (!preparedAssignment && !this.prepareReceiverChild(state, childThreadId)) {
+    if (!preparedAssignment && !this.receiver.prepareReceiverChild(state, childThreadId)) {
       return undefined;
     }
     const known = this.knownChildren.get(childThreadId);
@@ -1683,11 +1673,12 @@ class Monitor {
       childState = {
         runId,
         requestCustody: options.directOwner?.requestCustody,
+        expectedSubmissionId: options.expectedSubmissionId,
         cancelProcesses: options.directOwner?.cancelChildProcesses,
         nativeTurnId: assignment.nativeTurnId,
         nativeTurnState: observedTurns.find((turn) => turn.turnId === assignment.nativeTurnId)
           ?.state,
-        deliveryReceipts: this.resolveChildReceiptOwner(state, childThreadId),
+        deliveryReceipts: this.receiver.resolveChildReceiptOwner(state, childThreadId),
         childThreadId,
         parentThreadId,
         nativeParentThreadId:
@@ -1703,7 +1694,7 @@ class Monitor {
         !known ||
         (!known.assignment.nativeTurnId && assignment.nativeTurnId && observedTurns.length > 0)
       ) {
-        this.restoreKnownChild(state, assignment, observedTurns);
+        this.receiver.restoreKnownChild(state, assignment, observedTurns);
       }
     }
     if (known && options.admitAssignment) {
@@ -1734,6 +1725,12 @@ class Monitor {
       options.completionCustody ?? options.directOwner?.completionCustody
     )?.retain();
     this.admissionCustody.bindEventSink(childState);
+    if (childState.terminal) {
+      this.admissionCustody.completeSubmission(state, childState);
+      if (options.completionCustody && !state.owners.size) {
+        void this.completionDelivery.deliverPending(state, childState);
+      }
+    }
     this.registerAgentPath(state, childThreadId, childThreadId);
     const agentPath = normalizeOptionalString(options.agentPath);
     if (agentPath) {
@@ -1778,7 +1775,9 @@ class Monitor {
         }
       }
     }
-    this.assignments.record(state, childState);
+    if (!childState.expectedSubmissionId || childState.nativeTurnId) {
+      this.assignments.record(state, childState);
+    }
     this.recovery.scheduleRecoveryPoll(childState);
     return childState;
   }
@@ -1820,9 +1819,21 @@ class Monitor {
     ) {
       return true;
     }
+    if (known.preInputTurnId === turnId) {
+      return false;
+    }
     let previous = this.currentChild(threadId);
-    if (!previous && !known.assignment.terminal) {
-      previous = this.registerChildThread(known.parent, known.assignment);
+    if (
+      !previous &&
+      !known.assignment.terminal &&
+      !this.submissions.hasUnresolvedCompletion(known.parent, threadId)
+    ) {
+      previous = this.registerChildThread(
+        known.parent,
+        known.preInputTurnId !== undefined && !known.assignment.nativeTurnId
+          ? { ...known.assignment, nativeTurnId: turnId }
+          : known.assignment,
+      );
     }
     const pending = known.pendingTurns.find((candidate) => candidate.turnId === turnId);
     if (pending) {
@@ -1929,7 +1940,7 @@ class Monitor {
       modelOwner?: ParentOwner;
     } = {},
   ): void {
-    this.prepareReceiverChild(state, threadId);
+    this.receiver.prepareReceiverChild(state, threadId);
     const known = this.knownChildren.get(threadId);
     const admissionOwner = owner ?? interaction.modelOwner;
     const unqualified =
@@ -2390,72 +2401,6 @@ class Monitor {
           known.pendingTurns.forEach(releaseCompletionCustody);
         }
       }
-    }
-  }
-
-  private restoreKnownChild(
-    state: ParentState,
-    assignment: NativeSubagentAssignment,
-    observedTurns: readonly NativeTurnObservation[] = [],
-    terminal = false,
-  ): void {
-    const currentIndex = observedTurns.findIndex((turn) => turn.turnId === assignment.nativeTurnId);
-    const pendingTurns: KnownChild["pendingTurns"] = observedTurns
-      .filter((turn, index) => index > currentIndex && turn.turnId !== assignment.nativeTurnId)
-      .map((turn, index, turns) => ({
-        turnId: turn.turnId,
-        state: turn.state === "active" && index < turns.length - 1 ? undefined : turn.state,
-      }));
-    const previous = this.knownChildren.get(assignment.childThreadId);
-    const previousRunId = previous?.assignment.runId;
-    const retainedPending = previous?.pendingTurns.filter((pending) => pending.modelSource) ?? [];
-    for (const retained of retainedPending) {
-      const recovered = pendingTurns.find((pending) => pending.turnId === retained.turnId);
-      if (recovered) {
-        recovered.modelSource = retained.modelSource;
-        recovered.completionCustody = retained.completionCustody;
-        retained.completionCustody = undefined;
-      } else {
-        pendingTurns.push(retained);
-      }
-    }
-    for (const pending of previous?.pendingTurns ?? []) {
-      if (!pendingTurns.includes(pending)) {
-        releaseCompletionCustody(pending);
-      }
-    }
-    this.knownChildren.set(assignment.childThreadId, {
-      configurationQualification: previous?.configurationQualification,
-      parent: state,
-      nativeParentThreadId:
-        this.childStates.get(assignment.runId)?.nativeParentThreadId ?? state.parentThreadId,
-      deliveryReceipts: this.resolveChildReceiptOwner(state, assignment.childThreadId),
-      assignment: { ...assignment, terminal },
-      turnId: pendingTurns.at(-1)?.turnId ?? assignment.nativeTurnId,
-      observedTurns: new Map(
-        [
-          ...new Set(
-            [assignment.nativeTurnId, ...observedTurns.map((turn) => turn.turnId)].filter(
-              (id): id is string => Boolean(id),
-            ),
-          ),
-        ].map((turnId) => [
-          turnId,
-          {
-            ...(pendingTurns.some((turn) => turn.turnId === turnId)
-              ? { awaitingInteraction: true as const }
-              : {}),
-            state: observedTurns.find((turn) => turn.turnId === turnId)?.state,
-          },
-        ]),
-      ),
-      pendingTurns,
-      agentPaths:
-        this.knownChildren.get(assignment.childThreadId)?.agentPaths ??
-        new Set([assignment.childThreadId]),
-    });
-    if (previousRunId !== assignment.runId) {
-      this.refreshWaitDependency(state, assignment.childThreadId);
     }
   }
 }

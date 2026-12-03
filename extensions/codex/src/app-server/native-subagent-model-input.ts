@@ -22,6 +22,7 @@ import type {
   ParentOwner,
   ParentState,
 } from "./native-subagent-monitor-types.js";
+import type { ObservedReceiver } from "./native-subagent-receiver.js";
 import type { CodexThreadTurnsListResponse } from "./protocol.js";
 import { isCodexAppServerRequestTimeoutError, isCodexAppServerRpcError } from "./rpc-error.js";
 
@@ -49,8 +50,6 @@ export function assertNativeModelInputCompatible(sender: ParentOwner, receiver: 
   }
 }
 
-type CompletedReceiver = { nativeTurnId: string; result: string };
-
 type InputDependencies = {
   client: NativeSubagentMonitorClient;
   parents: ReadonlyMap<string, ParentState>;
@@ -63,10 +62,10 @@ type InputDependencies = {
   retiredChildren: RetiredNativeChildPaths;
   prepareReceiver: (state: ParentState, threadId: string, nativeParentThreadId?: string) => boolean;
   registerChildThread: AdmissionDrainDependencies["registerChildThread"];
-  restoreCompletedReceiver: (
+  restoreObservedReceiver: (
     state: ParentState,
     childThreadId: string,
-    predecessor: CompletedReceiver,
+    predecessor: ObservedReceiver | null,
     agentPath?: string,
   ) => void;
   admit: (
@@ -477,7 +476,7 @@ export async function prepareNativeModelToolInput(
         "Codex native input receiver lineage changed during preparation",
       );
     }
-    let predecessor: CompletedReceiver | undefined;
+    let predecessor: ObservedReceiver | null | undefined;
     const spawn = readThreadSpawnSource(thread);
     if (
       request.returnsSubmissionId &&
@@ -489,8 +488,9 @@ export async function prepareNativeModelToolInput(
       !thread.forkedFromId &&
       (thread.status?.type === "idle" || thread.status?.type === "notLoaded")
     ) {
-      // A sole terminal turn can anchor cold recovery. With older turns present,
-      // require the last terminal assignment known to this monitor.
+      // An idle, direct receiver is not itself evidence of a running assignment.
+      // Even when its summary is unavailable, wait for a live turn or exact receipt.
+      predecessor = null;
       const assertReceiverCurrent = () => {
         signal?.throwIfAborted();
         assertCurrent();
@@ -526,8 +526,6 @@ export async function prepareNativeModelToolInput(
       if (
         turn?.id.trim() &&
         (turn.threadId === undefined || turn.threadId === thread.id) &&
-        (page?.nextCursor == null ||
-          dependencies.retiredChildren.settledTurnId(request.threadId, thread.id) === turn.id) &&
         turn.status === "completed" &&
         turn.error == null &&
         readString(turn, "itemsView") === "summary" &&
@@ -537,7 +535,11 @@ export async function prepareNativeModelToolInput(
       ) {
         const result = readLastAgentMessage(turn);
         if (result) {
-          predecessor = { nativeTurnId: turn.id, result };
+          const settled =
+            page?.nextCursor == null ||
+            dependencies.retiredChildren.settledTurnId(request.threadId, thread.id) === turn.id;
+          // A paged head we did not settle predates the send, but proves no delivery.
+          predecessor = { nativeTurnId: turn.id, result, settled };
         }
       }
     }
@@ -546,8 +548,8 @@ export async function prepareNativeModelToolInput(
     }
     if (!dependencies.knownChildren.has(thread.id) && !dependencies.parents.has(thread.id)) {
       const agentPath = readString(spawn, "agent_path")?.trim();
-      if (predecessor) {
-        dependencies.restoreCompletedReceiver(state, thread.id, predecessor, agentPath);
+      if (predecessor !== undefined) {
+        dependencies.restoreObservedReceiver(state, thread.id, predecessor, agentPath);
       } else {
         dependencies.registerChildThread(state, thread.id, { nativeParentThreadId, agentPath });
       }

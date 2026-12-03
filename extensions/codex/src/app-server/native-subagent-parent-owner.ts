@@ -68,7 +68,7 @@ type ParentDependencies = {
   assignments: Pick<CodexNativeSubagentAssignmentInventory, "restore" | "drain">;
   submissions: Pick<
     CodexNativeSubagentSubmissionOwner,
-    "restore" | "bind" | "drain" | "observeHookAcknowledgement" | "settleWrites"
+    "restore" | "modelInputs" | "drain" | "settleWrites"
   >;
   closes: Pick<CodexNativeSubagentCloseOwner, "bind" | "prune" | "settlements">;
   delivery: Pick<CodexNativeSubagentCompletionDelivery, "deliverDetached" | "holdInitialWait">;
@@ -316,7 +316,11 @@ export async function registerNativeSubagentParent(
       if (owner.turnId && owner.turnId !== receipt.parentTurnId) {
         throw new Error("Codex native submission parent registration is no longer current");
       }
-      dependencies.submissions.observeHookAcknowledgement(registeredState, receipt, owner);
+      dependencies.submissions.modelInputs.observeHookAcknowledgement(
+        registeredState,
+        receipt,
+        owner,
+      );
       await dependencies.submissions.settleWrites(registeredState);
     },
     bindTurn: (turnIdInput, mapping) => {
@@ -372,7 +376,7 @@ export async function registerNativeSubagentParent(
       if (cancellationReported || rootModelBinding?.signal.aborted) {
         cancelUnqualifiedRoot();
       }
-      dependencies.submissions.bind(registeredState, turnId);
+      dependencies.submissions.modelInputs.bind(registeredState, turnId);
       registeredState.turnIds.add(turnId);
       dependencies.closes.bind(registeredState, turnId);
       dependencies.drainAdmissions(registeredState, current, turnId);

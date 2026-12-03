@@ -1,5 +1,6 @@
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodexNativeSuccessorTurn } from "./native-subagent-assignment.js";
 import { readNativeTurnEnd } from "./native-subagent-history-recovery.js";
 import { assertNativeModelInputCompatible } from "./native-subagent-model-input.js";
 import {
@@ -10,26 +11,37 @@ import type {
   ChildState,
   KnownChild,
   NativeModelSourceCustody,
+  NativeTurnState,
   NativeModelInputRequest,
   NativeModelSourceRequest,
   ParentOwner,
   ParentState,
 } from "./native-subagent-monitor-types.js";
-import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
-import type { JsonObject } from "./protocol.js";
+import type {
+  CodexNativeSubagentSubmission,
+  CodexNativeSubagentSubmissionAcknowledgement,
+} from "./native-subagent-submission.js";
+import { isJsonObject, type JsonObject } from "./protocol.js";
 
 type Predecessor =
-  | { runId: string; nativeTurnId: string; terminal: boolean }
-  | { child: ChildState };
+  | { runId: string; nativeTurnId: string; terminal: boolean; observedOnly?: true }
+  | { child: ChildState; known: KnownChild }
+  | { receiver: KnownChild };
 
 export type NativeSubagentSubmissionCall = {
   parentTurnId: string;
   callId: string;
-  targets: Array<{ childThreadId: string; predecessor: Predecessor }>;
+  targets: Array<{
+    childThreadId: string;
+    predecessor: Predecessor;
+    completion?: { turnId: string; state: "completed" | "failed" };
+  }>;
   owner?: ParentOwner;
   submissionId?: string;
   closed?: true;
+  toolCompleted?: true;
   accepted?: true;
+  detached?: true;
   modelInput?: {
     threadId: string;
     source: NativeModelSourceCustody;
@@ -38,9 +50,16 @@ export type NativeSubagentSubmissionCall = {
 };
 
 export type NativeSubmissionCallDependencies = {
+  onSettled: (state: ParentState) => void;
   parentOwner: (state: ParentState, turnId: string) => ParentOwner | undefined;
   knownChildren: ReadonlyMap<string, KnownChild>;
   currentChild: (threadId: string) => ChildState | undefined;
+  acceptColdInput: (
+    known: KnownChild,
+    submissionId: string,
+    custody?: AgentHarnessCompletionCustody,
+    end?: "completed" | "failed",
+  ) => void;
   currentModelExecution: (threadId: string) => ParentOwner | undefined;
   prepareReceiver: (state: ParentState, threadId: string) => boolean;
   hasObservationBacking?: (parentThreadId: string, childThreadId: string) => boolean;
@@ -60,6 +79,7 @@ type SubmissionCallOperations = {
     owner: ParentOwner | undefined,
     persist: boolean,
     completionCustody?: AgentHarnessCompletionCustody,
+    observedEnd?: "completed" | "failed",
   ) => void;
   observeKnownChild: (threadId: string) => void;
 };
@@ -146,12 +166,54 @@ export function createNativeSubagentSubmissionCalls(
   function retireReceiverModelInputs(threadId: string): void {
     for (const entries of calls.values()) {
       for (const call of entries.values()) {
-        if (call.modelInput?.threadId === threadId) {
+        if (
+          call.modelInput?.threadId === threadId ||
+          (call.detached && call.targets.some((target) => target.childThreadId === threadId))
+        ) {
           settleSubmissionModelInput(call, false);
           call.closed = true;
         }
       }
     }
+  }
+
+  function captureSubmissionPredecessor(
+    state: ParentState,
+    threadId: string,
+  ): Predecessor | undefined {
+    const known = dependencies.knownChildren.get(threadId);
+    const child = dependencies.currentChild(threadId);
+    if (known?.parent !== state) {
+      return undefined;
+    }
+    if (!known.assignment.nativeTurnId) {
+      if (!child && known.preInputTurnId === null && !known.assignment.terminal) {
+        return { receiver: known };
+      }
+      if (!child && known.preInputTurnId && !known.assignment.terminal) {
+        // Only the exact accepted submission can use this as a history boundary.
+        return {
+          runId: known.assignment.runId,
+          nativeTurnId: known.preInputTurnId,
+          terminal: true,
+          observedOnly: true,
+        };
+      }
+      // A fresh observed child can supply its own delayed anchor; a restored
+      // anchorless row cannot select a predecessor from later history.
+      return child &&
+        child.runId === known.assignment.runId &&
+        !child.terminal &&
+        !known.assignment.terminal &&
+        !known.assignment.unanchored
+        ? { child, known }
+        : undefined;
+    }
+    return {
+      runId: known.assignment.runId,
+      nativeTurnId: known.assignment.nativeTurnId,
+      terminal: known.assignment.terminal || isTerminal(child?.nativeTurnState),
+    };
   }
 
   function observeCall(state: ParentState, turnId: string | undefined, item: JsonObject): void {
@@ -165,7 +227,12 @@ export function createNativeSubagentSubmissionCalls(
     }
     const entries = calls.get(state) ?? new Map<string, NativeSubagentSubmissionCall>();
     const key = `${turnId}\0${callId}`;
-    if (entries.has(key) || (!owner && entries.size >= 32)) {
+    const existing = entries.get(key);
+    const toolCompleted = item.type === "collabAgentToolCall" && item.status === "completed";
+    if (existing && toolCompleted) {
+      existing.toolCompleted = true;
+    }
+    if (existing || (!owner && entries.size >= 32)) {
       return;
     }
     const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds : [];
@@ -174,11 +241,7 @@ export function createNativeSubagentSubmissionCalls(
         return [];
       }
       dependencies.prepareReceiver(state, id);
-      const predecessor = captureSubmissionPredecessor({
-        state,
-        known: dependencies.knownChildren.get(id),
-        child: dependencies.currentChild(id),
-      });
+      const predecessor = captureSubmissionPredecessor(state, id);
       return predecessor ? [{ childThreadId: id, predecessor }] : [];
     });
     const receiver = receivers.length === 1 ? receivers[0] : undefined;
@@ -189,13 +252,85 @@ export function createNativeSubagentSubmissionCalls(
     entries.set(key, {
       parentTurnId: turnId,
       callId,
+      toolCompleted: toolCompleted || undefined,
       targets,
       owner,
+      completionCustody: targets.some(
+        ({ predecessor }) =>
+          "receiver" in predecessor || ("observedOnly" in predecessor && predecessor.observedOnly),
+      )
+        ? owner?.completionCustody?.retain()
+        : undefined,
       ...(source && typeof receiver === "string"
         ? { modelInput: { threadId: receiver, source } }
         : {}),
     });
     calls.set(state, entries);
+  }
+
+  function observeHookAcknowledgement(
+    state: ParentState,
+    receipt: CodexNativeSubagentSubmissionAcknowledgement,
+    owner: ParentOwner,
+  ): void {
+    observeCall(state, receipt.parentTurnId, {
+      id: receipt.callId,
+      receiverThreadIds: [receipt.childThreadId],
+    });
+    const call = calls.get(state)?.get(`${receipt.parentTurnId}\0${receipt.callId}`);
+    if (!call || call.closed) {
+      return;
+    }
+    if (
+      (call.owner && call.owner !== owner) ||
+      (!call.targets.some((target) => target.childThreadId === receipt.childThreadId) &&
+        call.modelInput?.threadId !== receipt.childThreadId)
+    ) {
+      throw new Error("Codex native submission receipt does not match its admitted call");
+    }
+    // Before turn binding, only this registration may later accept the receipt.
+    call.owner ??= owner;
+    call.submissionId = receipt.submissionId;
+    acceptNativeSubmission(state, call);
+  }
+
+  function observeOutput(state: ParentState, turnId: string | undefined, item: JsonObject): void {
+    if (item.type !== "function_call_output" || !turnId) {
+      return;
+    }
+    const callId = readString(item, "call_id");
+    const key = `${turnId}\0${callId ?? ""}`;
+    const call = calls.get(state)?.get(key);
+    if (!call || call.closed) {
+      return;
+    }
+    let output: unknown;
+    try {
+      output = JSON.parse(readString(item, "output") ?? "");
+    } catch {
+      /* Failed native calls have no submission receipt. */
+    }
+    const submissionId = isJsonObject(output)
+      ? readString(output, "submission_id")?.trim()
+      : undefined;
+    if (!submissionId) {
+      call.closed = true;
+      settleSubmissionModelInput(call, false);
+      call.completionCustody?.release();
+      call.completionCustody = undefined;
+      dependencies.onSettled(state);
+      return;
+    }
+    call.submissionId = submissionId;
+    acceptNativeSubmission(state, call);
+  }
+
+  function bind(state: ParentState, turnId: string): void {
+    for (const call of calls.get(state)?.values() ?? []) {
+      if (call.parentTurnId === turnId && call.submissionId) {
+        acceptNativeSubmission(state, call);
+      }
+    }
   }
 
   function assertModelInputCurrent(threadId: string, owner: ParentOwner): void {
@@ -289,12 +424,30 @@ export function createNativeSubagentSubmissionCalls(
     call: NativeSubagentSubmissionCall,
   ): boolean {
     return Boolean(
-      call.accepted &&
+      (call.accepted || (!call.closed && call.completionCustody?.isCurrent())) &&
       call.targets.some(
         ({ childThreadId }) =>
-          state.owners.size > 0 ||
+          (!call.detached && state.owners.size > 0) ||
           dependencies.hasObservationBacking?.(state.parentThreadId, childThreadId),
       ),
+    );
+  }
+
+  function awaitingCallCustody(state: ParentState, child: ChildState): boolean {
+    return [...(calls.get(state)?.values() ?? [])].some(
+      (call) =>
+        !call.closed &&
+        call.completionCustody?.isCurrent() &&
+        hasSubmissionCallCustody(state, call) &&
+        call.targets.some(
+          ({ childThreadId, predecessor }) =>
+            childThreadId === child.childThreadId &&
+            ("receiver" in predecessor
+              ? predecessor.receiver.assignment.runId === child.runId
+              : "observedOnly" in predecessor &&
+                predecessor.observedOnly &&
+                predecessor.runId === child.runId),
+        ),
     );
   }
 
@@ -307,6 +460,27 @@ export function createNativeSubagentSubmissionCalls(
     const known = dependencies.knownChildren.get(threadId);
     const submissionId = call.submissionId;
     if (!call.accepted || !submissionId) {
+      if (
+        !call.closed &&
+        known?.parent === state &&
+        known.preInputTurnId !== undefined &&
+        !known.assignment.nativeTurnId
+      ) {
+        const turnId = readString(turn, "id");
+        const end = readNativeTurnEnd(turn);
+        const target = call.targets.find((candidate) => candidate.childThreadId === threadId);
+        if (
+          target &&
+          turnId &&
+          turnId !== known.preInputTurnId &&
+          !known.observedTurns.has(turnId) &&
+          isTerminal(end)
+        ) {
+          // Completion can precede the exact send receipt even when the start was missed.
+          // Retain only the terminal identity until this admitted call is acknowledged.
+          target.completion = { turnId, state: end };
+        }
+      }
       return;
     }
     call.targets = call.targets.filter(({ childThreadId, predecessor }) => {
@@ -314,16 +488,24 @@ export function createNativeSubagentSubmissionCalls(
         return true;
       }
       const child = predecessor.child;
+      // An exact terminal predecessor stays the same even when a sibling receipt
+      // has already advanced the receiver to the next assignment.
+      const anchored =
+        child.expectedSubmissionId &&
+        child.nativeTurnId === child.expectedSubmissionId &&
+        isTerminal(child.nativeTurnState) &&
+        known?.observedTurns.get(child.nativeTurnId)?.state === child.nativeTurnState;
       if (
-        known?.parent !== state ||
-        known.assignment.runId !== child.runId ||
+        known !== predecessor.known ||
+        known.parent !== state ||
+        (!anchored && known.assignment.runId !== child.runId) ||
         (state.owners.size === 0 &&
           !dependencies.hasObservationBacking?.(state.parentThreadId, threadId))
       ) {
         return false;
       }
       const nativeTurnId = child.nativeTurnId;
-      if (!nativeTurnId || known.assignment.nativeTurnId !== nativeTurnId) {
+      if (!nativeTurnId || (!anchored && known.assignment.nativeTurnId !== nativeTurnId)) {
         return true;
       }
       const ended = readString(turn, "id") === nativeTurnId ? readNativeTurnEnd(turn) : undefined;
@@ -331,9 +513,7 @@ export function createNativeSubagentSubmissionCalls(
       if (nativeTurnId === submissionId) {
         // After resume, the first observed turn can be the submission itself.
         // Once it ends, there is no predecessor left to wait for.
-        return (
-          nativeState !== "completed" && nativeState !== "failed" && nativeState !== "interrupted"
-        );
+        return !isTerminal(nativeState) && nativeState !== "interrupted";
       }
       const owner =
         call.owner && [...state.owners.values()].includes(call.owner) ? call.owner : undefined;
@@ -343,7 +523,7 @@ export function createNativeSubagentSubmissionCalls(
         }
         return false;
       }
-      if (!known.assignment.terminal && nativeState !== "completed" && nativeState !== "failed") {
+      if (!known.assignment.terminal && !isTerminal(nativeState)) {
         return true;
       }
       operations.capture(
@@ -378,6 +558,10 @@ export function createNativeSubagentSubmissionCalls(
       if (hasSubmissionCallCustody(state, call)) {
         if (!call.owner || ![...state.owners.values()].includes(call.owner)) {
           call.owner = undefined;
+          if (!call.accepted) {
+            call.detached = true;
+            settleSubmissionModelInput(call, false);
+          }
         }
         continue;
       }
@@ -393,11 +577,13 @@ export function createNativeSubagentSubmissionCalls(
   }
 
   function acceptNativeSubmission(state: ParentState, call: NativeSubagentSubmissionCall): void {
-    const owner = dependencies.parentOwner(state, call.parentTurnId);
+    // A detached call can keep its exact receipt under warm observation. It no longer owns execution.
+    const owner = call.detached ? undefined : dependencies.parentOwner(state, call.parentTurnId);
     if (
       call.closed ||
-      !owner ||
-      (call.owner && owner !== call.owner) ||
+      (call.detached
+        ? !call.completionCustody?.isCurrent() || !hasSubmissionCallCustody(state, call)
+        : !owner || (call.owner && owner !== call.owner)) ||
       !call.submissionId ||
       !operations.isCurrent(state)
     ) {
@@ -406,7 +592,7 @@ export function createNativeSubagentSubmissionCalls(
     call.closed = true;
     call.accepted = true;
     call.owner = owner;
-    call.completionCustody ??= owner.completionCustody?.retain();
+    call.completionCustody ??= owner?.completionCustody?.retain();
     const modelSource = retainNativeModelSource(call.modelInput?.source.owner);
     try {
       settleSubmissionModelInput(call, true);
@@ -414,8 +600,27 @@ export function createNativeSubagentSubmissionCalls(
       call.targets = [];
       for (const target of targets) {
         const { childThreadId, predecessor } = target;
+        const known = dependencies.knownChildren.get(childThreadId);
+        if (
+          "observedOnly" in predecessor &&
+          predecessor.observedOnly &&
+          (known?.parent !== state ||
+            known.preInputTurnId !== predecessor.nativeTurnId ||
+            (known.assignment.terminal &&
+              known.assignment.nativeTurnId === call.submissionId &&
+              !dependencies.currentChild(childThreadId)))
+        ) {
+          continue;
+        }
         const modelOwner = modelSource?.owner ?? owner;
-        if (modelOwner.modelSource && ("child" in predecessor || predecessor.terminal)) {
+        if ("receiver" in predecessor && known !== predecessor.receiver) {
+          continue;
+        }
+        if (
+          owner &&
+          modelOwner?.modelSource &&
+          ("child" in predecessor || "receiver" in predecessor || predecessor.terminal)
+        ) {
           dependencies.acceptContinuation(
             state,
             {
@@ -429,12 +634,36 @@ export function createNativeSubagentSubmissionCalls(
             modelOwner,
           );
         }
+        const end =
+          target.completion?.turnId === call.submissionId ? target.completion.state : undefined;
+        if (
+          end &&
+          "child" in predecessor &&
+          known === predecessor.known &&
+          known.parent === state &&
+          predecessor.child.expectedSubmissionId &&
+          predecessor.child.expectedSubmissionId !== call.submissionId &&
+          !known.observedTurns.has(call.submissionId)
+        ) {
+          queueSubmissionTurn(known, call.submissionId, end);
+        }
+        if ("receiver" in predecessor) {
+          dependencies.acceptColdInput(
+            predecessor.receiver,
+            call.submissionId,
+            call.completionCustody,
+            end,
+          );
+          continue;
+        }
         if ("child" in predecessor) {
           call.targets.push(target);
           continue;
         }
         if (!predecessor.terminal) {
-          dependencies.acceptContinuation(state, owner, childThreadId, call, modelOwner);
+          if (owner) {
+            dependencies.acceptContinuation(state, owner, childThreadId, call, modelOwner);
+          }
           continue;
         }
         operations.capture(
@@ -449,6 +678,8 @@ export function createNativeSubagentSubmissionCalls(
           },
           owner,
           true,
+          call.completionCustody,
+          end,
         );
       }
       for (const { childThreadId } of call.targets) {
@@ -473,38 +704,37 @@ export function createNativeSubagentSubmissionCalls(
     readObservedSubmissionTurn,
     settleSubmissionModelInput,
     hasSubmissionCallCustody,
+    awaitingCallCustody,
     observeSubmissionPredecessor,
     pruneSubmissionCalls,
-    acceptNativeSubmission,
+    bind,
+    observeHookAcknowledgement,
+    observeOutput,
   };
 }
 
-function captureSubmissionPredecessor(params: {
-  state: ParentState;
-  known: KnownChild | undefined;
-  child: ChildState | undefined;
-}): Predecessor | undefined {
-  const { state, known, child } = params;
-  if (known?.parent !== state) {
-    return undefined;
+function isTerminal(state?: NativeTurnState): state is "completed" | "failed" {
+  return state === "completed" || state === "failed";
+}
+
+export function queueSubmissionTurn(
+  known: KnownChild,
+  turnId: string,
+  state: NativeTurnState,
+  history?: readonly JsonObject[],
+): KnownChild["pendingTurns"][number] {
+  const existing = known.pendingTurns.find((entry) => entry.turnId === turnId);
+  if (existing) {
+    existing.state = state;
+    return existing;
   }
-  if (!known.assignment.nativeTurnId) {
-    // A fresh observed child can supply its own delayed anchor; a restored
-    // anchorless row cannot select a predecessor from later history.
-    return child &&
-      child.runId === known.assignment.runId &&
-      !child.terminal &&
-      !known.assignment.terminal &&
-      !known.assignment.unanchored
-      ? { child }
-      : undefined;
-  }
-  return {
-    runId: known.assignment.runId,
-    nativeTurnId: known.assignment.nativeTurnId,
-    terminal:
-      known.assignment.terminal ||
-      child?.nativeTurnState === "completed" ||
-      child?.nativeTurnState === "failed",
-  };
+  // A missed start may only become visible after its successor was queued.
+  // Insert before the first later turn established by this exact history.
+  const pending = { turnId, state };
+  const index = known.pendingTurns.findIndex(
+    (entry) => history && findCodexNativeSuccessorTurn(history, turnId, entry.turnId),
+  );
+  known.pendingTurns.splice(index < 0 ? known.pendingTurns.length : index, 0, pending);
+  known.observedTurns.set(turnId, { state });
+  return pending;
 }

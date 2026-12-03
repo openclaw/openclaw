@@ -249,6 +249,7 @@ export type ChildState = NativeSubagentAssignment & {
   readonly historyOwner?: CodexNativeSubagentHistoryOwner;
   nativeTurnState?: NativeTurnState;
   recoverInitialAssignment?: true;
+  expectedSubmissionId?: string;
   activityWait?: { itemId: string; wait: NativeExecutionWait };
   activityObserved?: true;
   recoveryAttempt: number;
@@ -266,7 +267,21 @@ export type ChildState = NativeSubagentAssignment & {
   cancelledModelTurnId?: string;
 };
 
+export type SubmissionCustody = {
+  completionCustody?: AgentHarnessCompletionCustody;
+  receipt: CodexNativeSubagentSubmission;
+  observedEnd?: "completed" | "failed";
+  owner?: ParentOwner;
+  release: () => void;
+  recorded: Promise<void>;
+  phase: "captured" | "detached" | "promoting" | "settled";
+  promotedChild?: ChildState;
+  attempt: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 export type KnownChild = {
+  preInputTurnId?: string | null;
   nativeLoad?: { loaded: boolean };
   configurationQualification?: CodexInferenceThreadQualification;
   parent: ParentState;

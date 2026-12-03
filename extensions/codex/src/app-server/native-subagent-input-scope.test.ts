@@ -408,3 +408,390 @@ it.each(["success", "timeout"])(
     await expect(prepare()).rejects.toThrow("receiver changed during input preparation");
   },
 );
+
+async function pagedChild() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const fixture = await coldChild();
+  const { client, metadata, first, runtime, custody } = fixture;
+  const previous = {
+    ...first,
+    id: "previous",
+    completedAt: 200,
+    items: [agentMessage("old", "Previous result", "final_answer")],
+  };
+  const next = {
+    ...first,
+    id: "next",
+    completedAt: 300,
+    items: [agentMessage("new", "New result", "final_answer")],
+  };
+  const history = [first, previous].map((turn) => assertCodexTurnStartResponse({ turn }).turn);
+  client.setThreadReadFactory(target, ({ includeTurns }) => ({
+    thread: { ...metadata.thread, turns: includeTurns ? history : [] },
+  }));
+  client.setThreadTurns(target, { data: [previous], nextCursor: "older" });
+  const held: boolean[] = [];
+  runtime.deliverAgentHarnessCompletion.mockImplementation(async ({ completionCustody }) => {
+    held.push(Boolean(completionCustody?.isCurrent() && custody.holds.includes(completionCustody)));
+    return { delivered: true, path: "direct" };
+  });
+  return { ...fixture, history, next, held };
+}
+
+it.each([
+  "waited",
+  "old wait",
+  "start first",
+  "finish first",
+  "history only",
+  "detached",
+  "rejected",
+  "timeout",
+  "timeout rejected",
+] as const)(
+  "does not replay a paged receiver's previous result while sending input (%s)",
+  async (outcome) => {
+    const { client, parent, runtime, prepare, monitor, history, next, held } = await pagedChild();
+    if (outcome.startsWith("timeout")) {
+      client.setThreadTurns(
+        target,
+        new CodexAppServerLocalRequestCancellationError("thread/turns/list", "timed out", true),
+      );
+    }
+    await prepare();
+    await client.item(
+      collabItem("sendInput", [target], { id: "input", status: "inProgress" }),
+      "parent-turn",
+      "parent-thread",
+      "started",
+    );
+    // Let ordinary recovery run before Codex returns the send result.
+    await vi.advanceTimersByTimeAsync(5_000);
+    if (outcome === "rejected" || outcome === "timeout rejected") {
+      await client.notify({
+        method: "rawResponseItem/completed",
+        params: {
+          threadId: "parent-thread",
+          turnId: "parent-turn",
+          item: { type: "function_call_output", call_id: "input", output: "Native input rejected" },
+        },
+      });
+    } else {
+      const finish = async () => {
+        history.push(assertCodexTurnStartResponse({ turn: next }).turn);
+        await client.completeTurn({
+          threadId: target,
+          turnId: next.id,
+          status: "completed",
+          items: next.items,
+        });
+      };
+      if (outcome === "start first" || outcome === "finish first") {
+        await client.startTurn(next.id, { threadId: target });
+        if (outcome === "finish first") {
+          await finish();
+          await client.item(collabItem("sendInput", [target], { id: "input" }));
+        }
+      }
+      await client.sendInputOutput({ callId: "input", submissionId: next.id });
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (
+        outcome !== "start first" &&
+        outcome !== "finish first" &&
+        outcome !== "history only" &&
+        outcome !== "timeout"
+      ) {
+        await client.startTurn(next.id, { threadId: target });
+      }
+      if (outcome === "detached") {
+        await parent.unregister();
+      }
+      if (outcome === "history only" || outcome === "timeout") {
+        history.push(assertCodexTurnStartResponse({ turn: next }).turn);
+        await vi.advanceTimersByTimeAsync(10_000);
+      } else if (outcome !== "finish first") {
+        await finish();
+      }
+      if (outcome === "waited" || outcome === "old wait") {
+        const message = outcome === "waited" ? "New result" : "Previous result";
+        await client.item(
+          collabItem("wait", [target], {
+            id: "wait",
+            agentsStates: { [target]: { status: "completed", message } },
+          }),
+        );
+      }
+    }
+    await parent.unregister();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([call]) => [
+        call.result,
+        call.announceId,
+      ]),
+    ).toEqual(
+      outcome === "waited" || outcome === "rejected" || outcome === "timeout rejected"
+        ? []
+        : [["New result", `codex-native:parent-thread:codex-thread:${target}:turn:next:succeeded`]],
+    );
+    if (outcome === "finish first" || outcome === "timeout") {
+      expect(held).toEqual([true]);
+    }
+    const resumed = await monitor.registerParent(parentRegistration({ modelSource: undefined }));
+    onTestFinished(() => resumed.unregister());
+    expect(resumed.listPendingChildren()).toEqual([]);
+  },
+);
+
+it.each([
+  "fresh",
+  "missing peer",
+  "errored peer",
+  "before acknowledgement",
+  "timeout",
+  "different wait",
+  "new owner",
+  "new turn",
+] as const)(
+  "correlates an identical result with the completed submission only for its fresh wait (%s)",
+  async (scenario) => {
+    const { client, parent, runtime, prepare, history, next, custody, held } = await pagedChild();
+    const message = "Previous result";
+    next.items = [agentMessage("new", message, "final_answer")];
+    await prepare();
+    await client.item(
+      collabItem("sendInput", [target], { id: "input", status: "inProgress" }),
+      "parent-turn",
+      "parent-thread",
+      "started",
+    );
+    await client.startTurn(next.id, { threadId: target });
+    history.push(assertCodexTurnStartResponse({ turn: next }).turn);
+    await client.completeTurn({
+      threadId: target,
+      turnId: next.id,
+      status: "completed",
+      items: next.items,
+    });
+    await client.item(collabItem("sendInput", [target], { id: "input" }));
+    const acknowledge = () =>
+      parent.observeSubmissionAcknowledgement(
+        {
+          parentTurnId: "parent-turn",
+          childThreadId: target,
+          callId: "input",
+          submissionId: next.id,
+        },
+        () => {},
+      );
+    if (scenario !== "before acknowledgement") {
+      await acknowledge();
+    }
+    const peer = "00000000-0000-4000-8000-000000000043";
+    const peerStatus =
+      scenario === "missing peer"
+        ? "notFound"
+        : scenario === "errored peer"
+          ? "errored"
+          : undefined;
+    const receivers = peerStatus ? [target, peer] : [target];
+    await client.item(
+      collabItem("wait", receivers, { id: "wait", status: "inProgress" }),
+      "parent-turn",
+      "parent-thread",
+      "started",
+    );
+    if (scenario === "before acknowledgement") {
+      await acknowledge();
+    } else if (scenario === "new owner") {
+      parent.bindTurn("new-parent-turn");
+    } else if (scenario === "new turn") {
+      await client.startTurn("later", { threadId: target });
+    }
+    await client.item(
+      collabItem("wait", scenario === "timeout" ? [] : receivers, {
+        id: scenario === "different wait" ? "other" : "wait",
+        status: peerStatus ? "failed" : "completed",
+        agentsStates:
+          scenario === "timeout"
+            ? {}
+            : {
+                [target]: { status: "completed", message },
+                ...(peerStatus ? { [peer]: { status: peerStatus } } : {}),
+              },
+      }),
+      scenario === "new owner" ? "new-parent-turn" : "parent-turn",
+    );
+    await parent.unregister();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const consumed = scenario === "fresh" || peerStatus !== undefined;
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([call]) => call.announceId),
+    ).toEqual(
+      consumed ? [] : [`codex-native:parent-thread:codex-thread:${target}:turn:next:succeeded`],
+    );
+    expect(held).toEqual(consumed ? [] : [true]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it("recovers overlapping sends in child turn order when their receipts arrive in reverse", async () => {
+  const { client, parent, runtime, prepare, history, next } = await pagedChild();
+  const last = {
+    ...next,
+    id: "last",
+    completedAt: 400,
+    items: [agentMessage("last", "Last result", "final_answer")],
+  };
+  await prepare();
+  await prepare(true, "parent-turn", "second-input");
+  history.push(...[next, last].map((turn) => assertCodexTurnStartResponse({ turn }).turn));
+  await client.sendInputOutput({ callId: "second-input", submissionId: last.id });
+  await client.sendInputOutput({ callId: "input", submissionId: next.id });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await parent.unregister();
+  expect(runtime.deliverAgentHarnessCompletion.mock.calls.map(([call]) => call.result)).toEqual([
+    "New result",
+    "Last result",
+  ]);
+});
+
+const acknowledgedOrders: Array<{
+  name: string;
+  timeout?: boolean;
+  missingFirstReceipt?: boolean;
+  completionWithoutStart?: number;
+}> = [
+  { name: "missing first", missingFirstReceipt: true },
+  { name: "three confirmed" },
+  { name: "three confirmed after timeout", timeout: true },
+  { name: "first completion without start", completionWithoutStart: 0 },
+  {
+    name: "first completion without start after timeout",
+    completionWithoutStart: 0,
+    timeout: true,
+  },
+  { name: "middle completion without start", completionWithoutStart: 1 },
+  {
+    name: "middle completion without start after timeout",
+    completionWithoutStart: 1,
+    timeout: true,
+  },
+];
+
+it.each(acknowledgedOrders)(
+  "recovers acknowledged turns in receiver history order ($name)",
+  async ({ timeout, missingFirstReceipt, completionWithoutStart }) => {
+    const { client, parent, runtime, prepare, history, next, custody, held } = await pagedChild();
+    if (timeout) {
+      client.setThreadTurns(
+        target,
+        new CodexAppServerLocalRequestCancellationError("thread/turns/list", "timed out", true),
+      );
+    }
+    const turns = [
+      next,
+      { ...next, id: "second", items: [agentMessage("two", "Second", "final_answer")] },
+      { ...next, id: "third", items: [agentMessage("three", "Third", "final_answer")] },
+    ];
+    for (const [index, turn] of turns.slice(0, missingFirstReceipt ? 2 : 3).entries()) {
+      const callId = "send-" + turn.id;
+      await prepare(true, "parent-turn", callId);
+      await client.item(
+        collabItem("sendInput", [target], { id: callId, status: "inProgress" }),
+        "parent-turn",
+        "parent-thread",
+        "started",
+      );
+      if (completionWithoutStart !== undefined && index >= completionWithoutStart) {
+        if (index > completionWithoutStart) {
+          await client.startTurn(turn.id, { threadId: target });
+        }
+        await client.completeTurn({
+          threadId: target,
+          turnId: turn.id,
+          status: "completed",
+          items: turn.items,
+        });
+      }
+      await client.item(collabItem("sendInput", [target], { id: callId }));
+      if (missingFirstReceipt) {
+        history.push(assertCodexTurnStartResponse({ turn }).turn);
+        if (turn === next) {
+          continue;
+        }
+      }
+      await parent.observeSubmissionAcknowledgement(
+        { parentTurnId: "parent-turn", childThreadId: target, callId, submissionId: turn.id },
+        () => {},
+      );
+      if (completionWithoutStart !== undefined) {
+        await vi.advanceTimersByTimeAsync(500);
+      }
+    }
+    if (!missingFirstReceipt) {
+      history.push(...turns.map((turn) => assertCodexTurnStartResponse({ turn }).turn));
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    await parent.unregister();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const expected = missingFirstReceipt ? ["Second"] : ["New result", "Second", "Third"];
+    expect(runtime.deliverAgentHarnessCompletion.mock.calls.map(([call]) => call.result)).toEqual(
+      expected,
+    );
+    expect(held).toEqual(expected.map(() => true));
+    expect(custody.live()).toHaveLength(0);
+  },
+);
+
+it("delivers each acknowledged answer when a later history read returns first", async () => {
+  const { client, parent, runtime, prepare, history, next, custody, metadata, held } =
+    await pagedChild();
+  const send = async (turn: typeof next) => {
+    const callId = "send-" + turn.id;
+    await prepare(true, "parent-turn", callId);
+    await client.item(collabItem("sendInput", [target], { id: callId }));
+    history.push(assertCodexTurnStartResponse({ turn }).turn);
+    await parent.observeSubmissionAcknowledgement(
+      { parentTurnId: "parent-turn", childThreadId: target, callId, submissionId: turn.id },
+      () => {},
+    );
+  };
+  await send(next);
+  await vi.advanceTimersByTimeAsync(10_000);
+  const gate = Promise.withResolvers<void>();
+  const reads: string[] = [];
+  client.setThreadReadFactory(target, async ({ includeTurns }) => {
+    const turns = includeTurns ? [...history] : [];
+    const last = turns.at(-1)?.id;
+    if (last) {
+      reads.push(last);
+      if (last === "second") {
+        await gate.promise;
+      }
+    }
+    return { thread: { ...metadata.thread, turns } };
+  });
+  try {
+    await send({ ...next, id: "second", items: [agentMessage("two", "Second", "final_answer")] });
+    await send({ ...next, id: "third", items: [agentMessage("three", "Third", "final_answer")] });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(reads).toContain("second");
+    expect(reads).toContain("third");
+  } finally {
+    gate.resolve();
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  await parent.unregister();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(runtime.deliverAgentHarnessCompletion.mock.calls.map(([call]) => call.result)).toEqual([
+    "New result",
+    "Second",
+    "Third",
+  ]);
+  expect(held).toEqual([true, true, true]);
+  expect(custody.live()).toHaveLength(0);
+});

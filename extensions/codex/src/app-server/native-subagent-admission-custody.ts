@@ -160,21 +160,26 @@ export class CodexNativeSubagentAdmissionCustody {
     if (
       !nativeTurnId ||
       child.pendingCompletion?.status !== "succeeded" ||
-      child.runId !== codexNativeSubagentRunId(childThreadId, nativeTurnId) ||
       known?.parent !== state ||
+      (child.runId !== codexNativeSubagentRunId(childThreadId, nativeTurnId) &&
+        !(
+          known.preInputTurnId !== undefined &&
+          ((known.assignment.runId === child.runId &&
+            known.assignment.nativeTurnId === nativeTurnId) ||
+            child.expectedSubmissionId === nativeTurnId)
+        )) ||
       (known.observedTurns.get(nativeTurnId)?.state !== "completed" &&
         child.nativeTurnState !== "completed")
     ) {
       return;
     }
-    // History can admit a submitted turn before turn/started pairs its interaction.
-    // Only that turn's own result discharges the unpaired receipt. Delivery keeps its hold.
+    // The exact completed submission settles its own model input, even if a missing
+    // start paired the legacy interaction with a later turn. Delivery keeps its hold.
     this.retainOnly(
       (entry) =>
         entry.kind !== "interaction" ||
         entry.parentThreadId !== state.parentThreadId ||
         entry.childThreadId !== childThreadId ||
-        entry.nativeTurnId !== undefined ||
         entry.modelSourceTurnId !== nativeTurnId,
     );
   }

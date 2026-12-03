@@ -35,6 +35,7 @@ type CompletionDeliveryDependencies = {
   parents: ReadonlyMap<string, ParentState>;
   retiredParents: Pick<WeakSet<ParentState>, "has">;
   isParentThreadRetained: (parentThreadId: string) => boolean;
+  awaitingSubmissionCustody: (state: ParentState, child: ChildState) => boolean;
   unregisterChild: (child: ChildState) => void;
   abandon: (state: ParentState, child: ChildState, assertCurrent: () => void) => Promise<void>;
   settleNestedCompletion: (
@@ -144,7 +145,7 @@ export class CodexNativeSubagentCompletionDelivery {
       const pending = async () =>
         (await store.read()).some(
           (entry) =>
-            entry.runId === child.runId &&
+            entry.runId === codexNativeSubagentRunId(receipt.childThreadId, receipt.submissionId) &&
             entry.nativeParentThreadId === state.parentThreadId &&
             !entry.recordedCompletion &&
             isDeepStrictEqual(entry.owner, child.historyOwner) &&
@@ -475,7 +476,6 @@ export class CodexNativeSubagentCompletionDelivery {
     if (!scope || !state.requesterSessionKey) {
       return undefined;
     }
-    const completionCustody = child.completionCustody;
     return {
       scope,
       assignmentId: child.nativeTurnId
@@ -491,14 +491,19 @@ export class CodexNativeSubagentCompletionDelivery {
         }
         return state.owners.size > 0 ||
           this.recovering.has(child) ||
+          (!child.completionCustody && this.dependencies.awaitingSubmissionCustody(state, child)) ||
           this.dependencies.isParentThreadRetained(state.parentThreadId)
           ? "waiting"
           : "ready";
       },
       observeConsumption: async (assertCurrent: () => void) => {
+        const completionCustody = child.completionCustody;
         const consumed = await this.dependencies.settleNestedCompletion(state, child, () => {
           assertCurrent();
-          if (completionCustody && !completionCustody.isCurrent()) {
+          if (
+            child.completionCustody !== completionCustody ||
+            (completionCustody && !completionCustody.isCurrent())
+          ) {
             throw new Error("Native completion acknowledgement is no longer current.");
           }
         });
@@ -512,6 +517,8 @@ export class CodexNativeSubagentCompletionDelivery {
         return consumed;
       },
       deliver: (completion: RecoveredCompletion, assertCurrent: () => void) => {
+        // The exact send receipt can bind custody after this completion was registered.
+        const completionCustody = child.completionCustody;
         const completionIdentity = readCodexNativeSubagentRunId(child.runId)?.turnId
           ? child.runId
           : child.nativeTurnId
@@ -523,7 +530,9 @@ export class CodexNativeSubagentCompletionDelivery {
           isSourceSessionAdmissionAllowed: () => {
             try {
               assertCurrent();
-              return this.hasHistoryOwner(state, child);
+              return (
+                child.completionCustody === completionCustody && this.hasHistoryOwner(state, child)
+              );
             } catch {
               return false;
             }
@@ -556,7 +565,7 @@ export class CodexNativeSubagentCompletionDelivery {
         }
         this.dependencies.unregisterChild(child);
       },
-      settleExecution: () => completionCustody?.settleExecution(),
+      settleExecution: () => child.completionCustody?.settleExecution(),
       onError: (error: unknown) =>
         embeddedAgentLog.warn("Native completion remains pending", {
           childThreadId: child.childThreadId,
