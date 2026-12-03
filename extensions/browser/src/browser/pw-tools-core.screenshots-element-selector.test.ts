@@ -45,13 +45,31 @@ it.each([
   "renders a background tab for capture without taking focus in headed Chrome (headless=%s)",
   async (headless, calls) => {
     const order: string[] = [];
-    const session = {
-      on: () => {},
-      send: async (method: string) => void order.push(method),
-      detach: async () => void order.push("detach"),
-    };
+    let activeSessions = 0;
     setPwToolsCoreCurrentPage({
-      context: () => ({ newCDPSession: async () => session }),
+      context: () => ({
+        newCDPSession: async () => {
+          activeSessions++;
+          let rendersPage = false;
+          return {
+            on: () => {},
+            send: async (method: string) => {
+              // Geometry uses a separate read-only session; keep this assertion
+              // about focus/render effects and the rendering session's lifetime.
+              rendersPage ||= method === "Page.startScreencast";
+              if (rendersPage || method === "Page.bringToFront") {
+                order.push(method);
+              }
+            },
+            detach: async () => {
+              activeSessions--;
+              if (rendersPage) {
+                order.push("detach");
+              }
+            },
+          };
+        },
+      }),
       bringToFront: async () => void order.push("bringToFront"),
       screenshot: async () => {
         order.push("screenshot");
@@ -60,6 +78,7 @@ it.each([
     });
     await capture({ ...target, headless });
     expect(order).toEqual(calls);
+    expect(activeSessions).toBe(0);
   },
 );
 it("rejects fullPage for element or ref screenshots", async () => {
@@ -129,6 +148,7 @@ it.each(["Emulation.setTouchEmulationEnabled", "Playwright.screenshot"])(
     });
     const session = { send } as unknown as CDPSession;
     const page = {
+      evaluate: async () => ({ width: 390, height: 664 }),
       viewportSize: () => ({ width: 390, height: 664 }),
       setViewportSize: vi.fn(async () => {}),
       screenshot: vi.fn(async () => {
@@ -200,4 +220,42 @@ it("revalidates file-chooser paths at use-time and cancels missing files", async
   await downloads.armFileUploadViaPlaywright({ ...target, paths: [missingPath] });
   await vi.waitFor(() => expect(press).toHaveBeenCalledWith("Escape"));
   expect(fileChooser.setFiles).not.toHaveBeenCalled();
+});
+
+it("shares one owned layout observation between viewport mapping and capture clipping", async () => {
+  const send = vi.fn(async (method: string) =>
+    method === "Page.getLayoutMetrics"
+      ? {
+          cssLayoutViewport: { clientWidth: 1280, clientHeight: 720 },
+          cssVisualViewport: {
+            clientWidth: 1280,
+            clientHeight: 720,
+            pageX: 0,
+            pageY: 40,
+            offsetX: 0,
+            offsetY: 0,
+            scale: 1,
+            zoom: 1,
+          },
+          cssContentSize: { x: 0, y: 0, width: 1280, height: 2200 },
+        }
+      : { data: Buffer.from("capture").toString("base64") },
+  );
+  const state = sessionMocks.ensurePageState() as unknown as PageState;
+  state.emulation = {
+    metricsOwner: {
+      session: { send } as unknown as CDPSession,
+      viewport: { width: 1280, height: 720 },
+    },
+  };
+  setPwToolsCoreCurrentPage({ bringToFront: async () => {} });
+  const result = await capture(target);
+  expect(result.viewport).toEqual({ width: 1280, height: 720 });
+  expect(send.mock.calls.filter(([method]) => method === "Page.getLayoutMetrics")).toHaveLength(1);
+  expect(send).toHaveBeenCalledWith(
+    "Page.captureScreenshot",
+    expect.objectContaining({
+      clip: { x: 0, y: 40, width: 1280, height: 720, scale: 1 },
+    }),
+  );
 });

@@ -1,5 +1,6 @@
 import type { BrowserDownloadResult } from "./download-types.js";
 import type { AnnotationItem } from "./screenshot-annotate.js";
+import type { ScreenshotViewport } from "./screenshot.js";
 
 export type BrowserActionOk = { ok: true };
 
@@ -28,6 +29,8 @@ export type BrowserActionTabResult = {
 export type BrowserActionPathResult = {
   ok: true;
   path: string;
+  /** CSS dimensions for an unzoomed viewport capture only; independent of image resizing. */
+  viewport?: ScreenshotViewport;
   targetId: string;
   url?: string;
   labels?: boolean;

@@ -185,12 +185,12 @@ describe("browser server-context ensureBrowserAvailable", () => {
     });
     await entered.promise;
     await vi.advanceTimersByTimeAsync(30_000);
-    result.resolve(
-      Buffer.from(
+    result.resolve({
+      buffer: Buffer.from(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
         "base64",
       ),
-    );
+    });
     await expect(screenshot).resolves.toMatchObject({ status: 200 });
     expect(runtime.running).toBe(running);
   });

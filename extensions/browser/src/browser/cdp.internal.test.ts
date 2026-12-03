@@ -19,7 +19,24 @@ const cdpError = (message: string): Reply => ({ error: { message } });
 const runtimeValueResult = (value: unknown) => cdpResult({ result: { value } });
 const axTreeResult = (nodes: RawAXNode[]) => cdpResult({ nodes });
 const { start: startMockWsServer, close: closeBrowsers } = createCdpFixture(
-  { ...pageReplies, "Page.bringToFront": cdpResult() },
+  {
+    ...pageReplies,
+    "Page.bringToFront": cdpResult(),
+    "Runtime.evaluate": runtimeValueResult(null),
+    "Page.getLayoutMetrics": cdpResult({
+      cssLayoutViewport: { clientWidth: 1920, clientHeight: 1080 },
+      cssVisualViewport: {
+        clientWidth: 1920,
+        clientHeight: 1080,
+        scale: 1,
+        zoom: 1,
+        offsetX: 0,
+        offsetY: 0,
+      },
+    }),
+    "Page.getFrameTree": cdpResult({ frameTree: { frame: { id: "main" } } }),
+    "Page.createIsolatedWorld": cdpResult({ executionContextId: 7 }),
+  },
   { raw: true },
 );
 afterEach(async () => {
@@ -44,10 +61,12 @@ it.each<[CaptureOptions, Record<string, unknown>, boolean]>([
   const { wsUrl, messages } = await startMockWsServer({
     "Page.bringToFront": cdpError("unsupported"),
     "Page.captureScreenshot": cdpResult({ data: Buffer.from("image").toString("base64") }),
+    "Runtime.evaluate": runtimeValueResult({ width: 1920, height: 1080 }),
   });
-  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual(
-    Buffer.from("image"),
-  );
+  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual({
+    buffer: Buffer.from("image"),
+    ...(options.fullPage ? {} : { viewport: { width: 1920, height: 1080 } }),
+  });
   expect(socket).toHaveBeenCalledWith(wsUrl, expect.any(Function), {
     commandTimeoutMs: 12_345,
     lookup: undefined,
@@ -55,6 +74,14 @@ it.each<[CaptureOptions, Record<string, unknown>, boolean]>([
   expect(messages.map(({ method }) => method)).toEqual([
     "Page.enable",
     ...(activates ? ["Page.bringToFront"] : []),
+    ...(options.fullPage
+      ? []
+      : [
+          "Page.getLayoutMetrics",
+          "Page.getFrameTree",
+          "Page.createIsolatedWorld",
+          "Runtime.evaluate",
+        ]),
     "Page.captureScreenshot",
   ]);
   expect(messages.at(-1)?.params).toEqual(params);
