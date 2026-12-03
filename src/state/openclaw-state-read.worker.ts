@@ -37,7 +37,7 @@ import type {
 import { encodeOpenClawStateWorkerError } from "./openclaw-state-worker-error.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
-const packagedReader = typeof WORKER_DEPLOY_BUILD !== "undefined" && !WORKER_DEPLOY_BUILD;
+const packagedReader = typeof WORKER_DEPLOY_BUILD === "boolean" && !WORKER_DEPLOY_BUILD;
 
 const log = createSubsystemLogger("sqlite/transaction");
 
