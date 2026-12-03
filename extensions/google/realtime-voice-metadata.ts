@@ -81,10 +81,14 @@ export function withGoogleLiveCapabilities(
     resolveBrowserSessionCapabilitiesAsync: async (ctx) => resolveCapabilities(ctx),
     resolveGatewayRelayCapabilities: resolveCapabilities,
   };
-  return Object.defineProperty(provider, Symbol.for("openclaw.internal.realtime-voice-provider.v1"), {
-    configurable: true,
-    enumerable: false,
-    writable: true,
-    value: api,
-  });
+  return Object.defineProperty(
+    provider,
+    Symbol.for("openclaw.internal.realtime-voice-provider.v1"),
+    {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: api,
+    },
+  );
 }
