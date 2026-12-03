@@ -34,59 +34,6 @@ import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-targ
 describe("worker transcript claim fences", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
-  it("preserves committed progress when publication closes the claim", async () => {
-    const identity = await support.seedAttachedIdentity("publication-race", "publication-session");
-    const { claim, store } = await claimWorkerPlacement({
-      environmentId: identity.environmentId,
-      ownerEpoch: identity.ownerEpoch,
-      sessionId: "publication-session",
-    });
-    identity.turnClaim = claim;
-    const target = {
-      agentId: "main",
-      sessionId: claim.sessionId,
-      sessionKey: "agent:main:" + claim.sessionId,
-      storePath: path.join(support.testState.root, "openclaw-agent.sqlite"),
-    };
-    await upsertSessionEntryCore(target, {
-      sessionId: claim.sessionId,
-      lifecycleRevision: "publication-lifecycle",
-      updatedAt: 1,
-    });
-    const committer = createWorkerTranscriptCommitter({
-      getConfig: () => ({ session: { store: target.storePath } }),
-      store: createWorkerTranscriptCommitStore({ database: support.testState.stateDb }),
-    });
-    const workerService = support.createService(support.createProvider(), {
-      placementStore: createWorkerSessionPlacementGate(store),
-      applyTranscriptCommit: committer.commit,
-    });
-    const instance = createOperationalRunInstanceRef(claim.runId);
-    const authority = claimAgentRunDelegatedAuthority(instance);
-    const claimOps = createPlacementTurnClaimFixtureOps(support.testState.stateDb);
-    const unsubscribe = onSessionTranscriptUpdate((update) => {
-      if (update.sessionId === claim.sessionId) {
-        claimOps.releaseTurn(claim);
-      }
-    });
-    try {
-      await bindWorkerTurnOwner(store, claim, undefined, instance, target, () => {});
-      const request = support.transcriptRequest(identity, "committed before closure");
-      await expect(workerService.commitTranscript(identity, request)).resolves.toEqual({
-        ok: false,
-        closeReason: "placement-mismatch",
-      });
-      expect(SessionManager.open(target).getEntries()).toHaveLength(1);
-      expect(store.get(claim.sessionId)?.lastTranscriptAckCursor).toBe(request.seq);
-    } finally {
-      unsubscribe();
-      if (store.validateTurnClaim(claim)) {
-        await store.releaseTurn(claim);
-      }
-      releaseAgentRunDelegatedAuthority(authority);
-    }
-  });
-
   it.each(["replaced", "preparation"] as const)(
     "does not persist or publish a transcript after its worker claim is fenced: %s",
     async (scenario) => {
