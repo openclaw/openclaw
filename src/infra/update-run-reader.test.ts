@@ -28,6 +28,7 @@ import {
   listUpdateRuns,
   listUpdateRunsAsync,
   recordUpdateRunPhase,
+  recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "./update-run-ledger.js";
 
@@ -69,6 +70,41 @@ function snapshotDatabaseFiles(filename: string) {
 }
 
 describe("update run history reads", () => {
+  it("pages pending acknowledgements past delivered, skipped and unacknowledged history", async () => {
+    const options = isolatedOptions();
+    vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const pending = Array.from({ length: 3 }, () =>
+      createUpdateRun({ trigger: "cli" }, options),
+    ).toSorted((left, right) => right.runId.localeCompare(left.runId));
+    for (const run of pending) {
+      recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
+      finishUpdateRun(run.runId, { status: "failed", reason: "interrupted" }, options);
+    }
+    for (const noticeDelivered of [true, false]) {
+      const run = createUpdateRun({ trigger: "cli" }, options);
+      recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
+      recordUpdateRunVerification(run.runId, { noticeDelivered }, options);
+      finishUpdateRun(run.runId, { status: "succeeded" }, options);
+    }
+    const unacknowledged = createUpdateRun({ trigger: "cli" }, options);
+    finishUpdateRun(unacknowledged.runId, { status: "succeeded" }, options);
+    const selection = { pendingNotice: true, completedStep: "notice:ack", limit: 2 };
+    expect(listUpdateRuns(selection, options).map((run) => run.runId)).toEqual(
+      pending.slice(0, 2).map((run) => run.runId),
+    );
+    expect(
+      (
+        await listUpdateRunsAsync(
+          {
+            ...selection,
+            before: { createdAtMs: 1_000, runId: pending[1]!.runId },
+          },
+          options,
+        )
+      ).map((run) => run.runId),
+    ).toEqual([pending[2]!.runId]);
+  });
+
   it("keeps reads non-creating and adds the table on first write without changing the older schema", async () => {
     const options = isolatedOptions();
     const runId = randomUUID();

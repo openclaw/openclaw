@@ -15,6 +15,7 @@ import {
   recordUpdateRunPhase,
   recordUpdateRunRepairAttempt,
   recordUpdateRunStep,
+  recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 import { readInterruptedUpdateCandidate } from "../infra/update-run-read.kernel.js";
 import { reconcileUpdateRunsInNativeKernelForTest } from "../infra/update-run-reconciliation.test-support.js";
@@ -29,6 +30,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { notifyUpdateRunPhase } from "./update-run-notice.runtime.js";
 import { startUpdateRunWatcher } from "./update-run-watcher.js";
 
 const observation = vi.hoisted(() => ({
@@ -157,6 +159,28 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();
+});
+
+it("recovers an acknowledged terminal notice hidden by newer update history", async () => {
+  openOpenClawStateDatabase();
+  const previous = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
+  finishUpdateRun(previous.runId, { status: "failed", reason: "candidate failed to start" });
+  for (const delivered of [true, false]) {
+    const recorded = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunStep(recorded.runId, { step: "notice:ack", status: "completed" });
+    recordUpdateRunVerification(recorded.runId, { noticeDelivered: delivered });
+    finishUpdateRun(recorded.runId, { status: "succeeded" });
+  }
+  const newer = createUpdateRun({ trigger: "cli" });
+  finishUpdateRun(newer.runId, { status: "failed", reason: "no-target" });
+  vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
+  watcher = startUpdateRunWatcher({ lifecycle, broadcast: vi.fn(), log: { warn: vi.fn() } });
+  await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledOnce());
+  await watcher.stop();
+  expect(notifyUpdateRunPhase).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ runId: previous.runId, status: "failed" }),
+  );
 });
 
 function interruptedRun({ receipt = true, managed = true } = {}) {

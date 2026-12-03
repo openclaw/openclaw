@@ -47,6 +47,8 @@ export function startUpdateRunWatcher(params: {
   let scanning: Promise<void> | undefined;
   let scanRequested = false;
   let reconcileAllRequested = false;
+  let scanPendingNotices = true;
+  let noticeCursor: { createdAtMs: number; runId: string } | undefined;
 
   const schedulePublication = async () => {
     publicationTimer?.cancel();
@@ -100,14 +102,29 @@ export function startUpdateRunWatcher(params: {
       if (work.isClosing) {
         return;
       }
-      const nextActive = watched?.sentinelDeadline
-        ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
-        : undefined;
+      const nextActive =
+        watched?.sentinelDeadline || (!watched && reconciled.length === 0)
+          ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
+          : undefined;
+      let pendingNotice: UpdateRunRecord | undefined;
+      // Drain historical acknowledgements once per startup with a bounded cursor.
+      // Active work wins; failed delivery cannot spin on the same historical row.
+      if (!watched && !nextActive && reconciled.length === 0 && scanPendingNotices) {
+        [pendingNotice] = await listUpdateRunsAsync({
+          completedStep: "notice:ack",
+          pendingNotice: true,
+          limit: 1,
+          before: noticeCursor,
+        });
+        if (pendingNotice) {
+          noticeCursor = { createdAtMs: pendingNotice.createdAtMs, runId: pendingNotice.runId };
+        } else {
+          scanPendingNotices = false;
+        }
+      }
       const run =
         nextActive ??
-        (watched
-          ? await getUpdateRunAsync(watched.runId)
-          : (reconciled.shift() ?? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]));
+        (watched ? await getUpdateRunAsync(watched.runId) : (reconciled.shift() ?? pendingNotice));
       if (work.isClosing) {
         return;
       }
@@ -185,6 +202,9 @@ export function startUpdateRunWatcher(params: {
         }
       }
       if (terminal && !awaitingSentinel) {
+        if (pendingNotice) {
+          await notices;
+        }
         watched = undefined;
         void scan(reconcileAll);
         return;
