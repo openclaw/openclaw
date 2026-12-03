@@ -83,16 +83,22 @@ it("uses the canonical native-key contract in both directions", () => {
   expect(native.read(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))).toBe(0);
 });
 
-it("reads one touch threshold in both directions and retires it on reset or end", () => {
+it("reads vertical touch intent in both directions and retires it on reset or end", () => {
   class TestTouchEvent extends Event {
-    readonly touches: Array<{ clientY: number }>;
-    constructor(type: string, y: number | number[]) {
+    readonly touches: Array<{ clientX: number; clientY: number }>;
+    constructor(type: string, y: number | number[], x = 0) {
       super(type, { bubbles: true });
-      this.touches = (Array.isArray(y) ? y : [y]).map((clientY) => ({ clientY }));
+      this.touches = (Array.isArray(y) ? y : [y]).map((clientY) => ({ clientX: x, clientY }));
     }
   }
   vi.stubGlobal("TouchEvent", TestTouchEvent);
   const { read, input } = inputFixture();
+  for (const dy of [-12, 12]) {
+    expect(read(new TestTouchEvent("touchstart", 100, 200))).toBe(0);
+    expect(read(new TestTouchEvent("touchmove", 100 + dy, 85))).toBe(0);
+    expect(read(new TestTouchEvent("touchmove", 100 + dy, 200))).toBe(dy < 0 ? 1 : -1);
+  }
+  input.reset();
   expect(read(new TestTouchEvent("touchstart", 100))).toBe(0);
   expect(read(new TestTouchEvent("touchmove", 94))).toBe(0);
   expect(read(new TestTouchEvent("touchmove", 88))).toBe(1);
