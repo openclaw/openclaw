@@ -214,7 +214,11 @@ describe("project access", () => {
         originUrl,
       ).resolves.toBeUndefined();
     }
-    expect(fetchImpl.mock.calls.map(([input]) => String(input))).toContain(
+    expect(
+      fetchImpl.mock.calls.map(([input]) =>
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      ),
+    ).toContain(
       "https://api.github.com/repos/project-access-test/openclaworg/collaborators/user101/permission",
     );
     // A configured Enterprise host keeps its own name, including a `www.` prefix.
