@@ -430,6 +430,57 @@ suite.define(() => {
     });
   });
 
+  it("keeps Import clickable beside Browse themes at phone width", async () => {
+    await suite.withPage(
+      { ...pageOptions, viewport: { width: 390, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        const gateway = await appearanceGateway(page, {}, "theme-import-pointer", {
+          automaticallyFetchFavicons: true,
+          heldMethods: ["config.get", "controlUi.linkPreview"],
+        });
+        let requests = 0;
+        await page.route("https://tweakcn.com/r/themes/amethyst-haze", async (route) => {
+          requests += 1;
+          await route.fulfill({ status: 503 });
+        });
+        await page.goto(suite.server.baseUrl + "settings/appearance");
+        await page.locator(".settings-theme-card--custom").click();
+        await gateway.waitForRequest("config.get");
+        const input = page.getByRole("textbox", { name: "Theme link or ID" });
+        await expect
+          .poll(() => input.evaluate((node) => node === document.activeElement))
+          .toBe(true);
+        await page.keyboard.insertText("amethyst-haze");
+        const browse = page.getByRole("link", { name: "Browse tweakcn themes" });
+        const submit = page.getByRole("button", { name: "Import theme", exact: true });
+        await page.mouse.move(2, 400);
+        await browse.hover();
+        // Let the app's lazy hover preview open before checking the actual pointer target.
+        await page.waitForTimeout(600);
+        await expect.poll(() => submit.isDisabled()).toBe(true);
+        const center = await submit.evaluate((button) => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return { x: x + width / 2, y: y + height / 2 };
+        });
+        const hitImport = () =>
+          submit.evaluate(
+            (button, point) => button.contains(document.elementFromPoint(point.x, point.y)),
+            center,
+          );
+        expect(await hitImport()).toBe(true);
+        await gateway.resolveDeferred("config.get");
+        await expect.poll(() => submit.isEnabled()).toBe(true);
+        expect(await hitImport()).toBe(true);
+        await page.mouse.click(center.x, center.y);
+        await expectText(
+          page.locator(".settings-theme-import__message[role=alert]"),
+          "Couldn’t import the theme. Check the link and try again.tweakcn returned HTTP 503.",
+        );
+        expect(requests).toBe(1);
+      },
+    );
+  });
+
   it("announces a failed custom-theme import, then persists a successful retry across reload", async () => {
     await suite.withPage({ ...pageOptions, colorScheme: "dark" }, async ({ page }) => {
       const gateway = await appearanceGateway(page, {}, "custom-theme-invalid-1");

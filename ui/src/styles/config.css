@@ -697,9 +697,15 @@
   flex: none;
 }
 
-/* Reserve the spinner slot so the input and button keep their widths when config arrives. */
-.settings-theme-import__field .btn:not([aria-busy="true"]) .btn__spinner {
-  visibility: hidden;
+/* The stacked busy state reserves width without offsetting the centered idle label. */
+.settings-theme-import__loading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: inherit;
+}
+
+.settings-theme-import__loading[aria-hidden="true"] .btn__spinner {
   animation: none;
 }
 

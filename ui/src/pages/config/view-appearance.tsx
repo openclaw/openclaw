@@ -172,6 +172,13 @@ export function AppearanceSection(props: ConfigProps) {
     const message = props.customThemeImportMessage;
     return message?.kind === "error" ? message : null;
   };
+  const loadingConfig = () => props.connected && props.loading;
+  const importLabel = () =>
+    importing()
+      ? t("common.importing")
+      : props.hasCustomTheme
+        ? t("configView.appearance.replace", { name: importedName() })
+        : t("configView.appearance.importTheme");
   const revealThemeImport = createSettingsTargetReveal("local.theme");
   let focusFrame = 0;
   const showCustomThemeImport = () =>
@@ -422,6 +429,7 @@ export function AppearanceSection(props: ConfigProps) {
                     href="https://tweakcn.com/editor/theme"
                     target="_blank"
                     rel="noreferrer noopener"
+                    data-link-reader-preview="off"
                   >
                     {t("configView.appearance.browseTweakcn")} <Icon name="externalLink" />
                   </a>
@@ -444,23 +452,23 @@ export function AppearanceSection(props: ConfigProps) {
                     }
                   />
                   <button
-                    class="btn btn--sm primary"
+                    class="btn btn--sm primary state-stack"
                     disabled={
                       importing() ||
                       (props.connected && (!props.configLoaded || props.loading)) ||
                       props.customThemeImportUrl.trim().length === 0
                     }
-                    aria-busy={props.connected && props.loading ? "true" : undefined}
+                    aria-busy={loadingConfig() ? "true" : undefined}
                     onClick={importTheme}
                   >
-                    <span class="btn__spinner" aria-hidden="true" />
-                    {importing()
-                      ? t("common.importing")
-                      : props.hasCustomTheme
-                        ? t("configView.appearance.replace", {
-                            name: importedName(),
-                          })
-                        : t("configView.appearance.importTheme")}
+                    <span aria-hidden={loadingConfig() ? "true" : undefined}>{importLabel()}</span>
+                    <span
+                      class="settings-theme-import__loading"
+                      aria-hidden={loadingConfig() ? undefined : "true"}
+                    >
+                      <span class="btn__spinner" aria-hidden="true" />
+                      {importLabel()}
+                    </span>
                   </button>
                 </div>
                 <ConfigReadStatus config={props} />
