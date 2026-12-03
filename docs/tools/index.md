@@ -222,17 +222,15 @@ When a result is longer than the limit:
 
 - The model sees the beginning and the end of the result. A notice in the middle
   gives the number of characters left out.
-- The full result is saved to an owner-only file in the conversation's state
-  directory, `<state>/agents/<agent>/sessions/<hash of the session id>/tool-output/`
-  (in the workspace for sandboxed sessions). The notice names the file as
-  `Full output: <path>`. The agent can read the file in parts with `read`
-  (`offset`, `limit`, and `cursor` within a long line), also after a Gateway
-  restart. Only that conversation's `read` can open it.
-- The files stay until the conversation is deleted, so they use disk space for
-  as long as the conversation exists; `/reset` keeps them. Deleting the
-  conversation removes them. A tool that already saved its own output file, such
-  as `exec` or `web_fetch`, keeps that file in the same place, and the notice
-  names it.
+- The full result is saved to an owner-only file in a per-conversation folder of
+  the OS temp directory, `openclaw-tool-output/<hash>/` (in the workspace for
+  sandboxed sessions). The notice names the file as `Full output: <path>`. The
+  agent can read the file in parts with `read` (`offset`, `limit`, and `cursor`
+  within a long line), also after a Gateway restart and with
+  `tools.fs.workspaceOnly`. Only that conversation's `read` can open it.
+- The OS temp-directory cleanup removes the file. A tool that already saved its
+  own output file, such as `exec` or `web_fetch`, keeps that file in the same
+  folder, and the notice names it.
 
 If the file cannot be written, the model still sees the beginning and the end,
 with the character count but no file name.

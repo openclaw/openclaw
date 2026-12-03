@@ -64,7 +64,7 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
   `fetchedAt`, `tookMs`, and `text`
 - Optional `cached: true` on a cache hit
 - Optional `spill: { path, chars, truncated? }` when truncated content was written
-  to a private file in the conversation's state directory; `truncated` is present only when that file contains
+  to a private file in the conversation's temp folder; `truncated` is present only when that file contains
   partial source content
 
 `length` is the wrapped `text` length. `rawLength` is the extracted content length

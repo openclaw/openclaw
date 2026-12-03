@@ -4,12 +4,11 @@
  * Creates owner-only log files without reusing predictable names.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream, mkdirSync } from "node:fs";
-import { lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
+import { createWriteStream, lstatSync, mkdirSync } from "node:fs";
+import { lstat, open, realpath, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
-import { resolveSessionTranscriptsDirForAgent } from "../../../config/sessions/paths.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 
@@ -17,13 +16,31 @@ import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 export type SpillOwner = { agentId: string; sessionId: string };
 
 /**
- * A chat's full tool outputs live with its session state, survive a Gateway restart, and are
- * removed when the session is deleted. The session id is hashed, never parsed or trusted as a
- * path segment.
+ * One temp directory per chat, so a footer stays readable after a Gateway restart; the OS temp
+ * cleanup still removes it. The ids are hashed, never used as path segments.
  */
-export function resolveSpillDir(owner: SpillOwner, env: NodeJS.ProcessEnv = process.env): string {
-  const id = createHash("sha256").update(owner.sessionId).digest("hex").slice(0, 32);
-  return join(resolveSessionTranscriptsDirForAgent(owner.agentId, env), id, "tool-output");
+export function resolveSpillDir(owner: SpillOwner): string {
+  const id = createHash("sha256")
+    .update(JSON.stringify([owner.agentId, owner.sessionId]))
+    .digest("hex")
+    .slice(0, 32);
+  return join(tmpdir(), "openclaw-tool-output", id);
+}
+
+/** Creates the chat's directory, refusing one another user created or can read. */
+function ensurePrivateDir(dir: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const path of [dirname(dir), dir]) {
+    const stat = lstatSync(path);
+    if (
+      !stat.isDirectory() ||
+      (stat.mode & 0o077) !== 0 ||
+      (typeof process.getuid === "function" && stat.uid !== process.getuid())
+    ) {
+      throw new Error("Private output directory is not owner-only");
+    }
+  }
+  return dir;
 }
 
 /** Admits exactly a file directly inside the owner's spill directory. */
@@ -80,8 +97,7 @@ export async function writePrivateTempFile(
   }
   const { capturePathRemovalGuard, removePathWithinRoot } =
     await import("../../../infra/fs-safe-remove.js");
-  const dir = options?.owner ? resolveSpillDir(options.owner) : tmpdir();
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const dir = options?.owner ? ensurePrivateDir(resolveSpillDir(options.owner)) : tmpdir();
   const filePath = createPrivateTempFilePath(dir, prefix);
   const assertRoot = capturePathRemovalGuard(dir);
   if (!assertRoot) {
@@ -139,8 +155,14 @@ export function openPrivateTempFileStream(
   maxBytes: number,
   options?: { owner?: SpillOwner },
 ): PrivateTempFileStream {
-  const dir = options?.owner ? resolveSpillDir(options.owner) : tmpdir();
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let dir = tmpdir();
+  if (options?.owner) {
+    try {
+      dir = ensurePrivateDir(resolveSpillDir(options.owner));
+    } catch {
+      // A running command keeps its output file; only reading it back through `read` is lost.
+    }
+  }
   const path = createPrivateTempFilePath(dir, prefix);
   // An exclusive open never grants custody of an existing path.
   const stream = createWriteStream(path, { flags: "wx", mode: 0o600 });
