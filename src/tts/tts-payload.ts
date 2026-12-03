@@ -44,6 +44,7 @@ export async function listSpeechVoices(params: {
   provider: string;
   cfg?: OpenClawConfig;
   config?: ResolvedTtsConfig;
+  model?: string;
   apiKey?: string;
   baseUrl?: string;
 }): Promise<SpeechVoiceOption[]> {
@@ -71,6 +72,7 @@ export async function listSpeechVoices(params: {
   return await resolvedProvider.listVoices({
     cfg,
     providerConfig: getResolvedSpeechProviderConfig(config, resolvedProvider.id, cfg),
+    model: params.model,
     apiKey: params.apiKey,
     baseUrl: params.baseUrl,
     timeoutMs,

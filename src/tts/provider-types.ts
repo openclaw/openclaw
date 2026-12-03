@@ -41,10 +41,11 @@ export type SpeechProviderPrepareSynthesisContext = SpeechSynthesisRequest & {
   personaProviderConfig?: SpeechProviderConfig;
 };
 
-/** Provider voice-listing request with optional direct auth/URL overrides. */
+/** Provider voice-listing request with optional model, auth, and URL overrides. */
 export type SpeechListVoicesRequest = {
   cfg?: OpenClawConfig;
   providerConfig?: SpeechProviderConfig;
+  model?: string;
   apiKey?: string;
   baseUrl?: string;
   /** Core-resolved request timeout after config and provider defaults. */

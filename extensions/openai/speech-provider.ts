@@ -383,7 +383,17 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         ...(speed == null ? {} : { speed }),
       };
     },
-    listVoices: async () => OPENAI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
+    listVoices: async ({ model, baseUrl, providerConfig }) => {
+      const config = normalizeOpenAIProviderConfig(providerConfig ?? {}, "resolved");
+      const effectiveModel =
+        normalizeOptionalString(config.extraBody?.model) ?? model ?? config.model;
+      const voices =
+        !isCustomOpenAITtsBaseUrl(baseUrl ?? config.baseUrl) &&
+        (effectiveModel === "tts-1" || effectiveModel === "tts-1-hd")
+          ? ["alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer"]
+          : OPENAI_TTS_VOICES;
+      return voices.map((voice) => ({ id: voice, name: voice }));
+    },
     // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

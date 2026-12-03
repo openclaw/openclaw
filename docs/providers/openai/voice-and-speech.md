@@ -29,7 +29,11 @@ sidebarTitle: "Voice and speech"
     Available models: `gpt-4o-mini-tts`, `gpt-4o-mini-tts-2025-12-15`, `tts-1`,
     `tts-1-hd`. Available voices: `alloy`, `ash`, `ballad`, `cedar`, `coral`,
     `echo`, `fable`, `juniper`, `marin`, `onyx`, `nova`, `sage`, `shimmer`,
-    `verse`.
+    `verse`. On OpenAI, `tts-1` and `tts-1-hd` support only `alloy`, `ash`,
+    `coral`, `echo`, `fable`, `onyx`, `nova`, `sage`, and `shimmer`.
+    Talk's `/voice list` and `/voice set` use the selected model's voices.
+    See [OpenAI's voice options](https://developers.openai.com/api/docs/guides/text-to-speech/#voice-options)
+    (checked December 3, 2026).
 
     `extraBody` is merged into `/audio/speech` request JSON after OpenClaw's
     generated fields, so use it for OpenAI-compatible endpoints that require
