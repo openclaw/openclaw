@@ -143,11 +143,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   // Trigger-gated surfaces default on, matching cron/service/jobs-validation.ts.
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
-  const { callerScoped, selfRemoveOnly, management } = resolveCronToolListing(
-    opts,
-    config,
-    managementAuthority,
-  );
+  const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);
   const tool: AnyAgentTool = {
     label: "Automations",
     name: AUTOMATIONS_TOOL_NAME,
@@ -158,7 +154,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
-      managementOnly: management === "only",
       allowCommandJobs,
       defaultDestinationConfigured:
         resolveCronDefaultDeliveryDestination({
@@ -174,7 +169,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       selfRemoveOnly,
       activeRun,
       nextCheckEnabled,
-      management,
+      management: !callerScoped,
     }),
     prepareArguments: prepareCronToolArguments,
     execute: async (_toolCallId, args, operationSignal) => {
@@ -554,9 +549,13 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 params,
                 "update",
               );
-              if (!managementAuthority || !allowCommandJobs) {
-                assertNoCronShellExecution(canonicalPatch);
-              }
+              // Owner and admin turns may edit these unless config refuses every chat turn.
+              const assertCommandEdit = (value: Record<string, unknown>) => {
+                if (!managementAuthority || !allowCommandJobs) {
+                  assertNoCronShellExecution(value, allowCommandJobs && !callerScoped);
+                }
+              };
+              assertCommandEdit(canonicalPatch);
               assertCronDeliveryInputNonBlankFields(canonicalPatch.delivery);
               assertCronPacingInput(canonicalPatch.pacing);
               if (
@@ -593,7 +592,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                     id,
                     expectedConfigRevision,
                     patch,
-                    adminManagement: Boolean(managementAuthority) && allowCommandJobs,
+                    assertCommandEdit,
                     creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
                     creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
                     resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,
