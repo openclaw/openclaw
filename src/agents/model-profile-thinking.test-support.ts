@@ -1,6 +1,6 @@
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
-import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
+import type { PreparedCandidateModelProfile } from "./model-profile.types.js";
 
 export function prepareThinkingProfileFixture(params: {
   provider: string;

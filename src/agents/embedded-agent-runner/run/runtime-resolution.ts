@@ -133,13 +133,15 @@ export function resolveInitialThinkLevel(params: {
     profile?.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined;
   const identity = { provider: params.provider, model: params.modelId };
   const defaults = { ...identity, cfg: params.config ?? {}, agentId: params.agentId };
-  if (!hasProfileDefault) {
-    return resolveThinkingDefault({
+  const resolveLegacyDefault = () =>
+    resolveThinkingDefault({
       ...defaults,
       catalog: [
         { provider: params.provider, id: params.modelId, reasoning: params.model.reasoning },
       ],
     });
+  if (!hasProfileDefault) {
+    return resolveLegacyDefault();
   }
   const configured = resolveConfiguredThinkingDefault(defaults);
   if (configured !== undefined) {
@@ -160,8 +162,9 @@ export function resolveInitialThinkLevel(params: {
       thinkingLevelMap: params.model.thinkingLevelMap,
     }),
   });
-  // A standalone attempt executes on this route; reply fallbacks carry the requested effort.
-  return thinking.requestedProfileDefault ? thinking.level : thinking.requestedLevel;
+  // A standalone attempt uses the opted-in default at this route's supported level.
+  // A declined profile keeps the synthetic-row default, which the wire row can change.
+  return thinking.requestedProfileDefault ? thinking.level : resolveLegacyDefault();
 }
 
 /** Marks only request parameters that OpenClaw applies to provider egress. */
