@@ -962,7 +962,7 @@ async function resolveReplyFromConfig(
         ...modelLevels,
         modelState: runModelState,
         provider: runProvider,
-        preparedModelProfile,
+        preparedModelProfile: modelLevels.preparedModelProfile ?? preparedModelProfile,
         model: runModel,
         ...(hasResolvedTurnModelOverride &&
         turnAuthProfile?.provider === runProvider &&

@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as providerThinking from "../../../plugins/provider-thinking.js";
+import { prepareThinkingProfileFixture } from "../../model-profile-thinking.test-support.js";
 import {
   resolveInitialThinkLevel,
   resolveRequestStreamTransportOverrides,
@@ -11,6 +13,42 @@ describe("resolveRequestStreamTransportOverrides", () => {
 });
 
 describe("resolveInitialThinkLevel", () => {
+  it("uses the admitted wire row and its map for the implicit profile default", () => {
+    const provider = "runtime-fixture";
+    const modelId = "logical-model";
+    const model = {
+      id: "wire-deployment",
+      reasoning: true,
+      params: { canonicalModelId: " backing-model " },
+    };
+    const preparedModelProfile = prepareThinkingProfileFixture({
+      provider,
+      modelId,
+      wireModelId: model.id,
+      catalogCanonicalModelId: model.params.canonicalModelId,
+      level: "high",
+    });
+    using owner = vi
+      .spyOn(providerThinking, "resolveEffectiveThinkingProfile")
+      .mockImplementation(({ context }) => ({
+        levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+        defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+      }));
+    const input = { provider, modelId, model, agentRuntime: "openclaw", preparedModelProfile };
+
+    expect(resolveInitialThinkLevel(input)).toBe("high");
+    expect(owner.mock.calls[0]?.[0].context.params).toEqual(model.params);
+    expect(
+      resolveInitialThinkLevel({ ...input, model: { ...model, thinkingLevelMap: { high: null } } }),
+    ).toBe("medium");
+    expect(
+      resolveInitialThinkLevel({
+        ...input,
+        config: { agents: { defaults: { thinkingDefault: "low" } } },
+      }),
+    ).toBe("low");
+  });
+
   it("preserves logical Ultra until the provider runtime boundary", () => {
     expect(
       resolveInitialThinkLevel({

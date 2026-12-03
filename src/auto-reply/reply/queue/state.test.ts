@@ -329,7 +329,8 @@ describe("refreshQueuedFollowupSession", () => {
       },
     );
 
-    expect(run).toMatchObject({ thinkLevel: "medium", thinkingExplicit: false });
+    expect(run.thinkingExplicit).toBe(false);
+    expect(run.thinkLevel).toBeUndefined();
   });
 });
 

@@ -1,3 +1,4 @@
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
@@ -52,6 +53,7 @@ export type RunPreparedReplyParams = {
   provider: string;
   model: string;
   preparedModelProfile?: PreparedCandidateModelProfile;
+  preparedThinkingCatalog?: ModelCatalogEntry[];
   /** Turn-local account pin from the selected model reference. */
   configuredProfileId?: string;
   requestedRouteResolution?: RunPreparedReplyParams["modelState"]["requestedRouteResolution"];

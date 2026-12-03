@@ -7,7 +7,12 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
-import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import * as profileSelection from "../../agents/model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
+import {
+  PREPARED_THINKING_POLICY,
+  type PreparedThinkingPolicy,
+} from "../../plugins/provider-thinking-catalog.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -121,52 +126,72 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
-  it("carries each actual fallback candidate's profile to the embedded runner", async () => {
-    const initial = prepareCandidateModelProfile({
-      provider: "anthropic",
-      modelId: "claude",
-      runtime: "openclaw",
-    });
-    const followupRun: InternalFollowupRun = createFollowupRun({
-      provider: "anthropic",
-      model: "claude",
-      thinkLevel: "high",
-      thinkingCatalog: [
-        { provider: "anthropic", id: "claude", input: ["text"] },
-        { provider: "anthropic", id: "claude-sonnet-4-6", input: ["text"], reasoning: true },
-      ],
-    });
-    followupRun.run.preparedModelProfile = initial;
-    const seen: RunEmbeddedAgentInternalParams["preparedModelProfile"][] = [];
-    state.runEmbeddedAgentMock.mockImplementation(
-      async (params: RunEmbeddedAgentInternalParams) => {
-        seen.push(params.preparedModelProfile);
-        expect(params.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
-          providerId: params.provider,
-          canonicalModelId: params.model,
-        });
-        if (params.model === "claude") {
+  it.each([undefined, "low"] as const)(
+    "carries selected profiles and queued thinking through fallback (%s)",
+    async (explicit) => {
+      const provider = "anthropic";
+      const primary = "claude";
+      const fallback = "claude-sonnet-4-6";
+      const owner: PreparedThinkingPolicy = {
+        resolve: (context) => ({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+        }),
+      };
+      const thinkingCatalog = [primary, fallback].map((id) => ({
+        provider,
+        id,
+        input: ["text"] as const,
+        reasoning: true,
+        [PREPARED_THINKING_POLICY]: owner,
+      }));
+      const profile = (modelId: string, level: "high" | "medium") =>
+        prepareThinkingProfileFixture({ provider, modelId, wireModelId: modelId, level });
+      const initial = profile(primary, "high");
+      const profiles = new Map([[primary, initial], [fallback, profile(fallback, "medium")]]);
+      using select = vi
+        .spyOn(profileSelection, "prepareCandidateModelProfile")
+        .mockImplementation(({ modelId }) => expectDefined(profiles.get(modelId)));
+      const followupRun: InternalFollowupRun = createFollowupRun({
+        provider,
+        model: primary,
+        thinkingCatalog,
+        thinkLevel: explicit,
+        thinkingExplicit: explicit !== undefined,
+        thinkLevelOverride: explicit ?? "default",
+      });
+      followupRun.run.preparedModelProfile = initial;
+      const seen: RunEmbeddedAgentInternalParams[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(async (params) => {
+        seen.push(params);
+        if (params.model === primary) {
           throw new FailoverError("fixture overload", { reason: "overloaded" });
         }
         return { payloads: [{ text: "fallback answer" }], meta: {} };
-      },
-    );
-    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
-      const options = initialFallbackAttemptOptions(params);
-      await expect(params.run("anthropic", "claude", options)).rejects.toThrow("fixture overload");
-      return {
-        result: await params.run("anthropic", "claude-sonnet-4-6", options),
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-        attempts: [],
-      };
-    });
-    await executeTestTurn({ followupRun });
-    expect(seen).toHaveLength(2);
-    expect(seen[1]).not.toBe(seen[0]);
-    expect(initial.modelProfile.resolved.context.canonicalModelId).toBe("claude");
-    expect(followupRun.run.preparedModelProfile).toBe(initial);
-  });
+      });
+      state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+        const options = initialFallbackAttemptOptions(params);
+        await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
+        return {
+          result: await params.run(provider, fallback, options),
+          provider,
+          model: fallback,
+          attempts: [],
+        };
+      });
+      await executeTestTurn({ followupRun });
+      expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual([
+        explicit ?? "high",
+        explicit ?? "high",
+      ]);
+      expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
+      expect(seen.map(({ preparedModelProfile }) => preparedModelProfile)).toEqual([
+        initial,
+        profiles.get(fallback),
+      ]);
+      expect(followupRun.run.preparedModelProfile).toBe(initial);
+    },
+  );
 
   it("preserves item-conflict recovery in the Control UI reply and saved notice", async () => {
     const expected =

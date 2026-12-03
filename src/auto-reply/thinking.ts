@@ -222,18 +222,18 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
     return buildBaseThinkingProfile();
   }
   const prepared = params.preparedModelProfile;
-  const profile = prepared?.modelProfile.resolved;
+  const resolvedModelProfile = prepared?.modelProfile.resolved;
   const runtime = normalizeOptionalLowercaseString(params.agentRuntime);
   const modelId = normalizeOptionalString(params.model) ?? "";
   // Catalog variants can retain the same visible model while changing its backing identity.
   const modelProfileDefaultThinkingLevel =
-    profile &&
-    profile.context.providerId === providerRaw &&
-    profile.context.canonicalModelId === modelId &&
-    profile.context.wireModelId === candidate?.id &&
-    profile.context.runtime === (runtime === "openclaw" ? "embedded" : runtime) &&
+    resolvedModelProfile &&
+    resolvedModelProfile.context.providerId === providerRaw &&
+    resolvedModelProfile.context.canonicalModelId === modelId &&
+    resolvedModelProfile.context.wireModelId === candidate?.id &&
+    resolvedModelProfile.context.runtime === (runtime === "openclaw" ? "embedded" : runtime) &&
     prepared?.catalogCanonicalModelId === readStringValue(candidate?.params?.canonicalModelId)
-      ? profile.common?.behavior?.chat?.defaults?.reasoning?.level
+      ? resolvedModelProfile.common?.behavior?.chat?.defaults?.reasoning?.level
       : undefined;
   const context = {
     provider,

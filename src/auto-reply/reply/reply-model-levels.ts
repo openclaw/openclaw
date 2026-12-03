@@ -1,3 +1,4 @@
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -13,6 +14,8 @@ export type ReplyModelLevelResolver = (
   resolvedThinkLevel: ThinkLevel | undefined;
   resolvedReasoningLevel: ReasoningLevel;
   thinkingExplicit?: boolean;
+  preparedModelProfile?: PreparedCandidateModelProfile;
+  preparedThinkingCatalog?: ModelCatalogEntry[];
 }>;
 
 export function createReplyModelLevelResolver(params: {
@@ -29,7 +32,7 @@ export function createReplyModelLevelResolver(params: {
   abortSignal?: AbortSignal;
   modelState: Pick<
     Awaited<ReturnType<typeof createModelSelectionState>>,
-    "resolveDefaultThinkingLevel" | "resolveDefaultReasoningLevel"
+    "resolveDefaultThinkingLevel" | "resolveDefaultReasoningLevel" | "resolvePreparedThinkingDefault"
   >;
 }): ReplyModelLevelResolver {
   const { selection, modelState, abortSignal } = params;
@@ -38,14 +41,19 @@ export function createReplyModelLevelResolver(params: {
       async () => {
         assertReplyPreprocessingActive(abortSignal);
         const { provider, model, agentRuntime } = selection;
-        const modelSelection = model ? { provider, model } : undefined;
+        const modelSelection = model ? { provider, model, agentRuntime } : undefined;
+        const preparedDefault =
+          selection.thinkLevel === undefined && modelSelection && preparedModelProfile
+            ? await racePromiseWithAbortSignal(
+                modelState.resolvePreparedThinkingDefault(modelSelection, preparedModelProfile),
+                abortSignal,
+              )
+            : undefined;
         const resolvedThinkLevel =
           selection.thinkLevel ??
+          preparedDefault?.level ??
           (await racePromiseWithAbortSignal(
-            modelState.resolveDefaultThinkingLevel(
-              modelSelection && { ...modelSelection, agentRuntime },
-              preparedModelProfile,
-            ),
+            modelState.resolveDefaultThinkingLevel(modelSelection),
             abortSignal,
           ));
         // Shared catalog discovery may continue, but the canceled reply cannot use it.
@@ -64,6 +72,10 @@ export function createReplyModelLevelResolver(params: {
           resolvedThinkLevel,
           resolvedReasoningLevel,
           thinkingExplicit: selection.thinkingExplicit,
+          ...(preparedDefault && {
+            preparedModelProfile: preparedDefault.preparedModelProfile,
+            preparedThinkingCatalog: preparedDefault.preparedThinkingCatalog,
+          }),
         };
       },
       { cacheRejections: true },

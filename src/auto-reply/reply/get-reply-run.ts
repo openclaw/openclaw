@@ -17,6 +17,7 @@ import {
 } from "../../plugins/runtime/generation-scope.js";
 import type { ReplyPayload } from "../types.js";
 import { prepareReplyRunAdmission } from "./get-reply-run-admission.js";
+import { findSelectedCatalogEntry } from "./model-runtime-normalization.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
 import { executePreparedReplyRun } from "./get-reply-run-execute.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
@@ -126,11 +127,13 @@ async function executePreparedReplyContext(
   readAdmissionConfig: () => OpenClawConfig,
 ) {
   const { params, thinkingRuntime } = context;
-  const thinkingModel = findModelInCatalog(
-    params.modelState.allowedModelCatalog,
-    params.provider,
-    params.model,
-  );
+  const thinkingModel = params.preparedThinkingCatalog
+    ? findSelectedCatalogEntry({
+        catalog: params.preparedThinkingCatalog,
+        provider: params.provider,
+        model: params.model,
+      })
+    : findModelInCatalog(params.modelState.allowedModelCatalog, params.provider, params.model);
   const preparedModelProfile = prepareCandidateModelProfile({
     provider: params.provider,
     modelId: params.model,

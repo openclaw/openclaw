@@ -268,15 +268,18 @@ export function refreshQueuedFollowupSession(params: {
             provider: run.provider,
             model: run.model,
           }) !== undefined;
-        run.thinkLevel = resolveThinkingSelection({
-          cfg: run.config,
-          agentId: run.agentId,
-          provider: run.provider,
-          model: run.model,
-          catalog: params.nextThinking.catalog,
-          agentRuntime: params.nextThinking.agentRuntime,
-          level: explicitLevel,
-        }).requestedLevel;
+        // The first admitted candidate resolves an implicit default under its provider policy.
+        run.thinkLevel = run.thinkingExplicit
+          ? resolveThinkingSelection({
+              cfg: run.config,
+              agentId: run.agentId,
+              provider: run.provider,
+              model: run.model,
+              catalog: params.nextThinking.catalog,
+              agentRuntime: params.nextThinking.agentRuntime,
+              level: explicitLevel,
+            }).requestedLevel
+          : undefined;
       }
     }
   };

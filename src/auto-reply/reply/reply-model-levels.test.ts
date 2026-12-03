@@ -5,9 +5,9 @@ import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinki
 import type { ThinkLevel } from "../thinking.js";
 import { createReplyModelLevelResolver } from "./reply-model-levels.js";
 
-type LevelDefault = Parameters<
+type PreparedLevelDefault = Parameters<
   typeof createReplyModelLevelResolver
->[0]["modelState"]["resolveDefaultThinkingLevel"];
+>[0]["modelState"]["resolvePreparedThinkingDefault"];
 
 const selection = {
   provider: "openai",
@@ -18,13 +18,15 @@ const selection = {
 };
 
 it("keeps an inline status read from seeding the inferred profile default", async () => {
-  const resolveDefaultThinkingLevel = vi.fn<LevelDefault>(async (_selection, profile) =>
-    profile ? "high" : "medium",
+  const resolveDefaultThinkingLevel = vi.fn(async (): Promise<ThinkLevel> => "medium");
+  const resolvePreparedThinkingDefault = vi.fn<PreparedLevelDefault>(
+    async (_selection, preparedModelProfile) => ({ level: "high", preparedModelProfile }),
   );
   const resolver = createReplyModelLevelResolver({
     selection,
     modelState: {
       resolveDefaultThinkingLevel,
+      resolvePreparedThinkingDefault,
       resolveDefaultReasoningLevel: async () => "off",
     },
   });
@@ -37,7 +39,8 @@ it("keeps an inline status read from seeding the inferred profile default", asyn
   await expect(resolver()).resolves.toMatchObject({ resolvedThinkLevel: "medium" });
   await expect(resolver(preparedModelProfile)).resolves.toMatchObject({ resolvedThinkLevel: "high" });
   await expect(resolver(preparedModelProfile)).resolves.toMatchObject({ resolvedThinkLevel: "high" });
-  expect(resolveDefaultThinkingLevel).toHaveBeenCalledTimes(2);
+  expect(resolveDefaultThinkingLevel).toHaveBeenCalledOnce();
+  expect(resolvePreparedThinkingDefault).toHaveBeenCalledOnce();
 });
 
 describe("reply model level cancellation", () => {
@@ -57,7 +60,11 @@ describe("reply model level cancellation", () => {
         started.resolve();
         return catalog.promise;
       });
-      const modelState = { resolveDefaultThinkingLevel, resolveDefaultReasoningLevel };
+      const modelState = {
+        resolveDefaultThinkingLevel,
+        resolveDefaultReasoningLevel,
+        resolvePreparedThinkingDefault: vi.fn<PreparedLevelDefault>(),
+      };
       const controller = new AbortController();
       const resolver = createReplyModelLevelResolver({
         selection,
@@ -92,6 +99,7 @@ describe("reply model level cancellation", () => {
         resolveDefaultThinkingLevel: vi.fn(async (): Promise<ThinkLevel> =>
           cached ? "low" : "off",
         ),
+        resolvePreparedThinkingDefault: vi.fn<PreparedLevelDefault>(),
         resolveDefaultReasoningLevel: vi.fn(async () =>
           cached ? ("off" as const) : ("on" as const),
         ),
