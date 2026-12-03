@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
+import { bounds, sessionPage, withSessionPage } from "./session-management.compact.test-support.ts";
 import {
   createSessionManagementE2eSuite,
   installMockGateway,
@@ -90,6 +91,100 @@ suite.define(() => {
       expect(await sidebar.locator(".sidebar-recent-session").count()).toBe(8);
     });
   });
+
+  it.each([
+    ["active", false],
+    ["active", true],
+    ["all", true],
+  ] as const)(
+    "keeps locally revealed rows stable during a sibling read (%s, join=%s)",
+    async (scope, join) => {
+      await withSessionPage(
+        suite,
+        async (page) => {
+          const row = (label: string, category?: string) =>
+            sessionRow("agent:main:" + label.toLowerCase().replaceAll(" ", "-"), label, 1, {
+              category,
+              createdAt: label.startsWith("Late") ? 100 : 1,
+            });
+          const designs = (n: number, prefix: string) =>
+            Array.from({ length: n }, (_, i) => row(prefix + i, "Design"));
+          const first = [row("Other 1"), row("Inbox 1", "Inbox"), ...designs(24, "Design ")];
+          const next = [
+            row("Inbox 2", "Inbox"),
+            row("Research note", "Research"),
+            ...designs(5, "Late "),
+          ];
+          const rows = [...first, ...next, row("Other 2"), row("Inbox 3", "Inbox")];
+          const last = first.length + next.length;
+          const gateway = await installMockGateway(page, {
+            sessions: rows,
+            sessionKey: rows[0].key,
+            methodResponses: {
+              "sessions.list": {
+                cases: [last, first.length, 0].map((offset) => ({
+                  match: offset ? { offset } : {},
+                  response: sessionPage(rows, offset, offset ? next.length : first.length),
+                })),
+              },
+            },
+          });
+          await page.addInitScript((status) => {
+            localStorage.setItem("openclaw:sidebar:sessions:status-filter", status);
+            localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
+            localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", "[]");
+          }, scope);
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0].key));
+          const sidebar = page.locator("openclaw-app-sidebar");
+          const group = (id: string) => sidebar.locator('[data-session-section="' + id + '"]');
+          const design = group("category:Design"),
+            inbox = group("category:Inbox"),
+            other = group("ungrouped"),
+            research = group("category:Research");
+          const size = (list: typeof design) =>
+            list.locator("[aria-setsize]").first().getAttribute("aria-setsize");
+          const req = (offset: number) => ({ source: "sidebar", includeGlobal: true, offset });
+          await gateway.deferNext("sessions.list", req(first.length));
+          await other.getByRole("button", { name: "Load more sessions", exact: true }).click();
+          await gateway.waitForRequest("sessions.list", { match: req(first.length) });
+          await design.getByRole("button", { name: "Show more", exact: true }).click();
+          await expect.poll(() => size(design)).toBe("24");
+          if (join) {
+            const load = inbox.getByRole("button", { name: "Load more sessions", exact: true });
+            expect(await load.isEnabled()).toBe(true);
+            await load.click();
+          }
+          const before = await bounds(other);
+          await gateway.deferNext("sessions.list", req(last));
+          await gateway.resolveDeferred("sessions.list");
+          await gateway.waitForRequest("sessions.list", { match: req(last) });
+          expect(await size(design)).toBe("24");
+          expect(await sidebar.locator(".sidebar-session-pagination--roster").count()).toBe(0);
+          await gateway.resolveDeferred("sessions.list");
+          await other.getByText("Other 2", { exact: true }).waitFor();
+          if (!join) {
+            expect(Math.abs((await bounds(other)).y - before.y)).toBeLessThanOrEqual(1);
+          }
+          expect(await size(design)).toBe("24");
+          expect(await design.getByText("Late 0", { exact: true }).count()).toBe(0);
+          expect(await size(inbox)).toBe(join ? "2" : "1");
+          expect(await sidebar.locator(".sidebar-session-pagination--roster").count()).toBe(0);
+          expect(await research.getByText("Research note", { exact: true }).count()).toBe(0);
+          await research
+            .getByRole("button", { name: "Research", exact: true, expanded: false })
+            .click();
+          await research.getByText("Research note", { exact: true }).waitFor();
+          await design.getByRole("button", { name: "Show more", exact: true }).click();
+          await expect.poll(() => size(design)).toBe("29");
+          await design.getByText("Late 0", { exact: true }).waitFor();
+          for (const offset of [first.length, last]) {
+            expect(await gateway.getRequests("sessions.list", req(offset))).toHaveLength(1);
+          }
+        },
+        { viewport: { width: 1280, height: 1700 } },
+      ); // Keep the fixture on screen; this measures group membership, not virtual mounts.
+    },
+  );
 
   it.each([
     ["none", true],

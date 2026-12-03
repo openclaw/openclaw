@@ -19,8 +19,14 @@ export default function SessionPagination(params: {
   );
   const moreLabel = () =>
     t(canShowMore() ? "chat.selectors.loadMoreSessions" : "chat.selectors.loadMoreRosterSessions");
-  const showMore = () =>
-    host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+  const showMore = () => {
+    const group = section();
+    if (host().sidebarAgentsMode === "chip" && host().effectiveSessionsGrouping() !== "none") {
+      void host().loadMoreSidebarSessions(group);
+    } else {
+      host().setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    }
+  };
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
   const onScroll = (delta: number) => {
@@ -52,10 +58,8 @@ export default function SessionPagination(params: {
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={moreLabel()}
-          disabled={!canShowMore() && host().sessionData.sessionsLoading}
-          onClick={() =>
-            canShowMore() ? showMore() : void host().loadMoreSidebarSessions(section())
-          }
+          disabled={!canShowMore() && (section().reading ?? host().sessionData.sessionsLoading)}
+          onClick={showMore}
         >
           {moreLabel()}
         </button>

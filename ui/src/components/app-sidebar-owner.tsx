@@ -378,7 +378,50 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  async loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
+  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
+    const projection = this.sessionProjection;
+    if (!section) {
+      return this.readSidebarPages();
+    }
+    if (projection.groupWindow?.pending && projection.groupWindow.readers.has(section.id)) {
+      return projection.groupWindow.pending;
+    }
+    if (
+      this.revealHeldPage(section) ||
+      (this.sessionData.sessionsLoading && !projection.groupWindow?.pending)
+    ) {
+      return Promise.resolve();
+    }
+    projection.groupWindow ??= { readers: new Set() };
+    const window = projection.groupWindow;
+    window.readers.add(section.id);
+    // Primary and filtered rosters both publish through this scan; a joining group
+    // never submits a second append (including one at the same offset).
+    window.pending ??= this.readSidebarPages(window).finally(() => {
+      window.readers.clear();
+      window.pending = undefined;
+      projection.revision++;
+      this.invalidate();
+    });
+    projection.revision++;
+    this.invalidate();
+    return window.pending;
+  }
+
+  private revealHeldPage({ id, visibleRowCount, totalRowCount }: RenderableSessionSection) {
+    if (visibleRowCount >= totalRowCount) {
+      return false;
+    }
+    this.setVisibleSessionLimit(
+      id,
+      Math.min(totalRowCount, visibleRowCount + SIDEBAR_SESSION_PAGE_SIZE),
+    );
+    return true;
+  }
+
+  private async readSidebarPages(
+    window?: typeof this.sessionProjection.groupWindow,
+  ): Promise<void> {
     if (this.sessionData.sessionsLoading) {
       return;
     }
@@ -392,33 +435,23 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const mode = this.sidebarAgentsMode;
     const grouping = this.effectiveSessionsGrouping();
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
-    const groups = () => this.zonedVisibleSections(readRows());
-    if (!section && groups().listPage === "deferred") {
-      this.sessionProjection.resetMembership();
-      this.invalidate();
-      return;
-    }
-    const previousKeys = section ? undefined : new Set(readRows().map((row) => row.key));
-    const projection = this.sessionProjection;
-    if (section) {
-      // Freeze at the rendered count, not the nominal cap (e.g. five rows of fifteen).
-      projection.appendedSection = section.id;
+    const groups = () => this.zonedVisibleSections(readRows()).sections;
+    const previousKeys = window ? undefined : new Set(readRows().map((row) => row.key));
+    if (window) {
+      // Freeze every group before publication. Only readers with new matches reopen slots.
       const limits = new Map(this.sessionData.visibleSessionLimits);
-      for (const group of groups().sections) {
-        if (group.id.startsWith("catalog:")) {
-          continue;
+      for (const group of groups()) {
+        if (!group.id.startsWith("catalog:")) {
+          const count =
+            group.renderHeader && this.collapsedSessionSections.has(group.id)
+              ? group.visibleLimit
+              : group.visibleRowCount;
+          limits.set(sidebarSessionPagination(grouping, group.id).key, count);
         }
-        const { key } = sidebarSessionPagination(grouping, group.id);
-        const count =
-          group.renderHeader && this.collapsedSessionSections.has(group.id)
-            ? group.visibleLimit
-            : group.visibleRowCount;
-        limits.set(key, count + (group.id === section.id ? SIDEBAR_SESSION_PAGE_SIZE : 0));
       }
       this.sessionData.visibleSessionLimits = limits;
     }
-    // Server pages include workers and scheduled/system sessions hidden by the
-    // sidebar projection. One activation must get past a hidden-only page.
+    // Server pages include workers and scheduled/system sessions hidden by the projection.
     for (;;) {
       const previous = this.sessionData.sessionsResult;
       const offset = previous?.nextOffset ?? previous?.sessions.length;
@@ -429,30 +462,29 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         this.effectiveSessionsGrouping() !== grouping ||
         !sessions.isConnectionScopeCurrent(scope) ||
         query() !== initialQuery ||
-        (section &&
-          (projection.appendedSection !== section.id ||
-            (section.renderHeader && this.collapsedSessionSections.has(section.id))))
+        (window && this.sessionProjection.groupWindow !== window)
       ) {
         return;
       }
       const result = this.sessionData.sessionsResult;
-      if (
-        !result?.hasMore ||
-        (result.nextOffset ?? result.sessions.length) === offset ||
-        (section
-          ? groups().sections.some(
-              (group) => group.id === section.id && group.visibleRowCount > section.visibleRowCount,
-            )
-          : readRows().some((row) => !previousKeys?.has(row.key)))
-      ) {
-        if (section) {
+      const more =
+        result?.hasMore &&
+        result.nextOffset !== null &&
+        (result.nextOffset ?? result.sessions.length) !== offset;
+      if (window) {
+        for (const group of groups()) {
+          if (window.readers.has(group.id) && this.revealHeldPage(group)) {
+            window.readers.delete(group.id);
+          }
+        }
+        if (!more || !window.readers.size) {
           return;
         }
+      } else if (!more || readRows().some((row) => !previousKeys?.has(row.key))) {
         break;
       }
     }
-    // Fresh rows must not land behind the section's local Show more cap.
-    for (const group of groups().sections) {
+    for (const group of groups()) {
       this.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
     }
   }
@@ -507,7 +539,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
               !host().sessionData.sessionsResult?.hasMore)
           }
           sections={groups().sections}
-          nativeSessionsHaveMore={Boolean(groups().listPage)}
+          nativeSessionsHaveMore={groups().needsListButton === true}
           nativeSessionsLoading={host().sessionData.sessionsLoading}
           catalogRenderer={Catalog}
           catalogs={{
