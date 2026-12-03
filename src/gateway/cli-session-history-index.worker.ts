@@ -552,4 +552,27 @@ export class CliSessionHistoryIndex {
       )?.ordinal ?? undefined
     );
   }
+
+  hasAmbiguousIds(start: number, end: number) {
+    return Boolean(
+      executeSqliteQueryTakeFirstSync(
+        this.database,
+        this.db
+          .selectFrom("messages as page")
+          .select("page.id")
+          .where("page.ordinal", ">=", start)
+          .where("page.ordinal", "<", end)
+          .where((eb) =>
+            eb.exists(
+              eb
+                .selectFrom("messages as other")
+                .select("other.id")
+                .whereRef("other.message_id", "=", "page.message_id")
+                .whereRef("other.id", "!=", "page.id"),
+            ),
+          )
+          .limit(1),
+      ),
+    );
+  }
 }

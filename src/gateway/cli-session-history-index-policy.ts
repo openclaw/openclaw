@@ -9,6 +9,7 @@ import {
   readCliImageTurnContext,
 } from "../agents/cli-image-turn-correlation.js";
 import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
+import { detectImageReferences } from "../agents/embedded-agent-runner/run/images.js";
 import { isOpenClawCliImageCachePath } from "../agents/embedded-agent-runner/run/images.media-refs.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
@@ -109,6 +110,7 @@ function extractComparableText(
   imported: boolean,
 ): {
   hasCliImageMentions: boolean;
+  hasPromptImageRefs?: boolean;
   cliImageTurnKey?: string;
   text?: string;
   driftNoteText?: string;
@@ -164,11 +166,17 @@ function extractComparableText(
       ? normalizeText(stripTrailingCliImageMentions(withoutDriftNote.trim()).text)
       : undefined;
   const storedImageTurnKey = normalizeOptionalString(meta?.cliImageTurnKey);
+  // A prompt that names a local image by path carries no persisted media fact,
+  // yet the CLI runner still tags it with a correlation block. Mirror that
+  // producer signal so the local turn can be matched by its resolved media key.
+  const hasPromptImageRefs =
+    !imported && role === "user" && detectImageReferences(joined).length > 0;
   return {
     hasCliImageMentions: stripResult.stripped,
     cliImageTurnKey: isClaudeImport
       ? (storedImageTurnKey ?? (stripResult.stripped ? readCliImageTurnContext(joined) : undefined))
       : undefined,
+    ...(hasPromptImageRefs ? { hasPromptImageRefs } : {}),
     ...(normalized ? { text: normalized } : {}),
     ...(driftNoteText ? { driftNoteText } : {}),
   };
@@ -216,7 +224,8 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
       ? extractComparableText(record, role, localSeq === undefined)
       : { hasCliImageMentions: false };
   const localMedia =
-    record?.role === "user" && readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact);
+    record?.role === "user" &&
+    (readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact) || comparable.hasPromptImageRefs);
   const entryId = normalizeOptionalString(meta?.id);
   let payload = message;
   if (comparable.hasCliImageMentions && record && meta?.importedFrom === "claude-cli") {
@@ -483,5 +492,6 @@ export type CliHistoryIndex = {
   message: (id: number) => unknown;
   localOrdinal: (seq: number) => number | undefined;
   ordinal: (messageId: string) => number | undefined;
+  hasAmbiguousIds: (start: number, end: number) => boolean;
   close: () => void;
 };

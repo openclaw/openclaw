@@ -339,6 +339,8 @@ export interface Usage {
    * Omitted on older transcripts and adapters that do not report completeness.
    */
   usageReport?: { state: "available" | "unavailable" };
+  /** Measured output generation rate for a local model call, excluding prompt processing. */
+  generationTokensPerSecond?: number;
   /** Exact context snapshot for the final provider iteration. */
   contextUsage?:
     | { state: "available"; promptTokens: number; totalTokens: number }
@@ -872,6 +874,8 @@ export interface Model<TApi extends Api = Api> {
   api: TApi;
   provider: Provider;
   baseUrl: string;
+  /** This provider is configured as a relay for hosted inference. */
+  remote?: true;
   reasoning: boolean;
   /**
    * Maps OpenClaw thinking levels to provider/model-specific values.
@@ -911,6 +915,8 @@ export interface Model<TApi extends Api = Api> {
         : never;
   /** Provider-documented media input limits used by attachment preprocessing. */
   mediaInput?: ModelDataMediaInputConfig;
+  /** Image accounting selected by the provider for the resolved request route. */
+  imageTokenProfile?: "openai-astra-patches";
 }
 
 export interface ImagesModel<TApi extends ImagesApi = ImagesApi> extends Omit<

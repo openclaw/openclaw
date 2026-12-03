@@ -193,6 +193,7 @@ export async function createVitestWorkerCache(
   root: string,
   directory: string,
   preset: VitestWorkerPreset = "full",
+  onVerified?: () => void,
 ) {
   if (!isCacheSlot(directory)) {
     return undefined;
@@ -238,11 +239,11 @@ export async function createVitestWorkerCache(
           return undefined;
         }
         // Changed source cannot reuse this generation; avoid walking its output tree.
-        await verifyVitestWorkerInputs(manifest);
+        await verifyVitestWorkerInputs(manifest, onVerified);
         if (!(await hasExactInventory(location.outputRoot, inventory, false))) {
           return undefined;
         }
-        await verifyVitestWorkerOutputs(location.outputRoot, manifest);
+        await verifyVitestWorkerOutputs(location.outputRoot, manifest, onVerified);
         outputs = inventory;
       } catch {
         return undefined;
