@@ -36,7 +36,7 @@ const staleInput = () => ({
   acceptedAt: 5,
   message: { ...pending.message, timestamp: 5 },
 });
-function build(overrides: Partial<BuildChatItemsProps> = {}) {
+function build(overrides: Partial<BuildChatItemsProps>) {
   return buildChatItems(
     createProps({
       paneId: "live-final",
@@ -52,7 +52,7 @@ function build(overrides: Partial<BuildChatItemsProps> = {}) {
   );
 }
 const settled = { stream: null, runId: null, runWorking: false };
-function project(overrides: Partial<BuildChatItemsProps> = {}) {
+function project(overrides: Partial<BuildChatItemsProps>) {
   return coalesceAgentRunFrames(coalesceStreamRuns(build(overrides)));
 }
 function visibleRows(

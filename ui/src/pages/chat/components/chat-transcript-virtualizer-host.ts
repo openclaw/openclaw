@@ -8,7 +8,6 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
 import type {
   ChatReadingBookmark,
-  ChatSessionScrollPosition,
   ChatScrollToEndOptions,
 } from "../scroll.ts";
 import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
@@ -40,6 +39,7 @@ import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import { leavingTranscriptMcpAppRows, previewTranscriptRowKeys } from "./chat-transcript-range.ts";
 import { TranscriptReaderAnchor } from "./chat-transcript-reader-anchor.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import {
   applyPendingScrollOffset,
   cancelPendingScrollRetry,
@@ -648,7 +648,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Hydration/resize follow cannot replace a saved reader. A new latest
     // command intentionally supersedes restoration.
     if (source !== "auto") {
-      this.prependAnchor.setSearchReturn("end");
+      this.prependAnchor.setSearchReturn();
       // End-follow must not let speculative history measurements move its target.
       this.initialRange.finish(true);
     } else if (this.offsetState.pendingScrollOffset || !this.canFollowEnd) {
@@ -713,7 +713,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.virtualizer,
       this.initialRange.rowIndexes,
       () => {
-        this.prependAnchor.setSearchReturn(null);
+        // Saved progress matches already closed search before revealing their render key.
+        if (typeof target === "string") {
+          this.prependAnchor.setSearchReturn(target);
+        }
         this.initialRange.finish();
         this.cancelScroll();
       },

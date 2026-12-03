@@ -507,7 +507,7 @@ describe("test-projects args", () => {
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { collectModuleReferencesFromSource } from ${JSON.stringify(new URL("../../scripts/lib/guard-inventory-utils.mjs", import.meta.url).href)};
+import * as ts from "typescript/ast";
 import { createNativeTypeScriptParser } from ${JSON.stringify(new URL("../../scripts/lib/native-typescript.mts", import.meta.url).href)};
 const scanRoots = ["src", "test", "ui", "extensions", "packages"];
 const grep = spawnSync("git", ["grep", "-l", "--fixed-strings", "helpers/temp-dir", "--", ...scanRoots], { encoding: "utf8" });
@@ -519,14 +519,21 @@ const directImporterTests = parser.parseSourceFiles(
   candidates.map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") })),
 ).flatMap((sourceFile) => {
   const file = path.relative(process.cwd(), sourceFile.fileName).replaceAll("\\", "/");
-  const references = collectModuleReferencesFromSource(sourceFile, {
-    acceptSpecifier: (specifier) => {
-      if (!specifier.startsWith(".")) return false;
-      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+  // Static imports belong to source/module statements, not test bodies.
+  const hasHelperImport = (statements) => statements.some((statement) => {
+    if (ts.isModuleDeclaration(statement) && statement.body) {
+      const body = statement.body;
+      return hasHelperImport(ts.isModuleBlock(body) ? body.statements : [body]);
+    }
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) return false;
+    const specifier = statement.moduleSpecifier;
+    if (specifier && ts.isStringLiteral(specifier) && specifier.text.startsWith(".")) {
+      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier.text));
       return resolved.replace(/\.(?:js|ts)$/u, "") === "test/helpers/temp-dir";
-    },
+    }
+    return false;
   });
-  return references.some(({ kind }) => kind === "import" || kind === "export") ? [file] : [];
+  return hasHelperImport(sourceFile.statements) ? [file] : [];
 });
 console.log(JSON.stringify(directImporterTests));`,
         { imports: ["./scripts/tsx.mjs"] },

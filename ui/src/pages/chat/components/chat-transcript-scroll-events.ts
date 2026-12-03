@@ -1,3 +1,5 @@
+import type { ChatReadingBookmark } from "../scroll.ts";
+
 export type TranscriptViewportMeasurement = ReturnType<typeof readTranscriptViewport>;
 
 export function readTranscriptViewport(element: HTMLElement) {
@@ -5,6 +7,26 @@ export function readTranscriptViewport(element: HTMLElement) {
     scrollTop: element.scrollTop,
     clientHeight: element.clientHeight,
     scrollHeight: element.scrollHeight,
+  };
+}
+
+/** Shared semantic boundary for treating the transcript as settled at its end. */
+export const CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8;
+
+export type ChatSessionScrollPosition = {
+  scrollTop: number;
+  anchorToEnd: boolean;
+  bookmark?: ChatReadingBookmark;
+};
+
+export function captureChatSessionScrollPosition(
+  target: TranscriptViewportMeasurement,
+): ChatSessionScrollPosition {
+  const maxScrollTop = Math.max(0, target.scrollHeight - target.clientHeight);
+  const scrollTop = Math.min(Math.max(0, target.scrollTop), maxScrollTop);
+  return {
+    scrollTop,
+    anchorToEnd: maxScrollTop - scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   };
 }
 

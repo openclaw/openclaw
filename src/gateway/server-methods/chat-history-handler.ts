@@ -226,6 +226,7 @@ export async function handleChatHistoryRequest({
           offset,
           messageId,
           ...(pageCursor ? { pageCursor } : {}),
+          ...(params.restoreRange ? { restoreRange: params.restoreRange } : {}),
           ...(continuity ? { continuity } : {}),
         },
         { cfg, method, respond, signal, deltaCursor, projectMentions },

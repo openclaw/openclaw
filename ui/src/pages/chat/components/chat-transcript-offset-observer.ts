@@ -5,7 +5,7 @@ import {
   isTranscriptScrollKey,
   isTranscriptScrollWheel,
 } from "../chat-scroll-input.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX, type ChatScrollToEndOptions } from "../scroll.ts";
+import type { ChatScrollToEndOptions } from "../scroll.ts";
 import type { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
 import {
@@ -15,6 +15,7 @@ import {
 import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
 import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   publishTranscriptScroll,
   subscribeTranscriptScroll,
   type TranscriptScrollObservation,

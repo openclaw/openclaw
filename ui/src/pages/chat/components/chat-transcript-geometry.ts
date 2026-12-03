@@ -1,6 +1,9 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
-import { captureChatSessionScrollPosition, type ChatSessionScrollPosition } from "../scroll.ts";
-import type { TranscriptViewportMeasurement } from "./chat-transcript-scroll-events.ts";
+import {
+  captureChatSessionScrollPosition,
+  type ChatSessionScrollPosition,
+  type TranscriptViewportMeasurement,
+} from "./chat-transcript-scroll-events.ts";
 
 export const POSITION_RAIL_MARKER_HEIGHT = 10;
 const POSITION_RAIL_MARKER_OVERSCAN = 6;
@@ -136,7 +139,7 @@ export function isTranscriptRangeCommitted(
   });
 }
 
-export function readTranscriptRowHeight(element: HTMLElement): number {
+export function transcriptRowLayoutHeight(element: HTMLElement): number {
   // Rows are border-boxes; CSS layout height stays fractional and unscaled
   // inside board/sidebar transitions.
   const height = Number.parseFloat(getComputedStyle(element).height);
@@ -161,16 +164,17 @@ export function readConnectedTranscriptRows(
   // Width changes and retired smooth commands can have undelivered sizes.
   // Ordinary row refs stay on TanStack's observer path; never clear its cache.
   const measurements: Array<{ row: HTMLElement; index: number; height: number }> = [];
-  // Refs can arrive out of order during prepends; preserve DOM-order corrections.
-  const rows = [...rowElements]
-    .filter((row) => scrollElement.contains(row) && row.dataset.preparedRow !== "true")
-    .toSorted(
-      (left, right) => virtualizer.indexFromElement(left) - virtualizer.indexFromElement(right),
-    );
-  for (const row of rows) {
-    const index = virtualizer.indexFromElement(row);
-    measurements.push({ row, index, height: readTranscriptRowHeight(row) });
+  for (const row of rowElements) {
+    if (scrollElement.contains(row) && row.dataset.preparedRow !== "true") {
+      measurements.push({
+        row,
+        index: virtualizer.indexFromElement(row),
+        height: transcriptRowLayoutHeight(row),
+      });
+    }
   }
+  // Refs can arrive out of order during prepends; apply captured indexes in DOM order.
+  measurements.sort((left, right) => left.index - right.index);
   return () => {
     // A positioning owner accounts for these native facts before virtual writes can
     // notify or retire it. Persisted virtual footprints are not native measurements.
@@ -198,7 +202,7 @@ export function measureTranscriptRow(
   if (!parked && (entry || !virtualizer.targetWindow?.ResizeObserver)) {
     // TanStack defers observer entries; they can predate a foreground read.
     // Treat delivery as invalidation so old sizes cannot roll that read back.
-    const size = readTranscriptRowHeight(element);
+    const size = transcriptRowLayoutHeight(element);
     if (
       size !== 0 ||
       (element.getBoundingClientRect().width !== 0 &&

@@ -10,7 +10,7 @@ import {
 afterEach(() => resetComposerFixture());
 
 type Banner = NonNullable<Parameters<typeof renderComposerFixture>[0]>["disabledBanner"];
-function drawBanner(overrides: Partial<NonNullable<Banner>> = {}) {
+function drawBanner(overrides: Partial<NonNullable<Banner>>) {
   const view = renderComposerFixture({
     canSend: false,
     disabledBanner: {

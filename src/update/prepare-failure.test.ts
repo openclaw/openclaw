@@ -71,24 +71,30 @@ else if (args[0] === 'pack') {
     engines: {},
   });
   vi.spyOn(serviceConversion, "stageReleaseService").mockImplementation(async () => {
-    expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toHaveLength(1);
+    const entries = await fs.readdir(path.join(resolvePrefix(), "releases"));
+    expect(entries.filter((entry) => entry !== ".update.lock")).toHaveLength(1);
     throw new Error("fixture service staging failed");
   });
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    expect(
-      await prepareUpdate({
-        runId: run.runId,
-        runningRoot,
-        runningVersion: "2026.11.20",
-        channel: "stable",
-        node,
-      }),
-    ).toEqual({
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot,
+      runningVersion: "2026.11.20",
+      channel: "stable",
+      node,
+    });
+    const record = await getUpdateRunAsync(run.runId);
+    expect(record).toMatchObject({ status: "failed", phase: "finished", reason: "update-failed" });
+    expect(record?.steps.find((step) => step.step === "outcome")?.detail).toContain(
+      "fixture service staging failed",
+    );
+    expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
       message: "The update failed before anything changed. The current version is still running.",
+      record,
     });
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
     expect(await readTrial()).toBeNull();
@@ -326,40 +332,45 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
   }
 });
 
-it("refuses a trial published before the preparation lock is acquired", async () => {
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  try {
-    openOpenClawStateDatabase({ env: process.env });
-    const trialRun = await createUpdateRunAsync({ trigger: "cli" });
-    const preparingRun = await createUpdateRunAsync({ trigger: "cli" });
-    const mkdir = fs.mkdir;
-    vi.spyOn(fs, "mkdir").mockImplementationOnce(async (...args) => {
-      await createTrialPending({
-        runId: trialRun.runId,
-        target: "releases/new/openclaw",
-        previous: "releases/old/openclaw",
-        version: VERSION,
+it.each(["pending", "trial", "restoring"] as const)(
+  "explains a %s trial published before the preparation lock is acquired",
+  async (phase) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const trialRun = await createUpdateRunAsync({ trigger: "cli" });
+      const preparingRun = await createUpdateRunAsync({ trigger: "cli" });
+      const mkdir = fs.mkdir;
+      vi.spyOn(fs, "mkdir").mockImplementationOnce(async (...args) => {
+        const trial = await createTrialPending({
+          runId: trialRun.runId,
+          target: "releases/new/openclaw",
+          previous: "releases/old/openclaw",
+          version: VERSION,
+        });
+        await writeTrial({ ...trial, phase });
+        return await mkdir(...args);
       });
-      return await mkdir(...args);
-    });
-    expect(
-      await prepareUpdate({
-        runId: preparingRun.runId,
-        runningRoot: root,
-        runningVersion: VERSION,
-        channel: "dev",
-      }),
-    ).toMatchObject({
-      status: "failed",
-      reason: "update-running",
-      message: expect.stringContaining("Another update is switching releases"),
-    });
-    expect(await readTrial()).toMatchObject({ runId: trialRun.runId, phase: "pending" });
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
-});
+      expect(
+        await prepareUpdate({
+          runId: preparingRun.runId,
+          runningRoot: root,
+          runningVersion: VERSION,
+          channel: "dev",
+        }),
+      ).toMatchObject({
+        status: "failed",
+        reason: "update-running",
+        message:
+          "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
+      });
+      expect(await readTrial()).toMatchObject({ runId: trialRun.runId, phase });
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
 
 it("retires all foreign unfinished runs while preserving the serving trial's handoff", async () => {
   vi.stubEnv("HOME", root);

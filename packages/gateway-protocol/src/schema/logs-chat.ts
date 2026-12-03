@@ -49,6 +49,12 @@ export const ChatHistoryParamsSchema = closedObject({
     }),
   ),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
+  restoreRange: Type.Optional(
+    closedObject({
+      startMessageId: Type.String({ minLength: 1, maxLength: 1024 }),
+      fallbackLimit: Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES }),
+    }),
+  ),
   maxBytes: Type.Optional(Type.Integer({ minimum: 1024 })),
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   pendingBefore: Type.Optional(Type.Integer({ minimum: 1 })),

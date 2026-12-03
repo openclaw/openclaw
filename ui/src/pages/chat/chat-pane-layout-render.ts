@@ -11,11 +11,11 @@ import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 import { PaneOutboxRecovery } from "./chat-outbox-recovery.tsx";
-import { filesJump, PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import { ChatPaneHeaderLayout } from "./chat-pane-header-layout.ts";
 import type { ChatPaneLayoutRenderParams } from "./chat-pane-layout-contract.ts";
 import type { PaneLayoutData } from "./chat-pane-layout-view.tsx";
+import { filesJump } from "./chat-pane-rails.ts";
 import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -69,15 +69,26 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   }
 
   private toolIcons?: PluginToolIcons;
-  private readonly attachmentCatalog = new PaneAttachmentCatalog();
+  private readonly attachmentCatalogRetirements = new Set<() => void>();
+  private readonly registerAttachmentCatalogRetirement = (retire: () => void) => {
+    this.attachmentCatalogRetirements.add(retire);
+    return () => {
+      this.attachmentCatalogRetirements.delete(retire);
+    };
+  };
 
   protected override retireTranscriptMessageSources(messages: readonly unknown[]): void {
-    this.attachmentCatalog.dispose();
+    for (const retire of this.attachmentCatalogRetirements) {
+      retire();
+    }
     super.retireTranscriptMessageSources(messages);
   }
 
   override dispose(): void {
-    this.attachmentCatalog.dispose();
+    for (const retire of this.attachmentCatalogRetirements) {
+      retire();
+    }
+    this.attachmentCatalogRetirements.clear();
     super.dispose();
   }
 
@@ -276,18 +287,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),
     } satisfies Partial<ChatProps>);
-    sessionWorkspace.transcriptAttachments = this.attachmentCatalog.read({
-      state,
-      selectedSession,
-      currentAgentId,
-      chatProps,
-      paneChatProps,
-      gateway: this.context.gateway,
-      presentation: this.sessionPresentation,
-      workspacePresented: slotPresentation("workspace").isPresented(),
-      showMessage: filesJump(chatProps, mobileHost, conversationVisible, openPanelSlot),
-      sessionWorkspace,
-    });
     const { headerDetails, subagentHeader } = this.renderHeaderDetails({
       elements: this.detailsElements,
       state,
@@ -448,6 +447,19 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       dashboard: !this.compact ? this.boardPanelSource(board, sidebarLayout) : null,
       workspace: headerWorkspace,
+      registerAttachmentCatalogRetirement: this.registerAttachmentCatalogRetirement,
+      workspaceAttachmentSource: () => ({
+        state,
+        selectedSession,
+        currentAgentId,
+        chatProps,
+        paneChatProps,
+        gateway: this.context.gateway,
+        presentation: this.sessionPresentation,
+        workspacePresented: slotPresentation("workspace").isPresented(),
+        showMessage: filesJump(chatProps, mobileHost, conversationVisible, openPanelSlot),
+        sessionWorkspace,
+      }),
       workspacePresented: slotPresentation("workspace"),
       detail: {
         chat: paneChatProps,

@@ -6,7 +6,7 @@ import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
 import type { ChatThreadDisplayProps } from "./chat-thread-contract.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import { createChatSearchMatcher, timestampAfterVisibleItems } from "./chat-thread-items.ts";
+import { timestampAfterVisibleItems } from "./chat-thread-items.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 
 export function groupChatDisplayItems(
@@ -25,7 +25,7 @@ export function groupChatDisplayItems(
       sourceItems,
       props.showToolCalls,
       completionHidden,
-      hidden ? createChatSearchMatcher(props.searchQuery ?? "") : undefined,
+      hidden ? props.searchQuery?.matches : undefined,
     ),
   );
   if (facts) {

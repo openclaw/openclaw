@@ -29,7 +29,9 @@ packages/agent-core/src/harness/session/tool-pairing-facts.ts
 packages/agent-core/src/harness/session/tool-result-pairing.ts
 packages/agent-core/src/harness/session/transcript-model.ts
 packages/agent-core/src/harness/utils/truncate.ts
+packages/agent-core/src/internal-hooks.ts
 packages/agent-core/src/operator-messages.ts
+packages/agent-core/src/turn-taint.ts
 packages/gateway-client/package.json
 packages/gateway-client/src/timeouts.ts
 packages/gateway-protocol/package.json
@@ -70,6 +72,7 @@ packages/gateway-protocol/src/schema/worker-exec-approval-schemas.ts
 packages/gateway-protocol/src/schema/worker-exec-approval.ts
 packages/gateway-protocol/src/schema/worker-gateway-tool.ts
 packages/gateway-protocol/src/schema/worker-inference.ts
+packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
@@ -85,6 +88,7 @@ packages/gateway-protocol/src/theme.ts
 packages/gateway-protocol/src/update-run-vocabulary.ts
 packages/gateway-protocol/src/validation-errors.ts
 packages/gateway-protocol/src/worker-capacity.ts
+packages/gateway-protocol/src/worktree-session-owner-limit.ts
 packages/llm-core/package.json
 packages/llm-core/src/index.ts
 packages/llm-core/src/model-contracts/anthropic.ts
@@ -215,6 +219,7 @@ scripts/changed-lanes.mts
 scripts/check-changelog-attributions.mjs
 scripts/check-changelog-attributions.mts
 scripts/check-file-utils.ts
+scripts/crabbox-routing-policy.mts
 scripts/crabbox-untrusted-bootstrap.sh
 scripts/generate-kysely-types.mts
 scripts/lib/arg-utils.mts
@@ -279,6 +284,7 @@ scripts/lib/vitest-runtime-selection.mts
 scripts/lib/vitest-shard-metadata.mts
 scripts/lib/vitest-test-runtime.mts
 scripts/lib/vitest-unhandled-errors.mts
+scripts/lib/vitest-work-progress.mts
 scripts/lib/vitest-worker-artifacts.mts
 scripts/lib/vitest-worker-cache-policy.mts
 scripts/lib/vitest-worker-declarations.mts
@@ -469,6 +475,7 @@ src/infra/database-engine/postgres-store-metadata.ts
 src/infra/database-engine/postgres-vector.ts
 src/infra/database-engine/registry.ts
 src/infra/database-engine/scalar.ts
+src/infra/database-engine/schema-floor.ts
 src/infra/database-engine/search-admission.ts
 src/infra/database-engine/search-extension.ts
 src/infra/database-engine/search.ts
@@ -940,6 +947,7 @@ src/config/zod-schema.telemetry.ts
 src/config/zod-schema.ts
 src/config/zod-schema.tts-auto.ts
 src/cron/automation-result.ts
+src/cron/persisted-validators.generated.js
 src/cron/completion-status.ts
 src/cron/execution-error-constants.ts
 src/cron/expression.ts
@@ -1033,6 +1041,7 @@ src/infra/acquire-with-wait.ts
 src/infra/agent-database-readers.ts
 src/infra/agent-event-execution-context.ts
 src/infra/agent-event-lifecycle.ts
+src/infra/agent-event-routing.ts
 src/infra/agent-events.ts
 src/infra/agent-lifecycle-error.ts
 src/infra/agent-run-approval-leases.ts
@@ -1644,6 +1653,7 @@ src/model-catalog/remote-bundle.ts
 src/model-catalog/remote-config.ts
 src/model-catalog/remote-overlay.ts
 src/model-catalog/remote-startup-snapshot.ts
+src/model-catalog/remote-store.read.worker.ts
 src/model-catalog/remote-store.ts
 src/plugin-sdk/channel-route.ts
 src/plugin-sdk/doctor-migration-plan-adapter.ts
@@ -2041,6 +2051,7 @@ src/secrets/channel-contract-api.ts
 src/secrets/channel-env-var-names.ts
 src/secrets/channel-env-vars.ts
 src/secrets/channel-secret-basic-runtime.ts
+src/secrets/egress-proxy/environment.ts
 src/secrets/exact-hostname.ts
 src/secrets/model-provider-header-policy.ts
 src/secrets/official-external-channel-secret-contract.ts
@@ -3023,6 +3034,7 @@ src/interactive/presentation-data-fallback.ts
 src/media/media-reference.ts
 src/media/inbound-media-path.ts
 src/media/store-path.ts
+src/media/store.image-derivatives.ts
 src/media/store.shared.ts
 src/media/store.ts
 src/media/generated-html-provenance.ts

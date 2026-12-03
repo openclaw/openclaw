@@ -239,6 +239,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE,
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,
+        GATEWAY_SERVER_CAPS.CHAT_HISTORY_RANGE_RESTORE,
         GATEWAY_SERVER_CAPS.CHAT_INPUT_CUSTODY,
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
         // Configured UI roots may serve an older route contract than this Gateway.
@@ -284,6 +285,9 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
+        ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS)
+          ? [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS]
+          : []),
         GATEWAY_SERVER_CAPS.SESSION_APPROVAL_RECIPIENTS,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.PERSONAL_SESSION_PINS,
@@ -348,6 +352,7 @@ export async function sendGatewayHello(
   // Capture the advertised fact before bootstrap bookkeeping can await. Committed
   // policy changes must retire this hello, never overwrite it with a newer claim.
   if (role === "operator" && activityClient) {
+    activityClient.recoveryScope = recoveryScope;
     activityClient.profileActivity = { viewerId: profileActivityViewerId };
   }
   context.recordAttachTiming?.("helloDescriptorsMs", descriptorsStartedAt);
