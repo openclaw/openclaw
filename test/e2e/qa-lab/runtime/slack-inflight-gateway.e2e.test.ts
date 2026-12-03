@@ -274,7 +274,8 @@ describe("Slack in-flight follow-up through an actual Gateway", () => {
           // returning the prepared input to actual core dispatch.
           const prepared = lines.some(
             (line) =>
-              line.includes("slack inbound:") && line.includes(`message_ts=${String(followup.ts)}`),
+              line.includes("Slack inbound admitted:") &&
+              line.includes(`ts=${String(followup.ts)} `),
           );
           if (prepared) {
             return { kind: "prepared", messageTs: followup.ts };

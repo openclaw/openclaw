@@ -301,7 +301,6 @@ function createPreparedSlackMessage(params?: {
     },
     relayIdentity: params?.relayIdentity,
     turnAdoptionLifecycle: params?.turnAdoptionLifecycle,
-    allowImplicitThreadReplies: true,
     eventScope: params?.eventScope,
     message,
     route: {
@@ -1106,17 +1105,17 @@ it("tracks a first-mode root publisher without a status thread", async () => {
   expect(mockedStatusThreadTs).toBeUndefined();
   mockedReplyThreadTs = message.ts;
   mockedSlackIsThreadReply = false;
-  const prepared: PreparedSlackMessage = createPreparedSlackMessage({
+  const prepared: Parameters<typeof dispatchPreparedSlackMessage>[0] = createPreparedSlackMessage({
     message,
     replyToMode: "first",
   });
   mockedReplyOptionEvents = [
     checkpoint(async () => {
       expect(
-        getSlackSessionRuns(prepared.ctx, { channelId: message.channel, threadTs: message.ts }),
-      ).toMatchObject([
-        { route: { sessionKey: prepared.route.sessionKey }, allowImplicitReplies: true },
-      ]);
+        getSlackSessionRuns(prepared.ctx, { channelId: message.channel, threadTs: message.ts }).map(
+          ({ route }) => route.sessionKey,
+        ),
+      ).toEqual([prepared.route.sessionKey]);
     }),
   ];
   await dispatchPreparedSlackMessage(prepared);
@@ -1125,20 +1124,22 @@ it("tracks a first-mode root publisher without a status thread", async () => {
 it.each([false, true])(
   "retains queued publisher ownership until settlement (executed: %s)",
   async (executed) => {
-    const prepared: PreparedSlackMessage = createPreparedSlackMessage({
-      turnAdoptionLifecycle: {
-        admission: "exclusive",
-        onAdopted: async () => {},
-        onDeferred: () => {},
-        onAbandoned: () => {},
+    const prepared: Parameters<typeof dispatchPreparedSlackMessage>[0] = createPreparedSlackMessage(
+      {
+        turnAdoptionLifecycle: {
+          admission: "exclusive",
+          onAdopted: async () => {},
+          onDeferred: () => {},
+          onAbandoned: () => {},
+        },
       },
-    });
+    );
     const address = { channelId: "C123", threadTs: THREAD_TS };
     mockedReplyOptionEvents = [
       checkpoint(async () => {
-        expect(getSlackSessionRuns(prepared.ctx, address)).toMatchObject([
-          { route: { sessionKey: prepared.route.sessionKey }, allowImplicitReplies: true },
-        ]);
+        expect(
+          getSlackSessionRuns(prepared.ctx, address).map(({ route }) => route.sessionKey),
+        ).toEqual([prepared.route.sessionKey]);
         capturedReplyOptions?.turnAdoptionLifecycle?.onDeferred?.();
       }),
     ];
@@ -1152,7 +1153,8 @@ it.each([false, true])(
     await capturedReplyOptions?.turnAdoptionLifecycle?.onSettled?.();
     expect(getSlackSessionRuns(prepared.ctx, address)).toHaveLength(executed ? 1 : 0);
     expect(getSlackSessionRuns({ ...prepared.ctx }, address)).toHaveLength(executed ? 1 : 0);
-    const restarted: PreparedSlackMessage = createPreparedSlackMessage();
+    const restarted: Parameters<typeof dispatchPreparedSlackMessage>[0] =
+      createPreparedSlackMessage();
     expect(getSlackSessionRuns(restarted.ctx, address)).toEqual([]);
     endQueuedRun?.();
     expect(getSlackSessionRuns(prepared.ctx, address)).toEqual([]);

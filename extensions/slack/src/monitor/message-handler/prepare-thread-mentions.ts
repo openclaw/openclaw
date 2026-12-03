@@ -1,30 +1,21 @@
-import {
-  type ResolveInboundMentionDecisionNestedParams,
-  resolveInboundMentionDecision,
-} from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelImplicitMentions } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
   type InboundImplicitMentionKind,
   resolveBotThreadMentionPolicy,
 } from "openclaw/plugin-sdk/channel-mention-gating";
-import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { hasSlackThreadParticipationWithPersistence } from "../../sent-thread-cache.js";
 import type { SlackMessageEvent } from "../../types.js";
 import type { SlackChannelConfigResolved } from "../channel-config.js";
 import type { SlackMonitorContext } from "../context.js";
-import type { SlackEventScope } from "../event-scope.js";
-import { getSlackSessionRuns } from "../session-run-targets.js";
 import type { SlackThreadStarter } from "../thread.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 
 export async function resolveSlackThreadMentionPolicy(params: {
-  ctx: Pick<SlackMonitorContext, "cfg" | "app" | "botUserId" | "botId" | "defaultRequireMention">;
+  ctx: Pick<SlackMonitorContext, "cfg" | "botUserId" | "botId" | "defaultRequireMention">;
   account: Pick<ResolvedSlackAccount, "accountId" | "config">;
   message: SlackMessageEvent;
-  isBotMessage: boolean;
-  eventScope?: SlackEventScope;
   conversation: {
     isRoom: boolean;
     isDirectMessage: boolean;
@@ -77,21 +68,12 @@ export async function resolveSlackThreadMentionPolicy(params: {
     if (
       implicitMentions.threadParticipation &&
       !(repliesToBot && implicitMentions.replyToBot) &&
-      ((!params.isBotMessage &&
-        getSlackSessionRuns(ctx, {
-          channelId: message.channel,
-          threadTs: message.thread_ts,
-          eventScope: params.eventScope,
-        }).some(
-          (run) =>
-            run.route.accountId === account.accountId && run.allowImplicitReplies && run.isActive(),
-        )) ||
-        (await hasSlackThreadParticipationWithPersistence({
-          accountId: account.accountId,
-          channelId: message.channel,
-          threadTs: message.thread_ts,
-          teamId: params.teamId,
-        })))
+      (await hasSlackThreadParticipationWithPersistence({
+        accountId: account.accountId,
+        channelId: message.channel,
+        threadTs: message.thread_ts,
+        teamId: params.teamId,
+      }))
     ) {
       implicitMentionKinds.push("bot_thread_participant");
     }
@@ -105,43 +87,4 @@ export async function resolveSlackThreadMentionPolicy(params: {
       implicitMentionKinds,
     }),
   };
-}
-
-export function resolveSlackMentionDecision(params: {
-  facts: ResolveInboundMentionDecisionNestedParams["facts"] & {
-    explicitBotMention: boolean;
-    explicitSubteamMention: boolean;
-  };
-  policy: ResolveInboundMentionDecisionNestedParams["policy"];
-}) {
-  const decision = resolveInboundMentionDecision(params);
-  return {
-    ...decision,
-    mentionSource: resolveSlackMentionSource({ ...params.facts, ...decision }),
-  };
-}
-
-function resolveSlackMentionSource(params: {
-  explicitBotMention: boolean;
-  explicitSubteamMention: boolean;
-  matchedImplicitMentionKinds: readonly string[];
-  shouldBypassMention: boolean;
-  wasMentioned: boolean;
-}): NonNullable<FinalizedMsgContext["MentionSource"]> {
-  if (params.explicitBotMention) {
-    return "explicit_bot";
-  }
-  if (params.explicitSubteamMention) {
-    return "subteam";
-  }
-  if (params.shouldBypassMention) {
-    return "command_bypass";
-  }
-  if (params.wasMentioned) {
-    return "mention_pattern";
-  }
-  if (params.matchedImplicitMentionKinds.length > 0) {
-    return "implicit_thread";
-  }
-  return "none";
 }
