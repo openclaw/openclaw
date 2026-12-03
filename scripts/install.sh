@@ -3176,31 +3176,27 @@ maybe_open_dashboard() {
 }
 
 has_openclaw_config() {
-    local effective_home
-    effective_home="$(resolve_openclaw_effective_home)"
+    local config_path state_dir
     if [[ -n "${OPENCLAW_CONFIG_PATH:-}" ]]; then
-        local config_path
         config_path="$(resolve_openclaw_user_path "$OPENCLAW_CONFIG_PATH")"
         [[ -f "$config_path" ]]
         return
     fi
 
     if [[ -n "${OPENCLAW_STATE_DIR:-}" ]]; then
-        local state_dir
-        state_dir="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")"
-        if [[ -f "$state_dir/openclaw.json" || -f "$state_dir/clawdbot.json" ]]; then
-            return 0
-        fi
-        return 1
+        config_path="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")/openclaw.json"
+    elif [[ -n "${OPENCLAW_PROFILE:-}" ]]; then
+        config_path="$("$OPENCLAW_BIN" config file)" || return 1
+    else
+        config_path="$(resolve_openclaw_effective_home)/.openclaw/openclaw.json"
     fi
 
-    if [[ -f "$effective_home/.openclaw/openclaw.json" ||
-        -f "$effective_home/.openclaw/clawdbot.json" ||
-        -f "$effective_home/.clawdbot/openclaw.json" ||
-        -f "$effective_home/.clawdbot/clawdbot.json" ]]; then
+    state_dir="${config_path%/*}"
+    if [[ -f "$config_path" || -f "$state_dir/clawdbot.json" ]]; then
         return 0
     fi
-    return 1
+    [[ -z "${OPENCLAW_STATE_DIR:-}" && "${state_dir##*/}" == .openclaw &&
+        ( -f "${state_dir%/*}/.clawdbot/openclaw.json" || -f "${state_dir%/*}/.clawdbot/clawdbot.json" ) ]]
 }
 
 load_install_version_helpers() {
