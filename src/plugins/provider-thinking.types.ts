@@ -71,6 +71,8 @@ type ProviderThinkingLevel = {
 export type ProviderThinkingProfile = {
   levels: ProviderThinkingLevel[] | ReadonlyArray<ProviderThinkingLevel>;
   defaultLevel?: ProviderThinkingLevelId | null;
+  /** Requested effort when this owner accepts the prepared profile default. */
+  requestedDefaultLevel?: ProviderDefaultThinkingPolicyContext["modelProfileDefaultThinkingLevel"];
   /**
    * Some bundled providers have model-specific thinking contracts that are more
    * current than cached generic catalog metadata. Keep this opt-in so

@@ -215,12 +215,13 @@ describe("prepared status", () => {
   });
 
   it.each([
-    [false, undefined, "high"],
-    [undefined, undefined, "medium"],
-    [false, "low", "low"],
+    [false, undefined, false, "high"],
+    [false, undefined, true, "medium"],
+    [undefined, undefined, false, "medium"],
+    [false, "low", true, "low"],
   ] as const)(
-    "projects the selected profile only for derived status (%s, %s)",
-    async (thinkingExplicit, configured, expected) => {
+    "projects effective profile thinking for derived status (%s, %s, %s)",
+    async (thinkingExplicit, configured, disablesHigh, expected) => {
       const provider = "fixture-provider";
       const model = "fixture-model";
       const catalogCanonicalModelId = "fixture-backing";
@@ -228,6 +229,7 @@ describe("prepared status", () => {
         resolve: (context) => ({
           levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
           defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+          requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
         }),
       };
       const row = {
@@ -236,6 +238,7 @@ describe("prepared status", () => {
         name: "Fixture",
         reasoning: true,
         params: { canonicalModelId: catalogCanonicalModelId },
+        thinkingLevelMap: disablesHigh ? { high: null } : undefined,
         [PREPARED_THINKING_POLICY]: owner,
       };
       vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockReturnValue(true);
@@ -258,7 +261,9 @@ describe("prepared status", () => {
         resolvedThinkLevel: configured ?? "medium",
       });
       expect(result.text).toContain(`think ${expected}`);
-      expect(prepare).toHaveBeenCalledTimes(expected === "high" ? 1 : 0);
+      expect(prepare).toHaveBeenCalledTimes(
+        thinkingExplicit === false && configured === undefined ? 1 : 0,
+      );
     },
   );
 

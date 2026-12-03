@@ -56,6 +56,7 @@ type RankedThinkingLevelOption = ThinkingLevelOption & {
 type ResolvedThinkingProfile = {
   levels: RankedThinkingLevelOption[];
   defaultLevel?: ThinkLevel | null;
+  requestedDefaultLevel?: ThinkLevel;
 };
 
 function buildCatalogModelKey(provider: string, model: string, legacy = false): string {
@@ -293,7 +294,18 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
     pluginProfile &&
     (context.reasoning !== false || pluginProfile.preserveWhenCatalogReasoningFalse === true)
   ) {
-    return normalizeThinkingProfile(pluginProfile, context.thinkingLevelMap, mappedLevels);
+    const normalized = normalizeThinkingProfile(
+      pluginProfile,
+      context.thinkingLevelMap,
+      mappedLevels,
+    );
+    const requestedDefaultLevel =
+      modelProfileDefaultThinkingLevel === undefined
+        ? undefined
+        : normalizeThinkLevel(providerProfile?.requestedDefaultLevel);
+    return requestedDefaultLevel === undefined
+      ? normalized
+      : { ...normalized, requestedDefaultLevel };
   }
   if (context.reasoning === false && compat?.thinkingRequired !== true) {
     return {
@@ -433,14 +445,21 @@ export function resolveThinkingDefaultForModel(
 /** Resolve intent, support, and execution level from one selected model profile. */
 export function resolveThinkingSelectionForModel(
   params: ThinkingProfileParams & { level?: ThinkLevel },
-): { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean } {
+): {
+  requestedLevel: ThinkLevel;
+  level: ThinkLevel;
+  supported: boolean;
+  requestedProfileDefault?: true;
+} {
   const candidate = resolveThinkingCatalogEntry(params);
   const profile = resolveThinkingProfile({
     ...params,
     catalogResolver: () => candidate,
   });
+  const profileDefault = params.level === undefined ? profile.requestedDefaultLevel : undefined;
   const requestedLevel =
     params.level ??
+    profileDefault ??
     profile.defaultLevel ??
     (candidate?.reasoning ? resolveSupportedThinkingLevelFromProfile(profile, "medium") : "off");
   return {
@@ -448,6 +467,7 @@ export function resolveThinkingSelectionForModel(
     level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
     // An empty profile may remap Off to Off without admitting it as a valid choice.
     supported: profile.levels.some((entry) => entry.id === requestedLevel),
+    ...(profileDefault !== undefined ? { requestedProfileDefault: true } : {}),
   };
 }
 

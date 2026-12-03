@@ -50,6 +50,7 @@ it("offers only an exact prepared profile default through the selected owner's l
     ({ context }: { context: ProviderDefaultThinkingPolicyContext }) => ({
       levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
       defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+      requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
     }),
   );
   expect(resolveThinkingSelectionForModel(input)).toMatchObject({
@@ -73,16 +74,28 @@ it("offers only an exact prepared profile default through the selected owner's l
       }),
     }).level,
   ).toBe("medium");
-  expect(
-    resolveThinkingSelectionForModel({
-      ...input,
-      ...thinkingModel({
-        params: { canonicalModelId: backing },
-        thinkingLevelMap: { high: null },
-        reasoning: true,
-      }),
-    }).level,
-  ).toBe("medium");
+  const disabledHigh = {
+    ...input,
+    ...thinkingModel({
+      params: { canonicalModelId: backing },
+      thinkingLevelMap: { high: null },
+      reasoning: true,
+    }),
+  };
+  expect(resolveThinkingSelectionForModel(disabledHigh)).toMatchObject({
+    requestedLevel: "high",
+    level: "medium",
+    supported: false,
+  });
+  mocks.profile.mockReturnValueOnce({
+    levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+    defaultLevel: "high",
+  });
+  expect(resolveThinkingSelectionForModel(disabledHigh)).toMatchObject({
+    requestedLevel: "medium",
+    level: "medium",
+    supported: true,
+  });
 });
 
 describe("thinking normalization", () => {

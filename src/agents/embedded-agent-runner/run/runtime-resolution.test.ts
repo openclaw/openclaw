@@ -33,14 +33,21 @@ describe("resolveInitialThinkLevel", () => {
       .mockImplementation(({ context }) => ({
         levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
         defaultLevel: context.modelProfileDefaultThinkingLevel ?? "low",
+        requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
       }));
     const input = { provider, modelId, model, agentRuntime: "openclaw", preparedModelProfile };
 
     expect(resolveInitialThinkLevel(input)).toBe("high");
     expect(owner.mock.calls[0]?.[0].context.params).toEqual(model.params);
+    const restrictedModel = { ...model, thinkingLevelMap: { high: null } };
+    expect(resolveInitialThinkLevel({ ...input, model: restrictedModel })).toBe("medium");
     expect(
-      resolveInitialThinkLevel({ ...input, model: { ...model, thinkingLevelMap: { high: null } } }),
-    ).toBe("medium");
+      resolveInitialThinkLevel({
+        ...input,
+        model: restrictedModel,
+        config: { agents: { defaults: { thinkingDefault: "high" } } },
+      }),
+    ).toBe("high");
     expect(
       resolveInitialThinkLevel({
         ...input,

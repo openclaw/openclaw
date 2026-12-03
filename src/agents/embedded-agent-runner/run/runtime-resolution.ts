@@ -2,7 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import type { ThinkLevel } from "../../../auto-reply/thinking.js";
+import { resolveThinkingSelectionForModel, type ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -17,7 +17,10 @@ import {
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
 } from "../../model-selection.js";
-import { resolveThinkingDefault } from "../../model-thinking-default.js";
+import {
+  resolveConfiguredThinkingDefault,
+  resolveThinkingDefault,
+} from "../../model-thinking-default.js";
 import { OPENAI_PROVIDER_ID } from "../../openai-routing.js";
 import type { PreparedModelRuntimeInput } from "../../prepared-model-runtime.types.js";
 import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
@@ -128,35 +131,37 @@ export function resolveInitialThinkLevel(params: {
   const profile = params.preparedModelProfile?.modelProfile.resolved;
   const hasProfileDefault =
     profile?.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined;
-  return resolveThinkingDefault({
-    cfg: params.config ?? {},
-    agentId: params.agentId,
-    provider: params.provider,
-    model: params.modelId,
-    ...(hasProfileDefault
-      ? {
-          agentRuntime: params.agentRuntime,
-          preparedModelProfile: params.preparedModelProfile,
-          catalogResolver: () => ({
-            provider: params.provider,
-            id: params.model.id ?? params.modelId,
-            api: params.model.api,
-            baseUrl: params.model.baseUrl,
-            compat: params.model.compat,
-            params: params.model.params,
-            reasoning: params.model.reasoning,
-            thinkingLevelMap: params.model.thinkingLevelMap,
-          }),
-        }
-      : {}),
-    catalog: [
-      {
-        provider: params.provider,
-        id: params.modelId,
-        reasoning: params.model.reasoning,
-      },
-    ],
+  const identity = { provider: params.provider, model: params.modelId };
+  const defaults = { ...identity, cfg: params.config ?? {}, agentId: params.agentId };
+  if (!hasProfileDefault) {
+    return resolveThinkingDefault({
+      ...defaults,
+      catalog: [
+        { provider: params.provider, id: params.modelId, reasoning: params.model.reasoning },
+      ],
+    });
+  }
+  const configured = resolveConfiguredThinkingDefault(defaults);
+  if (configured !== undefined) {
+    return configured;
+  }
+  const thinking = resolveThinkingSelectionForModel({
+    ...identity,
+    agentRuntime: params.agentRuntime,
+    preparedModelProfile: params.preparedModelProfile,
+    catalogResolver: () => ({
+      provider: params.provider,
+      id: params.model.id ?? params.modelId,
+      api: params.model.api,
+      baseUrl: params.model.baseUrl,
+      compat: params.model.compat,
+      params: params.model.params,
+      reasoning: params.model.reasoning,
+      thinkingLevelMap: params.model.thinkingLevelMap,
+    }),
   });
+  // A standalone attempt executes on this route; reply fallbacks carry the requested effort.
+  return thinking.requestedProfileDefault ? thinking.level : thinking.requestedLevel;
 }
 
 /** Marks only request parameters that OpenClaw applies to provider egress. */

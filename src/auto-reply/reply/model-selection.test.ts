@@ -301,6 +301,7 @@ describe("catalog and thinking selection", () => {
     const resolve: PreparedThinkingPolicy["resolve"] = vi.fn((context) => ({
       levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
       defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+      requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
     }));
     const row = {
       provider,
@@ -308,6 +309,7 @@ describe("catalog and thinking selection", () => {
       name: "Fixture",
       reasoning: true,
       params: { canonicalModelId: "current" },
+      thinkingLevelMap: { high: null },
       [PREPARED_THINKING_POLICY]: { resolve },
     };
     const state = await createInitialState({}, provider, model, {

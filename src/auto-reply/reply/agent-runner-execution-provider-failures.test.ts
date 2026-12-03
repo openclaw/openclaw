@@ -9,6 +9,7 @@ import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-erro
 import { ProviderAuthError } from "../../agents/model-auth.js";
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
+import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
   PREPARED_THINKING_POLICY,
   type PreparedThinkingPolicy,
@@ -127,9 +128,13 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
-  it.each([undefined, "low"] as const)(
-    "carries selected profiles and queued thinking through fallback (%s)",
-    async (explicit) => {
+  it.each([
+    { source: "admission", explicit: undefined, expected: ["medium", "high"] },
+    { source: "queue-reset", explicit: undefined, expected: ["medium", "high"] },
+    { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
+  ] as const)(
+    "carries selected profiles and thinking intent through fallback ($source, $explicit)",
+    async ({ source, explicit, expected }) => {
       const provider = "anthropic";
       const primary = "claude";
       const fallback = "claude-sonnet-4-6";
@@ -137,6 +142,7 @@ describe("executeAgentTurn: provider failures", () => {
         resolve: (context) => ({
           levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
           defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+          requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
         }),
       };
       const thinkingCatalog = [primary, fallback].map((id) => ({
@@ -144,6 +150,7 @@ describe("executeAgentTurn: provider failures", () => {
         id,
         input: ["text"] as const,
         reasoning: true,
+        thinkingLevelMap: id === primary ? { high: null } : undefined,
         [PREPARED_THINKING_POLICY]: owner,
       }));
       const profile = (modelId: string, level: "high" | "medium") =>
@@ -156,13 +163,24 @@ describe("executeAgentTurn: provider failures", () => {
       using select = vi
         .spyOn(profileSelection, "prepareCandidateModelProfile")
         .mockImplementation(({ modelId }) => expectDefined(profiles.get(modelId)));
+      const thinkLevel =
+        source === "admission"
+          ? resolveThinkingDefault({
+              cfg: {},
+              provider,
+              model: primary,
+              agentRuntime: "openclaw",
+              catalog: thinkingCatalog,
+              preparedModelProfile: initial,
+            })
+          : explicit;
       const followupRun: InternalFollowupRun = createFollowupRun({
         provider,
         model: primary,
         thinkingCatalog,
-        thinkLevel: explicit,
+        thinkLevel,
         thinkingExplicit: explicit !== undefined,
-        thinkLevelOverride: explicit ?? "default",
+        thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
       });
       followupRun.run.preparedModelProfile = initial;
       const seen: RunEmbeddedAgentInternalParams[] = [];
@@ -184,10 +202,7 @@ describe("executeAgentTurn: provider failures", () => {
         };
       });
       await executeTestTurn({ followupRun });
-      expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual([
-        explicit ?? "high",
-        explicit ?? "high",
-      ]);
+      expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
       expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
       expect(seen.map(({ preparedModelProfile }) => preparedModelProfile)).toEqual([
         initial,
