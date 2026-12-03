@@ -2,11 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
+import { resolveSqliteScope } from "./session-accessor.sqlite-read-scope.js";
 import { prepareSessionEntryReplacementDatabase } from "./session-accessor.sqlite-replacement-worker.js";
-import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
+import {
+  resolveSqliteSessionKey,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope-helpers.js";
 import type { SessionEntryTargetPatchScope } from "./session-accessor.types.js";
 import type {
   SessionActor,
@@ -75,7 +80,7 @@ export async function acquireSessionInputActor(
     ...requestedTarget,
     target: { ...requestedTarget.target, canonicalKey: sessionKey },
   };
-  const database = {
+  let database = {
     agentId,
     path: target.readSource?.path ?? target.storePath,
     env: target.env,
@@ -102,6 +107,14 @@ export async function acquireSessionInputActor(
           databaseIdentity: memory.actor.target.database.incarnation,
         },
       },
+    };
+  }
+  if (!target.readSource) {
+    const selected = toDatabaseOptions(resolveSqliteScope({ ...target, agentId, sessionKey }));
+    database = {
+      agentId: selected.agentId,
+      path: resolveOpenClawAgentSqlitePath(selected),
+      env: selected.env,
     };
   }
   const { createSessionActorFactory } = await import("./session-actor-durable.js");
