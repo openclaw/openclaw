@@ -98,7 +98,7 @@ it("recovers a hold retirement submitted with the lift's already-published reque
     });
   const collision = await retire(lift.requestId).then(
     () => "",
-    (error: Error) => error.message,
+    (error: unknown) => (error instanceof Error ? error.message : ""),
   );
   const fresh = /new requestId: ([a-f0-9-]{36})/.exec(collision)?.[1];
   expect(fresh).toBeDefined();
