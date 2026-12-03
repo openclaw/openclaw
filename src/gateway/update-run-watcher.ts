@@ -103,6 +103,7 @@ export function startUpdateRunWatcher(params: {
         }
       })
       .catch((error: unknown) => {
+        historyRequested = false;
         if (!work.isClosing) {
           params.log.warn(`update history notice failed: ${formatErrorMessage(error)}`);
         }

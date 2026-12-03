@@ -266,7 +266,7 @@ describe("host-owned update notices", () => {
     const verifying = recordUpdateRunPhase(initial.runId, "verifying");
     const before = await createUpdateRunNotifier(verifying, () => ({}), {});
     await before(verifying, "verifying");
-    expect(getUpdateRun(initial.runId)?.verification.noticeDelivered).toBe(false);
+    expect(getUpdateRun(initial.runId)?.verification.noticeDelivered).toBeUndefined();
     await seedSession();
     const finished = finishUpdateRun(initial.runId, { status: "succeeded" })!;
     const after = await createUpdateRunNotifier(finished, () => ({}), {});

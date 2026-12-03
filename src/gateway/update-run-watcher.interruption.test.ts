@@ -230,6 +230,27 @@ it.each(["ready", "stopped"])("defers history until plugin attachment (%s)", asy
   }
 });
 
+it("does not retry a rejected plugin-attachment barrier", async () => {
+  const run = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+  finishUpdateRun(run.runId, { status: "succeeded" });
+  const attached = createDeferredCore();
+  const warn = vi.fn();
+  vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
+  watcher = startUpdateRunWatcher({
+    lifecycle,
+    broadcast: vi.fn(),
+    log: { warn },
+    waitForNoticeRecovery: () => attached.promise,
+  });
+  attached.reject(new Error("plugin attachment failed"));
+  await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(warn).toHaveBeenCalledOnce();
+  expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
+  await watcher.stop();
+});
+
 it("observes an active update while historical notice delivery is pending", async () => {
   openOpenClawStateDatabase();
   const previous = createUpdateRun({ trigger: "cli" });
