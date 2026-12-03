@@ -293,3 +293,44 @@ it("creates a fresh oneshot while an old physical record write is still pending"
     }
   });
 });
+
+it("merges per-session input.mcpServers and skips legacy openclaw bridges when openclaw is injected", async () => {
+  await withProcessRuntime(
+    "acpx-session-mcp-merge",
+    async ({ runtime }) => {
+      const handle = await runtime.ensureSession({
+        ...fixtureSession("session-mcp-merge", "oneshot"),
+        agentId: "main",
+        mcpServers: [
+          {
+            name: "openclaw",
+            command: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-session" }],
+          },
+        ],
+      });
+      const result = await promptJson(runtime, handle, "show context", "main");
+      expect(result.mcpServers).toEqual([
+        {
+          name: "openclaw",
+          command: process.execPath,
+          args: ["-e", "process.exit(0)"],
+          env: [{ name: "OPENCLAW_MCP_TOKEN", value: "tok-session" }],
+        },
+        {
+          name: "user-server",
+          command: process.execPath,
+          args: ["server.mjs"],
+          env: [],
+        },
+      ]);
+      await runtime.close({ handle, reason: "merge complete" });
+    },
+    {
+      pluginToolsMcpBridgeEnabled: true,
+      openclawToolsMcpBridgeEnabled: true,
+      mcpServers: mcpServers(),
+    },
+  );
+});

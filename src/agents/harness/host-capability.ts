@@ -570,6 +570,40 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       });
     },
     runBeforeToolCall,
+    prepareLoopbackMcpBridge: async (bridgeParams) => {
+      assertActive();
+      const { prepareAcpTurnLoopbackMcp } = await import(
+        "../../acp/control-plane/acp-loopback-mcp.js"
+      );
+      const prepared = await prepareAcpTurnLoopbackMcp({
+        cfg: attempt.config ?? {},
+        sessionKey: attempt.sessionKey ?? "",
+        agentId: attempt.agentId,
+        sessionId: attempt.sessionId,
+        runId,
+        workspaceDir: bridgeParams.workspaceDir,
+        cwd: bridgeParams.cwd,
+        admittedRunContext: attempt.admittedRunContext,
+        senderId: attempt.senderId ?? undefined,
+        senderIsOwner: attempt.senderIsOwner,
+        messageProvider: attempt.messageProvider,
+        accountId: attempt.agentAccountId,
+        currentChannelId: attempt.currentChannelId,
+        currentThreadTs:
+          attempt.currentThreadTs != null ? String(attempt.currentThreadTs) : undefined,
+        currentMessageId:
+          attempt.currentMessageId != null ? String(attempt.currentMessageId) : undefined,
+        clientCaps: attempt.clientCaps,
+        modelHasVision: attempt.modelHasVision,
+        assertCurrent: assertActive,
+        abortSignal: bridgeParams.signal ?? attemptSignal,
+      });
+      return {
+        server: prepared.acpMcpServer,
+        getMessagingEvidence: prepared.getMessagingEvidence,
+        cleanup: prepared.cleanup,
+      };
+    },
     requestApproval: async (request) => {
       assertActive();
       request.signal?.throwIfAborted();

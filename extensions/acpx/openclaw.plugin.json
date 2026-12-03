@@ -66,7 +66,7 @@
       "id": "tools-and-mcp-servers",
       "title": "Tools and MCP servers",
       "order": 30,
-      "properties": ["pluginToolsMcpBridge", "openClawToolsMcpBridge", "mcpServers"]
+      "properties": ["pluginToolsMcpBridge", "openClawToolsMcpBridge", "mcpHttpBridge", "mcpServers"]
     },
     {
       "id": "pi-sessions",
@@ -104,6 +104,10 @@
       },
       "openClawToolsMcpBridge": {
         "type": "boolean"
+      },
+      "mcpHttpBridge": {
+        "type": "boolean",
+        "default": true
       },
       "timeoutSeconds": {
         "type": "number",
@@ -211,6 +215,11 @@
     "openClawToolsMcpBridge": {
       "label": "OpenClaw Tools MCP Bridge",
       "help": "Default off. When enabled, inject the built-in OpenClaw core-tools MCP server into embedded ACP sessions so ACP agents can call selected built-in tools such as cron.",
+      "advanced": true
+    },
+    "mcpHttpBridge": {
+      "label": "Gateway Loopback MCP Bridge",
+      "help": "Default on. When enabled, inject the Gateway loopback MCP server into embedded ACP sessions so ACP agents can access OpenClaw core, plugin, and configured mcp.servers tools.",
       "advanced": true
     },
     "timeoutSeconds": {

@@ -131,6 +131,13 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let loopbackMcp:
+    | Awaited<
+        ReturnType<
+          NonNullable<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]>["prepareLoopbackMcpBridge"]>
+        >
+      >
+    | undefined;
   assertActive();
   try {
     activeAttachment = setActiveEmbeddedRun(
@@ -155,6 +162,11 @@ export async function runAcpHarnessAttempt(params: {
     const entries = sessionContext.getBranch();
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
+    loopbackMcp = await input.hostCapabilities?.prepareLoopbackMcpBridge?.({
+      workspaceDir: input.workspaceDir,
+      cwd: input.cwd ?? input.workspaceDir,
+      signal,
+    });
     const target = {
       agentId,
       sessionKey: `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`,
@@ -163,6 +175,7 @@ export async function runAcpHarnessAttempt(params: {
       mode: "persistent" as const,
       bridgeSession: { agentId, sessionKey, native: true },
       cwd: input.cwd ?? input.workspaceDir,
+      ...(loopbackMcp ? { mcpServers: [loopbackMcp.server] } : {}),
     };
     // Session initialization cannot guard model controls; select only with live turn authority below.
     handle = await runtime.ensureSession(target);
@@ -568,6 +581,7 @@ export async function runAcpHarnessAttempt(params: {
     settled = true;
     clearTimeout(timer);
     signal.removeEventListener("abort", stopDelivery);
+    await loopbackMcp?.cleanup().catch(() => {});
     if (activeRegistered) {
       clearActiveEmbeddedRun(
         input.sessionId,
@@ -579,6 +593,7 @@ export async function runAcpHarnessAttempt(params: {
       );
     }
   }
+  const messagingEvidence = loopbackMcp?.getMessagingEvidence();
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
@@ -603,10 +618,10 @@ export async function runAcpHarnessAttempt(params: {
         }
       : {}),
     toolMetas,
-    didSendViaMessagingTool: false,
-    messagingToolSentTexts: [],
-    messagingToolSentMediaUrls: [],
-    messagingToolSentTargets: [],
+    didSendViaMessagingTool: messagingEvidence?.didSendViaMessagingTool ?? false,
+    messagingToolSentTexts: messagingEvidence?.messagingToolSentTexts ?? [],
+    messagingToolSentMediaUrls: messagingEvidence?.messagingToolSentMediaUrls ?? [],
+    messagingToolSentTargets: messagingEvidence?.messagingToolSentTargets ?? [],
     cloudCodeAssistFormatError: false,
     replayMetadata: { hadPotentialSideEffects: toolMetas.length > 0, replaySafe: !started },
     itemLifecycle: {

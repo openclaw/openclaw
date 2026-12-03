@@ -34,6 +34,7 @@ export async function finalizeAcpTurnOutput(params: {
   ttsAccountId?: string;
   shouldDeferVisibleTextForTts: boolean;
   shouldEmitResolvedIdentityNotice: boolean;
+  suppressFinalDelivery?: boolean;
   abortSignal?: AbortSignal;
 }): Promise<boolean> {
   const ttsMode = resolveConfiguredTtsMode(params.cfg, {
@@ -52,6 +53,7 @@ export async function finalizeAcpTurnOutput(params: {
     accountId: params.ttsAccountId,
   });
   const canAttemptFinalTts =
+    !params.suppressFinalDelivery &&
     ttsMode === "final" &&
     hasAccumulatedBlockText &&
     autoMode !== "off" &&
@@ -60,13 +62,14 @@ export async function finalizeAcpTurnOutput(params: {
   const accumulatedVisibleBlockText = shouldDeferVisibleTextForTts
     ? cleanDeferredFinalText(accumulatedBlockTtsText)
     : params.delivery.getAccumulatedVisibleBlockText();
-  if (!shouldDeferVisibleTextForTts) {
+  if (!params.suppressFinalDelivery && !shouldDeferVisibleTextForTts) {
     await params.delivery.settleVisibleText();
   }
   if (params.abortSignal?.aborted) {
     return false;
   }
   let queuedFinal =
+    Boolean(params.suppressFinalDelivery) ||
     params.delivery.hasPendingAnswerDelivery() ||
     params.delivery.hasPendingFinalTtsMedia() ||
     (params.delivery.hasDeliveredVisibleText() && !params.delivery.hasFailedVisibleTextDelivery());
@@ -126,8 +129,11 @@ export async function finalizeAcpTurnOutput(params: {
 
   // Some ACP parent surfaces only expose terminal replies, so block routing alone is not enough
   // to prove the final result was visible to the user.
-  queuedFinal =
-    (await params.delivery.recoverBlockText({ onlyUndelivered: ttsMode === "all" })) || queuedFinal;
+  if (!params.suppressFinalDelivery) {
+    queuedFinal =
+      (await params.delivery.recoverBlockText({ onlyUndelivered: ttsMode === "all" })) ||
+      queuedFinal;
+  }
 
   if (params.shouldEmitResolvedIdentityNotice) {
     const { readAcpSessionEntryAsync } = await loadDispatchAcpManagerRuntime();

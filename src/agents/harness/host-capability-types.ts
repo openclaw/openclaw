@@ -225,6 +225,16 @@ export type AgentHarnessHostCapabilities = Readonly<{
       nativeOperation?: Readonly<{ cwd?: string }>;
     },
   ) => ReturnType<(typeof import("../agent-tools.before-tool-call.js"))["runBeforeToolCallHook"]>;
+  /** Prepares a per-turn Gateway loopback MCP bridge for ACP harnesses using canonical sessionKey. */
+  prepareLoopbackMcpBridge?: (params: {
+    workspaceDir: string;
+    cwd?: string;
+    signal?: AbortSignal;
+  }) => Promise<{
+    server: import("@openclaw/acp-core/runtime/types").AcpRuntimeMcpServer;
+    getMessagingEvidence: () => import("../../acp/control-plane/acp-loopback-mcp.js").AcpLoopbackMessagingEvidence;
+    cleanup: () => Promise<void>;
+  }>;
   requestApproval: (request: {
     signal?: AbortSignal;
     title: string;

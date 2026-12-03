@@ -10,6 +10,10 @@ import {
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { resolveAcpAgentPolicyError, resolveAcpDispatchPolicyError } from "../../acp/policy.js";
 import {
+  prepareAcpTurnLoopbackMcp,
+  type PreparedAcpTurnLoopbackMcp,
+} from "../../acp/control-plane/acp-loopback-mcp.js";
+import {
   AcpRuntimeError,
   formatAcpRuntimeErrorText,
   toAcpRuntimeError,
@@ -42,6 +46,7 @@ import { generateSecureUuid } from "../../infra/secure-random.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import { resolveCommandAuthorization } from "../command-auth.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
@@ -421,6 +426,7 @@ export async function tryDispatchAcpReplyCore(
     });
   };
   let admittedRunContext: AdmittedRunContext | undefined;
+  let loopbackMcp: PreparedAcpTurnLoopbackMcp | undefined;
   let nativeActionEvidenceRecorded = false;
   const recordUnsupportedNativeActionEvidence = () => {
     if (nativeActionEvidenceRecorded) {
@@ -604,6 +610,43 @@ export async function tryDispatchAcpReplyCore(
       logVerbose(`dispatch-acp: start reply lifecycle failed: ${formatErrorMessage(error)}`);
     }
     await assertPreparedConversationBindingRouteCurrent(params.ctx);
+    const acpWorkspaceDir =
+      (acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined) ??
+      resolveAgentWorkspaceDir(params.cfg, acpAgentId);
+    try {
+      loopbackMcp = await prepareAcpTurnLoopbackMcp({
+        cfg: params.cfg,
+        sessionKey: canonicalSessionKey,
+        agentId: acpAgentId,
+        sessionId: transcriptSessionId,
+        runId: requestId,
+        workspaceDir: acpWorkspaceDir,
+        cwd: acpResolution.kind === "ready" ? acpResolution.meta.cwd : undefined,
+        admittedRunContext,
+        sessionEntry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
+        senderId: params.ctx.SenderId,
+        senderIsOwner: resolveCommandAuthorization({
+          ctx: params.ctx,
+          cfg: params.cfg,
+          commandAuthorized: Boolean(params.ctx.CommandAuthorized),
+        }).senderIsOwner,
+        messageProvider: params.ctx.Provider ?? params.ctx.Surface,
+        accountId: effectiveDispatchAccountId,
+        currentChannelId: params.ctx.To,
+        currentThreadTs:
+          params.ctx.MessageThreadId != null ? String(params.ctx.MessageThreadId) : undefined,
+        currentMessageId: params.ctx.MessageSid,
+        conversationToolPolicy: resolveInboundConversationToolPolicy({
+          ctx: params.ctx,
+          config: params.cfg,
+          sessionKey: params.sessionKey,
+        }),
+        sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+        abortSignal: params.abortSignal,
+      });
+    } catch (err) {
+      logVerbose(`dispatch-acp: loopback MCP preparation skipped: ${formatErrorMessage(err)}`);
+    }
     const turnInput: Parameters<typeof acpManager.runTurn>[0] = {
       admittedRunContext,
       cfg: params.cfg,
@@ -620,6 +663,7 @@ export async function tryDispatchAcpReplyCore(
       attachments: attachments.length > 0 ? attachments : undefined,
       mode: "prompt",
       requestId,
+      ...(loopbackMcp ? { mcpServers: [loopbackMcp.acpMcpServer] } : {}),
       ...(params.abortSignal ? { signal: params.abortSignal } : {}),
       onBeforePrompt: async () => {
         await input.withCurrent(() => {});
@@ -655,8 +699,11 @@ export async function tryDispatchAcpReplyCore(
       return acpManager.runTurn(turnInput);
     });
 
-    await projector.flush();
-    await delivery.flushBlockText();
+    const messagingEvidence = loopbackMcp?.getMessagingEvidence();
+    if (!messagingEvidence?.didSendViaMessagingTool) {
+      await projector.flush();
+      await delivery.flushBlockText();
+    }
     if (auditResultStatus !== "cancelled" && !params.abortSignal?.aborted) {
       queuedFinal =
         (await finalizeAcpTurnOutput({
@@ -671,6 +718,7 @@ export async function tryDispatchAcpReplyCore(
           ttsAccountId: effectiveDispatchAccountId,
           shouldDeferVisibleTextForTts,
           shouldEmitResolvedIdentityNotice,
+          suppressFinalDelivery: messagingEvidence?.didSendViaMessagingTool,
           abortSignal: params.abortSignal,
         })) || queuedFinal;
     }
@@ -729,6 +777,7 @@ export async function tryDispatchAcpReplyCore(
     queuedFinal = queuedFinal || delivered;
     return finishAttempt(queuedFinal, acpError);
   } finally {
+    await loopbackMcp?.cleanup().catch(() => {});
     if (admittedRunContext) {
       closeAdmittedRunDelegatedAuthority(admittedRunContext);
     }

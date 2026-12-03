@@ -85,6 +85,8 @@ export type McpLoopbackRequestContext = {
   gatewayUiCommandTarget?: import("./ui-command-target.types.js").GatewayUiCommandTarget;
   /** Host-selected pinned authoring capability; never sourced from MCP request headers. */
   pinnedWidgetAuthoring?: boolean;
+  /** True when the grant serves an ACP session loopback bridge (enables ACP server instructions). */
+  acpLoopback?: boolean;
   currentChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string;

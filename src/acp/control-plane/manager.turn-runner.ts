@@ -366,6 +366,7 @@ export async function runManagerTurn(params: {
                 agentId,
                 meta: resolvedMeta,
                 selectedBackend: currentBackend,
+                ...(input.mcpServers?.length ? { mcpServers: input.mcpServers } : {}),
                 isCurrentActor: params.isCurrentActor,
               });
               assertActorCurrent();

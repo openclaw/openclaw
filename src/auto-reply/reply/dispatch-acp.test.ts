@@ -147,12 +147,35 @@ const transcriptMocks = vi.hoisted(() => ({
   persistAcpDispatchTranscript: vi.fn(async (_params: unknown) => undefined),
 }));
 
+const loopbackMcpMocks = vi.hoisted(() => ({
+  didSendViaMessagingTool: false,
+  cleanup: vi.fn(async () => {}),
+}));
+
 const { mocks: bindingServiceMocks, module: bindingServiceModule } = await vi.hoisted(async () => {
   const { createAcpBindingMocks } = await import("./session-binding.test-mocks.js");
   return createAcpBindingMocks(vi);
 });
 
 vi.mock("../../infra/outbound/session-binding-service.js", () => bindingServiceModule);
+vi.mock("../../acp/control-plane/acp-loopback-mcp.js", () => ({
+  prepareAcpTurnLoopbackMcp: vi.fn(async () => ({
+    acpMcpServer: {
+      name: "openclaw",
+      command: process.execPath,
+      args: ["--loopback-bridge"],
+      env: [],
+    },
+    getMessagingEvidence: () => ({
+      didSendViaMessagingTool: loopbackMcpMocks.didSendViaMessagingTool,
+      messagingToolSentTexts: [],
+      messagingToolSentMediaUrls: [],
+      messagingToolSentTargets: [],
+      toolMediaUrls: [],
+    }),
+    cleanup: loopbackMcpMocks.cleanup,
+  })),
+}));
 vi.mock("./dispatch-acp-manager.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./dispatch-acp-manager.runtime.js")>()),
   getAcpSessionManager: () => managerMocks,
@@ -1949,5 +1972,37 @@ describe("tryDispatchAcpReplyCore", () => {
       text: "f",
       textMode: "delta",
     });
+  });
+
+  it("suppresses redundant final reply recovery when didSendViaMessagingTool is true", async () => {
+    loopbackMcpMocks.didSendViaMessagingTool = true;
+    try {
+      const cfg = createAcpTestConfig({
+        acp: {
+          enabled: true,
+          stream: {
+            deliveryMode: "final_only",
+          },
+        },
+      });
+      mockVisibleTextTurn("redundant final text");
+
+      const { dispatcher } = createDispatcher();
+      const result = await runDispatch({
+        bodyForAgent: "send via message tool",
+        cfg,
+        dispatcher,
+        ctxOverrides: {
+          Provider: "telegram",
+          Surface: "telegram",
+        },
+      });
+
+      expect(result.queuedFinal).toBe(true);
+      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      expect(loopbackMcpMocks.cleanup).toHaveBeenCalled();
+    } finally {
+      loopbackMcpMocks.didSendViaMessagingTool = false;
+    }
   });
 });

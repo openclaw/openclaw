@@ -18,6 +18,8 @@ export type {
   AcpRuntimeEnsureInput,
   AcpRuntimeEvent,
   AcpRuntimeHandle,
+  AcpRuntimeMcpServer,
+  AcpRuntimeMcpServerEnv,
   AcpRuntimeStatus,
   AcpRuntimeTurn,
   AcpRuntimeTurnAttachment,

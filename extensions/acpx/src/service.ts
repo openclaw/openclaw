@@ -322,6 +322,7 @@ export function createAcpxRuntimeService(
           mcpServers: toAcpMcpServers(pluginConfig.mcpServers),
           pluginToolsMcpBridgeEnabled: pluginConfig.pluginToolsMcpBridge,
           openclawToolsMcpBridgeEnabled: pluginConfig.openClawToolsMcpBridge,
+          mcpHttpBridgeEnabled: pluginConfig.mcpHttpBridge,
           permissionMode: pluginConfig.permissionMode,
           nonInteractivePermissions: pluginConfig.nonInteractivePermissions,
           elicitationModes: ["form", "url"],

@@ -47,6 +47,18 @@ export type AcpRuntimeHandle = {
   appliedThinking?: { kind: "applied"; thinking: string } | { kind: "dropped" };
 };
 
+export type AcpRuntimeMcpServerEnv = {
+  name: string;
+  value: string;
+};
+
+export type AcpRuntimeMcpServer = {
+  name: string;
+  command: string;
+  args: string[];
+  env: AcpRuntimeMcpServerEnv[];
+};
+
 export type AcpRuntimeEnsureInput = {
   sessionKey: string;
   agentId?: string;
@@ -70,6 +82,8 @@ export type AcpRuntimeEnsureInput = {
   thinkingExplicit?: boolean;
   cwd?: string;
   env?: Record<string, string>;
+  /** Per-session MCP servers supplied by the Gateway/host runtime (e.g. loopback OpenClaw MCP bridge). */
+  mcpServers?: AcpRuntimeMcpServer[];
 };
 
 export type AcpRuntimeTurnAttachment = {

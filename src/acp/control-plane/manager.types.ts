@@ -4,6 +4,7 @@ import type {
   AcpRuntimeCapabilities,
   AcpRuntimeEvent,
   AcpRuntimeHandle,
+  AcpRuntimeMcpServer,
   AcpRuntimePromptMode,
   AcpRuntimeSessionMode,
   AcpRuntimeStatus,
@@ -72,6 +73,7 @@ export type AcpInitializeSessionInput = {
   thinkingExplicit?: boolean;
   cwd?: string;
   backendId?: string;
+  mcpServers?: AcpRuntimeMcpServer[];
 };
 
 export type AcpTurnAttachment = AcpRuntimeTurnAttachment;
@@ -94,6 +96,7 @@ export type AcpRunTurnInput = {
   onBeforePrompt?: () => Promise<void> | void;
   onLifecycle?: (event: AcpTurnLifecycleEvent) => Promise<void> | void;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
+  mcpServers?: AcpRuntimeMcpServer[];
 };
 
 type AcpTurnLifecycleEvent = {
@@ -238,6 +241,7 @@ export type EnsureManagerRuntimeHandle = (params: {
   agentId: string;
   meta: SessionAcpMeta;
   selectedBackend?: string;
+  mcpServers?: AcpRuntimeMcpServer[];
   isCurrentActor?: () => boolean;
 }) => Promise<{ runtime: AcpRuntime; handle: AcpRuntimeHandle; meta: SessionAcpMeta }>;
 

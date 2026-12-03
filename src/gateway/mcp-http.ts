@@ -3,6 +3,7 @@ import { createServer as createHttpServer, type ServerResponse } from "node:http
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { resolveBundleMcpServerInstructions } from "../agents/agent-bundle-mcp-instructions.js";
+import { isAcpSessionKey } from "../routing/session-key.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -418,10 +419,17 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             stopKeepalive = keepMcpResponseAlive(res, "application/json", "\n");
           }
           const responses: object[] = [];
-          const serverInstructions = resolveBundleMcpServerInstructions(
+          const bundleServerInstructions = resolveBundleMcpServerInstructions(
             boundClientGrant?.bundledTools,
             new Set(scopedTools.toolSchema.map((entry) => entry.name)),
           );
+          const acpServerInstructions =
+            requestContext.acpLoopback || isAcpSessionKey(requestContext.sessionKey)
+              ? "Use your native local tools for workspace file edits and shell commands. Use OpenClaw MCP tools (memory_search, wiki_*, sessions_spawn, sessions_send, cron, web_search, web_fetch, message, nodes, browser, show_widget, and configured mcp.servers) for OpenClaw ecosystem tasks."
+              : undefined;
+          const serverInstructions = [bundleServerInstructions, acpServerInstructions]
+            .filter(Boolean)
+            .join("\n\n");
           for (const [messageIndex, message] of messages.entries()) {
             if (!isJsonRpcRequest(message)) {
               responses.push(

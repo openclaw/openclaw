@@ -1,4 +1,5 @@
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
@@ -8,6 +9,10 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { resolveToolsMcpAgentId } from "./agent-session-env.js";
 import {
   buildSystemAgentToolsMcpServerConfig,
+  OPENCLAW_MCP_CLI_CAPTURE_KEY_ENV,
+  OPENCLAW_MCP_LOOPBACK_URL_ENV,
+  OPENCLAW_MCP_TOKEN_ENV,
+  OPENCLAW_TOOLS_LOOPBACK_BRIDGE_ARG,
   OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_APPROVAL_ARMED_ENV as ARMED_ENV,
   OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_SURFACE_ENV as SURFACE_ENV,
   OPENCLAW_TOOLS_MCP_TOOLS_ENV as TOOLS_ENV,
@@ -17,6 +22,7 @@ import {
 import {
   OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV as SESSION_ENV,
   resolveOpenClawToolsForMcp,
+  runLoopbackBridge,
 } from "./openclaw-tools-serve.js";
 import { createPluginToolsMcpHandlers } from "./plugin-tools-handlers.js";
 
@@ -144,4 +150,95 @@ it("reconstructs delegated proposal staging from env on the native CLI MCP tool"
   expect(text).toContain("returns the final outcome");
   expect(text).not.toContain("OpenClaw operator UI");
   expect(text).not.toContain("ask the user to reply yes");
+});
+
+it("forwards stdio JSON-RPC over HTTP with bearer and capture headers in --loopback-bridge mode", async () => {
+  expect(OPENCLAW_TOOLS_LOOPBACK_BRIDGE_ARG).toBe("--loopback-bridge");
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const chunks: string[] = [];
+  stdout.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+  const requests: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+  const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const body = typeof init?.body === "string" ? init.body : "";
+    const headers = Object.fromEntries(new Headers(init?.headers).entries());
+    requests.push({ url: String(input), headers, body });
+    const parsed = JSON.parse(body) as { id?: number; method?: string };
+    if (parsed.method === "notifications/initialized") {
+      return new Response(null, { status: 202 });
+    }
+    return new Response(`\n{"jsonrpc":"2.0","id":${parsed.id},"result":{"ok":true}}\n`, {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+
+  const bridgePromise = runLoopbackBridge({
+    stdin,
+    stdout,
+    env: {
+      [OPENCLAW_MCP_LOOPBACK_URL_ENV]: "http://127.0.0.1:18789/mcp",
+      [OPENCLAW_MCP_TOKEN_ENV]: "tok-123",
+      [OPENCLAW_MCP_CLI_CAPTURE_KEY_ENV]: "cap-456",
+    },
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+  });
+
+  stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
+  stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+  stdin.end();
+  await bridgePromise;
+
+  expect(requests).toHaveLength(2);
+  expect(requests[0]?.url).toBe("http://127.0.0.1:18789/mcp");
+  expect(requests[0]?.headers.authorization).toBe("Bearer tok-123");
+  expect(requests[0]?.headers["x-openclaw-cli-capture-key"]).toBe("cap-456");
+  expect(chunks.join("")).toBe('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n');
+});
+
+it("returns a JSON-RPC -32000 error envelope when --loopback-bridge HTTP request fails", async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const chunks: string[] = [];
+  stdout.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+  const fetchImpl = vi.fn(async () => {
+    throw new Error("connect ECONNREFUSED");
+  });
+
+  const bridgePromise = runLoopbackBridge({
+    stdin,
+    stdout,
+    env: {
+      [OPENCLAW_MCP_LOOPBACK_URL_ENV]: "http://127.0.0.1:18789/mcp",
+      [OPENCLAW_MCP_TOKEN_ENV]: "tok-123",
+      [OPENCLAW_MCP_CLI_CAPTURE_KEY_ENV]: "cap-456",
+    },
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+  });
+
+  stdin.write('{"jsonrpc":"2.0","id":7,"method":"tools/list"}\n');
+  stdin.end();
+  await bridgePromise;
+
+  const line = JSON.parse(chunks.join("").trim()) as {
+    jsonrpc: string;
+    id: number;
+    error: { code: number; message: string };
+  };
+  expect(line.jsonrpc).toBe("2.0");
+  expect(line.id).toBe(7);
+  expect(line.error.code).toBe(-32000);
+  expect(line.error.message).toContain("ECONNREFUSED");
+});
+
+it("fails fast in --loopback-bridge mode when required env vars are missing", async () => {
+  await expect(
+    runLoopbackBridge({
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      env: {},
+    }),
+  ).rejects.toThrow(OPENCLAW_MCP_LOOPBACK_URL_ENV);
 });

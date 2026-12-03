@@ -85,6 +85,7 @@ export async function runManagerInitializeSession(params: {
           ? { thinkingExplicit: input.thinkingExplicit }
           : {}),
         cwd: requestedCwd,
+        ...(input.mcpServers?.length ? { mcpServers: input.mcpServers } : {}),
       }),
     fallbackCode: "ACP_SESSION_INIT_FAILED",
     fallbackMessage: "Could not initialize ACP session runtime.",

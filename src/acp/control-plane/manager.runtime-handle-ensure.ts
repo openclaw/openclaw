@@ -188,6 +188,7 @@ export async function ensureManagerRuntimeHandle(
           ...(model ? { model } : {}),
           ...(thinking ? { thinking } : {}),
           cwd,
+          ...(params.mcpServers?.length ? { mcpServers: params.mcpServers } : {}),
         }),
       fallbackCode: "ACP_SESSION_INIT_FAILED",
       fallbackMessage: "Could not initialize ACP session runtime.",

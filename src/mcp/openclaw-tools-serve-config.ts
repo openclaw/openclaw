@@ -12,6 +12,10 @@ import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import type { BundleMcpConfig } from "../plugins/bundle-mcp.types.js";
 
 export const OPENCLAW_TOOLS_MCP_TOOLS_ENV = "OPENCLAW_TOOLS_MCP_TOOLS";
+export const OPENCLAW_TOOLS_LOOPBACK_BRIDGE_ARG = "--loopback-bridge";
+export const OPENCLAW_MCP_LOOPBACK_URL_ENV = "OPENCLAW_MCP_LOOPBACK_URL";
+export const OPENCLAW_MCP_TOKEN_ENV = "OPENCLAW_MCP_TOKEN";
+export const OPENCLAW_MCP_CLI_CAPTURE_KEY_ENV = "OPENCLAW_MCP_CLI_CAPTURE_KEY";
 export const OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_SURFACE_ENV =
   "OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_SURFACE";
 export const OPENCLAW_TOOLS_MCP_SYSTEM_AGENT_APPROVAL_ARMED_ENV =
@@ -81,7 +85,8 @@ export function resolveOpenClawToolsMcpSystemAgentApproval(env: NodeJS.ProcessEn
   };
 }
 
-function resolveOpenClawToolsServeCommand(): { command: string; args: string[] } {
+/** Resolve the command + entrypoint argv for spawning openclaw-tools-serve. */
+export function resolveOpenClawToolsServeCommand(): { command: string; args: string[] } {
   const packageRoot = resolveOpenClawPackageRootSync({
     argv1: process.argv[1],
     moduleUrl: import.meta.url,

@@ -4,6 +4,7 @@
  * Run via: node --import tsx src/mcp/openclaw-tools-serve.ts
  * Or: bun src/mcp/openclaw-tools-serve.ts
  */
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { resolveRequesterToolPolicies } from "../agents/requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -15,6 +16,7 @@ import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { routeLogsToStderr } from "../logging/console.js";
 import {
   OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV,
   resolveToolsMcpAgentSessionKey as resolveOpenClawToolsMcpAgentSessionKey,
@@ -22,6 +24,10 @@ import {
   resolveToolsMcpSessionContext,
 } from "./agent-session-env.js";
 import {
+  OPENCLAW_MCP_CLI_CAPTURE_KEY_ENV,
+  OPENCLAW_MCP_LOOPBACK_URL_ENV,
+  OPENCLAW_MCP_TOKEN_ENV,
+  OPENCLAW_TOOLS_LOOPBACK_BRIDGE_ARG,
   resolveOpenClawToolsMcpSystemAgentApproval,
   resolveOpenClawToolsMcpSystemAgentSurface,
   resolveOpenClawToolsMcpToolSelection,
@@ -85,7 +91,174 @@ export async function resolveOpenClawToolsForMcp(
   );
 }
 
+function readRequiredLoopbackEnv(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name]?.trim();
+  if (!value) {
+    throw new Error(`${name} is required in ${OPENCLAW_TOOLS_LOOPBACK_BRIDGE_ARG} mode`);
+  }
+  return value;
+}
+
+function readJsonRpcRequestId(line: string): string | number | null | undefined {
+  try {
+    const parsed = JSON.parse(line) as { id?: unknown };
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "id" in parsed &&
+      (typeof parsed.id === "string" || typeof parsed.id === "number" || parsed.id === null)
+    ) {
+      return parsed.id;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function formatJsonRpcErrorLine(
+  id: string | number | null,
+  code: number,
+  message: string,
+): string {
+  return JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } });
+}
+
+async function forwardLoopbackJsonRpcLine(params: {
+  line: string;
+  loopbackUrl: string;
+  token: string;
+  captureKey: string;
+  fetchImpl: typeof fetch;
+  signal: AbortSignal;
+}): Promise<string | undefined> {
+  const trimmed = params.line.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const requestId = readJsonRpcRequestId(trimmed);
+  try {
+    const response = await params.fetchImpl(params.loopbackUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.token}`,
+        "x-openclaw-cli-capture-key": params.captureKey,
+      },
+      body: trimmed,
+      signal: params.signal,
+    });
+    if (response.status === 202) {
+      return undefined;
+    }
+    const bodyText = (await response.text()).trim();
+    if (!response.ok) {
+      if (bodyText.startsWith("{")) {
+        return bodyText;
+      }
+      return requestId !== undefined
+        ? formatJsonRpcErrorLine(
+            requestId,
+            -32000,
+            `Gateway MCP loopback returned HTTP ${response.status}${bodyText ? `: ${bodyText}` : ""}`,
+          )
+        : undefined;
+    }
+    return bodyText || undefined;
+  } catch (error) {
+    if (requestId === undefined) {
+      return undefined;
+    }
+    return formatJsonRpcErrorLine(requestId, -32000, formatErrorMessage(error));
+  }
+}
+
+/**
+ * Stateless stdio-to-HTTP JSON-RPC proxy for Gateway loopback MCP.
+ * Keeps stdout strictly protocol-only while forwarding requests with the
+ * session-scoped bearer token and capture key.
+ */
+export async function runLoopbackBridge(
+  params: {
+    stdin?: NodeJS.ReadableStream;
+    stdout?: NodeJS.WritableStream;
+    env?: NodeJS.ProcessEnv;
+    fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
+  } = {},
+): Promise<void> {
+  routeLogsToStderr();
+  const env = params.env ?? process.env;
+  const loopbackUrl = readRequiredLoopbackEnv(env, OPENCLAW_MCP_LOOPBACK_URL_ENV);
+  const token = readRequiredLoopbackEnv(env, OPENCLAW_MCP_TOKEN_ENV);
+  const captureKey = readRequiredLoopbackEnv(env, OPENCLAW_MCP_CLI_CAPTURE_KEY_ENV);
+  const stdin = params.stdin ?? process.stdin;
+  const stdout = params.stdout ?? process.stdout;
+  const fetchImpl = params.fetchImpl ?? fetch;
+
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(params.signal?.reason);
+  if (params.signal) {
+    if (params.signal.aborted) {
+      controller.abort(params.signal.reason);
+    } else {
+      params.signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+  const onSigint = () => controller.abort(new Error("SIGINT"));
+  const onSigterm = () => controller.abort(new Error("SIGTERM"));
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+
+  const rl = createInterface({ input: stdin, crlfDelay: Infinity });
+  const inFlight = new Set<Promise<void>>();
+  let writeQueue = Promise.resolve();
+  const writeLine = (line: string) => {
+    writeQueue = writeQueue.then(
+      () =>
+        new Promise<void>((resolve) => {
+          stdout.write(`${line}\n`, () => resolve());
+        }),
+    );
+    return writeQueue;
+  };
+
+  try {
+    await new Promise<void>((resolve) => {
+      rl.on("line", (line) => {
+        const task = (async () => {
+          const replyLine = await forwardLoopbackJsonRpcLine({
+            line,
+            loopbackUrl,
+            token,
+            captureKey,
+            fetchImpl,
+            signal: controller.signal,
+          });
+          if (replyLine) {
+            await writeLine(replyLine);
+          }
+        })();
+        inFlight.add(task);
+        void task.finally(() => inFlight.delete(task));
+      });
+      rl.once("close", () => resolve());
+    });
+    await Promise.all(inFlight);
+    await writeQueue;
+  } finally {
+    rl.close();
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+    params.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 async function serveOpenClawToolsMcp(): Promise<void> {
+  if (process.argv.includes(OPENCLAW_TOOLS_LOOPBACK_BRIDGE_ARG)) {
+    await runLoopbackBridge();
+    return;
+  }
   const { selectStandaloneProcessDatabaseEngine } =
     await import("../commands/config-preflight-snapshot.js");
   await selectStandaloneProcessDatabaseEngine();

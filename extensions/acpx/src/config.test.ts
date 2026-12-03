@@ -143,3 +143,9 @@ it("resolves the plugin root from shared dist chunk paths", () => {
 
   expect(resolveAcpxPluginRoot(moduleUrl)).toBe(path.resolve("extensions/acpx"));
 });
+
+it("defaults mcpHttpBridge to true and respects explicit false", () => {
+  expect(resolve().mcpHttpBridge).toBe(true);
+  expect(resolve({ mcpHttpBridge: false }).mcpHttpBridge).toBe(false);
+  expect(() => resolve({ mcpHttpBridge: "yes" })).toThrow("mcpHttpBridge must be a boolean");
+});

@@ -27,6 +27,7 @@ import {
   type AcpRuntime,
   type AcpRuntimeCapabilities,
   type AcpRuntimeErrorCode,
+  type AcpRuntimeMcpServer,
 } from "../runtime-api.js";
 import {
   isAntigravityThinkingConfigKey,
@@ -91,6 +92,7 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
   openclawProcessLeaseStore?: AcpxProcessLeaseStore;
   pluginToolsMcpBridgeEnabled?: boolean;
   openclawToolsMcpBridgeEnabled?: boolean;
+  mcpHttpBridgeEnabled?: boolean;
 };
 type OpenClawRuntimeTurnInput = Parameters<NonNullable<AcpRuntime["startTurn"]>>[0] &
   Pick<Parameters<BaseAcpxRuntime["startTurn"]>[0], "onPermissionRequest" | "assertActive">;
@@ -338,6 +340,34 @@ function resolveBridgeSession(
   return handle.bridgeSession === undefined ? handle : handle.bridgeSession;
 }
 
+function mergeSessionMcpServers(
+  configured: AcpxMcpServers,
+  injected: readonly AcpRuntimeMcpServer[],
+): AcpxMcpServers {
+  const injectedNames = new Set(injected.map((server) => server.name));
+  const hasLoopbackOpenClaw = injectedNames.has("openclaw");
+  const merged: AcpxMcpServers = injected.map((server) => ({
+    name: server.name,
+    command: server.command,
+    args: [...server.args],
+    env: server.env.map((entry) => ({ ...entry })),
+  }));
+  for (const server of configured) {
+    if (injectedNames.has(server.name)) {
+      continue;
+    }
+    if (
+      hasLoopbackOpenClaw &&
+      (server.name === ACPX_PLUGIN_TOOLS_MCP_SERVER_NAME ||
+        server.name === ACPX_OPENCLAW_TOOLS_MCP_SERVER_NAME)
+    ) {
+      continue;
+    }
+    merged.push(server);
+  }
+  return merged;
+}
+
 export class AcpxRuntime implements CompleteAcpRuntime {
   readonly ownerAwareSessions = 1 as const;
   private readonly legacyBareSessionKeys: Set<string>;
@@ -351,10 +381,15 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly delegate: BaseAcpxRuntime;
   private readonly generationRegistry: AcpxGenerationRegistry;
   private readonly sessionScope = new AsyncLocalStorage<BridgeSession | null>();
+  private readonly sessionMcpServersScope = new AsyncLocalStorage<
+    readonly AcpRuntimeMcpServer[] | undefined
+  >();
+  private readonly sessionMcpServersByKey = new Map<string, readonly AcpRuntimeMcpServer[]>();
   private readonly probe: AcpxRuntimeProbe;
   private readonly pluginToolsMcpBridgeEnabled: boolean;
   private readonly openclawToolsMcpBridgeEnabled: boolean;
   private readonly managedToolsMcpBridgeEnabled: boolean;
+  private readonly mcpHttpBridgeEnabled: boolean;
   private readonly wrapperRoot: string | undefined;
   private readonly gatewayInstanceId: string | undefined;
   private readonly processLeaseStore: AcpxProcessLeaseStore | undefined;
@@ -370,6 +405,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     this.openclawToolsMcpBridgeEnabled = options.openclawToolsMcpBridgeEnabled === true;
     this.managedToolsMcpBridgeEnabled =
       this.pluginToolsMcpBridgeEnabled || this.openclawToolsMcpBridgeEnabled;
+    this.mcpHttpBridgeEnabled = options.mcpHttpBridgeEnabled !== false;
     this.cwd = options.cwd;
     this.sessionStore = createResetAwareSessionStore(options.sessionStore, {
       gatewayInstanceId: this.gatewayInstanceId,
@@ -418,6 +454,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             const target = this.sessionScope.getStore();
             if (target === null) {
               return [];
+            }
+            const injectedServers = this.mcpHttpBridgeEnabled
+              ? (this.sessionMcpServersScope.getStore() ??
+                (target?.sessionKey ? this.sessionMcpServersByKey.get(target.sessionKey) : undefined))
+              : undefined;
+            if (injectedServers?.length) {
+              return mergeSessionMcpServers(servers, injectedServers);
             }
             if (!this.managedToolsMcpBridgeEnabled) {
               return servers;
@@ -973,7 +1016,12 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const restoredInput = restoration?.resumeSessionId
       ? { ...ensureInput, resumeSessionId: restoration.resumeSessionId }
       : ensureInput;
-    const handle = await this.runWithLaunchLease({
+    const bridgeSessionKey = resolveBridgeSession(logicalInput)?.sessionKey ?? logicalInput.sessionKey;
+    if (logicalInput.mcpServers?.length && bridgeSessionKey) {
+      this.sessionMcpServersByKey.set(bridgeSessionKey, logicalInput.mcpServers);
+    }
+    const handle = await this.sessionMcpServersScope.run(logicalInput.mcpServers, () =>
+      this.runWithLaunchLease({
       agent: restoredInput.agent,
       sessionKey: ensureInput.sessionKey,
       command: stableLaunchCommand,
@@ -992,7 +1040,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                 }, restoredInput);
           },
         }),
-    });
+      }),
+    );
     return {
       ...handle,
       ...logicalTarget,
