@@ -50,6 +50,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/infra/runtime-process-entrypoints.ts",
       "src/infra/runtime-process-manifest.ts",
       "src/infra/runtime-process-script-file.ts",
+      "src/infra/sqlite-runtime-version.ts",
       "src/shared/global-singleton.ts",
     ],
   })),
