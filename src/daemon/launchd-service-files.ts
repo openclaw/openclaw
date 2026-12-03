@@ -228,11 +228,6 @@ async function prepareLaunchAgentPlist(
   const entries = collectLaunchAgentEnvironmentEntries(environment);
   let { program, programArguments } = params;
   if (entries.length > 0) {
-    // The shell loads the private environment before it execs the selected program.
-    if (program) {
-      programArguments = [program, ...programArguments.slice(1)];
-      program = undefined;
-    }
     // Secret values belong to the private env file, never inline plist XML.
     const envDir = resolveLaunchAgentEnvDir(params.env);
     const envFilePath = resolveLaunchAgentEnvFilePath(params.env, params.label);
@@ -254,7 +249,7 @@ async function prepareLaunchAgentPlist(
     });
     if (
       !(
-        (programArguments[0] === wrapperPath && programArguments[1] === envFilePath) ||
+        ((program ?? programArguments[0]) === wrapperPath && programArguments[1] === envFilePath) ||
         (programArguments[0] === LAUNCH_AGENT_ENV_WRAPPER_SHELL &&
           programArguments[1] === wrapperPath &&
           programArguments[2] === envFilePath)
@@ -264,8 +259,10 @@ async function prepareLaunchAgentPlist(
         LAUNCH_AGENT_ENV_WRAPPER_SHELL,
         wrapperPath,
         envFilePath,
-        ...programArguments,
+        ...(program ? [program, ...programArguments.slice(1)] : programArguments),
       ];
+      // Only a newly inserted wrapper takes over the native Program selection.
+      program = undefined;
     }
   }
   return buildLaunchAgentPlist({

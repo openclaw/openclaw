@@ -270,6 +270,10 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     });
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+    expect(job?.Program).toBe("/bin/bash");
+    await expect(readLaunchAgentProgramArguments(env)).resolves.toMatchObject({
+      programArguments: command,
+    });
     const [argv0 = "", ...rest] = readLaunchAgentCommandFields(job).args;
     const executable = typeof job?.Program === "string" ? job.Program : argv0;
     expect(spawnSync(executable, rest, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
