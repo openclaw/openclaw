@@ -77,21 +77,6 @@ describe("buildOpenAISpeechProvider", () => {
     vi.restoreAllMocks();
   });
 
-  it.each([
-    ["tts-1", undefined, false],
-    ["tts-1-hd", undefined, false],
-    ["gpt-4o-mini-tts", undefined, true],
-    ["tts-1", "https://speech.example/v1", true],
-  ] as const)("lists compatible voices for %s at %s", async (model, baseUrl, offersCedar) => {
-    const voices = await provider.listVoices!({
-      model,
-      baseUrl,
-      providerConfig: { baseUrl: "https://api.openai.com/v1" },
-    });
-    expect(voices.some(({ id }) => id === "alloy")).toBe(true);
-    expect(voices.some(({ id }) => id === "cedar")).toBe(offersCedar);
-  });
-
   it.each(["cancel", "release"] as const)(
     "delivers the default encoded audio before EOF and closes the response after %s",
     async (stop) => {
@@ -365,6 +350,28 @@ describe("buildOpenAISpeechProvider", () => {
     await provider.synthesizeTelephony?.(speechRequest({ providerConfig }));
 
     expect(authorizationHeaders).toEqual(["Bearer sk-env", "Bearer sk-env"]);
+  });
+
+  it.each([
+    [{}, "gpt-4o-mini-tts"],
+    [{ modelId: "tts-1-hd", voiceId: "marin" }, "gpt-4o-mini-tts"],
+    [{ voiceId: "alloy" }, "tts-1"],
+    [{ modelId: OPENAI_TTS_SNAPSHOT }, OPENAI_TTS_SNAPSHOT],
+  ] as const)("plays the effective Talk voice with %j using %s", async (params, model) => {
+    const providerConfig = {
+      apiKey: "sk-test",
+      model: "tts-1",
+      voice: "cedar",
+      baseUrl: "https://api.openai.com/v1",
+    };
+    const providerOverrides = provider.resolveTalkOverrides!({
+      providerConfig,
+      talkProviderConfig: {},
+      params,
+    });
+    mockSpeechFetch({ model, voice: "voiceId" in params ? params.voiceId : "cedar" });
+    const result = await provider.synthesize(speechRequest({ providerConfig, providerOverrides }));
+    expect(result.audioBuffer.length).toBeGreaterThan(0);
   });
 
   it("preserves talk responseFormat overrides", () => {

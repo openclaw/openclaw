@@ -23,6 +23,8 @@ const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 
 type OpenAiTtsVoice = (typeof OPENAI_TTS_VOICES)[number];
 
+const MINI_TTS_ONLY_VOICES = new Set(["ballad", "cedar", "marin", "verse"]);
+
 function normalizeOpenAITtsBaseUrl(baseUrl?: string): string {
   const trimmed = baseUrl?.trim();
   if (!trimmed) {
@@ -373,9 +375,20 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         responseFormat: responseFormat ?? base.responseFormat,
       };
     },
-    resolveTalkOverrides: ({ params }) => {
+    resolveTalkOverrides: ({ params, providerConfig }) => {
       const voice = normalizeOptionalString(params.voiceId);
-      const model = normalizeOptionalString(params.modelId);
+      let model = normalizeOptionalString(params.modelId);
+      if (providerConfig) {
+        const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
+        const selected = model ?? config.model;
+        if (
+          !isCustomOpenAITtsBaseUrl(config.baseUrl) &&
+          (selected === "tts-1" || selected === "tts-1-hd") &&
+          MINI_TTS_ONLY_VOICES.has(voice ?? config.voice)
+        ) {
+          model = "gpt-4o-mini-tts";
+        }
+      }
       const speed = asFiniteNumber(params.speed);
       return {
         ...(voice ? { voice } : {}),
@@ -383,16 +396,17 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
         ...(speed == null ? {} : { speed }),
       };
     },
-    listVoices: async ({ model, baseUrl, providerConfig }) => {
-      const config = normalizeOpenAIProviderConfig(providerConfig ?? {}, "resolved");
-      const effectiveModel =
-        normalizeOptionalString(config.extraBody?.model) ?? model ?? config.model;
-      const voices =
-        !isCustomOpenAITtsBaseUrl(baseUrl ?? config.baseUrl) &&
-        (effectiveModel === "tts-1" || effectiveModel === "tts-1-hd")
-          ? ["alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer"]
-          : OPENAI_TTS_VOICES;
-      return voices.map((voice) => ({ id: voice, name: voice }));
+    listVoices: async ({ baseUrl, providerConfig }) => {
+      const custom = isCustomOpenAITtsBaseUrl(
+        baseUrl ?? normalizeOptionalString(providerConfig?.baseUrl),
+      );
+      return OPENAI_TTS_VOICES.filter((voice) => custom || voice !== "juniper").map((voice) => ({
+        id: voice,
+        name: voice,
+        ...(!custom && MINI_TTS_ONLY_VOICES.has(voice)
+          ? { description: "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd." }
+          : {}),
+      }));
     },
     // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,

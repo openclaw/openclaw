@@ -101,14 +101,7 @@ export default definePluginEntry({
         const providerId = active.provider;
         const providerLabel = resolveProviderLabel(providerId);
         const apiKey = normalizeOptionalString(active.config.apiKey);
-        const listVoices = () =>
-          api.runtime.tts.listVoices({
-            provider: providerId,
-            cfg,
-            apiKey,
-            baseUrl: normalizeOptionalString(active.config.baseUrl),
-            model: normalizeOptionalString(active.config.modelId),
-          });
+        const baseUrl = normalizeOptionalString(active.config.baseUrl);
 
         const currentVoiceId = normalizeOptionalString(active.config.voiceId);
 
@@ -125,7 +118,12 @@ export default definePluginEntry({
         if (action === "list") {
           const limit = parseStrictPositiveInteger(tokens[1]) ?? 12;
           try {
-            const voices = await listVoices();
+            const voices = await api.runtime.tts.listVoices({
+              provider: providerId,
+              cfg,
+              apiKey: apiKey || undefined,
+              baseUrl,
+            });
             const sliced = voices.slice(0, Math.max(1, Math.min(limit, 50)));
             const lines: string[] = [];
             lines.push(`${providerLabel} voices: ${voices.length}`);
@@ -180,7 +178,12 @@ export default definePluginEntry({
           }
           let voices: SpeechVoiceOption[];
           try {
-            voices = await listVoices();
+            voices = await api.runtime.tts.listVoices({
+              provider: providerId,
+              cfg,
+              apiKey: apiKey || undefined,
+              baseUrl,
+            });
           } catch (error) {
             const message = formatErrorMessage(error);
             return { text: `${providerLabel} voice lookup failed: ${message}` };

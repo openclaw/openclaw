@@ -41,11 +41,10 @@ export type SpeechProviderPrepareSynthesisContext = SpeechSynthesisRequest & {
   personaProviderConfig?: SpeechProviderConfig;
 };
 
-/** Provider voice-listing request with optional model, auth, and URL overrides. */
+/** Provider voice-listing request with optional direct auth/URL overrides. */
 export type SpeechListVoicesRequest = {
   cfg?: OpenClawConfig;
   providerConfig?: SpeechProviderConfig;
-  model?: string;
   apiKey?: string;
   baseUrl?: string;
   /** Core-resolved request timeout after config and provider defaults. */
@@ -79,6 +78,8 @@ export type SpeechProviderResolveTalkConfigContext = {
 
 /** Provider hook input for per-call talk-command overrides. */
 export type SpeechProviderResolveTalkOverridesContext = {
+  /** Effective speech settings for a Talk reply; absent for standalone TTS overrides. */
+  providerConfig?: SpeechProviderConfig;
   talkProviderConfig: TalkProviderConfig;
   params: Record<string, unknown>;
 };
