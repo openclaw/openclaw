@@ -185,6 +185,7 @@ async function warnAboutLaunchAgentWrapperOverwrite(
 
 async function prepareLaunchAgentPlist(
   params: Omit<GatewayServiceInstallArgs, "stdout"> & {
+    program?: string;
     label: string;
     stdoutPath: string;
     stdout?: NodeJS.WritableStream;
@@ -225,8 +226,13 @@ async function prepareLaunchAgentPlist(
     warn,
   });
   const entries = collectLaunchAgentEnvironmentEntries(environment);
-  let { programArguments } = params;
+  let { program, programArguments } = params;
   if (entries.length > 0) {
+    // The shell loads the private environment before it execs the selected program.
+    if (program) {
+      programArguments = [program, ...programArguments.slice(1)];
+      program = undefined;
+    }
     // Secret values belong to the private env file, never inline plist XML.
     const envDir = resolveLaunchAgentEnvDir(params.env);
     const envFilePath = resolveLaunchAgentEnvFilePath(params.env, params.label);
@@ -263,6 +269,7 @@ async function prepareLaunchAgentPlist(
     }
   }
   return buildLaunchAgentPlist({
+    program,
     label: params.label,
     comment: resolveGatewayServiceDescription(params),
     programArguments,
@@ -546,10 +553,10 @@ export async function rewriteLaunchAgentPlistForRestart({
   stdout?: NodeJS.WritableStream;
   warn?: (message: string) => void;
 }): Promise<boolean> {
-  const existing = await readLaunchAgentProgramArgumentsFromFile(
-    plistPath,
-    resolveLaunchAgentEnvironmentReadOptions(env, label),
-  );
+  const existing = await readLaunchAgentProgramArgumentsFromFile(plistPath, {
+    ...resolveLaunchAgentEnvironmentReadOptions(env, label),
+    forRewrite: true,
+  });
   if (!existing?.programArguments.length) {
     return false;
   }
@@ -572,6 +579,7 @@ export async function rewriteLaunchAgentPlistForRestart({
     const plist = await prepareLaunchAgentPlist({
       env,
       label,
+      program: existing.program,
       programArguments: existing.programArguments,
       workingDirectory: existing.workingDirectory,
       description: serviceDescription,
