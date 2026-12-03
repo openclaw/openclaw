@@ -106,7 +106,6 @@ type RunLifecycleHost = ToolStreamState &
     sessionKey: string;
     chatRunError?: ChatRunError | null;
     chatRunLifecycleGeneration?: number;
-    chatRunSessionAbortable?: boolean;
     compactionClearTimer?: TimerHandle | number | null;
     fallbackClearTimer?: TimerHandle | number | null;
     chatRunStatus?: ChatRunUiStatus | null;
@@ -372,7 +371,7 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
   const access = readChatSessionActionAccess(
     { client, hello: host.hello, phase: "connected" },
     true,
-    { session, sessionAbortable: intent.sessionAbortable, runId: intent.runId },
+    { session, runId: intent.runId },
   ).abort;
   if (
     !access.allowed &&
@@ -572,7 +571,6 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
       host.chatRunLifecycleGeneration = (host.chatRunLifecycleGeneration ?? 0) + 1;
     }
     host.chatRunId = null;
-    host.chatRunSessionAbortable = undefined;
   }
   if (options.clearToolStream) {
     resetToolStream(host);

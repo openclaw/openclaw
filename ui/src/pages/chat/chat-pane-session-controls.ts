@@ -529,7 +529,6 @@ export function createChatPaneSessionActionCallbacks(params: {
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
-  const sessionAbortable = state.chatRunSessionAbortable === true;
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
     const snapshot = params.getSnapshot();
@@ -545,7 +544,6 @@ export function createChatPaneSessionActionCallbacks(params: {
       state.sessionKey === sessionKey &&
       scopedAgentParamsForSession(state, sessionKey).agentId === agentId &&
       (state.chatRunId ?? null) === runId &&
-      (state.chatRunSessionAbortable === true) === sessionAbortable &&
       (!sessionId || !currentSession?.sessionId || currentSession.sessionId === sessionId) &&
       (!activeRunIds ||
         (currentSession?.activeRunIds?.length === activeRunIds.length &&
@@ -557,7 +555,6 @@ export function createChatPaneSessionActionCallbacks(params: {
     const hasLocalRun = Boolean(state.chatRunId);
     const access = readChatSessionActionAccess(snapshot, hasLocalRun, {
       session: selectedChatSessionRow(state),
-      sessionAbortable: state.chatRunSessionAbortable === true,
       runId: state.chatRunId,
     });
     // Offline Stop captures intent only. The pane retires runs on client
