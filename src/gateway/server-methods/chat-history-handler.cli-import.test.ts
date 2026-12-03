@@ -97,6 +97,79 @@ function writeCliRows(sourcePath: string, rows: unknown[]) {
   return fs.writeFile(sourcePath, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
 }
 
+it("pages complete reply siblings through the history tool without skipping imported rows", async () => {
+  await withImportedHistory(
+    2,
+    "native reply",
+    async ({ read, scope, timestamp, append, importedIds }) => {
+      const commentary = "commentary".padEnd(3900, "c");
+      const final = "answer".padEnd(3000, "f");
+      await append(
+        "assistant",
+        [
+          {
+            type: "text",
+            text: commentary,
+            textSignature: JSON.stringify({ v: 1, id: "c", phase: "commentary" }),
+          },
+          {
+            type: "text",
+            text: final,
+            textSignature: JSON.stringify({ v: 1, id: "f", phase: "final_answer" }),
+          },
+        ],
+        timestamp + 20,
+        { stopReason: "stop" },
+        "reply",
+      );
+      const later = Array.from({ length: 19 }, (_, i) => String(i).padEnd(3900, "x"));
+      for (const [i, text] of later.entries()) {
+        await append("user", text, timestamp + 21 + i, {}, `later-${i}`);
+      }
+      const { createSessionsHistoryTool } =
+        await import("../../agents/tools/sessions-history-tool.js");
+      const tool = createSessionsHistoryTool({
+        config: await captureRuntimeConfigAsyncReader()(),
+        agentSessionKey: scope.sessionKey,
+        callGateway: async <T>(request: { method: string; params?: unknown }) => {
+          expect(request.method).toBe("chat.history");
+          return (await read(request.params as HistoryRequest)) as T;
+        },
+      });
+      let offset = 0;
+      const pages: unknown[][] = [];
+      for (let i = 0; i < 8; i++) {
+        const { details } = await tool.execute("page", {
+          sessionKey: "current",
+          limit: 50,
+          offset,
+        });
+        const page = details as HistoryPage & { bytes: number };
+        expect(page.bytes).toBeLessThanOrEqual(80 * 1024);
+        pages.unshift(page.messages);
+        if (!page.hasMore) {
+          break;
+        }
+        expect(page.nextOffset).toBeGreaterThan(offset);
+        offset = page.nextOffset!;
+      }
+      const messages = pages.flat();
+      for (const id of importedIds) {
+        expect(messages.filter((message) => readChatHistoryMessageId(message) === id)).toHaveLength(
+          1,
+        );
+      }
+      for (const fragment of [commentary, final]) {
+        expect(
+          messages.filter((message) => JSON.stringify(message).includes(fragment)),
+        ).toHaveLength(1);
+      }
+      const replyPage = pages.find((page) => JSON.stringify(page).includes(commentary));
+      expect(JSON.stringify(replyPage)).toContain(final);
+    },
+  );
+});
+
 function withCliHistory(
   run: (fixture: Awaited<ReturnType<typeof seedCliHistory>>) => Promise<void>,
 ) {

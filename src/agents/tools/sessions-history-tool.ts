@@ -1,4 +1,3 @@
-import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { ArrayOptions, ObjectOptions } from "typebox/type";
@@ -10,7 +9,10 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { capArrayByJsonBytes } from "../../gateway/session-transcript-readers.js";
+import {
+  readChatHistoryMessageId,
+  readChatHistoryMessageSeq,
+} from "../../gateway/session-history-tail.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { truncateUtf16Safe } from "../../utils.js";
@@ -209,145 +211,6 @@ function boundPendingInputs(page: ChatPendingInputsPage) {
   return { pendingInputs, bytes: jsonUtf8Bytes(pendingInputs), truncated };
 }
 
-function enforceSessionsHistoryHardCap(params: {
-  items: unknown[];
-  bytes: number;
-  maxBytes: number;
-}): { items: unknown[]; bytes: number; hardCapped: boolean } {
-  if (params.bytes <= params.maxBytes) {
-    return { items: params.items, bytes: params.bytes, hardCapped: false };
-  }
-
-  const last = params.items.at(-1);
-  const lastOnly = last ? [last] : [];
-  const lastBytes = jsonUtf8Bytes(lastOnly);
-  if (lastBytes <= params.maxBytes) {
-    return { items: lastOnly, bytes: lastBytes, hardCapped: true };
-  }
-
-  const placeholder = [buildSessionsHistoryOmittedPlaceholder(last)];
-  return { items: placeholder, bytes: jsonUtf8Bytes(placeholder), hardCapped: true };
-}
-
-function readHistoryMessageSeq(message: unknown): number | undefined {
-  const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
-  return asPositiveSafeInteger(meta?.seq);
-}
-
-function readHistoryMessageId(message: unknown): string | undefined {
-  const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
-  const id = meta?.id;
-  return typeof id === "string" && id.length > 0 ? id : undefined;
-}
-
-function capSessionsHistoryAroundMessage(
-  items: unknown[],
-  messageId: string,
-  maxBytes: number,
-): { items: unknown[]; bytes: number } {
-  const anchorIndex = items.findIndex((item) => readHistoryMessageId(item) === messageId);
-  if (anchorIndex === -1) {
-    return capArrayByJsonBytes(items, maxBytes);
-  }
-
-  let start = anchorIndex;
-  let end = anchorIndex + 1;
-  let bytes = jsonUtf8Bytes([items[anchorIndex]]);
-  let canGrowOlder = start > 0;
-  let canGrowNewer = end < items.length;
-  while (canGrowOlder || canGrowNewer) {
-    if (canGrowOlder) {
-      // Singleton arrays preserve JSON's array-element encoding; replacing one
-      // bracket with a comma gives the exact growth of this nonempty window.
-      const candidateBytes = bytes + jsonUtf8Bytes([items[start - 1]]) - 1;
-      if (candidateBytes <= maxBytes) {
-        start -= 1;
-        bytes = candidateBytes;
-      } else {
-        canGrowOlder = false;
-      }
-    }
-    canGrowOlder &&= start > 0;
-
-    if (canGrowNewer) {
-      const candidateBytes = bytes + jsonUtf8Bytes([items[end]]) - 1;
-      if (candidateBytes <= maxBytes) {
-        end += 1;
-        bytes = candidateBytes;
-      } else {
-        canGrowNewer = false;
-      }
-    }
-    canGrowNewer &&= end < items.length;
-  }
-  return { items: items.slice(start, end), bytes };
-}
-
-function buildSessionsHistoryOmittedPlaceholder(source: unknown): Record<string, unknown> {
-  const seq = readHistoryMessageSeq(source);
-  const id = readHistoryMessageId(source);
-  return {
-    role: "assistant",
-    content: "[sessions_history omitted: message too large]",
-    ...(seq !== undefined || id !== undefined
-      ? {
-          __openclaw: {
-            ...(seq !== undefined ? { seq } : {}),
-            ...(id !== undefined ? { id } : {}),
-          },
-        }
-      : {}),
-  };
-}
-
-function resolveSessionsHistoryPaginationMetadata(params: {
-  messages: unknown[];
-  result: ChatHistoryPaginationMetadata | undefined;
-  requestedOffset: number | undefined;
-  requestedMessageId: string | undefined;
-}): ChatHistoryPaginationMetadata {
-  const result = params.result;
-  if (params.requestedMessageId) {
-    return typeof result?.totalMessages === "number" ? { totalMessages: result.totalMessages } : {};
-  }
-  const offset = typeof result?.offset === "number" ? result.offset : params.requestedOffset;
-  if (offset === undefined) {
-    return {};
-  }
-
-  const totalMessages =
-    typeof result?.totalMessages === "number" ? result.totalMessages : undefined;
-  if (totalMessages === undefined) {
-    return {
-      offset,
-      ...(typeof result?.nextOffset === "number" ? { nextOffset: result.nextOffset } : {}),
-      ...(typeof result?.hasMore === "boolean" ? { hasMore: result.hasMore } : {}),
-    };
-  }
-
-  // Respect Gateway replay cursors and this tool's own byte cap while always advancing.
-  const seq = params.messages
-    .map((message) => readHistoryMessageSeq(message))
-    .find((value): value is number => typeof value === "number");
-  const gatewayOffset = result?.nextOffset;
-  const nextOffset =
-    seq === undefined
-      ? gatewayOffset
-      : Math.max(offset + 1, Math.min(gatewayOffset ?? totalMessages, totalMessages - seq + 1));
-  const hasMore =
-    nextOffset !== undefined
-      ? nextOffset < totalMessages
-      : typeof result?.hasMore === "boolean"
-        ? result.hasMore
-        : undefined;
-  return {
-    offset,
-    ...(hasMore === true && nextOffset !== undefined ? { nextOffset } : {}),
-    ...(hasMore !== undefined ? { hasMore } : {}),
-    totalMessages,
-  };
-}
-
 export function createSessionsHistoryTool(opts?: {
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
@@ -500,65 +363,118 @@ export function createSessionsHistoryTool(opts?: {
         });
       }
 
-      const result = await runWithScopedSessionAccess({
+      return await runWithScopedSessionAccess({
         cfg,
         agentId: targetAgentId,
         expectedSessionId: access.expectedSessionId,
         targetSessionKey: resolvedKey,
-        run: async () =>
-          await gatewayCall<
-            Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs"> &
-              ChatHistoryPaginationMetadata
-          >({
-            method: "chat.history",
-            params: {
-              sessionKey: resolvedKey,
-              ...(historyAgentId === undefined ? {} : { agentId: historyAgentId }),
-              limit,
-              ...(paginationOffset !== undefined ? { offset: paginationOffset } : {}),
-              ...(pendingBefore !== undefined ? { pendingBefore } : {}),
-              ...(messageId ? { messageId } : {}),
-              ...(sessionId ? { sessionId } : {}),
-            },
-          }),
-      });
-      const rawMessages = Array.isArray(result?.messages) ? result.messages : [];
-      const pending = result?.pendingInputs ? boundPendingInputs(result.pendingInputs) : undefined;
-      const transcriptBudget = SESSIONS_HISTORY_MAX_BYTES - (pending?.bytes ?? 0);
-      const selectedMessages = includeTools ? rawMessages : stripToolMessages(rawMessages);
-      const sanitizedMessages = selectedMessages.map((message) => sanitizeHistoryMessage(message));
-      const contentTruncated =
-        sanitizedMessages.some((entry) => entry.truncated) || pending?.truncated === true;
-      const sanitizedItems = sanitizedMessages.map((entry) => entry.message);
-      const cappedMessages = messageId
-        ? capSessionsHistoryAroundMessage(sanitizedItems, messageId, transcriptBudget)
-        : capArrayByJsonBytes(sanitizedItems, transcriptBudget);
-      const droppedMessages = cappedMessages.items.length < selectedMessages.length;
-      const hardened = enforceSessionsHistoryHardCap({
-        items: cappedMessages.items,
-        bytes: cappedMessages.bytes,
-        maxBytes: transcriptBudget,
-      });
-      const pagination = resolveSessionsHistoryPaginationMetadata({
-        messages: hardened.items,
-        result,
-        requestedOffset: offset,
-        requestedMessageId: messageId,
-      });
-      return jsonResult({
-        sessionKey: displayKey,
-        messages: hardened.items,
-        truncated: droppedMessages || contentTruncated || hardened.hardCapped,
-        droppedMessages: droppedMessages || hardened.hardCapped,
-        contentTruncated,
-        contentRedacted: false,
-        bytes: hardened.bytes + (pending?.bytes ?? 0),
-        ...(result?.windowReset ? { windowReset: true } : {}),
-        ...(pending ? { pendingInputs: pending.pendingInputs } : {}),
-        ...(opts?.sessionLinkBase
-          ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }
-          : {}),
-        ...pagination,
+        run: async () => {
+          let pageLimit = limit;
+          let readOffset = paginationOffset;
+          let windowReset = false;
+          let droppedMessages = false;
+          for (;;) {
+            const result = await gatewayCall<
+              Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs"> &
+                ChatHistoryPaginationMetadata
+            >({
+              method: "chat.history",
+              params: {
+                sessionKey: resolvedKey,
+                ...(historyAgentId === undefined ? {} : { agentId: historyAgentId }),
+                limit: pageLimit,
+                ...(readOffset !== undefined ? { offset: readOffset } : {}),
+                ...(pendingBefore !== undefined ? { pendingBefore } : {}),
+                ...(messageId ? { messageId } : {}),
+                ...(sessionId ? { sessionId } : {}),
+              },
+            });
+            windowReset ||= result.windowReset === true;
+            if (result.windowReset && readOffset !== undefined) {
+              readOffset = result.offset ?? 0;
+            }
+            const raw = result.messages;
+            const selected = includeTools ? raw : stripToolMessages(raw);
+            const sanitized = selected.map((message) => sanitizeHistoryMessage(message));
+            const pending = result.pendingInputs && boundPendingInputs(result.pendingInputs);
+            const pendingBytes = pending?.bytes ?? 0;
+            let messages = sanitized.map((item) => item.message);
+            let bytes = jsonUtf8Bytes(messages) + pendingBytes;
+            let contentTruncated =
+              sanitized.some((item) => item.truncated) || pending?.truncated === true;
+            if (
+              bytes > SESSIONS_HISTORY_MAX_BYTES ||
+              pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES
+            ) {
+              if (pageLimit !== 1) {
+                // Only the reader knows which display fragments share a physical row and
+                // how imported Claude rows affect offsets. Never advance by display count.
+                const estimate =
+                  pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES
+                    ? ((pending?.pendingInputs.items.length ?? 1) *
+                        SESSIONS_HISTORY_PENDING_MAX_BYTES) /
+                      pendingBytes
+                    : (raw.length * SESSIONS_HISTORY_MAX_BYTES) / bytes;
+                pageLimit = Math.max(
+                  1,
+                  Math.min(Math.floor((pageLimit ?? 200) / 2), Math.floor(estimate)),
+                );
+                droppedMessages = true;
+                continue;
+              }
+              if (pendingBytes > SESSIONS_HISTORY_PENDING_MAX_BYTES) {
+                return jsonResult({
+                  status: "error",
+                  error: "Pending input metadata exceeds the 4 KiB limit for one row.",
+                });
+              }
+              messages = selected.map((message) => {
+                const row = asOptionalRecord(message);
+                return {
+                  role: row?.role ?? "assistant",
+                  timestamp: row?.timestamp,
+                  content: "[sessions_history omitted: message too large]",
+                  __openclaw: {
+                    id: readChatHistoryMessageId(message),
+                    seq: readChatHistoryMessageSeq(message),
+                    truncated: true,
+                  },
+                };
+              });
+              bytes = jsonUtf8Bytes(messages) + pendingBytes;
+              if (bytes > SESSIONS_HISTORY_MAX_BYTES) {
+                return jsonResult({
+                  status: "error",
+                  error: "Session history metadata exceeds the 80 KiB limit.",
+                });
+              }
+              contentTruncated = droppedMessages = true;
+            }
+            const pageOffset = messageId ? undefined : (result.offset ?? readOffset);
+            return jsonResult({
+              sessionKey: displayKey,
+              messages,
+              truncated: droppedMessages || contentTruncated,
+              droppedMessages,
+              contentTruncated,
+              contentRedacted: false,
+              bytes,
+              ...(windowReset ? { windowReset: true } : {}),
+              ...(pending ? { pendingInputs: pending.pendingInputs } : {}),
+              ...(opts?.sessionLinkBase
+                ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }
+                : {}),
+              ...(pageOffset !== undefined ? { offset: pageOffset } : {}),
+              ...(result.totalMessages !== undefined
+                ? { totalMessages: result.totalMessages }
+                : {}),
+              ...(!messageId && result.hasMore !== undefined ? { hasMore: result.hasMore } : {}),
+              ...(!messageId && result.hasMore !== false && result.nextOffset !== undefined
+                ? { nextOffset: result.nextOffset }
+                : {}),
+            });
+          }
+        },
       });
     }),
   };

@@ -457,7 +457,11 @@ it("keeps the anchored message when the history byte cap trims neighbors", async
     content: `message-${index + 1} ${"x".repeat(4_000)}`,
     __openclaw: { id: `message-${index + 1}`, seq: index + 1 },
   }));
-  const { tool } = historyFixture({ messages, offset: 0, totalMessages: messages.length });
+  const { tool } = historyFixture((request) => {
+    const { limit } = request.params as { limit?: number };
+    const page = limit === undefined ? messages : messages.slice(0, limit);
+    return { messages: page, totalMessages: messages.length };
+  });
 
   const result = await tool.execute("call-1", {
     sessionKey: "main",
@@ -530,7 +534,7 @@ it("paginates history with default filtering and explicit tool inclusion", async
     expect(details.messages).toEqual(visibleMessages);
     expect(details).toMatchObject({
       offset: 0,
-      nextOffset: 4,
+      nextOffset: 7,
       hasMore: true,
       totalMessages: 10,
     });
