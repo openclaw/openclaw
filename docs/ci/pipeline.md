@@ -553,7 +553,10 @@ partitions, including XCTest's rendered-flow ordering.
 Each launcher invocation retains a full log in the `macos-native-test-logs`
 artifact. CI forwards only a bounded tail after the invocation exits, keeping
 Actions log backpressure outside the tests while preserving process and output
-closure checks before resource cleanup.
+closure checks before resource cleanup. With tests outstanding, the launcher captures
+thread stacks and Swift tasks after five minutes without a completion or when two
+minutes remain in the job, including time spent on setup and compilation. A reported
+600-second test timeout also triggers the same one-time snapshot.
 The default-profile capture artifact retains each invocation's directory, so
 browser sign-in captures from the bulk suite survive the later Quick Chat run.
 
@@ -596,8 +599,10 @@ Markdown inputs remain selected; workspace templates under
 When `docker-seed-e2e` selects the published upgrade survivor, it uploads
 `docker-seed-upgrade-survivor-proof` even after a failure. The artifact contains
 scheduler summaries and sanitized survivor reports. Failed reports include
-bounded, redacted baseline and candidate agent-turn output; private scenario
-state and raw logs remain outside the upload.
+bounded, redacted baseline and candidate agent-turn output. Both successful and
+failed legacy-operator reports keep bounded, redacted formerly bundled Doctor
+proof output and registry logs; private scenario state and raw logs remain
+outside the upload.
 
 Full upstream `main` pushes run the operator config and prior-release state
 startup corpora once through the Node `runtime-config` owner. Upstream pull

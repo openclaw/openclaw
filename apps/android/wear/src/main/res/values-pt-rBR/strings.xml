@@ -80,6 +80,19 @@
     <string name="phone_unavailable_detail" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Mantenha o telefone pareado por perto e instale o aplicativo OpenClaw correspondente."</string>
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"A seleção não está mais disponível"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Ação não aceita"</string>
+    <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Rascunho"</string>
+    <string name="recovery_maybe" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Sua mensagem pode não ter chegado."</string>
+    <string name="recovery_first_may_arrive" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Sua primeira mensagem ainda pode chegar."</string>
+    <string name="recovery_send_again" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Enviar novamente"</string>
+    <string name="recovery_send_new" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Enviar nova mensagem"</string>
+    <string name="recovery_new_message" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Nova mensagem"</string>
+    <string name="recovery_edit_copy" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Editar como uma nova mensagem"</string>
+    <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Mensagem enviada"</string>
+    <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Enviada para a conversa em que você começou."</string>
+    <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Rascunho salvo"</string>
+    <string name="draft_saved_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Abra a conversa original para editar ou enviar o rascunho."</string>
+    <string name="draft_delivery_unconfirmed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Entrega não confirmada"</string>
+    <string name="draft_delivery_unconfirmed_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Confira a conversa original antes de enviar novamente."</string>
     <string name="something_went_wrong" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Algo deu errado"</string>
     <string name="refresh_and_try_again" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Atualize as listas e tente novamente."</string>
     <string name="model_catalog_refresh_failed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Não foi possível atualizar alguns modelos. Os modelos listados continuam disponíveis."</string>

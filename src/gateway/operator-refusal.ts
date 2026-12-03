@@ -83,6 +83,10 @@ const refusalCauses = {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
+  "automation-channel-settings": {
+    why: "An agent created this automation in a conversation, so it cannot change channel settings.",
+    nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
     nextStep:

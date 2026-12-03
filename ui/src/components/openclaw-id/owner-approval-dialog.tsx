@@ -262,7 +262,7 @@ export function showOwnerApprovalDialog(params: {
             <Show when={projection?.read().error}>
               {(message) => (
                 <div class="openclaw-id-devices__error openclaw-id-owner-enter" role="alert">
-                  <OpenClawIdErrorMessage error={openClawIdUiError(message(), "approval")} />
+                  <OpenClawIdErrorMessage error={openClawIdUiError(message(), "approvalRead")} />
                   <Show when={!projection?.read().requests.some((request) => request.uncertain)}>
                     <openclaw-modal-actions class="exec-approval-actions">
                       <button type="button" class="btn primary" onClick={() => owner?.retry()}>

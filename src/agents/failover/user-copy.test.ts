@@ -219,4 +219,22 @@ describe("failover user copy", () => {
     const copy = renderRateLimitOrOverloadedCopy({ reason: "rate_limit", raw: aggregate });
     expect(copy).toContain("resets 6:20pm (Europe/London)");
   });
+
+  it("gives the provider's stated wait for an overload instead of 'in a moment'", () => {
+    const nowMs = Date.parse("2026-12-02T15:00:00Z");
+    const copy = renderRateLimitOrOverloadedCopy({
+      reason: "overloaded",
+      raw: "server_is_overloaded",
+      provider: "openai",
+      model: "gpt-fixture",
+      rateLimitResetAt: nowMs + 120_000,
+      nowMs,
+      locale: "en-US",
+      timeZone: "UTC",
+    });
+    expect(copy).toMatch(
+      /^⚠️ openai\/gpt-fixture is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(copy).not.toContain("in a moment");
+  });
 });

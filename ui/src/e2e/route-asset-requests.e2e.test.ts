@@ -127,21 +127,22 @@ suite.define(() => {
     (route) =>
       suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const reader = controlUiE2eBuiltModuleRequest("ui/src/pages/skills/skill-detail.tsx");
-        const tooltip = controlUiE2eBuiltModuleRequest("ui/src/components/solid/tooltip.tsx");
-        let readerRequests = 0;
-        let tooltipRequests = 0;
-        page.on("request", (request) => {
-          if (reader.test(request.url())) {
-            readerRequests += 1;
-          }
-          if (tooltip.test(request.url())) {
-            tooltipRequests += 1;
-          }
-        });
+        const requests: string[] = [];
+        page.on("request", (request) => requests.push(request.url()));
+        const requested = (chunk: RegExp) => requests.some((url) => chunk.test(url));
 
         const observation = await visit(page, route);
         if (route === "plugins") {
-          expect(tooltipRequests, "Audit tooltip presentation loads only on reveal").toBe(0);
+          const tooltip = controlUiE2eBuiltModuleRequest("ui/src/components/solid/tooltip.tsx");
+          expect(requested(tooltip), "Audit tooltip presentation loads only on reveal").toBe(false);
+        }
+        if (route === "skill-settings") {
+          const thread = controlUiE2eBuiltModuleRequest(
+            "ui/src/pages/chat/components/chat-thread-view.tsx",
+          );
+          expect(requested(thread), "Skill settings loaded the chat transcript renderer").toBe(
+            false,
+          );
         }
         const readyAssets = observation.assets.filter((asset) => asset.completedByReady);
         expect(readyAssets.length).toBeGreaterThan(0);
@@ -150,14 +151,20 @@ suite.define(() => {
           .toBeLessThanOrEqual(readyWindowRequestLimits[route]);
 
         if (route === "skills" || route === "skill-settings") {
-          expect(readerRequests).toBe(0);
+          expect(requested(reader)).toBe(false);
         }
         if (route === "skills") {
           await openInstalledDiscoverySkills(page);
           await filterInstalledDiscoverySkills(page);
-          expect(readerRequests, "Opening the installed list still does not load its reader").toBe(
-            0,
+          expect(
+            requested(reader),
+            "Opening the installed list still does not load its reader",
+          ).toBe(false);
+          await page.locator(".skill-discovery input[type=search]").fill("");
+          await page.waitForFunction(() =>
+            document.querySelector('.skill-discovery [aria-setsize="1000"]'),
           );
+          expect(requested(reader)).toBe(false);
           const held = await holdModuleResponse(page, reader);
           try {
             await page

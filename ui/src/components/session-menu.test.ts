@@ -8,7 +8,6 @@ import { profileDirectory } from "../lib/profile-directory.ts";
 import type { ApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import {
-  containers,
   mountMenu,
   menuItemLabels,
   menuItem,
@@ -35,7 +34,7 @@ function press(target: EventTarget, key: string, options: KeyboardEventInit = {}
 function focusButton() {
   const button = document.createElement("button");
   document.body.append(button);
-  containers.push(button);
+  onTestFinished(() => button.remove());
   return button;
 }
 

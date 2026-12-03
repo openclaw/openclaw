@@ -1,2 +1,2 @@
-# Exact net regression-test lines above the allowance for #208525: OpenClaw ID owner alerts need one test per kind and rule (listing, raise-once, restart dedupe, key alerts, currency fences), a real-authority service test, chat app and Web Push audience tests, and the Control UI alert link.
+# Exact net regression-test lines above the allowance: OpenClaw ID owner alerts need one test per kind and rule (listing, raise-once, restart dedupe, key alerts, currency fences), a real-authority service test, chat app and Web Push audience tests, and the Control UI alert link.
 178

@@ -3,7 +3,7 @@ import type { NativeSubagentsSnapshot } from "../../../../packages/gateway-proto
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { createSidebarNarration } from "../../components/app-sidebar-session-narration.ts";
+import { createStandaloneSidebarNarration } from "../../components/app-sidebar-session-narration.ts";
 import { readSidebarToolActivity } from "../../components/sidebar-tool-activity.ts";
 import { resolveToolDisplayIdentity } from "../../lib/chat/tool-display-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -42,6 +42,7 @@ const MAX_RETAINED_CALLS = 1024;
 export type SubagentsPanelRow = {
   session: GatewaySessionRow;
   modelLabel?: string;
+  modelProvider?: string;
   depth?: number;
   callCount?: { count: number; exact: boolean };
   activity?: string;
@@ -127,7 +128,7 @@ export class SubagentsPanelData {
     SessionCapability,
     "subscribeMessages" | "unsubscribeMessages"
   >;
-  private readonly narration = createSidebarNarration();
+  private readonly narration = createStandaloneSidebarNarration();
   private readonly unsubscribe: Array<() => void>;
   private readonly visibilityDocument = globalThis.document;
   private readonly stopVisibility: (() => void) | undefined;
@@ -576,6 +577,7 @@ export class SubagentsPanelData {
           (activeModel !== selectedModel || session.activeModelProvider !== session.modelProvider)
             ? activeModel
             : session.modelDisplayName?.trim() || selectedModel || undefined,
+        modelProvider: activeModel ? session.activeModelProvider : session.modelProvider,
         depth: this.depths.get(session.key) ?? 0,
         callCount: metrics ? subagentToolCallCount(metrics) : undefined,
         activity:

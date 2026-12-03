@@ -3,15 +3,33 @@ import {
   GatewayErrorDetailCodes,
   errorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { applyProgressPostMutation } from "../../agents/embedded-agent-messaging-evidence.js";
+import type { AgentToolResult } from "../../agents/runtime/index.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { OutboundHandoffRejectedError } from "../../infra/outbound/deliver-handoff.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "../../infra/outbound/source-reply-mirror.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
+import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { formatForLog } from "../ws-log.js";
 import type { GatewayInflightResult } from "./inflight.js";
 import type { GatewayRequestContext } from "./types.js";
+
+/** The live adapter owns the mutation; apply it to the initiating input before RPC serializes the result. */
+export function captureProgressPostMutation(runId: string | undefined, action: string) {
+  if (!runId || (action !== "edit" && action !== "delete")) {
+    return undefined;
+  }
+  const posts = readSourceReplyProgress(findSessionControllerOperationByRunId(runId));
+  if (!posts) {
+    return undefined;
+  }
+  return (channel: string, accountId: string | undefined, result?: AgentToolResult<unknown>) => {
+    applyProgressPostMutation(posts, action, channel, accountId, result);
+  };
+}
 
 export function buildGatewayDeliveryPayload(params: {
   runId: string;

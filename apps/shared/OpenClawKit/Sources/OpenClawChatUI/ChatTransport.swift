@@ -29,6 +29,11 @@ public enum OpenClawChatTransportEvent: Sendable {
     case sessionPullRequestsChanged(OpenClawSessionPullRequestsChangedEvent)
     case questionRequested(QuestionRecord)
     case questionResolved(OpenClawQuestionResolvedEvent)
+    /// The Gateway's presence roster changed; the raw `presence` event payload.
+    case presence(Data)
+    case sessionTyping(OpenClawSessionTypingEvent)
+    case sessionParticipantApproval(OpenClawSessionParticipantApproval)
+    case sessionSuggestion(OpenClawSessionSuggestionEvent)
     case routeChanged
     case reconnected
     case seqGap
@@ -308,25 +313,29 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         _ thinking: String,
         _ idempotencyKey: String,
         _ attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    public typealias RequestTargetedHistory = @Sendable (
+    public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
-        _ agentID: String?) async throws -> OpenClawChatHistoryPayload
+        _ agentID: String?,
+        _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
     private let sendTargetedMessageImpl: SendTargetedMessage
-    private let requestTargetedHistoryImpl: RequestTargetedHistory
+    private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
     public let supportsSessionSettingsCAS: Bool
+    public let supportsInputCustody: Bool
 
     public init(
         sendTargetedMessage: @escaping SendTargetedMessage,
-        requestTargetedHistory: @escaping RequestTargetedHistory,
+        requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
-        supportsSessionSettingsCAS: Bool = false)
+        supportsSessionSettingsCAS: Bool = false,
+        supportsInputCustody: Bool = false)
     {
+        self.sendTargetedMessageImpl = sendTargetedMessage
+        self.requestTargetedHistoryImpl = requestHistoryWithReceipts
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
-        self.sendTargetedMessageImpl = sendTargetedMessage
-        self.requestTargetedHistoryImpl = requestTargetedHistory
+        self.supportsInputCustody = supportsInputCustody
     }
 
     public func sendMessage(
@@ -365,9 +374,10 @@ public struct OpenClawChatTransportRouteLease: Sendable {
 
     public func requestHistory(
         sessionKey: String,
-        agentID: String? = nil) async throws -> OpenClawChatHistoryPayload
+        agentID: String? = nil,
+        inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
     }
 }
 
@@ -852,6 +862,8 @@ public protocol OpenClawChatTransport: Sendable {
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload
+    func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
+        -> OpenClawChatHistoryPayload
     /// Tri-state hello-catalog negotiation: true/false when the connected
     /// gateway's advertised method set answers, nil when no catalog is known
     /// (disconnected, pre-catalog gateway, or non-gateway transport).
@@ -864,6 +876,10 @@ public protocol OpenClawChatTransport: Sendable {
         agentID: String?,
         idempotencyKey: String) async throws -> OpenClawChatProgressCardRefreshResult
     func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease?
+    func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease?
+    /// Tells the Gateway which chat this presentation shows, so other people see you in it.
+    /// Nil when it no longer shows one. Presentations of one connection share a declaration.
+    func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async
     func requestFullMessage(sessionKey: String, messageID: String) async throws -> OpenClawChatMessage?
     func listModels(agentID: String?) async throws -> [OpenClawChatModelChoice]
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext?
@@ -997,6 +1013,13 @@ public protocol OpenClawChatTransport: Sendable {
 }
 
 extension OpenClawChatTransport {
+    public func requestHistory(sessionKey: String, cursor: String?, inputRunIDs _: [String]) async throws
+        -> OpenClawChatHistoryPayload
+    {
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
+    }
+
     public func requestHistory(sessionKey: String, cursor _: String) async throws -> OpenClawChatHistoryPayload {
         try await self.requestHistory(sessionKey: sessionKey)
     }
@@ -1058,6 +1081,12 @@ extension OpenClawChatTransport {
     public func acquireReactionsRouteLease() async -> OpenClawChatReactionsRouteLease? {
         nil
     }
+
+    public func acquireCollaborationRouteLease() async -> OpenClawChatCollaborationRouteLease? {
+        nil
+    }
+
+    public func setViewedSession(_: OpenClawChatSessionTarget?, owner _: UUID) async {}
 
     public func loadImageThumbnail(sessionKey _: String, artifactId _: String) async throws -> OpenClawChatMediaData? {
         nil
@@ -1133,8 +1162,8 @@ extension OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestTargetedHistory: { sessionKey, _ in
-                try await self.requestHistory(sessionKey: sessionKey)
+            requestHistoryWithReceipts: { sessionKey, _, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
             }))
     }
 

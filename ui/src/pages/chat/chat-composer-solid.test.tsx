@@ -48,7 +48,7 @@ function mountComposer(initial: Partial<ChatComposerProps>) {
   };
 }
 
-function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit = {}) {
+function inputEvent(target: HTMLTextAreaElement, value: string, init: InputEventInit) {
   target.value = value;
   target.dispatchEvent(new InputEvent("input", { bubbles: true, ...init }));
 }
@@ -115,14 +115,8 @@ it("updates edits and history from the draft owner without remounting the input"
   state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Earlier input", ts: 1 }];
   state.handleChatInputHistoryKey({
     key: "ArrowUp",
-    keyCode: 38,
     selectionStart: 0,
     selectionEnd: 0,
-    altKey: false,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    isComposing: false,
   });
   flush();
   expect(textarea.value).toBe("Earlier input");
@@ -444,6 +438,7 @@ it("updates composer text on a live locale change without disturbing an IME draf
     expect(view.query(".chat-controls__permission-menu")?.matches(":popover-open")).toBe(true),
   );
   const textarea = view.textarea();
+  await vi.dynamicImportSettled();
   const heading = view.query(".oc-menu-heading__label")!;
   const learnMore = () => view.query(".chat-controls__permission-learn-more")?.textContent?.trim();
   await waitForSolid(() => expect(learnMore()).toBe("Learn more"));
