@@ -11,6 +11,7 @@ import {
 import { unwrapKnownDispatchWrapperInvocation } from "../dispatch-wrapper-resolution.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
+import { parseInlineOptionToken } from "../inline-option-token.js";
 import {
   isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
@@ -35,6 +36,244 @@ function commandArgvKey(argv: readonly string[]): string {
   return argv.join("\0");
 }
 
+// Wrappers whose payload the guard's command candidates must see through. The
+// dispatch-wrapper owner (dispatch-wrapper-resolution.ts) tables the wrappers exec
+// approval resolves; it marks `ionice`, `setsid`, and combined `stdbuf -oL` blocked and
+// does not model the command behind `xargs`, `eval`, or the host `heavy-*` runners.
+// Widening that owner would change approval policy, so the guard-scoped grammar lives
+// here. A wrapper option the grammar does not model stays unresolved, never guessed.
+const MAX_WRAPPER_PAYLOAD_DEPTH = 32;
+
+type WrapperPayloadGrammar = {
+  flagOptions?: ReadonlySet<string>;
+  optionsWithValue?: ReadonlySet<string>;
+  optionalInlineValueOptions?: ReadonlySet<string>;
+  nonExecutingOptions?: ReadonlySet<string>;
+};
+
+const IONICE_TARGET_OPTIONS = new Set(["-P", "-p", "-u", "--pgid", "--pid", "--uid"]);
+
+const WRAPPER_PAYLOAD_GRAMMARS = new Map<string, WrapperPayloadGrammar>([
+  [
+    "ionice",
+    {
+      flagOptions: new Set(["-V", "-h", "-t", "--help", "--ignore", "--version"]),
+      optionsWithValue: new Set(["-c", "-n", "--class", "--classdata", ...IONICE_TARGET_OPTIONS]),
+      // -p/-P/-u act on a running process instead of starting a command.
+      nonExecutingOptions: IONICE_TARGET_OPTIONS,
+    },
+  ],
+  [
+    "setsid",
+    {
+      flagOptions: new Set(["-c", "-f", "-w", "--ctty", "--fork", "--wait"]),
+      nonExecutingOptions: new Set(["-V", "-h", "--help", "--version"]),
+    },
+  ],
+  [
+    // The dispatch owner resolves the separated `stdbuf -o L` form but not `-oL`.
+    "stdbuf",
+    {
+      optionsWithValue: new Set(["-e", "-i", "-o", "--error", "--input", "--output"]),
+    },
+  ],
+  [
+    "xargs",
+    {
+      flagOptions: new Set([
+        "-0",
+        "-l",
+        "-o",
+        "-p",
+        "-r",
+        "-t",
+        "-x",
+        "--exit",
+        "--interactive",
+        "--no-run-if-empty",
+        "--null",
+        "--open-tty",
+        "--verbose",
+      ]),
+      optionsWithValue: new Set([
+        "-E",
+        "-I",
+        "-L",
+        "-P",
+        "-a",
+        "-d",
+        "-n",
+        "-s",
+        "--arg-file",
+        "--delimiter",
+        "--eof",
+        "--max-args",
+        "--max-chars",
+        "--max-lines",
+        "--max-procs",
+        "--process-slot-var",
+        "--replace",
+      ]),
+      // Legacy -i/-e bind an optional value attached to the same token (`-i{}`).
+      optionalInlineValueOptions: new Set(["-e", "-i"]),
+    },
+  ],
+  // The host heavy-* runners publish no option grammar; only the plain
+  // `heavy-run <command>` form resolves, and an option-bearing form stays unresolved.
+  ["heavy-nice", {}],
+  ["heavy-run", {}],
+]);
+
+function scanWrapperPayloadCommandArgv(
+  argv: string[],
+  grammar: WrapperPayloadGrammar,
+): string[] | null {
+  let index = 1;
+  while (index < argv.length) {
+    const token = argv[index]?.trim() ?? "";
+    if (!token) {
+      return null;
+    }
+    if (token === "--") {
+      index += 1;
+      break;
+    }
+    if (token === "-" || !token.startsWith("-")) {
+      break;
+    }
+    if (token.startsWith("--")) {
+      const { name } = parseInlineOptionToken(token);
+      if (grammar.nonExecutingOptions?.has(name)) {
+        return null;
+      }
+      if (grammar.flagOptions?.has(name)) {
+        index += 1;
+        continue;
+      }
+      if (grammar.optionsWithValue?.has(name)) {
+        index += token.includes("=") ? 1 : 2;
+        continue;
+      }
+      return null;
+    }
+    let cursor = 1;
+    let step = 1;
+    while (cursor < token.length) {
+      const name = `-${token[cursor] ?? ""}`;
+      if (grammar.nonExecutingOptions?.has(name)) {
+        return null;
+      }
+      if (grammar.flagOptions?.has(name)) {
+        cursor += 1;
+        continue;
+      }
+      if (grammar.optionalInlineValueOptions?.has(name)) {
+        cursor = token.length;
+        continue;
+      }
+      if (grammar.optionsWithValue?.has(name)) {
+        if (cursor < token.length - 1) {
+          cursor = token.length;
+          continue;
+        }
+        step = 2;
+        cursor += 1;
+        continue;
+      }
+      return null;
+    }
+    index += step;
+  }
+  return index < argv.length ? argv.slice(index) : null;
+}
+
+/** The command argv behind one transparent wrapper level, or null while it stays hidden. */
+function resolveWrapperPayloadCommandArgv(argv: string[]): string[] | null {
+  const unwrapped = unwrapKnownDispatchWrapperInvocation(argv);
+  if (unwrapped.kind === "unwrapped") {
+    return unwrapped.argv.length > 0 ? unwrapped.argv : null;
+  }
+  const grammar = WRAPPER_PAYLOAD_GRAMMARS.get(normalizeExecutableToken(argv[0] ?? ""));
+  return grammar ? scanWrapperPayloadCommandArgv(argv, grammar) : null;
+}
+
+const FLOCK_SHORT_VALUE_OPTIONS = new Set(["E", "w"]);
+const FLOCK_LONG_VALUE_OPTIONS = new Set(["--conflict-exit-code", "--timeout", "--wait"]);
+
+// Shell syntax that makes a carried string a whole command line instead of an argv the
+// guard can split. `$` alone is not syntax: `$VAR` is a plain token for the wrapper.
+const SHELL_SYNTAX_PAYLOAD_PATTERN = /[;&|<>()`\n]/u;
+
+/**
+ * The shell string a carrier holds instead of an argv. `eval` runs its whole argument
+ * string; `flock -c/--command` runs the string it is given. Both need line analysis
+ * (the payload may be a chain), never a flat argv split.
+ */
+function resolveShellStringCarrierPayload(argv: string[]): string | null {
+  const executable = normalizeExecutableToken(argv[0] ?? "");
+  if (executable === "eval") {
+    const payload = argv.slice(1).join(" ").trim();
+    return payload.length > 0 ? payload : null;
+  }
+  if (executable !== "flock") {
+    return null;
+  }
+  // `flock` takes its options before, between, and after the lock target, so the whole
+  // argv is scanned for the `-c`/`--command` string instead of stopping at the target.
+  let sawLockTarget = false;
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index]?.trim() ?? "";
+    if (!token || token === "-") {
+      continue;
+    }
+    if (token === "--") {
+      return null;
+    }
+    if (token === "-c" || token === "--command") {
+      return argv[index + 1]?.trim() || null;
+    }
+    if (token.startsWith("--command=")) {
+      return token.slice("--command=".length).trim() || null;
+    }
+    if (token.startsWith("-c") && !token.startsWith("--") && token.length > 2) {
+      return token.slice(2).trim() || null;
+    }
+    if (token.startsWith("--")) {
+      const name = token.split("=", 1)[0] ?? token;
+      if (FLOCK_LONG_VALUE_OPTIONS.has(name) && !token.includes("=")) {
+        index += 1;
+      }
+      continue;
+    }
+    if (token.startsWith("-")) {
+      const cluster = token.slice(1);
+      for (let cursor = 0; cursor < cluster.length; cursor += 1) {
+        if (!FLOCK_SHORT_VALUE_OPTIONS.has(cluster[cursor] ?? "")) {
+          continue;
+        }
+        if (cursor === cluster.length - 1) {
+          index += 1;
+        }
+        break;
+      }
+      continue;
+    }
+    // The first bare token is the lock target. A second bare token is the command-run
+    // form (`flock <file> <command> …`), never a `-c` string carrier, so stop there.
+    if (sawLockTarget) {
+      return null;
+    }
+    sawLockTarget = true;
+  }
+  return null;
+}
+
+/**
+ * Payload argvs behind carriers and shell wrappers. This is the shape approval policy
+ * binds its opaque-interpreter fact to, so it keeps the wrapper-free semantics the
+ * policy has always seen. The guard-scoped wrappers (`nice`, `eval`, `flock -c`, ...)
+ * live in `buildGuardedPayloadCandidates` instead, so this set never drifts with them.
+ */
 export function buildCommandPayloadArgvCandidates(
   argv: string[],
   seenArgv = new Set<string>(),
@@ -75,6 +314,102 @@ export function buildCommandPayloadArgvCandidates(
     seenCandidates.add(candidateKey);
     return true;
   });
+}
+
+/** Guard-scoped payload walk: candidates plus the shell lines it must analyze recursively. */
+export type GuardedPayloadCandidates = {
+  candidates: string[][];
+  shellLines: string[];
+  incomplete: boolean;
+};
+
+/**
+ * The guard's own payload walk. Beyond the carrier/shell-wrapper set it sees through the
+ * transparent wrappers the guard-scoped grammar tables, and it treats an `eval`/`flock -c`
+ * shell string as a line (returned in `shellLines` for `explainShellCommand`) rather than
+ * flattening it with `splitShellArgs`. Reaching `MAX_WRAPPER_PAYLOAD_DEPTH` is reported as
+ * `incomplete`, never as a complete candidate set.
+ */
+export function buildGuardedPayloadCandidates(
+  argv: string[],
+  seenArgv = new Set<string>(),
+  depth = 0,
+  maxDepth = MAX_WRAPPER_PAYLOAD_DEPTH,
+): GuardedPayloadCandidates {
+  const key = commandArgvKey(argv);
+  if (seenArgv.has(key)) {
+    return { candidates: argv.length > 0 ? [argv] : [], shellLines: [], incomplete: false };
+  }
+  seenArgv.add(key);
+  const candidates: string[][] = [];
+  const shellLines: string[] = [];
+  const seenCandidates = new Set<string>();
+  let incomplete = false;
+  const addCandidate = (candidate: string[]): void => {
+    if (candidate.length === 0) {
+      return;
+    }
+    const candidateKey = commandArgvKey(candidate);
+    if (seenCandidates.has(candidateKey)) {
+      return;
+    }
+    seenCandidates.add(candidateKey);
+    candidates.push(candidate);
+  };
+  const merge = (nested: GuardedPayloadCandidates): void => {
+    for (const candidate of nested.candidates) {
+      addCandidate(candidate);
+    }
+    for (const line of nested.shellLines) {
+      shellLines.push(line);
+    }
+    incomplete = incomplete || nested.incomplete;
+  };
+  const descend = (inner: string[]): void => {
+    if (depth >= maxDepth) {
+      incomplete = true;
+      return;
+    }
+    merge(buildGuardedPayloadCandidates(inner, seenArgv, depth + 1, maxDepth));
+  };
+
+  const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
+  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
+  const executableArgv = carriedArgv ?? assignmentStrippedArgv;
+  addCandidate(executableArgv);
+  if (carriedArgv) {
+    descend(carriedArgv);
+  }
+  const wrapperPayloadArgv = resolveWrapperPayloadCommandArgv(executableArgv);
+  if (wrapperPayloadArgv) {
+    descend(wrapperPayloadArgv);
+  }
+  const shellStringPayload = resolveShellStringCarrierPayload(executableArgv);
+  if (shellStringPayload !== null) {
+    if (SHELL_SYNTAX_PAYLOAD_PATTERN.test(shellStringPayload)) {
+      shellLines.push(shellStringPayload);
+    } else {
+      const innerArgv = splitShellArgs(shellStringPayload);
+      if (innerArgv === null) {
+        // Broken quoting hides the payload; nothing can be ruled out.
+        incomplete = true;
+      } else if (innerArgv.length > 0) {
+        descend(innerArgv);
+      }
+      // A blank or comment-only payload splits to no words: it runs nothing, so the walk
+      // is complete. Such a payload must not feed the raw fail-closed rule.
+    }
+  }
+  const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
+  if (shellWrapperPayload) {
+    const innerArgv = splitShellArgs(shellWrapperPayload);
+    if (innerArgv) {
+      descend(innerArgv);
+    } else {
+      addCandidate([shellWrapperPayload]);
+    }
+  }
+  return { candidates, shellLines, incomplete };
 }
 
 function stripLeadingEnvAssignments(argv: string[]): string[] {

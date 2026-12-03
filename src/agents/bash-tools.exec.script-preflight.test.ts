@@ -153,6 +153,42 @@ describeNonWin("exec live OpenClaw state SQLite guard", () => {
       ]);
     });
 
+    it("detects live state targets behind the documented flock -c string order", async () => {
+      const payload = `sqlite3 ${quote(databasePath)} .tables`;
+      await check([
+        `flock /tmp/l.lock -c ${quote(payload)}`,
+        `flock -x /tmp/l.lock -c ${quote(payload)}`,
+        `flock --timeout 5 /tmp/l.lock -c ${quote(payload)}`,
+      ]);
+      // A benign `-c` payload and the bare command-run form stay allowed.
+      await check([`flock /tmp/l.lock echo hi`, `flock /tmp/l.lock -c ${quote("echo hi")}`], null);
+      // A comment-only or blank `-c` payload runs nothing; the raw rule must not read the
+      // comment as an `/approve` marker, so these stay allowed.
+      await check(
+        [`flock /tmp/l.lock -c ${quote("# /approve documentation")}`, `flock /tmp/l.lock -c '#'`],
+        null,
+      );
+      // The attached `-c<cmd>` form is kept conservatively unsafe: util-linux runs the word
+      // `-c<cmd>` as a program name so the payload never executes, but the guard keeps the
+      // whole-argv scan rather than hard-coding one flock grammar.
+      await check([`flock /tmp/l.lock -c${quote(payload)}`]);
+    });
+
+    it("pins the cd residual and the raw sqlite3 rule", async () => {
+      const nices = Array.from({ length: 600 }, () => "nice").join(" ");
+      // The cd residual: the state directory token in the raw text keeps the deep chain unsafe.
+      await check([`cd $OPENCLAW_STATE_DIR && ${nices} sqlite3 state/openclaw.sqlite .tables`]);
+      await check([`cd $OPENCLAW_STATE_DIR && ${nices} echo hi`], null);
+      // Broken quoting keeps the word plus state path fail-closed; clean quoting parses and
+      // narrows by command site, so a `sqlite3` argument never trips it.
+      await check([
+        `printf "%s" sqlite3 "$OPENCLAW_STATE_DIR/state/openclaw.sqlite" "unterminated`,
+      ]);
+      await check([`printf "%s" sqlite3 "$OPENCLAW_STATE_DIR/state/openclaw.sqlite"`], null);
+      await check([`printf "%s" sqlite3 "unterminated`], null);
+      await check([`grep sqlite3 ${quote(databasePath)}`], null);
+    });
+
     it("detects live state targets hidden behind file: URI variable spellings", async () => {
       await check([
         'sqlite3 "file:$OPENCLAW_STATE_DIR/state/openclaw.sqlite?mode=ro" "PRAGMA user_version"',
