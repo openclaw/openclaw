@@ -67,7 +67,7 @@ written:
 - `knowledge_supersede` takes `requestId`, a nonblank `reason`, an optional
   `expectedVaultId`, `by: {id, expectedRevision, expectedHash}` (the claim that
   replaces them), and `superseded`: 1 to 25 `{id, expectedRevision,
-  expectedHash}` fences of the earlier claims.
+  expectedHash}` fences of the earlier claims. Use the lift receipt’s record ID for `by.id`, not its `requestId`. Supersession is a new write and needs its own request ID.
 - `by` must be a current claim in the caller's scope: active, not expired, and
   not hidden by an unavailable dependency. Each earlier claim must be an active
   claim, listed once, other than `by`, and share at least one linked page
