@@ -531,7 +531,8 @@ function shouldAlwaysBundleDependency(id: string): boolean {
     // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
     id === "tar" ||
     id.startsWith("tar/") ||
-    // Keep htmlparser2's decoder version intact instead of binding it to the root major.
+    // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
+    id === "entities" ||
     id === "entities/decode" ||
     id === "openclaw/plugin-sdk/ssrf-runtime-internal" ||
     id === "@openclaw/normalization-core" ||
