@@ -24,3 +24,13 @@ export function captureSessionEntryView(
     matches: (current: EntryView | undefined) => isDeepStrictEqual(expected, read(current)),
   });
 }
+
+/** Serialize an exact detached row precondition for a session mutation RPC. */
+export function sessionEntryViewPrecondition(
+  entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
+) {
+  return {
+    expectedSessionId: entry.sessionId,
+    expectedLifecycleRevision: entry.lifecycleRevision ?? null,
+  };
+}
