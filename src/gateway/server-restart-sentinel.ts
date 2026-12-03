@@ -227,8 +227,7 @@ async function loadRestartSentinelStartupTask(params: {
     if (
       updateRun?.steps.some((step) => step.step === "notice:ack" && step.status === "completed")
     ) {
-      // Acknowledged updates share the same captured destination and completion
-      // custody as readiness and history recovery; raw sentinel routing is stale.
+      // Readiness and the sentinel share one completion delivery ID and queue owner.
       const notify = await createUpdateRunNotifier(
         updateRun,
         getRuntimeConfig,

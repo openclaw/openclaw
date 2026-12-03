@@ -14,6 +14,7 @@ import {
   resolveSlackReasoningTaskIndex,
   EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
   type SlackNativeStreamSnapshot,
+  type SlackProgressFinalStatus,
   type SlackProgressSessionLink,
   type SlackSummaryActivity,
 } from "../../progress-blocks.js";
@@ -174,7 +175,7 @@ export function createSlackNativeProgressStream(params: {
   const buildCurrentMessageChunks = (build: {
     draft: ChannelProgressDraftCompositorSnapshot;
     completed?: boolean;
-    finalInProgressStatus?: "complete" | "error";
+    finalInProgressStatus?: SlackProgressFinalStatus;
   }): AnyChunk[] | undefined => {
     const { draft } = build;
     const chunks = buildSlackProgressStreamChunks({
@@ -245,7 +246,7 @@ export function createSlackNativeProgressStream(params: {
         })
       : 0);
 
-  const buildCompletionChunks = (finalInProgressStatus: "complete" | "error") => {
+  const buildCompletionChunks = (finalInProgressStatus: SlackProgressFinalStatus) => {
     const draft = params.getSnapshot();
     const lines = resolveCurrentMessageLines(draft);
     const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));

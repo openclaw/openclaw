@@ -39,6 +39,7 @@ import {
   AgentHarnessSessionSupersededError,
   isAgentHarnessPreflightError,
 } from "./harness/errors.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
@@ -351,6 +352,10 @@ function normalizeErrorSignal(
   providerHint?: string,
   scope: "direct" | "nested" = "nested",
 ): FailoverSignal {
+  // The wrapper code (e.g. "output-rejected") describes the completion, not the provider.
+  if (scope === "nested" && err instanceof IsolatedCompletionError && err.cause) {
+    return { ...err.cause, message: err.cause.message ?? err.message };
+  }
   const read = <T>(reader: (candidate: unknown) => T | undefined) =>
     scope === "direct" ? reader(err) : findErrorProperty(err, reader);
   const message = read(readDirectErrorMessage);
