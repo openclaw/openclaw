@@ -203,26 +203,27 @@ async function resolveProactiveOwnerRoute(
       ownerIdMatchesRoute(plugin, ownerId, session.to ?? ""),
   });
 
-  // Honor configured owner order across every eligible channel/account before
-  // falling back to channel-local allowFrom. The session account may choose a
-  // route for a global owner, but cannot outrank an earlier configured owner.
+  // Shipped global-only lists prefer the last session channel. An explicitly
+  // account-qualified list opts into configured owner order across accounts.
+  // Both exhaust configured owners before channel-local allowFrom.
   const configuredOwners = concreteAllowFromEntries(params.cfg.commands?.ownerAllowFrom);
-  for (const entry of configuredOwners) {
-    for (const { plugin, accountId } of plugins) {
-      const ownerId = resolveCommandOwnerEntryForAccount(entry, {
-        channelId: plugin.id,
-        accountId,
-      });
-      if (!ownerId) {
-        continue;
-      }
-      const prefixedChannel = resolveTargetPrefixedChannel(ownerId);
-      if (
-        (!prefixedChannel || prefixedChannel === plugin.id) &&
-        isPositivelyDirectOwnerTarget({ plugin, to: ownerId })
-      ) {
-        return buildRoute(plugin, accountId, ownerId);
-      }
+  const candidates = configuredOwners.some((entry) => parseAccountQualifiedCommandOwner(entry))
+    ? configuredOwners.flatMap((entry) => plugins.map((channel) => ({ ...channel, entry })))
+    : plugins.flatMap((channel) => configuredOwners.map((entry) => ({ ...channel, entry })));
+  for (const { plugin, accountId, entry } of candidates) {
+    const ownerId = resolveCommandOwnerEntryForAccount(entry, {
+      channelId: plugin.id,
+      accountId,
+    });
+    if (!ownerId) {
+      continue;
+    }
+    const prefixedChannel = resolveTargetPrefixedChannel(ownerId);
+    if (
+      (!prefixedChannel || prefixedChannel === plugin.id) &&
+      isPositivelyDirectOwnerTarget({ plugin, to: ownerId })
+    ) {
+      return buildRoute(plugin, accountId, ownerId);
     }
   }
   for (const { plugin, accountId } of plugins) {

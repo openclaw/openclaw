@@ -27,6 +27,47 @@ const telegramRegistry = createTestRegistry([
   { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
 ]);
 
+it("preserves the remembered channel's priority for global-only owner lists", async () => {
+  const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+    pluginId: "discord",
+    artifactBasename: "api.ts",
+  });
+  const cfg: OpenClawConfig = {
+    commands: { ownerAllowFrom: ["telegram:123456789", "discord:user:987654321098765432"] },
+    channels: {
+      telegram: { botToken: "telegram-token" },
+      discord: { token: "discord-token" },
+    },
+  };
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
+      { pluginId: "discord", plugin: discordPlugin, source: "test" },
+    ]),
+  );
+  expect(
+    await resolveProactiveDeliveryTargetWithSessionRoute({
+      cfg,
+      agentId: "main",
+      entry: {
+        sessionId: "remembered-discord-owner",
+        updatedAt: 1,
+        chatType: "direct",
+        delivery: {
+          kind: "external",
+          route: {
+            channel: "discord",
+            accountId: "default",
+            target: { to: "user:987654321098765432" },
+          },
+          context: { channel: "discord", accountId: "default", to: "user:987654321098765432" },
+          origin: { provider: "discord", accountId: "default", to: "user:987654321098765432" },
+        },
+      },
+    }),
+  ).toMatchObject({ channel: "discord", to: "user:987654321098765432", chatType: "direct" });
+});
+
 afterEach(() => restoreActivePluginRegistrySnapshot(registrySnapshot));
 
 it("routes a configured owner through the selected account without reusing another account's DM", async () => {
