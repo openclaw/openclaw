@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -77,6 +78,81 @@ suite.define(() => {
       expect(await heldRow.isVisible()).toBe(true);
       expect(await group.getByRole("button", { name: /Cancel|Retry/ }).count()).toBe(0);
       expect(await gateway.getRequests("sessions.list", lastPage)).toHaveLength(retry ? 2 : 1);
+    });
+  });
+
+  it("continues past a hidden flat page when the selected session is outside the roster", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const selected = sessionRow("agent:main:oldest", "Open conversation", 1);
+      const pages = [
+        sessionRow("agent:main:recent", "Recent conversation", 4),
+        sessionRow("agent:main:cron:hidden", "Scheduled run", 3),
+        sessionRow("agent:main:older", "Older conversation", 2),
+      ];
+      const gateway = await installMockGateway(page, {
+        sessions: [selected, ...pages],
+        sessionKey: selected.key,
+        methodResponses: {
+          "sessions.list": {
+            cases: [
+              ...[2, 1, 0].map((offset) => ({
+                match: { source: "sidebar", archived: "all", ...(offset ? { offset } : {}) },
+                response: sessionsListResponse([pages[offset]!], {
+                  offset,
+                  totalCount: pages.length,
+                  hasMore: offset < 2,
+                  nextOffset: offset < 2 ? offset + 1 : null,
+                }),
+              })),
+              { response: sessionsListResponse([selected]) },
+            ],
+          },
+        },
+      });
+      await page.addInitScript(() => {
+        localStorage.setItem("openclaw:sidebar:sessions:grouping", "none");
+        localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "people");
+        localStorage.setItem("openclaw:sidebar:sessions:status-filter", "all");
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, selected.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      await sidebar
+        .locator(`[data-session-key="${selected.key}"] [aria-current="page"]`)
+        .getByText(selected.label, { exact: true })
+        .waitFor();
+      await sidebar.getByText(pages[0]!.label, { exact: true }).waitFor();
+      expect(await sidebar.getByText(pages[2]!.label, { exact: true }).count()).toBe(0);
+      const reads = (offset: number) =>
+        gateway.getRequests("sessions.list", { source: "sidebar", archived: "all", offset });
+      const rawKeys = () =>
+        evaluateControlUiContext(
+          page,
+          ({ sessions }, limit) =>
+            sessions
+              .listSnapshot({
+                source: "sidebar",
+                agentId: "main",
+                archivedFilter: "all",
+                rowMode: "sidebar",
+                excludeDock: true,
+                limit,
+                includeDerivedTitles: true,
+                includeLastMessage: true,
+              })
+              .result?.sessions.map(({ key }) => key),
+          SIDEBAR_SESSION_ROSTER_LIMIT,
+        );
+      await expect.poll(rawKeys).toEqual([pages[0]!.key]);
+      expect(await reads(1)).toHaveLength(0);
+      await sidebar.getByRole("button", { name: "Load more sessions", exact: true }).click();
+      await expect.poll(async () => (await reads(1)).length).toBe(1);
+      await expect
+        .poll(async () => (await reads(2)).length, {
+          message: "Missing continuation past the hidden sidebar page",
+        })
+        .toBe(1);
+      await sidebar.getByText(pages[2]!.label, { exact: true }).waitFor();
+      expect(await reads(1)).toHaveLength(1);
     });
   });
 

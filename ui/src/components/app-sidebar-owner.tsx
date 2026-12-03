@@ -406,12 +406,13 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const mode = this.sidebarAgentsMode;
     const grouping = this.effectiveSessionsGrouping();
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
+    const flatKeys = grouping === "none" ? new Set(readRows().map(({ key }) => key)) : undefined;
     // Server pages include workers and scheduled/system sessions hidden by the
     // sidebar projection. One activation must get past a hidden-only page.
     for (;;) {
       const previous = this.sessionData.sessionsResult;
       const offset = previous?.nextOffset ?? previous?.sessions.length;
-      const known = new Set(previous?.sessions.map(({ key }) => key));
+      const known = flatKeys ?? new Set(previous?.sessions.map(({ key }) => key));
       await this.sessionData.loadMoreSidebarSessions();
       if (
         this.sessionProjection.pages !== pages ||
@@ -424,8 +425,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         return undefined;
       }
       const result = this.sessionData.sessionsResult;
-      const flat = grouping === "none";
-      const needsRow = flat
+      const needsRow = flatKeys
         ? !readRows().some(({ key }) => !known.has(key))
         : pages.groups?.accept(result?.sessions ?? [], known, () =>
             this.zonedVisibleSections(readRows()),
@@ -434,7 +434,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       if (result?.hasMore && !stalled && needsRow) {
         continue;
       }
-      if (flat) {
+      if (flatKeys) {
         break;
       }
       if (!result?.hasMore) {
