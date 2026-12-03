@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getAgentToolAssistantTurnId } from "../../../packages/agent-core/src/tool-execution-context.js";
@@ -568,9 +569,15 @@ export function createGitHubPublishTool(
       }
       // The persisted assistant turn keeps replays stable, even when recovery runs them again.
       const assistantTurnId = getAgentToolAssistantTurnId();
+      const requestKey = assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId;
+      // Preserve accepted keys; only personal receipts reject long provider IDs.
+      const idempotencyKey =
+        input.publisher === "personal" && requestKey.length > 128
+          ? createHash("sha256").update(requestKey).digest("hex")
+          : requestKey;
       const publishParams: SessionGitHubPublishParams = {
         sessionKey: caller.sessionKey,
-        idempotencyKey: assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId,
+        idempotencyKey,
         ...(input.title ? { title: input.title } : {}),
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),

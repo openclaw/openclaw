@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import type { SessionGitHubPublicationResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
@@ -49,6 +50,7 @@ import { SESSIONS_YIELD_ABORT_REASON } from "../embedded-agent-runner/run/attemp
 import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { clearToolSearchCatalog } from "../tool-search.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -223,6 +225,9 @@ it.for([
                   ? { sessionKey, workspacePath: state.workspaceDir }
                   : { sessionKey, action: "prepare_pr" },
           );
+          if (personalPublication) {
+            expect(params.idempotencyKey).toMatch(/^[a-f0-9]{64}$/);
+          }
           expect(getGatewayToolCallerIdentity()?.workspacePrAdoptionSessionId).toBe(sessionId);
           if (localPublication) {
             expect(getGatewayToolCallerIdentity()?.workspacePublicationRunId).toBe(runId);
@@ -509,22 +514,35 @@ it.for([
             surface.tools.find((candidate) => candidate.name === "github_publish"),
             "direct github_publish",
           );
-          const result = await tool.execute(
-            "prepare",
-            personalPublication
-              ? {
-                  publisher: "personal",
-                  title: "Publish the task as its requester",
-                  body: "Explain the completed change and its verification.",
-                }
-              : participantPublication
-                ? {}
-                : localPublication
-                  ? { workspacePath: state.workspaceDir, title: "Publish the task" }
-                  : {
-                      action: "prepare_pr",
-                      pullRequestUrl: "https://github.com/example/repo/pull/1",
-                    },
+          const args = personalPublication
+            ? {
+                publisher: "personal",
+                title: "Publish the task as its requester",
+                body: "Explain the completed change and its verification.",
+              }
+            : participantPublication
+              ? {}
+              : localPublication
+                ? { workspacePath: state.workspaceDir, title: "Publish the task" }
+                : {
+                    action: "prepare_pr",
+                    pullRequestUrl: "https://github.com/example/repo/pull/1",
+                  };
+          const toolCall = {
+            type: "toolCall" as const,
+            id: personalPublication ? `call_${"b".repeat(32)}|fc_${"c".repeat(50)}` : "prepare",
+            name: tool.name,
+            arguments: args,
+          };
+          const result = await runWithAgentToolExecutionContext(
+            {
+              toolCall,
+              assistantMessage: makeAssistantMessageFixture({
+                ...(personalPublication ? { responseId: `resp_${"a".repeat(50)}` } : {}),
+                content: [toolCall],
+              }),
+            },
+            () => tool.execute(toolCall.id, args),
           );
           expect(result.details).toMatchObject({
             status: "started",
