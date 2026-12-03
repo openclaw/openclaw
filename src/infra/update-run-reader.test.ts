@@ -78,8 +78,15 @@ describe("update run history reads", () => {
     ).toSorted((left, right) => right.runId.localeCompare(left.runId));
     for (const run of pending) {
       recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
+      if (run === pending[0]) {
+        recordUpdateRunVerification(run.runId, { noticeDelivered: false }, options);
+        recordUpdateRunStep(run.runId, { step: "notice:activating", status: "skipped" }, options);
+      }
       finishUpdateRun(run.runId, { status: "failed", reason: "interrupted" }, options);
     }
+    expect(getUpdateRun(pending[0]!.runId, options)?.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:activating", status: "skipped" }),
+    );
     for (const noticeDelivered of [true, false]) {
       const run = createUpdateRun({ trigger: "cli" }, options);
       recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
@@ -106,12 +113,6 @@ describe("update run history reads", () => {
         )
       ).map((run) => run.runId),
     ).toEqual([pending[2]!.runId]);
-    recordUpdateRunVerification(pending[0]!.runId, { noticeDelivered: false }, options);
-    recordUpdateRunStep(
-      pending[0]!.runId,
-      { step: "notice:activating", status: "skipped" },
-      options,
-    );
     expect(listUpdateRuns(selection, options).map((run) => run.runId)).toEqual(
       pending.slice(0, 2).map((run) => run.runId),
     );

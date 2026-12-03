@@ -223,6 +223,51 @@ it("observes an active update while historical notice delivery is pending", asyn
   }
 });
 
+it("keeps an active completion behind its activation notice", async () => {
+  openOpenClawStateDatabase();
+  const run = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+  recordUpdateRunPhase(run.runId, "activating");
+  const activation = createDeferredCore();
+  vi.mocked(notifyUpdateRunPhase)
+    .mockReset()
+    .mockImplementation(async (current) => {
+      if (current.phase === "activating") {
+        await activation.promise;
+      } else {
+        recordUpdateRunVerification(current.runId, { noticeDelivered: true });
+      }
+    });
+  const broadcast = vi.fn();
+  watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });
+  try {
+    await vi.waitFor(() =>
+      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "activating" }),
+      ),
+    );
+    finishUpdateRun(run.runId, { status: "succeeded" });
+    wakeUpdateRunWatcher(run.runId);
+    await vi.waitFor(() =>
+      expect(broadcast).toHaveBeenCalledWith(
+        "update.run.changed",
+        expect.objectContaining({ status: "succeeded" }),
+      ),
+    );
+    expect(
+      vi.mocked(notifyUpdateRunPhase).mock.calls.some(([current]) => current.phase === "finished"),
+    ).toBe(false);
+    activation.resolve();
+    await vi.waitFor(() =>
+      expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
+        expect.objectContaining({ phase: "finished" }),
+      ),
+    );
+  } finally {
+    activation.resolve();
+  }
+});
+
 it("recovers a previous notice settled after startup when the current update ends", async () => {
   openOpenClawStateDatabase();
   vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);

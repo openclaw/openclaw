@@ -41,6 +41,7 @@ export function startUpdateRunWatcher(params: {
     | { runId: string; revision?: number; phase?: UpdateRunPhase; sentinelDeadline?: number }
     | undefined;
   let notices = Promise.resolve();
+  const activeNoticeRuns = new Set<string>();
   let reconciled: UpdateRunRecord[] = [];
   let polling = false;
   let pollAgain = false;
@@ -67,6 +68,7 @@ export function startUpdateRunWatcher(params: {
               pendingNotice: true,
               limit: 1,
               before,
+              ...(activeNoticeRuns.size ? { excludeRunIds: [...activeNoticeRuns] } : {}),
             });
             if (!run || work.isClosing) {
               break;
@@ -75,6 +77,13 @@ export function startUpdateRunWatcher(params: {
             const { notifyUpdateRunPhase } = await import("./update-run-notice.runtime.js");
             if (work.isClosing) {
               break;
+            }
+            // A query may finish while an active scan is still admitting its notice.
+            if (
+              activeNoticeRuns.has(run.runId) ||
+              (watched?.runId === run.runId && watched.phase !== "finished")
+            ) {
+              continue;
             }
             try {
               await notifyUpdateRunPhase(run);
@@ -214,8 +223,9 @@ export function startUpdateRunWatcher(params: {
           (step) => step.step === "notice:ack" && step.status === "completed",
         );
         if (run.phase === "activating" || (terminal && acknowledged)) {
-          notices = work.track(() =>
-            notices
+          const previousNotices = notices;
+          const noticeWork = work.track(() =>
+            previousNotices
               .then(async () => {
                 if (work.isClosing) {
                   return;
@@ -229,6 +239,16 @@ export function startUpdateRunWatcher(params: {
                 params.log.warn(`update run notice failed: ${formatErrorMessage(error)}`);
               }),
           );
+          notices = noticeWork;
+          activeNoticeRuns.add(run.runId);
+          const releaseNoticeRuns = () => {
+            // The entire active chain owns its runs until the last milestone settles.
+            if (notices === noticeWork) {
+              activeNoticeRuns.clear();
+              recoverPendingNotices();
+            }
+          };
+          void noticeWork.then(releaseNoticeRuns, releaseNoticeRuns);
         }
         if (terminal) {
           recoverPendingNotices();

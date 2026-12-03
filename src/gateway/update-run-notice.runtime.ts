@@ -100,7 +100,7 @@ export async function createUpdateRunNotifier(
           ? run.verification.noticeDelivered === true || noticeStep?.status === "completed"
           : noticeStep?.status === "completed";
       if (recorded || noticeStep?.status === "skipped") {
-        return { delivered: false, owned: recorded };
+        return { delivered: false, owned: recorded || kind === "finished" };
       }
       const recordNoticeStep = (status: "completed" | "skipped", detail?: string) =>
         recordUpdateRunStep(
@@ -169,7 +169,8 @@ export async function createUpdateRunNotifier(
       if (currentTarget.kind === "none") {
         await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
         await recordNoticeStep("skipped", currentTarget.reason);
-        return { delivered: false, owned: false };
+        // A recorded final skip settles the obligation without claiming a send.
+        return { delivered: false, owned: kind === "finished" };
       }
       // Admission, the watcher, and successor startup share permanent delivery
       // ownership. A repeated phase or sentinel revision cannot send a fifth message.

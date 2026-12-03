@@ -287,7 +287,11 @@ describe("host-owned update notices", () => {
         }),
       ).toMatchObject({ ok: true });
       const notify = await createUpdateRunNotifier(initial, () => ({}), {});
-      expect(await notify(finished, "finished")).toEqual({ delivered: terminal, owned: terminal });
+      if (terminal) {
+        expect(await notify(finished, "finished")).toEqual({ delivered: true, owned: true });
+      } else {
+        expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: false });
+      }
       expect(getUpdateRun(initial.runId)?.verification.noticeDelivered === true).toBe(terminal);
       expect(await messages()).toMatchObject([assistantMessage(previousText)]);
     },
