@@ -25,3 +25,38 @@ export function getSlackChannelPolicyKeys(accountId: string, channelId?: string 
   const bindings = slackChannelPolicyBindings.get(normalizeAccountId(accountId));
   return [...(bindings ?? [])].filter(([, resolvedId]) => resolvedId === id).map(([key]) => key);
 }
+
+/**
+ * Effective channel entries: each resolved name key is merged under its channel ID.
+ * The channel-ID entry wins field by field, then bound keys in config order.
+ */
+export function mergeSlackBoundChannelEntries<T extends object>(
+  channels: Record<string, T> | undefined,
+  bindings: ReadonlyMap<string, string> | undefined,
+): Record<string, T> | undefined {
+  if (!channels) {
+    return channels;
+  }
+  let merged = channels;
+  for (const [key, id] of bindings ?? []) {
+    // A binding whose key left the config must not create an empty, allowing entry.
+    if (!Object.hasOwn(channels, key)) {
+      continue;
+    }
+    merged = merged === channels ? { ...channels } : merged;
+    const channelId = id.toUpperCase();
+    merged[channelId] = Object.assign({}, channels[key], merged[channelId]);
+  }
+  return merged;
+}
+
+/** Channel entries as the account's monitor resolved them; inbound and actions share this view. */
+export function resolveSlackBoundChannelEntries<T extends object>(
+  accountId: string,
+  channels: Record<string, T> | undefined,
+): Record<string, T> | undefined {
+  return mergeSlackBoundChannelEntries(
+    channels,
+    slackChannelPolicyBindings.get(normalizeAccountId(accountId)),
+  );
+}

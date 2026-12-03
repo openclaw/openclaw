@@ -7,6 +7,7 @@ import type { SlackActionContext } from "./action-runtime.js";
 import { handleSlackAction, slackActionRuntime } from "./action-runtime.js";
 import { sendSlackMessage as sendSlackMessageThroughPublicOwner } from "./actions.js";
 import { parseSlackBlocksInput } from "./blocks-input.js";
+import { setSlackChannelPolicyBindings } from "./channel-policy-state.js";
 import { registerSlackInstallationState } from "./installation-identity-state.js";
 import type { SlackSendResult } from "./send-results.js";
 import { buildSlackThreadingToolContext } from "./threading-tool-context.js";
@@ -101,6 +102,7 @@ afterEach(() => {
   for (const installation of installations.splice(0)) {
     installation.release();
   }
+  setSlackChannelPolicyBindings("default", new Map());
 });
 const scopedOptions = () => ({ cfg, teamId: "T123" });
 
@@ -843,6 +845,39 @@ it.each([
     expect(resolveSlackConversationName).not.toHaveBeenCalled();
   }
   expect(readSlackMessages).not.toHaveBeenCalled();
+});
+
+it.each([
+  { groupPolicy: "allowlist", channels: { "*": {}, "#hr-private": { enabled: false } } },
+  { groupPolicy: "open", channels: { "#hr-private": { enabled: false } } },
+])(
+  "refuses reads of a channel disabled by a resolved name key under $groupPolicy",
+  async (overrides) => {
+    cfg = slackConfig(overrides);
+    setSlackChannelPolicyBindings("default", new Map([["#hr-private", "C0HRPRIV001"]]));
+    for (const channelId of ["C0HRPRIV001", "c0hrpriv001"]) {
+      await expect(act({ action: "readMessages", channelId }, trustedContext)).rejects.toThrow(
+        "Slack read target channel is not allowed.",
+      );
+    }
+    expect(readSlackMessages).not.toHaveBeenCalled();
+  },
+);
+
+it("admits a channel through a resolved name key only while that key is configured", async () => {
+  readSlackMessages.mockResolvedValueOnce({ messages: [], hasMore: false });
+  setSlackChannelPolicyBindings("default", new Map([["#eng", "C0ENG000001"]]));
+  const read = { action: "readMessages", channelId: "C0ENG000001" };
+
+  cfg = slackConfig({ groupPolicy: "allowlist", channels: { "#eng": { enabled: true } } });
+  await act(read, trustedContext);
+  expect(readSlackMessages.mock.calls[0]?.[0]).toBe("C0ENG000001");
+
+  cfg = slackConfig({ groupPolicy: "allowlist", channels: { C123: { enabled: true } } });
+  await expect(act(read, trustedContext)).rejects.toThrow(
+    "Slack read target channel is not allowed.",
+  );
+  expect(readSlackMessages).toHaveBeenCalledOnce();
 });
 
 it("fails closed for read-like Slack actions when provider config is missing", async () => {
