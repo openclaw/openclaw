@@ -500,52 +500,93 @@ it("keeps independent and forked work with its owner, including embedded search 
     }
   }));
 
-it("credits a readable plugin worker's recorded requester across controllers and agents", () =>
+it("credits only the current registered requester across controllers, agents and transcript rollovers", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {}, work: {} } } };
     setRuntimeConfigSnapshot(cfg);
     const context = requestContext(cfg);
     const owner = ensureProfileForEmail("plugin-owner@example.test").id;
-    const outsider = ensureProfileForEmail("plugin-outsider@example.test").id;
+    const controllerOwner = ensureProfileForEmail("plugin-controller@example.test").id;
     const now = Date.now();
     const requester = mainScope("telegram:direct:123");
     const controller = { agentId: "work", sessionKey: "agent:work:main" };
     const child = { agentId: "work", sessionKey: "agent:work:subagent:plugin-completion" };
     replaceSessionEntrySync(requester, profileEntry("requester", now, owner));
-    replaceSessionEntrySync(controller, profileEntry("controller", now, owner));
+    replaceSessionEntrySync(controller, profileEntry("controller", now, controllerOwner));
     replaceSessionEntrySync(child, {
       ...profileEntry("plugin-child", now, owner),
+      lifecycleRevision: "first-transcript",
       visibility: "draft",
     });
     const run = createSubagentRunRecord({
       runId: "plugin-spawn",
       childAgentId: "work",
       childSessionKey: child.sessionKey,
+      childSessionIdentity: { sessionId: "plugin-child", lifecycleRevision: "first-transcript" },
       requesterSessionKey: requester.sessionKey,
       requesterAgentId: "main",
       requesterStorePath: resolvePhysicalSessionStorePath({ agentId: "main" }, cfg),
       controllerSessionKey: controller.sessionKey,
       startedAt: now,
     });
-    const assertRequester = async (viewer: string, running: number) => {
+    const assertCounts = async (
+      viewer: string,
+      requesterRunning: number,
+      controllerRunning = 0,
+    ) => {
       const result = await listSessions({
         client: identifiedClient(viewer),
         context,
-        request: { agentId: "main", includeOwnerSessionCounts: true },
+        request: { includeOwnerSessionCounts: true, excludeSubagents: true },
       });
-      expect.soft(result.ownerSessionCounts).toEqual([count(owner, 1, running)]);
+      expect
+        .soft(result.ownerSessionCounts)
+        .toEqual(
+          [
+            count(owner, 1, requesterRunning),
+            count(controllerOwner, 1, controllerRunning),
+          ].toSorted(byProfile),
+        );
     };
     try {
       retainRun(run);
-      await assertRequester(owner, 1);
-      await assertRequester(outsider, 0);
+      startRun(run.runId, child.sessionKey, "work");
+      await assertCounts(owner, 1);
+      await assertCounts(controllerOwner, 0);
+      clearAgentRunContext(run.runId);
       finishRun(run);
-      await assertRequester(owner, 0);
+      await assertCounts(owner, 0);
       startRun("plugin-follow-up", child.sessionKey, "work");
-      await assertRequester(owner, 1);
-      await assertRequester(outsider, 0);
-    } finally {
+      await assertCounts(owner, 1);
+      await assertCounts(controllerOwner, 0);
       clearAgentRunContext("plugin-follow-up");
+      // The same physical chat gets a new transcript. Only a new registration changes the requester.
+      replaceSessionEntrySync(child, {
+        ...profileEntry("rolled-transcript", now + 1, owner),
+        lifecycleRevision: "next-transcript",
+        visibility: "draft",
+      });
+      startRun("rolled-follow-up", child.sessionKey, "work");
+      await assertCounts(owner, 1);
+      retainRun(
+        createSubagentRunRecord({
+          runId: "reassigned-plugin",
+          generation: 2,
+          createdAt: now + 2,
+          childAgentId: "work",
+          childSessionKey: child.sessionKey,
+          requesterAgentId: "work",
+          requesterSessionKey: controller.sessionKey,
+          requesterStorePath: resolvePhysicalSessionStorePath({ agentId: "work" }, cfg),
+          controllerSessionKey: controller.sessionKey,
+        }),
+      );
+      await assertCounts(owner, 0, 1);
+    } finally {
+      clearAgentRunContext(run.runId);
+      clearAgentRunContext("rolled-follow-up");
+      clearAgentRunContext("plugin-follow-up");
+      subagentRuns.delete("reassigned-plugin");
       subagentRuns.delete(run.runId);
     }
   }));

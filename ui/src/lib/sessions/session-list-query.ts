@@ -370,8 +370,6 @@ function sessionListSnapshotMatcher(payload: unknown) {
   const info = parsed?.[0];
   const event = parsed?.[1] ?? asOptionalRecord(payload);
   const source = parsed?.[2];
-  const executionWithoutAncestry =
-    !Array.isArray(event?.ancestorSessions) && changesOwnerExecution(info?.reason, event?.phase);
   const matchesAgent = sessionListAgentMatcher(
     info?.agentId ??
       parseAgentSessionKey(info?.key)?.agentId ??
@@ -383,6 +381,16 @@ function sessionListSnapshotMatcher(payload: unknown) {
     source?.parentSessionKey,
     event?.parentSessionKey,
   ];
+  // A patch reports the current sidebar placement, without listing the fields that changed.
+  // Persistent workers can leave or rejoin their requester's running total when promoted or nested.
+  const possibleWorkerPlacement =
+    info?.reason === "patch" &&
+    !isSubagentSessionKey(info.key) &&
+    typeof source?.sidebarRoot === "boolean" &&
+    (source.sidebarRoot || owners.some((owner) => typeof owner === "string" && owner.length > 0));
+  const countWithoutAncestry =
+    !Array.isArray(event?.ancestorSessions) &&
+    (possibleWorkerPlacement || changesOwnerExecution(info?.reason, event?.phase));
   return (scope: SessionListScope, result?: SessionsListResult | null): boolean => {
     const parent = scope.spawnedBy;
     if (parent && info && areUiSessionKeysEquivalent(info.key, parent)) {
@@ -390,7 +398,7 @@ function sessionListSnapshotMatcher(payload: unknown) {
     }
     if (!matchesAgent(scope.agentId)) {
       // A worker may contribute to a different agent's owner count through an unreported ancestor.
-      return scope.includeOwnerSessionCounts === true && executionWithoutAncestry;
+      return scope.includeOwnerSessionCounts === true && countWithoutAncestry;
     }
     if (!parent || !info) {
       return true;

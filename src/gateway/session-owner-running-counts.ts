@@ -95,7 +95,9 @@ export function projectSessionOwnerRunningCounts(
       return [];
     }
     const { parents, requester } = links(child, run);
+    // A registered worker reports to its requester; its controller may only route execution.
     const durable =
+      !run &&
       execution &&
       resolveSessionChildOwners({
         key: child.key,

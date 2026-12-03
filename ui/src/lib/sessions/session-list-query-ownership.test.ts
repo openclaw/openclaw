@@ -345,3 +345,31 @@ it("refreshes the owner count when only the child's registration changes from ac
     ),
   ).toBe(false);
 });
+
+it("refreshes a cross-agent owner's count on worker promotion when the gateway omits ancestry", () => {
+  const requester = row("dashboard:requester", { agentId: "main" });
+  const worker = sessionRow("agent:research:dashboard:worker", {
+    agentId: "research",
+    sidebarRoot: true,
+    hasActiveRun: true,
+    spawnedBy: requester.key,
+    controlOwnerSessionKey: "agent:research:missing-controller",
+  });
+  const event = { reason: "patch", agentId: worker.agentId, session: worker };
+  const query = { agentId: "main", includeOwnerSessionCounts: true };
+  const result = sessionsResult([requester]);
+  const matches = sessionListEventMatcher(event);
+  expect(matches(query, result)).toBe(true);
+  expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+  expect(matches({ agentId: "main" }, result)).toBe(false);
+  expect(sessionListEventMatcher({ ...event, ancestorSessions: [] })(query, result)).toBe(false);
+  expect(sessionListEventMatcher({ ...event, reason: "title" })(query, result)).toBe(false);
+  expect(
+    sessionListEventMatcher({ ...event, session: { ...worker, sidebarRoot: false } })(
+      query,
+      result,
+    ),
+  ).toBe(true);
+  const unrelated = sessionRow("agent:research:dashboard:ordinary", { sidebarRoot: false });
+  expect(sessionListEventMatcher({ ...event, session: unrelated })(query, result)).toBe(false);
+});
