@@ -43,6 +43,7 @@ const representativeCorpusIds = new Set([
   "retry-429-insufficient-quota-short",
   "billing-cloudflare-521",
   "retry-http-500",
+  "retry-http2-502",
   "openrouter-missing-model",
   "billing-claude-conversation-missing",
   "patterns-html-407",
