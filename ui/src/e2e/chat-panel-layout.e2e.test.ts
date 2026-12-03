@@ -249,7 +249,7 @@ suite.define(() => {
           });
         }
         const lineOffset = await divider.evaluate((el) =>
-          parseFloat(getComputedStyle(el, "::after").left),
+          Number.parseFloat(getComputedStyle(el, "::after").left),
         );
         expect(grip.x + lineOffset).toBeCloseTo(scroll.x + scroll.width, 0);
         expect(grip.x + grip.width).toBeCloseTo(side.x, 0);
