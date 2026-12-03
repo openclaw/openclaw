@@ -58,6 +58,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       `Unprompted and silently, save what the user will still want known after this task ends: their decisions with rationale, preferences, corrections to your work, commitments, explicit remember requests, and final outcomes (something done, chosen, finished, cancelled or abandoned). Prefer what the user said over what you observed or did; save your own observations only when they are such an outcome. Do not save progress toward an outcome (steps taken, intermediate results, routine waiting, or an "as of" snapshot of something still changing) as claims or page content; the conversation already holds it. Constraints and blockers the user states, and anything they ask you to remember, still count.`,
     );
   }
+  // On ecf62e75dd88, saving the Orchid all-clear as a new claim left the old hold in current search.
   if (tools.has("knowledge_correct")) {
     lines.push(
       "When the user explicitly replaces a saved claim, including lifting a hold, use knowledge-correct: identify the exact claim for the same task and subject, then use knowledge_correct with its current revision/hash and the new statement as evidence. Ask if ambiguous; do not append a parallel claim.",
