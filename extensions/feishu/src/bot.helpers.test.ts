@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildFeishuAgentBody } from "./bot-agent-body.js";
 import { resolveBroadcastAgents } from "./bot-broadcast.js";
-import { parseMessageContent } from "./bot-content.js";
+import { normalizeFeishuCommandProbeBody, parseMessageContent } from "./bot-content.js";
 import { parseFeishuMessageEvent, type FeishuMessageEvent } from "./bot.js";
 import { createFeishuTestEvent } from "./bot.test-support.js";
 import { parseMergeForwardContent } from "./message-content.js";
@@ -214,4 +214,11 @@ describe("Feishu inbound mentions", () => {
     });
     expect(parseFeishuMessageEvent(event).content).toBe(expected);
   });
+});
+
+it("removes valid transport mentions without swallowing preceding literal tag fragments", () => {
+  expect(normalizeFeishuCommandProbeBody('<at id="bot">Bot</at> /help')).toBe("/help");
+  expect(normalizeFeishuCommandProbeBody('<at literal <at id="bot">Bot</at> /help')).toBe(
+    "<at literal /help",
+  );
 });
