@@ -1000,24 +1000,34 @@ describe("Subagents panel data ownership", () => {
     expect(reads).toBe(2);
   });
 
-  it("retains observed calls when the inspected run settles after returning to the list", async () => {
-    let row = runningChild("settling", { lastRunId: "run-1" });
-    let reads = 0;
-    const f = rowFixture(
-      () => row,
-      () => {
-        reads++;
-        return history(row, 2);
-      },
-    );
-    await inspectMetrics(f, row, () => view(f)?.callCount?.exact === true);
-    f.data.inspect(null);
-    row = { ...row, status: "done", hasActiveRun: false, activeRunIds: [] };
-    await f.data.refresh();
-    expect(view(f)?.session.status).toBe("done");
-    expect(view(f)?.callCount).toEqual({ count: 2, exact: false });
-    expect(reads).toBe(1);
-  });
+  it.each([false, true])(
+    "retains observed calls across the two-window handoff only for the same transcript (replacement: %s)",
+    async (replacement) => {
+      let row = runningChild("settling", { lastRunId: "run-1" });
+      let reads = 0;
+      const f = fixture(
+        ({ subagentView }) =>
+          page((subagentView === "working") === (row.status === "running") ? [row] : []),
+        () => {
+          reads++;
+          return history(row, 2);
+        },
+      );
+      await inspectMetrics(f, row, () => view(f)?.callCount?.exact === true);
+      f.data.inspect(null);
+      row = {
+        ...row,
+        sessionId: replacement ? "successor" : row.sessionId,
+        status: "done",
+        hasActiveRun: false,
+        activeRunIds: [],
+      };
+      await f.data.refresh();
+      expect(view(f)?.session.status).toBe("done");
+      expect(view(f)?.callCount).toEqual(replacement ? undefined : { count: 2, exact: false });
+      expect(reads).toBe(1);
+    },
+  );
 
   it.each(["parent", "connection"])(
     "rejects late history after %s retirement",

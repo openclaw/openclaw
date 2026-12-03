@@ -102,6 +102,8 @@ type DetailConfirmation = {
 };
 
 type Metrics = SubagentActivitySnapshot & {
+  sessionId?: string;
+  parentKey?: string;
   history: "unread" | "ready" | "failed";
   historyRevision?: string;
   countOnly?: Set<string>;
@@ -394,11 +396,13 @@ export class SubagentsPanelData {
       const row = placement.session;
       this.placements.set(row.key, placement);
       const held = previous.get(row.key);
-      previous.delete(row.key);
       const sameRun = held && runIdentity(held) === runIdentity(row);
-      if (!sameRun) {
-        const metrics = this.metrics.get(row.key);
-        if (metrics && row.sessionId && row.sessionId === held?.sessionId) {
+      const metrics = this.metrics.get(row.key);
+      if (metrics) {
+        metrics.parentKey = placement.parentKey;
+      }
+      if (!sameRun && metrics) {
+        if (row.sessionId && row.sessionId === metrics.sessionId) {
           // Call counts span runs of the same transcript; the current step does not.
           this.endMetricCoverage(metrics);
         } else {
@@ -412,8 +416,14 @@ export class SubagentsPanelData {
           row.runtimeSampledAt ?? (sameSample ? held.runtimeSampledAt : undefined) ?? sampledAt,
       });
     });
-    for (const removedKey of previous.keys()) {
-      this.metrics.delete(removedKey);
+    // A settling child can leave Working before the same branch publishes Finished.
+    for (const [key, metrics] of this.metrics) {
+      if (
+        !this.placements.has(key) &&
+        (snapshot.error || !this.children?.isRevalidating(metrics.parentKey))
+      ) {
+        this.metrics.delete(key);
+      }
     }
     this.checkInspectedMembership();
     this.syncNarration();
@@ -677,12 +687,15 @@ export class SubagentsPanelData {
     metrics.history = "unread";
   }
 
-  private metricsFor(key: string): Metrics {
+  private metricsFor(row: GatewaySessionRow): Metrics {
+    const key = row.key;
     const held = this.metrics.get(key);
     if (held) {
       return held;
     }
     const metrics: Metrics = {
+      sessionId: row.sessionId,
+      parentKey: this.placements.get(key)?.parentKey,
       calls: new Map(),
       complete: false,
       history: "unread",
@@ -699,7 +712,7 @@ export class SubagentsPanelData {
       this.inspectedKey && !this.input?.mobile
         ? this.sessions.find((candidate) => candidate.key === this.inspectedKey)
         : undefined;
-    const metrics = row && this.metricsFor(row.key);
+    const metrics = row && this.metricsFor(row);
     if (this.metricsRead) {
       if (this.metricsRead.metrics === metrics) {
         return;
@@ -863,7 +876,7 @@ export class SubagentsPanelData {
         if (row) {
           this.metrics.delete(row.key);
           if (this.inspectedKey === row.key) {
-            this.metricsFor(row.key).historyRevision = historyRevision(event);
+            this.metricsFor(row).historyRevision = historyRevision(event);
           }
           this.readMetrics();
           this.publish();
@@ -901,7 +914,7 @@ export class SubagentsPanelData {
       this.narration.handleEvent(event);
       return;
     }
-    const metrics = this.metricsFor(row.key);
+    const metrics = this.metricsFor(row);
     const fallback =
       !metrics.liveToolObserved && metrics.tool && !this.narration.read().tools.has(row.key);
     const activity = readSidebarToolActivity(stream, payload.data, metrics.tool);
