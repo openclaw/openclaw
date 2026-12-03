@@ -124,6 +124,26 @@ export const CRON_REBIND_RUNTIME_USAGE =
   "Rebinding the runtime needs an agent-turn automation with a recorded account, or an edit with --model <provider/model>@<profileId>.";
 
 /**
+ * The agent and conversation an agent-turn job runs in, as creation resolves them: a main-session
+ * job runs as its own agent in that agent's canonical main conversation.
+ */
+function resolveCronAgentTurnExecutionTarget(job: CronStoredJob, cfg: OpenClawConfig) {
+  const main = job.sessionTarget === "main";
+  const agentId = resolveCronJobEffectiveAgentId(
+    main ? { agentId: job.agentId } : job,
+    tryResolveAmbientOwnerAgentId(cfg),
+  );
+  const executionKey = main
+    ? resolveCanonicalMainSessionKey({
+        agentId,
+        mainKey: cfg.session?.mainKey,
+        sessionScope: cfg.session?.scope,
+      })
+    : resolveCronSessionTargetSessionKey(job.sessionTarget);
+  return { agentId, executionKey };
+}
+
+/**
  * Re-resolve only the runtime of a recorded account. The job keeps its model, account and
  * account source, so the edit changes where the job runs, not who it runs for.
  */
@@ -131,22 +151,13 @@ async function captureCronRebindRuntimeOnly(
   nextJob: CronStoredJob,
   cfg: OpenClawConfig,
   caller: InferenceCaller,
-  agentId: string,
 ) {
   const recorded = nextJob.inferenceBinding;
   if (!recorded || nextJob.payload.kind !== "agentTurn") {
     throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
   }
-  // Resolve the execution target as creation does: a main-session job runs in the agent's
-  // canonical main conversation, which carries its model and runtime overrides.
-  const executionKey =
-    nextJob.sessionTarget === "main"
-      ? resolveCanonicalMainSessionKey({
-          agentId,
-          mainKey: cfg.session?.mainKey,
-          sessionScope: cfg.session?.scope,
-        })
-      : resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
+  // The job's conversation carries the model and runtime overrides its runs use.
+  const { agentId, executionKey } = resolveCronAgentTurnExecutionTarget(nextJob, cfg);
   const executionEntry = executionKey
     ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId }))?.entry
     : undefined;
@@ -230,16 +241,7 @@ export async function captureCronUpdatedInferenceBinding(
     throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
   }
   if (options.rebindRuntime && model === undefined) {
-    return captureCronRebindRuntimeOnly(
-      nextJob,
-      cfg,
-      caller,
-      // A main-session job runs as its own agent, as at creation.
-      resolveCronJobEffectiveAgentId(
-        nextJob.sessionTarget === "main" ? { agentId: nextJob.agentId } : nextJob,
-        tryResolveAmbientOwnerAgentId(cfg),
-      ),
-    );
+    return captureCronRebindRuntimeOnly(nextJob, cfg, caller);
   }
   if (
     nextJob.runtimeAuthority !== undefined ||
@@ -249,7 +251,15 @@ export async function captureCronUpdatedInferenceBinding(
   }
   // The owner the job runs as. Cron's default is the ambient owner (configured system agent),
   // read from config because the lazy cron service has no default before it loads.
-  const agentId = resolveCronJobEffectiveAgentId(nextJob, tryResolveAmbientOwnerAgentId(cfg));
+  // A rebind resolves the job's own execution target, as creation does, so a main-session job
+  // sees its main conversation's runtime override. Other edits keep their existing target rule.
+  const rebindTarget =
+    options.rebindRuntime && nextJob.payload.kind === "agentTurn"
+      ? resolveCronAgentTurnExecutionTarget(nextJob, cfg)
+      : undefined;
+  const agentId =
+    rebindTarget?.agentId ??
+    resolveCronJobEffectiveAgentId(nextJob, tryResolveAmbientOwnerAgentId(cfg));
   const selection = model
     ? resolveSimpleCompletionSelectionForAgent({ cfg, agentId, modelRef: model })
     : null;
@@ -327,7 +337,9 @@ export async function captureCronUpdatedInferenceBinding(
       : nextJob.inferenceBinding?.runtime;
   const executionKey = systemEventAccountEdit
     ? "main"
-    : resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
+    : rebindTarget
+      ? rebindTarget.executionKey
+      : resolveCronSessionTargetSessionKey(nextJob.sessionTarget);
   const executionEntry = executionKey
     ? (await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: executionKey, agentId }))?.entry
     : undefined;

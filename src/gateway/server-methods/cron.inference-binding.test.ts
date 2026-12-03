@@ -272,6 +272,49 @@ describe("cron handler inference binding persistence", () => {
     },
   );
 
+  it("rebinds a main job with an explicit account onto its main conversation's runtime", async ({
+    fixture,
+  }) => {
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
+    const agents = fixture.getConfig().agents!;
+    fixture.publish({
+      agents: {
+        ...agents,
+        defaults: {
+          ...agents.defaults,
+          models: { "openai/gpt-4.1": { agentRuntime: { id: "codex" } } },
+        },
+      },
+    });
+    const model = `openai/gpt-4.1@${subscriptionId}`;
+    await fixture.invoke("cron.add", modelParams(model, "main"));
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ profileId: subscriptionId, runtime: "codex" });
+
+    // The model's configured route stays on Codex; the main conversation now runs on OpenClaw.
+    await upsertSessionEntryCore(
+      { sessionKey: "agent:main:main", agentId: "main" },
+      { sessionId: "synthetic-main-session", updatedAt: 1, agentRuntimeOverride: "openclaw" },
+    );
+    await fixture.invoke("cron.update", {
+      id: created.id,
+      patch: { payload: { kind: "agentTurn", model } },
+      rebindRuntime: true,
+    });
+
+    expect((await fixture.reload()).inferenceBinding).toMatchObject({
+      profileId: subscriptionId,
+      runtime: "openclaw",
+    });
+  });
+
   it("refuses a runtime rebind for an automation without a recorded account", async ({
     fixture,
   }) => {
