@@ -96,7 +96,9 @@ Classify a failure before changing Git state:
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
   Change independent P only when needed; preserve original producer identities.
-- Stale notes on an already signed regular stable tag: regenerate the notes and
+- Stale notes on an already signed regular stable tag (first seen in the
+  [2026.12.2 recovery](https://github.com/openclaw/openclaw/pull/211596) after
+  [#211194](https://github.com/openclaw/openclaw/pull/211194)): regenerate the notes and
   contribution record for the exact tagged SHA, land them on main, and pin the
   publisher to that reviewed tooling commit. Preflight, stable carry, and GitHub
   rendering use the repaired notes only when the record names the exact signed
