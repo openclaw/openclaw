@@ -2,8 +2,7 @@ import Testing
 import UIKit
 @testable import OpenClawChatUI
 
-/// A send with the keyboard down holds the new turn (`.turn`). Its row's marker registers after
-/// the layout pass that added the row; that pass found no row to place.
+/// Exercise follow and row navigation through the native collection view.
 @MainActor
 struct ChatReadingPositionSendTests {
     private final class Source: NSObject, UICollectionViewDataSource {
@@ -35,7 +34,7 @@ struct ChatReadingPositionSendTests {
         }
     }
 
-    @Test func readerAtBottomStaysPutAsReplyGrowsAndFinishes() {
+    @Test func replyGrowthDoesNotSnapToTheBottomInOneLayoutPass() async throws {
         let layout = UICollectionViewFlowLayout()
         layout.itemSize = CGSize(width: 390, height: 80)
         layout.minimumLineSpacing = 0
@@ -64,14 +63,16 @@ struct ChatReadingPositionSendTests {
         collection.insertItems(at: (12..<17).map { IndexPath(item: $0, section: 0) })
         collection.layoutIfNeeded()
         #expect(collection.contentSize.height - collection.bounds.height >= start + 390)
-        #expect(abs(collection.contentOffset.y - start) <= 0.5)
-        // A final row replaces the working indicator and publishes the rest of the reply.
-        position.workingRowOnly = false
-        source.count += 1
-        collection.insertItems(at: [IndexPath(item: 17, section: 0)])
-        collection.layoutIfNeeded()
-        #expect(abs(collection.contentOffset.y - start) <= 0.5)
-        #expect(collection.largestForwardStep <= 0.5)
+        // The first layout must make room for the live row before the display link can fire.
+        #expect(collection.contentOffset.y > start + 1)
+        #expect(collection.contentOffset.y - start <= collection.bounds.height / 30 + 1)
+        let bottom = collection.contentSize.height - collection.bounds.height
+        let deadline = ContinuousClock.now + .seconds(3)
+        while collection.contentOffset.y < bottom - 1, deadline > .now {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(abs(collection.contentOffset.y - bottom) <= 1)
+        #expect(collection.largestForwardStep <= collection.bounds.height / 30 + 1)
     }
 
     @Test func `a sent turn whose row registers after the layout pass is placed in the next pass`() {

@@ -129,8 +129,7 @@ struct ChatNativeTranscriptRows<Content: View>: View {
         .background(ChatReadingRowMarker(
             key: key,
             owner: self.readingPosition,
-            isLiveAnswer: cell.id == .live,
-            contentTopInset: top))
+            isLiveAnswer: cell.id == .live))
         .environment(\.openClawReadingAnswerRun, key.answerRun)
     }
 }

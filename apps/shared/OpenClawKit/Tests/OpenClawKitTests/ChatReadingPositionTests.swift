@@ -33,11 +33,12 @@ struct ChatReadingPositionTests {
 
     // MARK: Streaming
 
-    @Test func `opening history at the bottom does not follow the next reply`() {
+    @Test func `opening history at the bottom follows the next reply`() {
         var policy = ChatReadingPolicy()
         let row = Self.row(Self.key(), y: 400)
         #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1000), top: row) == nil)
-        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1100), rows: [row]) == nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1100), rows: [row]) ==
+            ChatReadingWrite(y: 500, reason: .follow))
     }
 
     @Test func `streaming while reading moves nothing`() {
@@ -80,18 +81,18 @@ struct ChatReadingPositionTests {
             ChatReadingWrite(y: 1400, reason: .follow))
     }
 
-    @Test func `the sent turn starts 28 points under the header`() {
+    @Test func `an explicit turn target sits above the composer`() {
         var policy = ChatReadingPolicy()
         let turnID = UUID()
         let turn = Self.row(.cell(.row(turnID)), y: 1200, height: 100)
         policy.setMode(.turn(turnID))
         // Not laid out yet: wait for the pass that places it.
         #expect(Self.layout(&policy, Self.geometry(offset: 0, content: 2000)) == nil)
-        // 1200 - 28, independent of the viewport and bubble height.
+        // Row bottom plus space for activity, less viewport height.
         #expect(Self.layout(&policy, Self.geometry(offset: 0, content: 2000), rows: [turn]) ==
-            ChatReadingWrite(y: 1172, reason: .turn))
+            ChatReadingWrite(y: 796, reason: .turn))
         // The reply growing below keeps it there without another write.
-        #expect(Self.layout(&policy, Self.geometry(offset: 1172, content: 2400), rows: [turn]) == nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 796, content: 2400), rows: [turn]) == nil)
     }
 
     @Test func `a turn near the end is clamped to the bottom until the reply fills in`() {

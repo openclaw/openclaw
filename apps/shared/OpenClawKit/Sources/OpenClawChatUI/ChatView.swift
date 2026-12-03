@@ -416,7 +416,7 @@ extension OpenClawChatView {
         guard self.scroll.isAtLiveEdge != isAtLiveEdge else { return }
         self.scroll.isAtLiveEdge = isAtLiveEdge
         #if os(iOS)
-        self.scroll.hasNewerContentBelow = !isAtLiveEdge
+        self.scroll.hasNewerContentBelow = !isAtLiveEdge && self.scroll.followTarget != .latest
         #else
         guard self.hasPerformedInitialScroll else { return }
         if isAtLiveEdge, !self.scroll.isUserScrolling, !self.isFollowingTurn, self.searchMessageID == nil {
@@ -591,7 +591,7 @@ extension OpenClawChatView {
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.readerHistorySnapshot = nil
             self.scroll.hasNewerContentBelow = false
-            // Position the input on send. The reply grows below it without navigating again.
+            // Sending returns to the live edge; a later scroll away belongs to the reader.
             self.dismissKeyboardIfNeeded()
             self.scroll.readingPosition.turnSent(in: self.viewModel.transcriptMessages)
         }
@@ -674,8 +674,9 @@ extension OpenClawChatView {
             self.scroll.isUserScrolling = false
             #if os(iOS)
             self.scroll.readingPosition.readerSettled()
-            self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
-            if self.scroll.isAtLiveEdge { self.readerHistorySnapshot = nil }
+            let follows = self.scroll.followTarget == .latest
+            self.scroll.hasNewerContentBelow = !follows
+            if follows { self.readerHistorySnapshot = nil }
             #else
             if self.scroll.isAtLiveEdge { self.scroll.followTarget = .latest }
             self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
@@ -1490,10 +1491,8 @@ extension OpenClawChatView {
 
         switch self.scroll.followTarget {
         case .latest:
-            #if os(iOS)
-            self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
-            #else
             self.scroll.hasNewerContentBelow = false
+            #if !os(iOS)
             self.moveScrollPosition(to: self.scrollerBottomID)
             #endif
         case let .turn(messageID):
