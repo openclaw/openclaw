@@ -704,6 +704,11 @@ export const CronUpdateParamsSchema = cronIdOrJobIdParams({
   patch: CronJobPatchSchema,
   /** Rejects the patch when the current definition does not match the caller's token. */
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
+  /**
+   * With an agent-turn `model@profile` edit, records the runtime the route selects now
+   * instead of keeping the job's recorded runtime.
+   */
+  rebindRuntime: Type.Optional(Type.Literal(true)),
 });
 
 /** Removes a cron job by id or legacy jobId alias. */

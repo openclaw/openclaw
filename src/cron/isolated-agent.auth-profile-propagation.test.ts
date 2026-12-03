@@ -407,6 +407,95 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });
 
+  // A job saved while its OpenAI route ran on Codex keeps `runtime: "codex"`. After operators
+  // move the route to OpenClaw's own runtime (and remove the Codex plugin), its scheduled runs
+  // still ask for Codex. Only an explicit rebind moves it; a plain account edit keeps Codex.
+  it.each([
+    { edit: "account edit", rebindRuntime: false, runtime: "codex" },
+    { edit: "account edit with rebindRuntime", rebindRuntime: true, runtime: "openclaw" },
+  ])(
+    "runs a Codex-recorded job on $runtime after an $edit once its route moved to openclaw",
+    async ({ rebindRuntime, runtime }) => {
+      await saveProfiles({ [subscriptionId]: oauth() });
+      const cfg = config();
+      const ref = "openai/gpt-4.1";
+      cfg.agents!.defaults!.models = { [ref]: { agentRuntime: { id: "codex" } } };
+      const payload = {
+        kind: "agentTurn" as const,
+        message: "check status",
+        model: `${ref}@${subscriptionId}`,
+      };
+      const recorded = await capture(cfg, payload.model);
+      expect(recorded).toMatchObject({
+        provider: "openai",
+        profileId: subscriptionId,
+        runtime: "codex",
+      });
+
+      // The operator moves the route to OpenClaw's own runtime, then edits the job.
+      cfg.agents!.defaults!.models = { [ref]: { agentRuntime: { id: "openclaw" } } };
+      const job = makeAuthJob({ payload, inferenceBinding: recorded });
+      const edited = await captureCronUpdatedInferenceBinding(
+        job,
+        { payload },
+        cfg,
+        {} as Parameters<typeof captureCronUpdatedInferenceBinding>[3],
+        { rebindRuntime },
+      );
+      edited?.disposeInferenceAuthorization();
+      expect(edited?.inferenceBinding).toMatchObject({
+        provider: "openai",
+        profileId: subscriptionId,
+        source: "user",
+        runtime,
+      });
+      expect(job.inferenceBinding).toBe(recorded);
+
+      // The scheduled run asks for the runtime the edited binding records.
+      const { resolveEffectiveAgentRuntime } = await vi.importActual<
+        typeof import("../agents/thinking-runtime.js")
+      >("../agents/thinking-runtime.js");
+      h.resolveEffectiveAgentRuntimeMock.mockImplementation(resolveEffectiveAgentRuntime);
+      h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
+        expect(request.authProfileBinding?.profileId).toBe(subscriptionId);
+        expect(request.agentHarnessRuntimeOverride).toBe(runtime);
+        request.userTurnTranscriptRecorder?.markBlocked();
+        return { payloads: [{ text: "scheduled reply" }], meta: { agentMeta: {} } };
+      });
+
+      const result = await runWithConfig(
+        cfg,
+        makeAuthJob({ payload, inferenceBinding: edited?.inferenceBinding ?? undefined }),
+      );
+
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("refuses a runtime rebind that would not record an account", async () => {
+    await saveProfiles({ [subscriptionId]: oauth() });
+    const cfg = config();
+    const recorded = await capture(cfg, `openai/gpt-4.1@${subscriptionId}`);
+    const payload = {
+      kind: "agentTurn" as const,
+      message: "check status",
+      model: "openai/gpt-4.1",
+    };
+    const job = makeAuthJob({ payload, inferenceBinding: recorded });
+
+    await expect(
+      captureCronUpdatedInferenceBinding(
+        job,
+        { payload },
+        cfg,
+        {} as Parameters<typeof captureCronUpdatedInferenceBinding>[3],
+        { rebindRuntime: true },
+      ),
+    ).rejects.toThrow(/--model <provider\/model>@<profileId>/);
+    expect(job.inferenceBinding).toBe(recorded);
+  });
+
   // Claude CLI forwards a stored Anthropic account the same way interactive chat does.
   const claudeCliConfig = async (): Promise<OpenClawConfig> => {
     await saveProfiles({ [claudeProfile]: claudeToken() });

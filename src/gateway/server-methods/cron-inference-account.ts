@@ -117,24 +117,40 @@ export function resolveCronReminderAccountEdit(currentJob: CronStoredJob, patch:
   return { accountOnly, convertsUnboundReminder };
 }
 
+export const CRON_REBIND_RUNTIME_USAGE =
+  "Rebinding the runtime needs an agent-turn automation edited with --model <provider/model>@<profileId>.";
+
 /** Account edits replace ownership; a plain-model edit can release a deleted account onto a key. */
 export async function captureCronUpdatedInferenceBinding(
   nextJob: CronStoredJob,
   patch: CronJobPatch,
   cfg: OpenClawConfig,
   caller: InferenceCaller,
+  options: {
+    /** The operator asked to record the runtime the route selects now, not the recorded one. */
+    rebindRuntime?: boolean;
+  } = {},
 ) {
   const systemEventAccountEdit =
     nextJob.payload.kind === "systemEvent" &&
     patch.payload?.kind === "agentTurn" &&
     typeof patch.payload.model === "string";
+  const model = patch.payload && "model" in patch.payload ? patch.payload.model : undefined;
+  if (
+    options.rebindRuntime &&
+    (nextJob.runtimeAuthority !== undefined ||
+      nextJob.payload.kind !== "agentTurn" ||
+      !model ||
+      patch.agentId !== undefined)
+  ) {
+    throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
+  }
   if (
     nextJob.runtimeAuthority !== undefined ||
     (nextJob.payload.kind !== "agentTurn" && !systemEventAccountEdit)
   ) {
     return undefined;
   }
-  const model = patch.payload && "model" in patch.payload ? patch.payload.model : undefined;
   // The owner the job runs as. Cron's default is the ambient owner (configured system agent),
   // read from config because the lazy cron service has no default before it loads.
   const agentId = resolveCronJobEffectiveAgentId(nextJob, tryResolveAmbientOwnerAgentId(cfg));
@@ -179,6 +195,9 @@ export async function captureCronUpdatedInferenceBinding(
       })
     : undefined;
   if (!model || !selection || (!selection.profileId && !recoverMissingAccount)) {
+    if (options.rebindRuntime) {
+      throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
+    }
     if (systemEventAccountEdit) {
       throw new TypeError("Select a stored account for the main session’s current model.");
     }
@@ -203,9 +222,11 @@ export async function captureCronUpdatedInferenceBinding(
     }
     return undefined;
   }
-  // An account edit keeps the runtime the job records; otherwise it resolves the way create does.
+  // An account edit keeps the runtime the job records unless the operator explicitly asks to
+  // rebind it; otherwise, and for unbound jobs, it resolves the way create does.
   const recordedRuntime =
-    recoverMissingAccount && selection.provider !== nextJob.inferenceBinding?.provider
+    options.rebindRuntime ||
+    (recoverMissingAccount && selection.provider !== nextJob.inferenceBinding?.provider)
       ? undefined
       : nextJob.inferenceBinding?.runtime;
   const executionKey = systemEventAccountEdit
@@ -258,8 +279,11 @@ export async function captureCronUpdatedInferenceBinding(
     }
     throw new Error("The selected automation account is unavailable.");
   }
-  // An account edit on the same provider never moves the job off the runtime it records;
-  // when that runtime is no longer available, the edit fails and the binding stays as it was.
+  // An account edit on the same provider never moves the job off the runtime it records.
+  // When the provider's runtime check no longer accepts that runtime (a removed CLI backend,
+  // for example), the edit fails and the binding stays as it was. That check accepts `codex`
+  // for OpenAI routes even while its plugin is missing, so such an edit keeps `codex`;
+  // `rebindRuntime` is the explicit way to move a job to the runtime its route selects now.
   const capturedRuntime =
     inference.inferenceBinding === null ? cliExecution : inference.inferenceBinding.runtime;
   if (

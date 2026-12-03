@@ -112,6 +112,11 @@ export function registerCronEditCommand(cron: Command) {
         "Remove the per-job model override (restore normal cron model precedence)",
         false,
       )
+      .option(
+        "--rebind-runtime",
+        "With --model <provider/model>@<profileId>, record the runtime the model's route selects now instead of the job's recorded runtime",
+        false,
+      )
       .option("--no-light-context", "Disable lightweight bootstrap context for agent jobs")
       .option("--clear-tools", "Remove tool allow-list (use all tools)", false)
       .option("--clear-channel", "Unset the delivery channel", false)
@@ -372,6 +377,9 @@ export function registerCronEditCommand(cron: Command) {
           const model = normalizeOptionalString(opts.model);
           if (hasModel && opts.clearModel) {
             throw new CronCliError("Use --model or --clear-model, not both");
+          }
+          if (opts.rebindRuntime && !model) {
+            throw new CronCliError("--rebind-runtime needs --model <provider/model>@<profileId>");
           }
           const hasThinking = typeof opts.thinking === "string";
           const thinking = normalizeOptionalString(opts.thinking);
@@ -707,6 +715,7 @@ export function registerCronEditCommand(cron: Command) {
             id,
             patch,
             ...(expectedConfigRevision !== undefined ? { expectedConfigRevision } : {}),
+            ...(opts.rebindRuntime ? { rebindRuntime: true } : {}),
           });
           defaultRuntime.writeJson(res);
           if (droppedEnvKeys.length > 0) {

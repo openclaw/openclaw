@@ -157,6 +157,54 @@ describe("cron handler inference binding persistence", () => {
     expect(await fixture.reload()).toEqual(after);
   });
 
+  it("moves a Codex-recorded job to its route's current runtime only when the edit asks to rebind", async ({
+    fixture,
+  }) => {
+    const routeRuntime = (id: string) => {
+      const agents = fixture.getConfig().agents!;
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    };
+    const model = `openai/gpt-4.1@${subscriptionId}`;
+    const accountEdit = { payload: { kind: "agentTurn" as const, model } };
+    routeRuntime("codex");
+    await fixture.invoke("cron.add", modelParams(model));
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ profileId: subscriptionId, runtime: "codex" });
+
+    routeRuntime("openclaw");
+    await fixture.invoke("cron.update", { id: created.id, patch: accountEdit });
+    expect((await fixture.reload()).inferenceBinding).toMatchObject({ runtime: "codex" });
+    await fixture.invoke("cron.update", {
+      id: created.id,
+      patch: accountEdit,
+      rebindRuntime: true,
+    });
+    const rebound = await fixture.reload();
+    expect(rebound).toMatchObject({
+      id: created.id,
+      schedule: created.schedule,
+      payload: created.payload,
+      inferenceBinding: { profileId: subscriptionId, source: "user", runtime: "openclaw" },
+    });
+
+    await fixture.invoke(
+      "cron.update",
+      {
+        id: created.id,
+        patch: { payload: { kind: "agentTurn", model: "openai/gpt-4.1" } },
+        rebindRuntime: true,
+      },
+      null,
+      { expectedSuccess: false },
+    );
+    expect(await fixture.reload()).toEqual(rebound);
+  });
+
   it("recovers a bound system event onto an environment key after account removal", async ({
     fixture,
   }) => {

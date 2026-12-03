@@ -117,6 +117,18 @@ it.each`
   },
 );
 
+it("asks the Gateway to rebind the runtime with an account edit", async () => {
+  await edit(
+    ["--model", "openai/gpt-4.1@openai:subscription", "--rebind-runtime"],
+    { payload: turn({ model: "openai/gpt-4.1@openai:subscription" }) },
+    { rebindRuntime: true },
+  );
+});
+
+it("rejects --rebind-runtime without --model before Gateway access", async () => {
+  await rejectEdit(["--rebind-runtime"], "--rebind-runtime needs --model");
+});
+
 it.each(["display-name", "agent", "session-key", "model", "thinking", "thread-id"])(
   "rejects simultaneous --%s and its clear flag",
   async (flag) => {

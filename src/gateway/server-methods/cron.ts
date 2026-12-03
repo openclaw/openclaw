@@ -64,6 +64,7 @@ import {
 } from "./cron-human-owner.js";
 import {
   captureCronUpdatedInferenceBinding,
+  CRON_REBIND_RUNTIME_USAGE,
   resolveCronReminderAccountEdit,
 } from "./cron-inference-account.js";
 import {
@@ -150,6 +151,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       jobId?: string;
       patch: Record<string, unknown>;
       expectedConfigRevision?: string;
+      rebindRuntime?: true;
     };
     const callerScope = readCronCallerScope(client);
     const jobId = resolveCronJobId(p);
@@ -439,13 +441,18 @@ export const cronHandlers: GatewayRequestHandlers = {
           "This automation’s runtime owns its account; a host account cannot replace it.",
         );
       }
+      if (p.rebindRuntime && (runtimeAuthority || convertsUnboundReminder)) {
+        throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
+      }
       if (!runtimeAuthority && !transferredCreator && !keepExecutionSource) {
         const caller = { client, context, signal };
         inference = convertsUnboundReminder
           ? await captureCronPromptInference(nextJob, cfg, caller, {
               editingScope: creatorScope,
             })
-          : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
+          : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller, {
+              rebindRuntime: p.rebindRuntime === true,
+            });
       }
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
