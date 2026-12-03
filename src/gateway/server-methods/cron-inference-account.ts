@@ -4,19 +4,29 @@ import {
   type AuthProfileAuthorization,
 } from "../../agents/auth-profiles/authorization-contract.js";
 import { captureAuthProfileAuthorization } from "../../agents/auth-profiles/authorization.js";
+import {
+  cliBackendAcceptsAuthProfileForwarding,
+  resolveCliExecutionAuthProfileId,
+} from "../../agents/cli-execution-auth.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
+import { isCliProvider } from "../../agents/model-selection-cli.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCanonicalMainSessionKey } from "../../config/sessions/main-session-key.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
+import type { CronInferenceBinding } from "../../cron/inference-binding.js";
 import {
   acquireCronInferenceAuthorization,
   captureCronInferenceBinding,
 } from "../../cron/inference-binding.runtime.js";
+import { resolveCronCandidateExecution } from "../../cron/isolated-agent/candidate-execution.js";
 import { resolveCarriedCronModelSelection } from "../../cron/isolated-agent/session-carried-model.js";
+import { prepareCronRunInference } from "../../cron/run-inference.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveHookExternalContentSource } from "../../security/external-content-source.js";
@@ -225,7 +235,74 @@ export async function captureCronRebindRuntime(
       `The automation's model no longer runs on its recorded account ${recorded.profileId}. Select an account with --model <provider/model>@<profileId> first, then rebind the runtime.`,
     );
   }
+  try {
+    await assertCronRunAcceptsAccount(job, cfg, target.agentId, {
+      ...recorded,
+      runtime: captured.runtime,
+    });
+  } catch (error) {
+    inference.disposeInferenceAuthorization();
+    throw new TypeError(
+      `The automation's recorded account ${recorded.profileId} can't run on runtime ${captured.runtime}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
   return { ...inference, runtime: captured.runtime };
+}
+
+/**
+ * Checks the account the way a scheduled run of `binding` will: the run resolves its candidate
+ * from the recorded runtime, refuses another runtime, and on a CLI runtime runs only when the
+ * backend forwards exactly the recorded account.
+ */
+async function assertCronRunAcceptsAccount(
+  job: Pick<CronStoredJob, "id" | "name">,
+  cfg: OpenClawConfig,
+  agentId: string,
+  binding: CronInferenceBinding & { runtime: string },
+) {
+  const provider = binding.provider;
+  const runtimeEntry = { agentRuntimeOverride: binding.runtime };
+  const sessionRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
+    provider,
+    entry: runtimeEntry,
+    cfg,
+  });
+  if (!sessionRuntimeOverride) {
+    throw new Error(`a run of ${provider} does not keep runtime ${binding.runtime}.`);
+  }
+  const execution = resolveCronCandidateExecution(
+    { cfg, agentId, provider, model: "", sessionRuntimeOverride, sessionEntry: runtimeEntry },
+    { isCliProvider, resolveEffectiveAgentRuntime },
+  );
+  const agentDir = resolveAgentDir(cfg, agentId);
+  const run = await prepareCronRunInference({ job, binding, cfg, agentDir });
+  try {
+    run?.assertCandidate(provider, execution.cliExecution, execution.runtime);
+    if (execution.cliExecution) {
+      const forwards = cliBackendAcceptsAuthProfileForwarding({
+        provider: execution.executionProvider,
+        config: cfg,
+        agentId,
+      });
+      await run?.resolveCliAuthProfile(
+        provider,
+        (selected) =>
+          forwards
+            ? resolveCliExecutionAuthProfileId({
+                cliExecutionProvider: execution.executionProvider,
+                authProfileProvider: provider,
+                config: cfg,
+                agentDir,
+                selected,
+              })
+            : Promise.resolve(undefined),
+        async () => undefined,
+      );
+    }
+  } finally {
+    run?.dispose();
+  }
 }
 
 /** Account edits replace ownership; a plain-model edit can release a deleted account onto a key. */

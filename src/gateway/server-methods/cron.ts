@@ -69,6 +69,7 @@ import {
   resolveCronReminderAccountEdit,
 } from "./cron-inference-account.js";
 import {
+  assertValidCronSessionTarget,
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
   captureCronPromptInference,
@@ -345,9 +346,12 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     try {
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = currentJob.requiresOperatorSource
-        ? undefined
-        : resolveCronCreatorAuthorityCapture(creatorScope);
+      // A runtime rebind keeps who the job runs for exactly as it was, so it captures no new
+      // creator authority or operator source, even for a job that has none.
+      capture =
+        currentJob.requiresOperatorSource || p.rebindRuntime
+          ? undefined
+          : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
@@ -398,20 +402,22 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
-      const captureSource = currentJob.requiresOperatorSource
-        ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-          resolveCronOperatorExecutionRevision(currentJob)
-        : creatorScope ||
-          // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-          // The capture owner still validates the live direct-device authority.
-          (!sealed &&
-            patch.enabled === true &&
-            client?.internal?.authenticatedControlUi === true) ||
-          (sourceBound &&
-            (requiresStreamExec ||
-              patch.enabled === true ||
-              sealed?.executionRevision !== operatorSourceExecutionRevision ||
-              accountOnly));
+      const captureSource = p.rebindRuntime
+        ? false
+        : currentJob.requiresOperatorSource
+          ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+            resolveCronOperatorExecutionRevision(currentJob)
+          : creatorScope ||
+            // Explicit UI enable also reauthorizes historical jobs that predate source capture.
+            // The capture owner still validates the live direct-device authority.
+            (!sealed &&
+              patch.enabled === true &&
+              client?.internal?.authenticatedControlUi === true) ||
+            (sourceBound &&
+              (requiresStreamExec ||
+                patch.enabled === true ||
+                sealed?.executionRevision !== operatorSourceExecutionRevision ||
+                accountOnly));
       if (captureSource && !transferredCreator && !keepExecutionSource) {
         operatorCapture = await captureCronCreatorSession(
           nextJob,
@@ -455,6 +461,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (runtimeAuthority) {
           throw new TypeError(CRON_REBIND_RUNTIME_USAGE);
         }
+        // The same target checks creation applies, such as a locked target session.
+        await assertValidCronSessionTarget(nextJob, cfg);
         const rebind = await captureCronRebindRuntime(nextJob, cfg, caller);
         inference = rebind;
         rebindInferenceRuntime = rebind.runtime;

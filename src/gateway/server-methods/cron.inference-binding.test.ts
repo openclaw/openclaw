@@ -1,7 +1,11 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, test, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { removeAuthProfilesAcrossOwnerStores } from "../../agents/auth-profiles/profiles.js";
+import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.entry.js";
+import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import { CronService } from "../../cron/service.js";
 import { saveCronJobsStore } from "../../cron/store.js";
@@ -12,6 +16,7 @@ import {
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
 } from "../cron-creator-authority-grant.js";
+import { normalizeGatewayOperatorRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { historyRecord } from "./cron-read.test-support.js";
 import {
   createParams,
@@ -338,6 +343,147 @@ describe("cron handler inference binding persistence", () => {
       });
     },
   );
+
+  it("keeps an automation without an operator identity without one after a rebind", async ({
+    fixture,
+  }) => {
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
+    routeRuntime("codex");
+    await fixture.setCreator(subscriptionId);
+    // The job runs in its creator's conversation, which can carry an operator identity.
+    await fixture.invoke(
+      "cron.add",
+      modelParams(`openai/gpt-4.1@${subscriptionId}`, `session:${sessionKey}`),
+      creatorClient(),
+    );
+    const added = await fixture.reload();
+    // A job saved before identities were recorded, or by a caller without one.
+    delete added.operatorSource;
+    await fixture.stop();
+    await saveCronJobsStore(fixture.storePath, { version: 1, jobs: [added] });
+    const before = await fixture.reload();
+    expect(before.operatorSource).toBeUndefined();
+
+    routeRuntime("openclaw");
+    // The editing session carries an operator identity it could seal onto the job.
+    const editor = creatorClient();
+    editor.internal = {
+      ...editor.internal,
+      operatorRunAuthority: createTestOperatorAuthority({
+        profileId: "synthetic-operator",
+        scopes: ["operator.cron"],
+        recoverySnapshot: expectDefined(
+          normalizeGatewayOperatorRecoverySnapshot({
+            ...createTestCronOperatorSource(sessionKey).source.snapshot,
+            scopes: ["operator.cron"],
+          }),
+          "operator snapshot",
+        ),
+      }),
+    };
+    await fixture.invoke("cron.update", { id: before.id, patch: {}, rebindRuntime: true }, editor);
+
+    const { updatedAtMs: _updatedAtMs, state: _state, ...after } = await fixture.reload();
+    const { updatedAtMs: _before, state: _beforeState, ...expected } = before;
+    expect(after).toEqual({
+      ...expected,
+      inferenceBinding: { ...before.inferenceBinding, runtime: "openclaw" },
+    });
+  });
+
+  it("refuses a runtime rebind for a job whose target session is locked, as creation does", async ({
+    fixture,
+  }) => {
+    registerAgentHarness({
+      id: "codex",
+      label: "Synthetic Codex",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
+    const agents = fixture.getConfig().agents!;
+    const routeRuntime = (id: string) =>
+      fixture.publish({
+        agents: {
+          ...agents,
+          defaults: { ...agents.defaults, models: { "openai/gpt-4.1": { agentRuntime: { id } } } },
+        },
+      });
+    routeRuntime("codex");
+    await fixture.invoke(
+      "cron.add",
+      modelParams(`openai/gpt-4.1@${subscriptionId}`, `session:${sessionKey}`),
+    );
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ runtime: "codex" });
+
+    routeRuntime("openclaw");
+    await upsertSessionEntryCore(
+      { sessionKey, agentId: "main" },
+      { sessionId: "synthetic-target-session", updatedAt: 1, modelSelectionLocked: true },
+    );
+    await fixture.invoke("cron.update", { id: created.id, patch: {}, rebindRuntime: true }, null, {
+      expectedSuccess: false,
+    });
+    expect(await fixture.reload()).toEqual(created);
+  });
+
+  it("refuses a runtime rebind onto a CLI runtime that would not run the recorded account", async ({
+    fixture,
+  }) => {
+    // A CLI backend that signs in through its own login and never forwards a stored account.
+    cliBackendsTesting.setDepsForTest({
+      resolveRuntimeCliBackends: () => [
+        {
+          id: "synthetic-cli",
+          modelProvider: "openai",
+          pluginId: "synthetic",
+          config: { command: "synthetic" },
+        },
+      ],
+      resolvePluginSetupCliBackend: () => undefined,
+    });
+    await fixture.invoke(
+      "cron.add",
+      modelParams(`openai/gpt-4.1@${subscriptionId}`, `session:${sessionKey}`),
+    );
+    const created = await fixture.reload();
+    expect(created.inferenceBinding).toMatchObject({ profileId: subscriptionId });
+
+    // The job's conversation now runs on that CLI, while the model's route stays embedded.
+    await upsertSessionEntryCore(
+      { sessionKey, agentId: "main" },
+      {
+        sessionId: "synthetic-target-session",
+        updatedAt: 1,
+        agentRuntimeOverride: "synthetic-cli",
+      },
+    );
+    const failure = await fixture.invoke(
+      "cron.update",
+      { id: created.id, patch: {}, rebindRuntime: true },
+      null,
+      { expectedSuccess: false },
+    );
+    expect(failure).toMatchObject({ message: expect.stringContaining("runtime synthetic-cli") });
+    expect(await fixture.reload()).toEqual(created);
+  });
 
   it("rebinds a main job with its own account onto its main conversation's runtime", async ({
     fixture,
