@@ -88,10 +88,7 @@ export function startUpdateRunWatcher(params: {
               break;
             }
             // A query may finish while an active scan is still admitting its notice.
-            if (
-              activeNoticeRuns.has(run.runId) ||
-              (watched?.runId === run.runId && watched.phase !== "finished")
-            ) {
+            if (activeNoticeRuns.has(run.runId)) {
               continue;
             }
             try {
@@ -186,6 +183,10 @@ export function startUpdateRunWatcher(params: {
         watched = { runId: run.runId };
       }
       const terminal = run.status !== "running";
+      // Claim the observed run before sentinel reads can yield to history recovery.
+      if (!terminal) {
+        activeNoticeRuns.add(run.runId);
+      }
       params.lifecycle.campaign?.reconcileRun(run);
       let awaitingSentinel = false;
       if (watched.revision !== run.updatedAtMs || terminal) {
@@ -256,10 +257,15 @@ export function startUpdateRunWatcher(params: {
             // The entire active chain owns its runs until the last milestone settles.
             if (notices === noticeWork) {
               activeNoticeRuns.clear();
+              if (watched && watched.phase !== "finished") {
+                activeNoticeRuns.add(watched.runId);
+              }
               recoverPendingNotices();
             }
           };
           void noticeWork.then(releaseNoticeRuns, releaseNoticeRuns);
+        } else if (terminal) {
+          activeNoticeRuns.delete(run.runId);
         }
         if (terminal) {
           recoverPendingNotices();
