@@ -1,5 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExplicitSkillSelection } from "../../skills/types.js";
@@ -50,6 +51,7 @@ export type RunPreparedReplyParams = {
   modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   provider: string;
   model: string;
+  preparedModelProfile?: PreparedCandidateModelProfile;
   /** Turn-local account pin from the selected model reference. */
   configuredProfileId?: string;
   requestedRouteResolution?: RunPreparedReplyParams["modelState"]["requestedRouteResolution"];

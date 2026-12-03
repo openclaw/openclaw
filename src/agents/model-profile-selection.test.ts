@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
-import type { ProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
+import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
 
 const selected = {
   provider: "openai",

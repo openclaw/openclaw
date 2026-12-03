@@ -1,11 +1,8 @@
-import type { ProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
-import type { PreparedModelProfile } from "./model-profile.js";
+import type {
+  ProviderModelProfilePolicy,
+  PreparedCandidateModelProfile,
+} from "./model-profile.types.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
-
-export type PreparedCandidateModelProfile = Readonly<{
-  modelProfile: PreparedModelProfile;
-  policy: ProviderModelProfilePolicy | undefined;
-}>;
 
 /** Prepare only selected model facts; the caller owns discovery, routing, and native deferral. */
 export function prepareCandidateModelProfile(params: {

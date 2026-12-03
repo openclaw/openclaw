@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../../agents/model-fallback.types.js";
 import {
@@ -21,7 +22,7 @@ import {
 } from "../../../sessions/session-controller.target.js";
 import { normalizeThinkLevel } from "../../thinking.js";
 import { completeFollowupRunLifecycle } from "./lifecycle.js";
-import type { FollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
+import type { FollowupRun, InternalFollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
 
 export const DEFAULT_QUEUE_DEBOUNCE_MS = 500;
 export const DEFAULT_QUEUE_CAP = 20;
@@ -179,7 +180,7 @@ export function refreshQueuedFollowupSession(params: {
     return;
   }
 
-  const rewriteRun = (run: FollowupRun["run"]) => {
+  const rewriteRun = (run: InternalFollowupRun["run"]) => {
     if (shouldRewriteSession && run.sessionId === params.previousSessionId) {
       run.sessionId = params.nextSessionId!;
       const nextSessionFile = normalizeOptionalString(params.nextSessionFile);
@@ -227,6 +228,22 @@ export function refreshQueuedFollowupSession(params: {
       }
       if (params.nextCyberAccessProgram !== undefined) {
         run.cyberAccessProgram = params.nextCyberAccessProgram ?? undefined;
+      }
+      const profileContext = run.preparedModelProfile?.modelProfile.resolved.context;
+      const nextRuntime = params.nextThinking?.agentRuntime;
+      if (
+        profileContext &&
+        (profileContext.providerId !== run.provider ||
+          profileContext.canonicalModelId !== run.model ||
+          (nextRuntime !== undefined &&
+            profileContext.runtime !== (nextRuntime === "openclaw" ? "embedded" : nextRuntime)) ||
+          (params.nextThinking &&
+            profileContext.wireModelId !==
+              findModelInCatalog(params.nextThinking.catalog ?? [], run.provider, run.model)?.id))
+      ) {
+        // The writer updates queued facts, not the provider generation. Rebuild
+        // under the actual candidate owner instead of retaining stale callbacks.
+        delete run.preparedModelProfile;
       }
       if (params.nextThinking) {
         run.thinkingCatalog = params.nextThinking.catalog;
