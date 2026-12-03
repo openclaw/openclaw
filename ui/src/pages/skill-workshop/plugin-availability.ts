@@ -1,5 +1,4 @@
 import type { PluginsListResult } from "@openclaw/gateway-protocol";
-import { waitForPluginMutationAdmission } from "../../../../src/shared/plugin-lifecycle-admission.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { setPluginEnabled } from "../../lib/plugins/index.ts";
 
@@ -63,6 +62,8 @@ export class WorkshopPluginAvailabilityOwner {
     this.enableController = controller;
     this.changed();
     try {
+      const { waitForPluginMutationAdmission } =
+        await import("../../../../src/shared/plugin-lifecycle-admission.js");
       await waitForPluginMutationAdmission(
         60_000,
         () => setPluginEnabled(client, SKILL_WORKSHOP_PLUGIN_ID, true),
