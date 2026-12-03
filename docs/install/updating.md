@@ -1973,6 +1973,11 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
 
+The Mac app's node worker releases its SQLite reader after each read. An older
+app can keep the reader open. If an in-place update names that worker during
+candidate admission, the Gateway is still serving its previous version. Quit
+OpenClaw.app, rerun `openclaw update`, and reopen the app.
+
 Every attempt ends with one update run record. Its `cause` is one of `none`,
 `node-unsupported`, `git-unsupported`, `disk-full`, `permission-denied`,
 `network`, `config-invalid`, `install-failed`, `state-migration-failed`,
