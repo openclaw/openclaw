@@ -102,7 +102,6 @@ it("offers retry after an owner request fails, then replaces the error with card
   expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
 it("sends a board widget voice turn about its configured board", async () => {
   const fixture = workboardTestHost();
   installDomComponents(fixture.host);
@@ -165,7 +164,7 @@ it("sends a board widget voice turn about its configured board", async () => {
     workContext: context,
   });
 });
-=======
+
 it.each(["mini", "board"] as const)(
   "opens the board in app from the %s widget and leaves modified clicks to the browser",
   async (kind) => {
@@ -188,4 +187,3 @@ it.each(["mini", "board"] as const)(
     });
   },
 );
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588

@@ -286,14 +286,8 @@ export function WorkboardBoardWidget(props: WidgetProps) {
         <header class="workboard-widget-board__header">
           <strong>{boardId() ?? t("workboard.allBoards")}</strong>
           <span>{t("workboard.widget.cardCount", { count: String(cards().length) })}</span>
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
           <VoiceBoardControl host={props.model.host} board={visibleBoard()} />
-          <a href={props.model.host.navigation.pageHref(workboardPageTarget(boardId()))}>
-            {t("workboard.widget.openBoard")}
-          </a>
-=======
           <OpenBoardLink model={props.model} boardId={boardId()} />
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
         </header>
         <WidgetPagination {...props} />
         <div class="workboard-board workboard-board--compact workboard-widget-board__columns">

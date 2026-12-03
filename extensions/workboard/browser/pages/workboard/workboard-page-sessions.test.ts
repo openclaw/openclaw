@@ -5,11 +5,8 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ControlUiAgentPickerProps, ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadMessages } from "../../i18n/locales.ts";
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
 import { pressVoiceGate } from "../../test/voice-gate.ts";
-=======
 import { button, sessionsPage } from "./workboard-page-sessions.test-support.ts";
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {

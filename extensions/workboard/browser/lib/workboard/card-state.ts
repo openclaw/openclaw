@@ -208,7 +208,6 @@ export function resetDraftState(state: WorkboardUiState) {
   }
 }
 
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
 /**
  * Writes a spoken draft into the open New card form. Only fields the answer carries
  * replace the operator's values; absent fields leave them.
@@ -231,7 +230,7 @@ export function applyWorkboardCardDraft(
     state.draftPriority = draft.priority;
   }
   if (draft.labels?.length) {
-    state.draftLabels = draft.labels.join(", ");
+    state.draftLabels = [...draft.labels];
   }
   if (draft.agentId) {
     // The form spells the default agent as "", like openCreateModal.
@@ -243,8 +242,6 @@ export function normalizeDraftLabels(value: string): string[] {
   return normalizeUniqueTrimmedStringList(value.split(",")).slice(0, 12);
 }
 
-=======
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 export function draftPayload(state: WorkboardUiState) {
   return {
     title: state.draftTitle,

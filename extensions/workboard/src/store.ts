@@ -29,16 +29,11 @@ import {
   shouldSkipPersistedLifecycleStatusUpdate,
   shouldSyncWorkboardLifecycleStatus,
 } from "./store-card-helpers.js";
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
 import {
   isWorkboardClaimReclaimable,
   secondsToDurationMs,
   workboardCardIsExternallyDispatched,
 } from "./store-constants.js";
-import { appendEvidence, buildLifecycleObservation } from "./store-evidence.js";
-=======
-import { isWorkboardClaimReclaimable, secondsToDurationMs } from "./store-constants.js";
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 import type {
   WorkboardBulkInput,
   WorkboardDiagnosticsResult,

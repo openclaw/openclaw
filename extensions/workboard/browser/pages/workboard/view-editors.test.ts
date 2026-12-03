@@ -307,7 +307,6 @@ describe("WorkboardView", () => {
     const popup = expectDefined(editor.popover, "labels popover");
     const matches = vi.spyOn(popup, "matches").mockReturnValue(false);
     onTestFinished(() => matches.mockRestore());
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
     // The input is the Create field; the card's own labels stay toggles above it.
     const original = () =>
       [...popup.querySelectorAll<HTMLButtonElement>(".workboard-palette__slot")].find(
@@ -329,18 +328,6 @@ describe("WorkboardView", () => {
     trigger.click();
     await waitForFast(() => expect(popup.querySelector<HTMLInputElement>("input")?.value).toBe(""));
     expect(original()?.getAttribute("aria-pressed")).toBe("true");
-=======
-    await editor.open();
-    addLabel(popup, "pending");
-    popup.dispatchEvent(new Event("toggle"));
-    await waitForFast(() => expect(popup.querySelector("input")).toBeNull());
-    trigger.click();
-    await waitForFast(() => expect(selectedLabels(popup)).toEqual(["original", "pending"]));
-    textButton(popup, "Cancel").click();
-    await waitForFast(() => expect(popup.querySelector("input")).toBeNull());
-    trigger.click();
-    await waitForFast(() => expect(selectedLabels(popup)).toEqual(["original"]));
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     expect(state.cards[0]?.labels).toEqual(["original"]);
   });
 

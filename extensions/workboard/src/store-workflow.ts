@@ -326,20 +326,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           .filter((artifact): artifact is WorkboardArtifact => artifact !== null)
           .slice(-MAX_CARD_ARTIFACTS)
       : [];
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-    // Claims are stamped with the caller. Gateway completion has none and must not
-    // borrow the claim owner's name.
-    const claimedBy = normalizeOptionalString(scope?.ownerId);
-    if (!claimedBy && input.claims !== undefined) {
-      throw new Error(
-        "claims need the completing agent's identity; complete through workboard_complete.",
-      );
-    }
-    const claims = claimedBy ? buildCompletionClaims(existing, input.claims, claimedBy, now) : [];
     const finished = finishRun(existing, status, now);
-=======
-    const finished = finishRun(existing, "done", now);
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     const metadata = clearDiagnostics(finished.metadata, ["missing_proof"]);
     const notifications = this.appendNotification(metadata, now, {
       kind: "completed",
@@ -383,14 +370,8 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         enforceStatusHolds: true,
         preserveProofId: proofId ?? proof?.id,
         preserveNotificationId: notifications.at(-1)?.id,
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-        ...(claims.length
-          ? { automationEvidence: appendEvidence(existing.metadata?.automation?.evidence, claims) }
-          : {}),
         agentId: scope?.agentId,
         interaction: scope?.interaction,
-=======
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       },
     );
   }

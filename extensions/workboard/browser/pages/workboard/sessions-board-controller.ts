@@ -486,7 +486,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
       if (!active || boardId !== startedOn) {
         throw new Error(t("workboard.voice.boardChanged"));
       }
-      if (busy) {
+      if (writing) {
         throw new Error(t("workboard.voice.busy"));
       }
       let conversation: Awaited<ReturnType<typeof ensureAgent>>;
