@@ -29,19 +29,24 @@ export function resolveSpillDir(owner: SpillOwner): string {
   return join(tmpdir(), `openclaw-tool-output${user}`, id);
 }
 
-/** Creates the chat's directory, refusing one another user created or can read. */
+/** Throws unless `path` itself is a directory only this user owns and can open. */
+function assertPrivateDir(path: string): void {
+  const stat = lstatSync(path);
+  if (
+    !stat.isDirectory() ||
+    // Windows stat bits do not describe access; there the per-user temp dir is private.
+    (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
+    (typeof process.getuid === "function" && stat.uid !== process.getuid())
+  ) {
+    throw new Error("Private output directory is not owner-only");
+  }
+}
+
+/** Creates the chat's directory, checking the per-user parent before creating inside it. */
 function ensurePrivateDir(dir: string): string {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const path of [dirname(dir), dir]) {
-    const stat = lstatSync(path);
-    if (
-      !stat.isDirectory() ||
-      // Windows stat bits do not describe access; there the per-user temp dir is private.
-      (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
-      (typeof process.getuid === "function" && stat.uid !== process.getuid())
-    ) {
-      throw new Error("Private output directory is not owner-only");
-    }
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    assertPrivateDir(path);
   }
   return dir;
 }
@@ -52,10 +57,11 @@ export async function resolveOwnSpillFile(
   filePath: string,
 ): Promise<string | undefined> {
   try {
-    const [resolved, dir] = await Promise.all([
-      realpath(filePath),
-      realpath(resolveSpillDir(owner)),
-    ]);
+    // Neither folder may be a link or another user's: realpath below must not redirect them.
+    const spillDir = resolveSpillDir(owner);
+    assertPrivateDir(dirname(spillDir));
+    assertPrivateDir(spillDir);
+    const [resolved, dir] = await Promise.all([realpath(filePath), realpath(spillDir)]);
     if (dirname(resolved) !== dir) {
       return undefined;
     }

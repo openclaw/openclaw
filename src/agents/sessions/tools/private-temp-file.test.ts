@@ -197,4 +197,21 @@ describe("session-owned spill reads", () => {
       await realpath(output.path),
     );
   });
+
+  // Another local user can learn the folder name once it exists; a link swapped in for it must not
+  // admit files elsewhere that the Gateway user can read.
+  it("denies files behind a spill folder replaced by a link", async () => {
+    const owner = freshOwner();
+    const file = await spill(owner);
+    const elsewhere = await mkdtemp(path.join(tmpdir(), "spill-elsewhere-"));
+    cleanupPaths.push(elsewhere);
+    await writeFile(path.join(elsewhere, "secret"), "private");
+    await rm(path.dirname(file), { recursive: true, force: true });
+    await symlink(elsewhere, path.dirname(file));
+    cleanupPaths.push(path.dirname(file));
+
+    expect(await resolveOwnSpillFile(owner, path.join(path.dirname(file), "secret"))).toBe(
+      undefined,
+    );
+  });
 });
