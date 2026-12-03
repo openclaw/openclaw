@@ -1,6 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
+import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { listAgentIds } from "../agents/agent-roster.js";
-import { resolveAgentDir } from "../agents/agent-scope-config.js";
+import {
+  resolveAgentDir,
+  tryResolveAmbientOwnerAgentId,
+  tryResolveLegacyCompatibilityAgentId,
+  withAgentRosterFactsBatch,
+} from "../agents/agent-scope-config.js";
+import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
 import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { pruneRemovedProviderPluginModelCatalogs } from "../agents/plugin-model-catalog.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
@@ -111,7 +118,83 @@ export function createGatewayModelRuntimeReload() {
         !selectionChanged &&
         !pluginCapabilitiesChanged &&
         isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
-      const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
+      const rawAgentIds = pluginCapabilitiesChanged
+        ? undefined
+        : resolveReloadAgentIds(changedPaths);
+      const {
+        removedAgentIds,
+        activeAgentIds,
+        defaultAgentChanged,
+        addedImplicitAgent,
+        inheritedAuthAgentRemoved,
+      } = withAgentRosterFactsBatch(baseline.config, () =>
+        withAgentRosterFactsBatch(nextConfig, () => {
+          const previousAgentIds = new Set(listAgentIds(baseline.config));
+          const nextAgentIds = new Set(listAgentIds(nextConfig));
+          const previousExplicitAgentIds = new Set(
+            Object.keys(baseline.config.agents?.entries ?? {}).map(normalizeAgentId),
+          );
+          const removed = new Set<string>();
+          const active = rawAgentIds ? new Set<string>() : undefined;
+          if (rawAgentIds && active) {
+            for (const id of rawAgentIds) {
+              if (previousExplicitAgentIds.has(id) && !nextAgentIds.has(id)) {
+                removed.add(id);
+              } else {
+                active.add(id);
+              }
+            }
+          }
+          const inheritedAuthAgentId = baseline.config.agents?.defaults?.authInheritance?.agentId;
+          const normalizedInheritedAuthAgentId =
+            typeof inheritedAuthAgentId === "string" && inheritedAuthAgentId.trim()
+              ? normalizeAgentId(inheritedAuthAgentId)
+              : undefined;
+          return {
+            removedAgentIds: removed,
+            activeAgentIds: active,
+            defaultAgentChanged:
+              tryResolveAmbientOwnerAgentId(baseline.config) !==
+                tryResolveAmbientOwnerAgentId(nextConfig) ||
+              tryResolveLegacyCompatibilityAgentId(baseline.config) !==
+                tryResolveLegacyCompatibilityAgentId(nextConfig) ||
+              resolveLegacyInheritedAuthAgentId(baseline.config) !==
+                resolveLegacyInheritedAuthAgentId(nextConfig),
+            addedImplicitAgent: [...nextAgentIds].some((id) => !previousAgentIds.has(id)),
+            inheritedAuthAgentRemoved:
+              normalizedInheritedAuthAgentId !== undefined &&
+              removed.has(normalizedInheritedAuthAgentId),
+          };
+        }),
+      );
+      const removalOnly =
+        pending === undefined &&
+        !pluginCapabilitiesChanged &&
+        !selectionChanged &&
+        activeAgentIds !== undefined &&
+        activeAgentIds.size === 0 &&
+        removedAgentIds.size > 0 &&
+        !defaultAgentChanged &&
+        !addedImplicitAgent &&
+        !inheritedAuthAgentRemoved &&
+        isDeepStrictEqual(
+          collectConfiguredModelRefs(baseline.config).filter(
+            (ref) => !isRemovedAgentConfigPath(ref.path, removedAgentIds),
+          ),
+          collectConfiguredModelRefs(nextConfig),
+        );
+      const agentIds =
+        activeAgentIds === undefined
+          ? undefined
+          : removalOnly
+            ? activeAgentIds
+            : removedAgentIds.size > 0 &&
+                (defaultAgentChanged ||
+                  addedImplicitAgent ||
+                  inheritedAuthAgentRemoved ||
+                  activeAgentIds.size === 0)
+              ? undefined
+              : activeAgentIds;
       const agentId = agentIds?.size === 1 ? agentIds.values().next().value : undefined;
       const before = agentId && baseline.config.agents?.entries?.[agentId]?.model;
       const after = agentId && nextConfig.agents?.entries?.[agentId]?.model;
@@ -133,14 +216,18 @@ export function createGatewayModelRuntimeReload() {
         (retainNativeInventory ||
           ((sameCatalogInputs || primaryEdit) &&
             haveSamePluginInputs(changedPaths, baseline.config, nextConfig)));
+      const required =
+        !removalOnly &&
+        (pending !== undefined || doesReloadAffectProviderAuth(plan, previousConfig, nextConfig));
+      const refreshContextWindows =
+        pending !== undefined ||
+        (!removalOnly &&
+          (selectionChanged || shouldRefreshContextWindowCache(plan, sameCatalogInputs)));
       return {
-        required:
-          pending !== undefined || doesReloadAffectProviderAuth(plan, previousConfig, nextConfig),
-        refreshContextWindows:
-          pending !== undefined ||
-          selectionChanged ||
-          shouldRefreshContextWindowCache(plan, sameCatalogInputs),
+        required,
+        refreshContextWindows,
         agentIds,
+        removedAgentIds,
         scope: {
           ...(agentIds ? { agentIds } : {}),
           ...(retainNativeInventory ? { retainNativeInventory: true } : {}),
@@ -156,6 +243,11 @@ export function createGatewayModelRuntimeReload() {
       };
     },
   };
+}
+
+function isRemovedAgentConfigPath(path: string, removedAgentIds: ReadonlySet<string>): boolean {
+  const match = /^agents\.entries\.([^.]+)(?:\.|$)/.exec(path);
+  return match?.[1] !== undefined && removedAgentIds.has(normalizeAgentId(match[1]));
 }
 
 function resolveReloadAgentIds(changedPaths: readonly string[]): ReadonlySet<string> | undefined {

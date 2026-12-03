@@ -17,6 +17,7 @@ import {
   registryContainsRuntimePluginIds,
 } from "../plugins/active-runtime-registry.js";
 import { hasConfiguredActivationPath } from "../plugins/gateway-startup-plugin-config.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import {
   resolveAgentRuntimePluginLoadPlan,
@@ -80,7 +81,31 @@ export function createRemoteCatalogPublication(host: PreparedModelRuntimeCatalog
 function advancePreparedModelRuntimeConfigNow(
   host: PreparedModelRuntimeCatalogPublicationHost,
   config: OpenClawConfig,
+  options?: { retireAgentIds?: ReadonlySet<string> },
 ): void {
+  const retireAgentIds = options?.retireAgentIds;
+  if (retireAgentIds?.size) {
+    const retiredConfiguredIds = new Set<string>();
+    for (const [key, owner] of host.owners) {
+      if (owner.input.readOnly || owner.provenance === "ephemeral" || !owner.input.agentId) {
+        continue;
+      }
+      const normalizedId = normalizeAgentId(owner.input.agentId);
+      if (!retireAgentIds.has(normalizedId)) {
+        continue;
+      }
+      host.owners.delete(key);
+      owner.generation += 1;
+      retirePreparedModelRuntimeGeneration(owner);
+      releasePreparedPluginPublication(owner);
+      if (owner.provenance === "configured") {
+        retiredConfiguredIds.add(normalizedId);
+      }
+    }
+    if (retiredConfiguredIds.size > 0) {
+      host.replyDispatchPublication.remove(retiredConfiguredIds);
+    }
+  }
   for (const owner of host.owners.values()) {
     if (!owner.input.readOnly) {
       advancePreparedModelRuntimeOwnerConfig(owner, config);
