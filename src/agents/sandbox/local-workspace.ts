@@ -22,6 +22,7 @@ import {
 } from "../worktrees/preparation-timing.js";
 import { isLocalSandboxWorkspaceBackend } from "./config.js";
 import { bindSandboxInputStager, getSandboxInputStager } from "./input-staging.js";
+import { bindManagedWorkspaceAdmission } from "./managed-workspace-admission.js";
 import {
   bindSandboxPersistentExecCapability,
   getSandboxPersistentExecCapability,
@@ -183,12 +184,11 @@ export async function prepareLocalSandboxWorkspace(params: {
       },
     );
     assertCurrent();
+    const canonicalCwd = params.workspaceDir ?? owner.worktree.path;
     return {
       workspaceDir,
-      workspaceCwd: path.join(
-        workspaceDir,
-        path.relative(owner.worktree.path, params.workspaceDir ?? owner.worktree.path),
-      ),
+      canonicalCwd,
+      workspaceCwd: path.join(workspaceDir, path.relative(owner.worktree.path, canonicalCwd)),
       assertCurrent,
       protectRuntimeScope: async (scopeKey: string) => {
         const use = await acquireSandboxRuntimeUse({ scopeKey });
@@ -357,6 +357,14 @@ export function bindLocalSandboxWorkspace(
   const bridge = sandbox.fsBridge;
   if (!bridge) {
     throw new Error("Managed guest project has no filesystem bridge");
+  }
+  if (sandbox.workspaceAccess === "rw") {
+    bindManagedWorkspaceAdmission(bridge, {
+      sessionKey: sandbox.sessionKey,
+      projectedRoot: projection.workspaceDir,
+      projectedCwd: projection.workspaceCwd,
+      canonicalCwd: projection.canonicalCwd,
+    });
   }
   const mutate = async <T>(operation: () => Promise<T>) => {
     const release = projection.retain();
