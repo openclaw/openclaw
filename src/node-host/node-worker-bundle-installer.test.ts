@@ -20,6 +20,7 @@ import {
   type BundleFixture,
   type BundleFixtureOptions,
 } from "./node-worker-bundle-installer.test-support.js";
+import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
 
 vi.mock("node:timers/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers/promises")>();
@@ -538,6 +539,11 @@ describe("node worker bundle installer", () => {
         "utf8",
       ),
     ).resolves.toContain(fixture.input.build.bundleHash);
+  });
+
+  it("resolves relative host compile-cache paths before worker chdir", () => {
+    const env = snapshotNodeWorkerEnv({ NODE_COMPILE_CACHE: "worker-compile-cache" });
+    expect(env.NODE_COMPILE_CACHE).toBe(path.resolve("worker-compile-cache"));
   });
 
   it("prewarms bundles with managed cache behind a host compile-cache fence", async () => {
