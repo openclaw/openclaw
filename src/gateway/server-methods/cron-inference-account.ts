@@ -189,6 +189,12 @@ export async function captureCronUpdatedInferenceBinding(
         cfg,
         agentDir: resolveAgentDir(cfg, agentId),
       });
+      if (authority?.authorizationId !== nextJob.inferenceBinding.authorizationId) {
+        authority?.dispose();
+        throw new TypeError(
+          "The new agent cannot use this automation's account. Select an account with --model <provider/model>@<profileId>.",
+        );
+      }
       return {
         inferenceBinding: undefined,
         assertInferenceSelectionCurrent: () => authority.assertCurrent(),
