@@ -1,3 +1,7 @@
+export class MissingLlamaServerLibraryError extends Error {
+  override name = "MissingLlamaServerLibraryError";
+}
+
 export function formatLlamaServerRuntimeError(error: unknown): Error {
   const cause = error instanceof Error ? error : new Error(String(error));
   const library = cause.message.match(/error while loading shared libraries: ([\w.+-]+):/u)?.[1];
@@ -9,7 +13,7 @@ export function formatLlamaServerRuntimeError(error: unknown): Error {
     : library.startsWith("libgomp.so.")
       ? "OpenMP (libgomp1 on Debian/Ubuntu or libgomp on Fedora)"
       : library;
-  return new Error(
+  return new MissingLlamaServerLibraryError(
     `Missing llama-server shared library ${library}. Install the ${runtime} runtime using your system package manager, then rerun llama.cpp setup. Detail: ${cause.message}`,
     { cause },
   );

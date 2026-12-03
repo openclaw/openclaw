@@ -357,6 +357,10 @@ suite.define(() => {
         backdropOpacity: "0",
         moving: false,
       });
+      if (destination === "session") {
+        // Home stays mounted during navigation; wait before resolving its replacement composer.
+        await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      }
       const composer = page.locator(
         destination === "session"
           ? ".chat-pane-cache__pane--visible .agent-chat__composer-combobox textarea"
@@ -488,7 +492,8 @@ suite.define(() => {
       .first()
       .boundingBox();
     expect(titleBox).not.toBeNull();
-    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeGreaterThanOrEqual(8);
+    // The session title continues the titlebar row instead of floating away from it.
+    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeCloseTo(8, 0);
     const titlebarControls = toolbar.locator("button:visible");
     const centerlines = await titlebarControls.evaluateAll((buttons) =>
       buttons.map((button) => {
@@ -624,7 +629,9 @@ suite.define(() => {
       }
     }
     if (testCase.deviceLess) {
-      await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").waitFor();
+      expect(
+        await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").count(),
+      ).toBe(0);
       expect(await page.locator(".scope-upgrade-shell-status").count()).toBe(0);
     }
     for (let index = 0; index < (await panelControls.count()); index += 1) {

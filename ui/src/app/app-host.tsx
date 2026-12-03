@@ -96,6 +96,8 @@ export class ShellOwner
     Partial<
       Pick<
         AppSidebarElement,
+        | "newSessionInRail"
+        | "connectionFlagAllowed"
         | "navigationVisible"
         | "navigationCollapsed"
         | "updateComplete"
@@ -106,6 +108,7 @@ export class ShellOwner
   // chat (the app default route) when settings was the entry point.
   lastWorkspaceLocation: ShellNavigationHost["lastWorkspaceLocation"] = null;
   custodianMinimizeRequestId = 0;
+  firstUse = false;
   lastConcreteRouteId: RouteId | undefined;
   lastLocalePrefSignature: string | null = null;
   outboxStoreRuntime: OutboxStoreRuntime | null = null;
@@ -493,14 +496,10 @@ export class ShellOwner
       this.syncConnectionFeedback(state.gatewayStatus.kind);
       if ((!state.settingsTakeover || state.railAvailable) && !state.nativeEmbed) {
         Object.assign(this.navigationSidebar, state.sidebarProperties, {
-          gatewayStatus: state.gatewayStatus,
+          gatewayStatus: state.chromeGatewayStatus,
           connectionRecovery: this.connectionRecovery,
           connectionFlagVisible: this.connectionFlagVisible,
-          // The floating refresh notice speaks for the collapsed sidebar.
-          connectionFlagAllowed:
-            state.navCollapsed &&
-            !state.mobileNavLayout &&
-            !state.floatingUpdateCard.refreshRequired,
+          connectionFlagAllowed: state.navCollapsed && !state.mobileNavLayout,
         });
       }
       this.syncNavigationPresentation(state);
@@ -519,6 +518,10 @@ export class ShellOwner
     if ((context.overlays?.snapshot.approvalQueue.length ?? 0) > 0) {
       this.shellChrome.requestShellComponent("approvals");
     }
+    this.publishNativeNavState(context);
+  }
+
+  private publishNativeNavState(context: ApplicationContext): void {
     const navState = {
       collapsed: this.nativeNavCollapsed(),
       width: context.navigation.snapshot.navWidth,
@@ -542,8 +545,11 @@ export class ShellOwner
     if (!state.settingsTakeover && !state.nativeEmbed) {
       this.navigationSidebar.navigationVisible = !state.navigationSurfaceHidden;
       this.navigationSidebar.navigationCollapsed = state.navCollapsed;
+      this.navigationSidebar.newSessionInRail = state.sidebarProperties.newSessionInRail;
+      this.navigationSidebar.connectionFlagAllowed = state.navCollapsed && !state.mobileNavLayout;
     }
     this.syncNavigationPresentation(state);
+    this.publishNativeNavState(this.context);
   }
 
   private syncNavigationPresentation(state: ShellView): void {

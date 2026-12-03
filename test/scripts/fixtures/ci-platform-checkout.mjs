@@ -934,15 +934,6 @@ async function command() {
         process.on("SIGTERM", () => {});
         process.once("exit", () => fs.unlinkSync(lock));
       }
-      if (options.performance?.remoteDuplicateAttempt === resultAttempt && operation === "push") {
-        const pushed = spawnSync(
-          options.performance.git,
-          ["-C", cwd, "push", options.performance.remote, "HEAD:main"],
-          { stdio: "inherit", env: hostEnv },
-        );
-        if (pushed.status !== 0)
-          throw new Error("Fixture ambiguous push did not reach local remote");
-      }
       if (injectedResult === "cleanup-failure") {
         fs.writeFileSync(path.join(root, "bin/ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
         process.exit(0);
@@ -1051,6 +1042,16 @@ async function command() {
     }
     if (scenario === "git-failure") {
       process.exit(23);
+    }
+    if (scenario === "receive-reset") {
+      if (attempt === 1) {
+        fs.writeSync(
+          2,
+          "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: protocol error: bad pack header\n",
+        );
+        process.exit(128);
+      }
+      process.exit(0);
     }
     if (scenario === "git-exit-124") {
       process.exit(124);

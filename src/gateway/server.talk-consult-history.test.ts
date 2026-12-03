@@ -14,10 +14,15 @@ import {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
 import { buildChatMarkdown } from "../../ui/src/pages/chat/export.ts";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import {
+  deleteWorkspaceState,
+  prepareWorkspaceStateDeletion,
+} from "../agents/workspace-state-store.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -37,6 +42,7 @@ import { captureSessionControllerSettlement } from "../sessions/session-controll
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   resolveOpenClawAgentSqlitePath,
@@ -105,7 +111,7 @@ let publicationErrors: unknown[] = [];
 let requestExecution: Awaited<ReturnType<typeof observeGatewayRunExecution>>;
 let lifecycleWrites: ReturnType<typeof createPreparedLifecycleWriteTracker>;
 let lifecyclePersistence: MockInstance<typeof lifecycleState.prepareGatewaySessionLifecycleEvent>;
-let expectedRevokedWriters: Map<string, () => boolean>;
+let reportParityFailure: (() => void) | undefined;
 
 beforeAll(async () => {
   harness = await createGatewaySuiteHarness();
@@ -114,28 +120,15 @@ afterAll(async () => {
   await harness.close();
 });
 beforeEach(async () => {
+  reportParityFailure = undefined;
   requestExecution = await observeGatewayRunExecution();
   lifecycleWrites = createPreparedLifecycleWriteTracker();
-  expectedRevokedWriters = new Map();
   const prepareLifecycle = lifecycleState.prepareGatewaySessionLifecycleEvent;
   lifecyclePersistence = vi
     .spyOn(lifecycleState, "prepareGatewaySessionLifecycleEvent")
     .mockImplementation((params) => {
       const persist = prepareLifecycle(params);
-      return lifecycleWrites.track(async () => {
-        try {
-          await persist();
-        } catch (error) {
-          const isCurrent = params.event.runId
-            ? expectedRevokedWriters.get(params.event.runId)
-            : undefined;
-          if (!isCurrent || isCurrent()) {
-            throw error;
-          }
-          expect(error).toBeInstanceOf(Error);
-          expect(error).toHaveProperty("message", "Terminal write owner changed before commit");
-        }
-      });
+      return lifecycleWrites.track(persist);
     });
   agentId = "main";
   sessionKey = canonicalKey = "agent:main:main";
@@ -147,6 +140,11 @@ beforeEach(async () => {
     entries: { main: { sessionId, updatedAt: Date.now(), status: "done" } },
   });
   await prepareGatewayReplyRuntimeForTest({ force: true });
+  // The suite reset deletes the workspace directory between cases; retire its durable identity
+  // too, as real deletion does, so command-owned consults do not read it as a vanished workspace.
+  await deleteWorkspaceState(
+    await prepareWorkspaceStateDeletion(resolveAgentWorkspaceDir(getRuntimeConfig(), "main")),
+  );
   context = createDirectChatContext({ getRuntimeConfig });
   const rowProjection = await createSessionRowProjection({
     cfg: getRuntimeConfig(),
@@ -211,7 +209,10 @@ beforeEach(async () => {
     transcriptCapable: true,
   });
 });
-afterEach(async () => {
+afterEach(async ({ task }) => {
+  if (task.result?.state === "fail") {
+    reportParityFailure?.();
+  }
   releaseModel.resolve();
   try {
     try {
@@ -495,7 +496,7 @@ it("preserves an actual human stop command", async () => {
   expect(runEmbeddedAgent).toHaveBeenCalledOnce();
 });
 
-it("keeps read-only Talk operator consult scaffolding out of chat and later context but in the raw archive", async () => {
+it("keeps read-only Talk operator consult scaffolding out of chat but in model history and the raw archive", async () => {
   client.connect.scopes = ["operator.read", "operator.talk"];
   const completeModel = heldModel();
   let modelReply = consultAnswer;
@@ -597,9 +598,9 @@ it("keeps read-only Talk operator consult scaffolding out of chat and later cont
   expect.soft(generated[0]).toMatchObject({
     role: "user",
     display: false,
-    excludeFromContext: true,
     provenance: { kind: "internal_system" },
   });
+  expect(generated[0]).not.toHaveProperty("excludeFromContext");
   const metadata = asOptionalRecord(generated[0]?.["__openclaw"]);
   expect.soft(metadata?.senderIdentity).toBeUndefined();
   expect.soft(metadata?.senderIsOwner).not.toBe(true);
@@ -612,7 +613,7 @@ it("keeps read-only Talk operator consult scaffolding out of chat and later cont
   expectVisibleSpeechOnly(await historyMessages(), "reopened chat.history", true);
   for (const manager of [SessionManager.open(scope()), SessionManager.openModelContext(scope())]) {
     const messages = manager.buildSessionContext().messages;
-    expectNoGeneratedInput(messages, "reopened model context");
+    expect(generatedInputs(messages).map(extractText)).toEqual([extractText(generated[0])]);
     expect(messages.map(extractText)).toEqual(
       expect.arrayContaining([spoken, answer, consultCommentary, consultToolResult, consultAnswer]),
     );
@@ -653,6 +654,8 @@ it.each(["before-final", "after-final"] as const)(
   async (ordering) => {
     const callId = expectDefined(voiceSessionId, "direct voice session");
     const directAnswer = "DIRECT_FINAL_134003: The requested note contains both labels.";
+    // Keep the reply newer than activity from the run admission.
+    const replyTimestamp = Date.now() + 60_000.935;
     const finalCommitted = createDeferred();
     const releaseResult = createDeferred();
     const completeModel = heldModel();
@@ -661,7 +664,10 @@ it.each(["before-final", "after-final"] as const)(
       await recorder.persistApproved();
       const result = await completeModel(params);
       params.abortSignal?.throwIfAborted();
-      transcriptManager(params).appendMessage(assistantMessage(directAnswer));
+      transcriptManager(params).appendMessage({
+        ...assistantMessage(directAnswer),
+        timestamp: replyTimestamp,
+      });
       finalCommitted.resolve();
       await releaseResult.promise;
       return { ...result, payloads: [{ text: directAnswer }] };
@@ -697,7 +703,8 @@ it.each(["before-final", "after-final"] as const)(
       await expect(runner.runArgs(args)).rejects.toThrow("voice session is closed");
       releaseModel.resolve();
       releaseResult.resolve();
-      await expect(directRun).resolves.toEqual({ text: directAnswer });
+      await expect.soft(directRun).resolves.toEqual({ text: directAnswer });
+      await waitForDispatchEnd();
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();
       await drainPublications();
       expectNoGeneratedInput(liveMessages(), "direct live publication");
@@ -715,6 +722,19 @@ it.each(["before-final", "after-final"] as const)(
       ).toEqual([directAnswer]);
       const history = await historyMessages();
       await reopenTranscript();
+      const activity = withOpenClawAgentDatabaseReadOnly(
+        ({ db }) =>
+          db
+            .prepare(
+              "SELECT last_activity_at, typeof(last_activity_at) AS storage_type FROM session_nodes WHERE current_session_id = ?",
+            )
+            .get(sessionId),
+        toDatabaseOptions(resolveSqliteTranscriptReadScope(scope())),
+      );
+      expect.soft(activity).toEqual({
+        found: true,
+        value: { last_activity_at: Math.trunc(replyTimestamp), storage_type: "integer" },
+      });
       for (const [view, messages] of [
         ["chat.history", history],
         ["reopened chat.history", await historyMessages()],
@@ -773,14 +793,16 @@ it("preserves the original operator source through chat-backed capability adapta
 
 // The isolated native cell uses Linux executables; protocol/policy siblings remain portable.
 it.runIf(process.platform === "linux").each([false, true])(
-  "keeps host-authenticated node approval cancellation (public callback: %s)",
+  "keeps admitted node approvals through device revocation and honors Stop (public callback: %s)",
   async (publicOnly) => {
     const { runTalkNodePermissionParity } =
       await import("./server.talk-permission-parity.test-support.js");
     await runTalkNodePermissionParity({
       ...parityFixture(),
       publicOnly,
-      expectRevokedWriter: (runId, isCurrent) => expectedRevokedWriters.set(runId, isCurrent),
+      setFailureReporter: (report) => {
+        reportParityFailure = report;
+      },
     });
   },
 );

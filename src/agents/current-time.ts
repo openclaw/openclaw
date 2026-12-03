@@ -31,7 +31,7 @@ export function resolveCronStyleNow(cfg: TimeConfigLike, nowMs: number): CronSty
 }
 
 // Only refresh our own two-line block. The UTC tail distinguishes it from authored
-// reminders while permitting locale-dependent text in the first line (#44993).
+// reminders while permitting locale-dependent text in the first line.
 const CURRENT_TIME_LINE_RE =
   /^Current time: .+? \([^)]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/gm;
 

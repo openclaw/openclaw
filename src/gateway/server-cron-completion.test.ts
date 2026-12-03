@@ -128,7 +128,7 @@ async function createCompletionFixture(
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(),
   });
-  const marker = markServiceCronJobActive(service, job, receipt);
+  const marker = markServiceCronJobActive(job, receipt);
   const controller = new AbortController();
   const deliveryAttemptFence = createCronCompletionDeliveryFence({
     state: service,
@@ -197,7 +197,7 @@ async function createCompletionFixture(
       );
     }
   };
-  const assertText = (value: string) => assertMessages(destination, value);
+  const assertText = (value: string, metadata = {}) => assertMessages(destination, value, metadata);
   const assertResult = (scope = destination) =>
     assertMessages(scope, scope.sessionKey === source.sessionKey ? text : inspectText, {
       model: "automation-result",
@@ -366,14 +366,10 @@ describe("completion announcement", () => {
         expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ text: "Scheduled command failed." }),
         );
-        expect(await fixture.messages(fixture.destination)).toEqual([
-          expect.objectContaining({
-            content: [{ type: "text", text: "Scheduled command failed." }],
-            provider: "openclaw",
-            model: "automation-result",
-          }),
-        ]);
-        await fixture.assertText("Scheduled command failed.");
+        await fixture.assertText("Scheduled command failed.", {
+          provider: "openclaw",
+          model: "automation-result",
+        });
         expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
           delivered: true,
           status: "delivered",

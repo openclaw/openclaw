@@ -4,6 +4,8 @@ import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
@@ -14,8 +16,8 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
-import { clearAgentRunTerminalWriteContext } from "../../infra/agent-run-terminal-writes.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
@@ -56,6 +58,7 @@ import {
 /** Runs the provider/model fallback candidates while preserving cross-candidate delivery state. */
 export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
+  let previousModelProfile = turn.followupRun.run.preparedModelProfile;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
     | undefined;
@@ -147,6 +150,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
+      implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
         prompt: turn.commandBody,
         onDispatch: () => turn.followupRun.run.internalEventExecution?.onStarted(params.runId),
@@ -243,7 +247,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           config: params.runtimeConfig,
           workspaceDir: turn.followupRun.run.workspaceDir,
         });
-        clearAgentRunTerminalWriteContext(params.preparedRunAdmission.operationalRunInstance);
         params.state.maintenanceAuthProfile = undefined;
         params.state.compactionRequestBudget = undefined;
         invalidateTurnCompactionContext(params.state.compaction);
@@ -296,6 +299,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             executionProvider: runtime.cliExecutionProvider,
           });
         }
+        const preparedModelProfile = prepareCandidateModelProfile({
+          provider,
+          modelId: model,
+          wireModelId: findModelInCatalog(
+            turn.followupRun.run.thinkingCatalog ?? [],
+            provider,
+            model,
+          )?.id,
+          runtime: candidateAgentRuntime,
+          policy: resolveProviderModelProfilePolicy({ provider }),
+          previous: previousModelProfile,
+        });
+        previousModelProfile = preparedModelProfile;
         const candidateThinkLevel = resolveRunThinkingLevelForFallbackCandidate({
           cfg: params.runtimeConfig,
           provider,
@@ -350,6 +366,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             turn,
             messageActionTurnCapability,
             candidateRun,
+            preparedModelProfile,
             provider,
             model,
             candidateThinkLevel,

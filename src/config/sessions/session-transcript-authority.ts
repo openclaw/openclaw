@@ -31,6 +31,7 @@ import type {
   SessionTranscriptAuthority,
   SessionTranscriptAuthorityReceipt,
 } from "./session-transcript-authority.types.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
 const staged = resolveGlobalSingleton(
   Symbol.for("openclaw.transcriptAuthorityStaged"),
@@ -49,15 +50,50 @@ export function readPreparedSessionTranscriptChange(change: SessionRowChange) {
   return prepared.get(sessionRowChangeSource(change))?.fact;
 }
 
-/** Only the final committed same-session postimage can release a projection waiter. */
-export function readFinalSessionTranscriptProjection(change: SessionRowChange) {
+/** Follow only a contiguous chain of committed corrections strictly beyond the completed turn. */
+export function retainCompletedTurnTranscriptAnchor(
+  source: TranscriptEntryAnchor,
+  databaseIdentity: SessionTranscriptAuthorityReceipt["source"]["identity"],
+) {
+  let through = source;
+  const release = sessionChanges.subscribeFacts((change) => {
+    if (!("sessionKey" in change) || change.sessionKey !== source.sessionKey) {
+      return;
+    }
+    const committed = readFinalTranscriptAuthority(change);
+    if (!committed) {
+      return;
+    }
+    const { sessionId, generation, unchangedPrefix } = committed;
+    if (
+      generation &&
+      sessionId === source.sessionId &&
+      unchangedPrefix?.previousGeneration === through.generation &&
+      unchangedPrefix.firstChangedSeq > source.rawSeq &&
+      readPreparedSessionEntryPublicationSource(change).identity === databaseIdentity
+    ) {
+      through = { ...source, generation };
+    }
+  });
+  return {
+    get through() {
+      return through;
+    },
+    release,
+  };
+}
+
+function readFinalTranscriptAuthority(change: SessionRowChange) {
   const entry = prepared.get(sessionRowChangeSource(change));
-  return !change.factsInvalidated &&
-    entry?.publication.final &&
-    entry.fact.kind === "postimage" &&
-    entry.fact.value.projectionReady
+  return !change.factsInvalidated && entry?.publication.final && entry.fact.kind === "postimage"
     ? entry.fact.value
     : undefined;
+}
+
+/** Only the final committed same-session postimage can release a projection waiter. */
+export function readFinalSessionTranscriptProjection(change: SessionRowChange) {
+  const committed = readFinalTranscriptAuthority(change);
+  return committed?.projectionReady ? committed : undefined;
 }
 
 function receiptChanges(
@@ -282,10 +318,15 @@ function isTranscriptReceipt(value: unknown): value is SessionTranscriptAuthorit
       row.sessionKey !== key ||
       typeof row.sessionId !== "string" ||
       (row.generation !== null && typeof row.generation !== "string") ||
+      (row.unchangedPrefix !== undefined &&
+        (!isRecord(row.unchangedPrefix) ||
+          typeof row.unchangedPrefix.previousGeneration !== "string" ||
+          !Number.isSafeInteger(row.unchangedPrefix.firstChangedSeq))) ||
       (row.leafEventId !== null && typeof row.leafEventId !== "string") ||
       ![row.rawSeq, row.updatedAt, row.indexedSeq, row.activeMessageCount].every(nullableNumber) ||
       (row.needsRebuild !== null && row.needsRebuild !== 0 && row.needsRebuild !== 1) ||
       (row.projectionReady !== undefined && row.projectionReady !== true) ||
+      (row.hasMessages !== undefined && typeof row.hasMessages !== "boolean") ||
       (row.lastMessagePreview !== undefined &&
         row.lastMessagePreview !== null &&
         typeof row.lastMessagePreview !== "string") ||

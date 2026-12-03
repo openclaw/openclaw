@@ -19,7 +19,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
 import { worktreeRegistryPublication } from "./registry-publication.js";
-import { rowToRecord } from "./registry-read.kernel.js";
+import { rowToRecord, WORKTREE_RECORD_COLUMNS } from "./registry-read.kernel.js";
 import { runWorktreeRunEndCommand } from "./registry-run-end.js";
 import type { WorktreeRegistryPatch } from "./registry-run-end.worker.js";
 import {
@@ -158,7 +158,7 @@ export function rewriteRegistryWorktreePathsForMigration(
             .set({ path: rewrite.toPath })
             .where("id", "=", rewrite.id)
             .where("path", "=", rewrite.fromPath)
-            .returningAll(),
+            .returning(WORKTREE_RECORD_COLUMNS),
         ).rows;
         worktreeRegistryPublication.rows(db, changed);
         return count + changed.length;
@@ -210,6 +210,28 @@ export function updateRegistryWorktree(
       input: { value: { id, patch, ...conditions }, receipt: randomUUID() },
     },
     workerAuthority ?? { assertCurrent },
+  );
+}
+
+/** Persist use at run boundaries, sharing the five-minute write limit across processes. */
+export async function recordRegistryWorktreeActivity(
+  env: NodeJS.ProcessEnv,
+  record: ManagedWorktreeRecord,
+  assertCurrent?: () => void,
+): Promise<void> {
+  const now = Date.now();
+  if (record.removedAt !== undefined || now - record.lastActiveAt < 5 * 60 * 1000) {
+    return;
+  }
+  await updateRegistryWorktree(
+    env,
+    record.id,
+    { lastActiveAt: now },
+    {
+      onlyIfLive: true,
+      onlyIfActiveAt: record.lastActiveAt,
+      assertCurrent,
+    },
   );
 }
 

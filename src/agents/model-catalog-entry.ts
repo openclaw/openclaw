@@ -1,3 +1,4 @@
+import type { ModelCatalogContextWindowOption } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   MODEL_APIS,
@@ -10,10 +11,7 @@ import {
   modelTransportRoutesMatch,
   normalizeCatalogRouteBaseUrl,
 } from "./model-compat-catalog.js";
-import {
-  readModelServingContextWindow,
-  type ModelServingContextLimit,
-} from "./model-serving-context.js";
+import { effectiveModelServingContextWindow } from "./model-serving-context.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 
 function isCatalogModelApi(
@@ -22,19 +20,19 @@ function isCatalogModelApi(
   return value !== undefined && MODEL_APIS.some((api) => api === value);
 }
 
+export function copyContextWindowOption(option: ModelCatalogContextWindowOption) {
+  return { ...option };
+}
+
 /** Shared metadata projection; keep transport headers and authoring fields out of catalog entries. */
 export function modelCatalogRowToEntry(
   row: Omit<ModelCatalogEntry, "api"> & {
     api?: string;
-    servingContextLimit?: ModelServingContextLimit;
   },
 ): ModelCatalogEntry {
   const contextWindow = row.contextWindow ?? row.contextTokens;
-  const servingWindow = readModelServingContextWindow(row);
-  const contextTokens =
-    servingWindow === undefined
-      ? row.contextTokens
-      : Math.min(servingWindow, row.contextTokens ?? contextWindow ?? Infinity);
+  const servingWindow = effectiveModelServingContextWindow(row);
+  const contextTokens = servingWindow ?? row.contextTokens;
   return {
     id: row.id,
     name: row.name,
@@ -46,10 +44,11 @@ export function modelCatalogRowToEntry(
     ...(row.contextWindowSource ? { contextWindowSource: row.contextWindowSource } : {}),
     ...(row.contextCapacitySource ? { contextCapacitySource: row.contextCapacitySource } : {}),
     ...(row.contextWindows
-      ? { contextWindows: row.contextWindows.map((option) => ({ ...option })) }
+      ? { contextWindows: row.contextWindows.map(copyContextWindowOption) }
       : {}),
     ...(row.contextWindowDefault ? { contextWindowDefault: row.contextWindowDefault } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(servingWindow !== undefined ? { servingContextLimit: row.servingContextLimit } : {}),
     ...(row.parameterCount !== undefined ? { parameterCount: row.parameterCount } : {}),
     ...(row.family ? { family: row.family } : {}),
     reasoning: row.reasoning,

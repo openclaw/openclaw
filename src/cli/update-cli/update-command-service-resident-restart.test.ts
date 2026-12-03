@@ -61,7 +61,8 @@ vi.mock("../daemon-cli/restart-health-probe.js", () => ({
 
 const REPLACED =
   "gateway.installation_replaced: Installation replaced: running 1 build a; on-disk 2 build b.";
-const firstPid = Math.max(process.pid, process.ppid) + 1;
+// Exercise the PID width that collides with token redaction, even on a fresh CI host.
+const firstPid = Math.max(100_000, process.pid, process.ppid) + 1;
 const successorPid = firstPid + 1;
 
 beforeEach(() => {
@@ -203,7 +204,7 @@ it.each<Restart>(["before the resident answers", "after the resident answers"])(
         result.steps
           .filter((step) => step.step.startsWith("finalize:predecessor-stop:"))
           .map((step) => step.step.split(":")[4]),
-      ).toEqual([String(successorPid)]);
+      ).toEqual([`p${successorPid}`]);
       const warning = expect.stringContaining("restarted itself for the replaced installation");
       expect(result.warn).toHaveBeenCalledWith(warning);
       expect(

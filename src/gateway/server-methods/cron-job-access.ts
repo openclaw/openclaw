@@ -10,9 +10,10 @@ import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
-import { assertActiveAgentRuntimeAuthority } from "./agent-runtime-authority.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   cronJobMatchesCallerScope,
+  cronPatchSessionRefsMatchCaller,
   cronTrustedJobOwnedByCaller,
   readCronCallerScope,
   type CronCallerScope,
@@ -126,16 +127,12 @@ export function respondRefusedCronAgent(agentId: string | undefined, respond: Re
 }
 
 export function assertCronReadCurrent(
-  options: Pick<
-    GatewayRequestHandlerOptions,
-    "client" | "context" | "signal" | "hasCurrentClientAuthority"
-  >,
+  options: Pick<GatewayRequestHandlerOptions, "signal" | "hasCurrentClientAuthority">,
 ) {
   options.signal?.throwIfAborted();
   if (options.hasCurrentClientAuthority?.() === false) {
     throw new Error("Cron history authority closed");
   }
-  assertActiveAgentRuntimeAuthority(options.client, options.context);
 }
 
 export function resolveCronJobId(params: CronJobIdParams): string | undefined {
@@ -153,6 +150,24 @@ export function respondInvalidCronParams(respond: RespondFn, method: string, rea
 
 export function respondMissingCronJobId(respond: RespondFn, method: string): void {
   respondInvalidCronParams(respond, method, "missing id");
+}
+
+/** Refuses an update that leaves the caller's scope: another agent or another conversation. */
+export function respondCronPatchOutsideCallerScope(
+  patch: CronJobPatch,
+  callerScope: CronCallerScope | undefined,
+  respond: RespondFn,
+): boolean {
+  if (callerScope && !callerScope.manageAll && "agentId" in patch) {
+    const refusal = operatorRefusalText("automation-agent-admin-only", "change this automation");
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
+    return true;
+  }
+  if (!cronPatchSessionRefsMatchCaller(patch, callerScope)) {
+    respondInvalidCronParams(respond, "cron.update", "session target outside caller scope");
+    return true;
+  }
+  return false;
 }
 
 export function respondCronJobNotFound(
@@ -177,6 +192,7 @@ export function respondCronJobNotFound(
 }
 
 type ScopedCronMethod =
+  | "cron.acknowledgeFailure"
   | "cron.get"
   | "cron.scratch.get"
   | "cron.scratch.set"
@@ -221,7 +237,10 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       !job ||
       (isHumanCronMutation(method) && !canHumanManageCronJob(client, job)) ||
       (scope.checkVisibility &&
-        !(method === "cron.get" && isHumanCronJobOwner(client, job)) &&
+        !(
+          (method === "cron.get" || method === "cron.acknowledgeFailure") &&
+          isHumanCronJobOwner(client, job)
+        ) &&
         !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
       !cronJobMatchesCallerScope({
         job,

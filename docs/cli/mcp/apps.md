@@ -79,7 +79,7 @@ Extensions let a server contribute:
 
 - **Apps and conversation panels:** open an advertised global or thread entrypoint directly, without asking the model to discover and call its tool first. Each conversation keeps its own app instance.
 - **Settings:** render server-provided fields and groups with native controls, or open an advertised settings action. The MCP server owns the saved values; these controls do not patch Gateway configuration.
-- **Composer resources:** search a plugin's files and other resources and attach a selected reference to the conversation. These are separate from mentions of people.
+- **Composer resources:** in a conversation, open **+** > **Add from an app**. Search by name, then choose a result to attach its reference to your draft. If several apps offer resources, you can switch apps in the picker.
 - **Model context:** attach text, images, and resources from the current app selection. A later update replaces that app's earlier context. The next turn consumes the attachments and clears their composer chips. Removing an item updates the app as well. Presentation metadata stays out of model input, and app-supplied content remains conversation data rather than system instructions.
 - **File viewers and editors:** choose an advertised viewer for a supported workspace file. The app receives an opaque resource URI, not unrestricted filesystem access. The host checks the current session and requester on reads, subscriptions, and saves. Conditional saves report a conflict when the supplied version no longer matches.
 - **Onboarding:** explicitly run a packaged setup skill. Installing or discovering the plugin does not run that skill automatically.
@@ -105,6 +105,8 @@ In Control UI conversations, expanding an App opens it in the existing side pane
 App resource metadata can declare supported and preferred display modes. Apps must inspect the actual host capabilities before using an extension: a standalone channel window does not have every capability of a connected Control UI conversation. Do not infer file, messaging, or model-context authority from a successful MCP connection alone.
 
 When an App asks to send a message to the assistant, review its preview and choose **Send** or **Cancel** in the App pane's confirmation strip.
+
+Plain form prompts can include paragraph breaks. OpenClaw folds LF and CRLF breaks to spaces before displaying the prompt; other control characters are still rejected.
 
 File saves follow the extension protocol’s optional `ifMatch` precondition. Sending the ETag from the last read prevents a stale save from replacing a newer edit; omitting `ifMatch` performs an unconditional save (last writer wins). App authors should send the ETag when protecting concurrent edits. Both forms still require a writable read, the host-issued file URI, and current session and requester authority.
 

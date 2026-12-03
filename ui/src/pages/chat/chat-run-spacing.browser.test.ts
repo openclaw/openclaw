@@ -100,6 +100,34 @@ describeBrowserLayout.concurrent("chat run spacing", () => {
     await layoutBrowser.close();
   });
 
+  it("does not add the opening tool’s reply inset before another activity", async () => {
+    await withBrowserPage(openBrowserPage(1200, 900, { isolated: true }), async (page) => {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const rows = ["chat-tool-msg-collapse", "chat-working-indicator", "chat-bubble"].map(
+        (following) => `
+          <div class="chat-group assistant">
+            <div class="chat-group-messages">
+              <div class="chat-agent-run-body" style="display:contents">
+                <div class="chat-activity-group chat-activity-group--step">Read file</div>
+                <div class="${following}" data-after-tool>Next block</div>
+              </div>
+            </div>
+          </div>`,
+      );
+      await page.setContent(
+        `<!doctype html><style>${readUiCss()}</style><div class="chat">${rows.join("")}</div>`,
+      );
+      expect(
+        await page.locator("[data-after-tool]").evaluateAll((blocks) =>
+          blocks.map((block) => {
+            const opening = block.previousElementSibling!;
+            return block.getBoundingClientRect().top - opening.getBoundingClientRect().bottom;
+          }),
+        ),
+      ).toEqual([16, 16, 4]);
+    });
+  });
+
   it.each([
     { label: "desktop", width: 1366, hasTouch: false },
     { label: "mobile", width: 430, hasTouch: true },
@@ -119,7 +147,6 @@ describeBrowserLayout.concurrent("chat run spacing", () => {
           return {
             intraTurn: gap('[data-run-block="text"]', '[data-run-block="detail"]'),
             textToTool: gap('[data-run-block="detail"]', '[data-run-block="tool"]'),
-            toolToList: gap('[data-run-block="tool"]', '[data-run-block="list"]'),
             listToReply: gap('[data-run-block="list"]', '[data-run-block="activity-reply"]'),
             replyToWork: gap('[data-run-block="activity-reply"]', '[data-run-block="work"]'),
             workToReply: gap('[data-run-block="work"]', '[data-run-block="reply"]'),
@@ -143,7 +170,6 @@ describeBrowserLayout.concurrent("chat run spacing", () => {
         expect(gaps).toEqual({
           intraTurn: 2,
           textToTool: 8,
-          toolToList: 4,
           listToReply: 8,
           replyToWork: 8,
           workToReply: 4,

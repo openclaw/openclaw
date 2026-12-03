@@ -110,11 +110,19 @@ export function resolveSessionLaunchPresentation(
   const kind = (launch.childKey ? isDashboardSessionKey(launch.childKey) : launch.ownSession)
     ? "chat"
     : "subagent";
+  // Existing transcripts store the per-session rejection as the tool's error text.
+  const capacity =
+    kind === "subagent" && result.status === "forbidden"
+      ? /^sessions_spawn has reached max active children for this session \((\d+)\/(\d+); agents\.defaults\.subagents\.maxChildrenPerAgent\)\.$/u.exec(
+          text(result.error) ?? "",
+        )
+      : null;
   const row = launch.childKey
     ? rows?.find((candidate) => areUiSessionKeysEquivalent(candidate.key, launch.childKey))
     : undefined;
-  const phase =
-    outcome === "running"
+  const phase = capacity
+    ? "failed"
+    : outcome === "running"
       ? "running"
       : outcome === "skipped" ||
           result.status === "skipped" ||
@@ -134,6 +142,7 @@ export function resolveSessionLaunchPresentation(
     childKey: launch.childKey,
     runId: text(result.runId),
     phase,
+    capacity: capacity ? { active: capacity[1]!, limit: capacity[2]! } : undefined,
   } as const;
 }
 
@@ -215,7 +224,7 @@ function readAddressedSessionKey(card: LaunchCard): string | undefined {
  * unresolved session leaves `name` empty and the caller keeps the action.
  */
 export function addressedSession(
-  card: LaunchCard,
+  card: LaunchCard & Pick<ToolCard, "recordedStopName">,
   rows: readonly GatewaySessionRow[] | undefined,
   recordedStopNames?: ReadonlyMap<string, string>,
 ): { name?: string; names?: string[] } | undefined {
@@ -227,7 +236,12 @@ export function addressedSession(
         ? areUiSessionKeysEquivalent(candidate.key, cancellation.sessionKey)
         : cancellation.runId && candidate.activeRunIds?.includes(cancellation.runId),
     );
-    return { name: rosterName(row) ?? recordedStopNames?.get(subagentStopIdentity(card) ?? "") };
+    return {
+      name:
+        rosterName(row) ??
+        recordedStopNames?.get(subagentStopIdentity(card) ?? "") ??
+        card.recordedStopName,
+    };
   }
   if (call.name.trim().toLowerCase() === "agents_wait") {
     const args = asRecord(call.args);
@@ -254,7 +268,8 @@ export function addressedSession(
   }
   const row = rows?.find((candidate) => areUiSessionKeysEquivalent(candidate.key, key));
   if (
-    call.name.trim().toLowerCase() === "sessions_history" &&
+    (call.name.trim().toLowerCase() === "sessions_history" ||
+      call.name.trim().toLowerCase() === "sessions_send") &&
     !(
       row &&
       [row.label, row.displayName, row.derivedTitle].some(
@@ -275,9 +290,16 @@ export function isSubagentsPanelSession(row: GatewaySessionRow): boolean {
   return row.classification === "subagent" || isSubagentSessionKey(row.key);
 }
 
-/** A subagent that handed off to its own subagents is still at work. */
+/**
+ * A subagent that handed off to its own subagents, or paused on sessions_yield
+ * and still owes its result, is still at work.
+ */
 export function isUnfinishedSubagent(row: GatewaySessionRow): boolean {
-  return isSessionRunStateActive(row) || row.hasActiveSubagentRun === true;
+  return (
+    isSessionRunStateActive(row) ||
+    row.hasActiveSubagentRun === true ||
+    row.subagentRunState === "paused"
+  );
 }
 
 function finishedRuntimeMs(row: GatewaySessionRow): number | null {
@@ -386,13 +408,16 @@ const COMPLETION_SENTENCE_KEYS = {
   timeout: "agentsTimedOut",
   failed: "agentsFailed",
   killed: "agentsStopped",
-} as const;
+  interrupted: "agentsTrackingInterrupted",
+} as const satisfies Record<NonNullable<SubagentCompletion["outcome"]> | "finished", string>;
 
 /** One sentence per settled outcome, finished first, each in receipt order. */
 export function groupSubagentCompletions(entries: readonly SubagentCompletion[]) {
   return Object.entries(COMPLETION_SENTENCE_KEYS).flatMap(([outcome, key]) => {
     const group = entries.filter((entry) => (entry.outcome ?? "finished") === outcome);
-    return group.length ? [{ key, failed: outcome !== "finished", entries: group }] : [];
+    return group.length
+      ? [{ key, failed: outcome !== "finished" && outcome !== "interrupted", entries: group }]
+      : [];
   });
 }
 

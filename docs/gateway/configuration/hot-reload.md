@@ -39,6 +39,13 @@ UI preferences remain in `ui.prefs`. Changing them preserves prepared model
 catalogs, provider authentication, and plugin registrations. Display changes
 still publish the updated config to consumers that read those settings.
 
+Presentation and browser settings preserve prepared model catalogs and session
+snapshots. Connected Control UI conversations keep their model, membership,
+process, and session details when `ui`, `browser`, logging, diagnostics, telemetry,
+or update settings change. Config editors still receive the saved revision.
+Model, provider, authentication, and agent-model settings retain their invalidation.
+Settings with unknown reader dependencies conservatively refresh derived views.
+
 The `agents.create`, `agents.update`, and `agents.delete` Gateway methods wait
 for runtime application before reporting success. A successful response lets
 clients immediately create sessions or read the updated agent roster. If the
@@ -91,7 +98,12 @@ Another admitted-work timeout defers again; other failures remain errors.
 A new attempt replaces any earlier idle retry; if it fails for
 another reason, make a new edit or use the manual reload command below after
 fixing the error. Unapplied plugin settings cannot publish through an unrelated
-hot update; all pending changes apply together only after the transaction succeeds.
+hot update. A later edit confined to `logging`, `talk`, `tui`, `ui`, or config
+metadata can take effect while the original transaction waits, provided those
+sections have no pending changes and the edit requires no reload actions. For
+example, a new `talk.transcription.provider` takes effect in `talk.catalog`
+without publishing the pending plugin settings. Settings saved together with
+the plugin change still apply together.
 While edits are pending, `config.get` reports an
 `appliedConfigHash` that differs from the saved revision, which the Control UI
 shows as unapplied config. `openclaw plugins reload <id> --wait` also lets you
@@ -173,8 +185,12 @@ Reload planning classifies each changed path as one of three outcomes:
   scheduling a reload action for that path. Consumers that read the current
   config can observe the new value on a later read.
 
-In `hybrid` mode, Gateway restarts happen automatically when required. The longest
-matching config prefix determines the outcome. Rules supplied by a plugin apply
+In `hybrid` mode, Gateway restarts happen automatically when required. Changes to
+`gateway.port` also take effect when an unmanaged Gateway restarts in-process.
+An explicit `--port` or launch-time `OPENCLAW_GATEWAY_PORT` still takes precedence
+over the configured port.
+
+The longest matching config prefix determines the outcome. Rules supplied by a plugin apply
 only while that plugin is loaded; a path that matches no rule defaults to a
 Gateway restart.
 
@@ -194,6 +210,11 @@ superseding an earlier publication does not itself require a Gateway restart.
 
 Auth-profile edits refresh credential facts without replacing unchanged plugin
 instances.
+
+Every hot reload recomputes which plugins the Gateway startup plan loads for the
+new config. When that set changes, for example after selecting a web search
+provider whose plugin was enabled but not loaded, the reload replaces plugins and
+the next agent turn uses the new provider without a restart.
 
 Configuration edits apply to the next turn. A session event that has started
 (a hook, model request, or delivery may have performed work), including a

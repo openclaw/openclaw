@@ -13,9 +13,14 @@ import {
   ControlUiLinkReaderMetadataSchema,
   ControlUiLinkReaderDescriptorSchema,
 } from "./control-ui-link-reader.js";
+import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
 import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
 import { PluginCredentialDescriptorSchema } from "./plugin-credentials.js";
+import {
+  PluginDiscoveryCategorySchema,
+  PluginDiscoveryIconKeySchema,
+} from "./plugin-discovery-category.js";
 import {
   PluginDecisionProviderStatusSchema,
   PluginDeclaredSurfaceSchema,
@@ -37,6 +42,7 @@ export {
   PluginCatalogInstallActionSchema,
 } from "./plugin-catalog-install.js";
 
+export { PluginDiscoveryCategorySchema } from "./plugin-discovery-category.js";
 export { PluginJsonValueSchema } from "./plugin-json-value.js";
 
 export {
@@ -147,6 +153,7 @@ export const PluginControlUiModuleSchema = closedObject({
   revision: NonEmptyString,
   entryUrl: NonEmptyString,
   panelIcon: Type.Optional(Type.String({ maxLength: 16 * 1024 * 3 + 64 })),
+  navigationIcon: Type.Optional(Type.String({ maxLength: 16 * 1024 * 3 + 64 })),
   imports: Type.Optional(Type.Array(NonEmptyString, { maxItems: 128 })),
   uiCapabilities: Type.Optional(PluginUiCapabilitiesSchema),
   // Host-owned runtime provenance; plugin manifests cannot opt into this delivery route.
@@ -259,6 +266,10 @@ export const PluginCatalogEntrySchema = closedObject({
   featured: Type.Optional(Type.Boolean()),
   featuredAt: Type.Optional(Type.Integer({ minimum: 0 })),
   order: Type.Optional(Type.Number()),
+  /** Manifest hint: list this bundled plugin with installed plugins while it is enabled. */
+  sidebar: Type.Optional(Type.Boolean()),
+  /** Install-record time in epoch milliseconds; bundled plugins have none. */
+  installedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   /** Selected installed manifest declares a native Control UI entry; not a sandbox or grant. */
   hasNativeUi: Type.Optional(Type.Boolean()),
   /** True when the gateway can resolve a manifest or catalog icon for this plugin identity. */
@@ -373,21 +384,6 @@ const PluginDiscoveryIntentSchema = stringLiteralUnion([
   "official",
   "featured",
 ]);
-
-const PluginDiscoveryIconKeySchema = Type.String({
-  minLength: 1,
-  maxLength: 64,
-  pattern: "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
-});
-
-export const PluginDiscoveryCategorySchema = closedObject({
-  slug: NonEmptyString,
-  label: NonEmptyString,
-  description: NonEmptyString,
-  icon: PluginDiscoveryIconKeySchema,
-  order: Type.Integer({ minimum: 0 }),
-  pinnedPackages: Type.Optional(Type.Array(NonEmptyString, { uniqueItems: true })),
-});
 
 export const PluginDiscoveryCatalogFactsSchema = closedObject({
   name: NonEmptyString,
@@ -547,6 +543,8 @@ const PluginOverviewCapabilitiesSchema = closedObject({
 /** Consent snapshot plus the installed-version presentation projection used by Control UI. */
 export const PluginsInspectResultSchema = closedObject({
   ok: Type.Literal(true),
+  /** The installed plugin offers a guided provider sign-in in Models. */
+  providerSignIn: Type.Optional(Type.Literal(true)),
   overview: Type.Optional(
     closedObject({
       /** Selected inspected manifest declares native browser code, independently of UI capabilities. */
@@ -570,19 +568,7 @@ export const PluginsInspectResultSchema = closedObject({
     ),
   ),
   /** Stored shared OAuth state for matching plugin-owned, operator-configured HTTP servers. */
-  mcpAuth: Type.Optional(
-    Type.Array(
-      closedObject({
-        serverName: NonEmptyString,
-        state: stringLiteralUnion([
-          "authorized",
-          "requires-authorization",
-          "pending-authorization",
-          "unauthenticated",
-        ]),
-      }),
-    ),
-  ),
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
   /** Live cross-session acquisition facts; emitted only for current administrators. */
   runtimeRetention: Type.Optional(Type.Union([PluginInspectRuntimeRetentionSchema, Type.Null()])),
   decisions: Type.Optional(Type.Array(PluginDecisionProviderStatusSchema)),

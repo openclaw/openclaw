@@ -5,7 +5,10 @@ import { Type } from "typebox";
 import type { ImageGenerationSourceImage } from "../../image-generation/asset-types.js";
 import { sniffImageMimeType } from "../../image-generation/image-assets.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
-import { generateImage } from "../../image-generation/runtime.js";
+import {
+  generateImage,
+  resolveImageGenerationModelCapabilities,
+} from "../../image-generation/runtime.js";
 import type {
   ImageGenerationOpenAIOptions,
   ImageGenerationProviderOptions,
@@ -15,11 +18,8 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseImageGenerationModelRef } from "../../media-generation/model-ref.js";
 import { withImageGenerationProviders } from "../../media-generation/registry.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
-import {
-  encodeImageWithinBytes,
-  getImageMetadata,
-  readImageMetadataFromHeader,
-} from "../../media/media-services.js";
+import { readImageMetadataFromHeader } from "../../media/image-header-metadata.js";
+import { encodeImageWithinBytes, getImageMetadata } from "../../media/media-services.js";
 import { formatMediaSize } from "../../media/store.shared.js";
 import { readSnakeCaseParamRaw } from "../../param-key.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
@@ -51,7 +51,10 @@ import {
   buildMediaGenerateToolExecutionResult,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -341,7 +344,9 @@ export function createImageGenerateTool(
     label: "Image Generation",
     name: "image_generate",
     description:
-      'Create/edit images. Batch via count; aspectRatio and resolution up to 4K. Session chat runs in background: call once/request; the result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5. action=list providers/models/readiness/auth; status active task. Opt in with deliveryMode="review" to hold candidates privately; inspect using available image/file tools, then action=deliver + taskId. action=review lists held candidates; action=supersede + taskId suppresses only that task without cancelling accepted generation.',
+      'Create/edit images. Batch via count; aspectRatio and resolution up to 4K. Session chat runs in background: call once/request; the result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5. action=list providers/readiness/auth; status active task. ' +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      ' Opt in with deliveryMode="review" to hold candidates privately; inspect using available image/file tools, then action=deliver + taskId. action=review lists held candidates; action=supersede + taskId suppresses only that task without cancelling accepted generation.',
     parameters: ImageGenerateToolSchema,
     execute: createMediaGenerateExecute({
       customAction: (args, signal) => {
@@ -459,15 +464,16 @@ export function createImageGenerateTool(
               }) ?? DEFAULT_COUNT;
             signal?.throwIfAborted();
             acquired.assertOpen();
-            if (selectedProvider) {
+            const selectedCapabilities =
+              selectedProvider &&
+              resolveImageGenerationModelCapabilities(selectedProvider, selectedModelId);
+            if (selectedCapabilities) {
               const isEdit = imageInputs.length > 0;
-              const modeCaps = isEdit
-                ? selectedProvider.capabilities.edit
-                : selectedProvider.capabilities.generate;
+              const modeCaps = isEdit ? selectedCapabilities.edit : selectedCapabilities.generate;
               const maxCount = modeCaps.maxCount ?? MAX_COUNT;
               if (count > maxCount) {
                 throw new ToolInputError(
-                  `${selectedProvider.id} ${isEdit ? "edit" : "generate"} supports at most ${maxCount} output image${maxCount === 1 ? "" : "s"}.`,
+                  `${selectedProviderId} ${isEdit ? "edit" : "generate"} supports at most ${maxCount} output image${maxCount === 1 ? "" : "s"}.`,
                 );
               }
             }
@@ -499,9 +505,7 @@ export function createImageGenerateTool(
               mimeType,
             }));
             const modeCaps =
-              inputImages.length > 0
-                ? selectedProvider?.capabilities.edit
-                : selectedProvider?.capabilities.generate;
+              inputImages.length > 0 ? selectedCapabilities?.edit : selectedCapabilities?.generate;
             const inferredResolution =
               size || explicitResolution
                 ? undefined
@@ -512,8 +516,7 @@ export function createImageGenerateTool(
               explicitResolution ??
               (modeCaps?.supportsResolution === false ||
               (selectedModelId &&
-                selectedProvider?.capabilities.geometry?.resolutionsByModel?.[selectedModelId]
-                  ?.length === 0)
+                selectedCapabilities?.geometry?.resolutionsByModel?.[selectedModelId]?.length === 0)
                 ? undefined
                 : inferredResolution);
             const requestKey = buildMediaGenerationRequestKey({

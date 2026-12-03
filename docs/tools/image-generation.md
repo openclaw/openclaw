@@ -186,7 +186,7 @@ does not force the legacy `response_format` parameter on custom endpoints.
 | OpenRouter image generation                      | `openrouter/google/gemini-3.1-flash-image-preview`                                                  | `OPENROUTER_API_KEY`                           |
 | LiteLLM image generation                         | `litellm/gpt-image-2`                                                                               | `LITELLM_API_KEY`                              |
 | Microsoft Foundry MAI image generation           | `microsoft-foundry/<deployment-name>`                                                               | `AZURE_OPENAI_API_KEY` or Entra ID             |
-| Google Gemini image generation                   | `google/gemini-3.1-flash-image`                                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
+| Google Gemini image generation                   | `google/gemini-nano-banana-2.1`                                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
 
 The same tool handles text-to-image and reference-image editing. Use `image`
 for one reference or `images` for multiple. For Krea 2 models on fal, those
@@ -209,7 +209,7 @@ backend. For CLI requests, pass `--openai-moderation low|auto` to either
 | ComfyUI           | `workflow`                              | Yes (1 image, workflow-configured) | `COMFY_API_KEY` or `COMFY_CLOUD_API_KEY` for cloud    |
 | DeepInfra         | `black-forest-labs/FLUX-1-schnell`      | Yes (1 image)                      | `DEEPINFRA_API_KEY`                                   |
 | fal               | `fal-ai/flux/dev`                       | Yes (model-specific limits)        | `FAL_KEY`                                             |
-| Google            | `gemini-3.1-flash-image`                | Yes (up to 5 images)               | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                  |
+| Google            | `gemini-nano-banana-2.1`                | Yes (up to 14 images)              | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                  |
 | LiteLLM           | `gpt-image-2`                           | Yes (up to 5 input images)         | `LITELLM_API_KEY`                                     |
 | Microsoft Foundry | `<deployment-name>`                     | Yes (MAI-Image-2.5 models only)    | `AZURE_OPENAI_API_KEY` or Entra ID (`az login`)       |
 | MiniMax           | `image-01`                              | Yes (subject reference)            | `MINIMAX_API_KEY` or MiniMax OAuth (`minimax-portal`) |
@@ -218,7 +218,13 @@ backend. For CLI requests, pass `--openai-moderation low|auto` to either
 | Vydra             | `grok-imagine`                          | No                                 | `VYDRA_API_KEY`                                       |
 | xAI               | `grok-imagine-image`                    | Yes (up to 3 images)               | `XAI_API_KEY`                                         |
 
-Use `action: "list"` to inspect available providers and models at runtime:
+The table lists bundled plugins. Installed plugins can add providers;
+`openclaw capability image providers` lists the providers on this host.
+
+Use `action: "list"` to inspect available providers and models at runtime. The
+models it prints are examples, not the provider's full catalog: any model id the
+provider serves is accepted as `<provider>/<model id>`, and the provider's own
+error is final:
 
 ```text
 /tool image_generate action=list
@@ -471,8 +477,11 @@ and ComfyUI support 1.
     ignored overrides.
 
     OpenClaw also reports `size` in `ignoredOverrides` when it can read a
-    returned image's dimensions and they differ from the requested size.
-    The generated image is still returned.
+    returned image's dimensions and they differ from the size sent to the provider.
+    If the subscription route maps a requested size to a preset, the image CLI reports
+    the requested and applied sizes in `normalization.size` with `--json`. An image
+    matching that preset is not an ignored override. An image with different
+    dimensions is still returned.
 
     For direct OpenAI Images API requests, `gpt-image-2` and its
     `gpt-image-2-2026-04-21` snapshot preserve valid explicit
