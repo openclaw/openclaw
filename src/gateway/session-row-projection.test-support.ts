@@ -30,7 +30,10 @@ import type {
 } from "./server-methods/types.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
-import { createSessionRowChildActivity } from "./session-row-child-activity.js";
+import {
+  createSessionRowChildActivity,
+  createSessionRowWorkParentReader,
+} from "./session-row-child-activity.js";
 import { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
@@ -324,6 +327,10 @@ export function createSessionRowProjectionFixture(params: {
     onMembershipChange() {},
     onFactsChange: revisions.onFactsChange,
     readTaskPublicationRevision: revisions.taskPublication,
+    readLinkedWorkParents: createSessionRowWorkParentReader(
+      (key) => matching({ key })[0],
+      matching,
+    ),
     readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     hasLogicalChildEntries: (parent) => selectEntries({ parentSessionKey: parent }).length > 0,
     readPreparedRowContext: () => rowContext,

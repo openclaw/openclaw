@@ -178,6 +178,7 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
   latestRunsByChildSessionKey: ReadonlyMap<string, T>;
   runsByChildSessionKey: ReadonlyMap<string, readonly T[]>;
   activeRequesterSessionKeys(): ReadonlySet<string>;
+  activeChildSessionKeys(): ReadonlySet<string>;
   countActiveDescendantRuns(rootSessionKey: string): number;
   /** Inclusive grace boundary; time-dependent facts are unchanged through this instant. */
   nextChangeAt(rootSessionKey: string, directOnly?: boolean): number;
@@ -432,6 +433,10 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
         readSessionDisplayFacts(selectSessionDisplayRun(key), queryTime),
       latestRunsByChildSessionKey,
       runsByChildSessionKey,
+      activeChildSessionKeys: () => {
+        active.prepare(clock);
+        return active.activeChildren;
+      },
       activeRequesterSessionKeys: () => {
         active.prepare(clock);
         return active.activeRequesters;

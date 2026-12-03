@@ -16,6 +16,7 @@ import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { sessionActivityTimestamp } from "../shared/session-activity-timestamp.js";
 import { formatGoalSummary } from "../shared/session-goal-display.js";
@@ -44,6 +45,9 @@ import type {
   SessionListModelFactsLookup,
   SessionListTargetLookup,
 } from "./session-list-target.js";
+import type { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
+import type { EntryRow } from "./session-row-projection-record.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 import type {
   SessionActorProfileIdentity,
   SessionListActiveRunProjector,
@@ -60,6 +64,7 @@ import {
   resolveGatewaySessionKind,
   projectGatewaySessionRunState,
   projectGatewaySessionActiveRun,
+  projectSessionChildContribution,
   resolveGatewaySessionGoal,
 } from "./session-utils-display.js";
 import type { SessionListModelCatalog, SessionsListResult } from "./session-utils.types.js";
@@ -114,11 +119,6 @@ export type SessionListFilterParams = {
   involvingActorId?: string;
   ownerFirstActorId?: string;
   projectActiveRun?: SessionListActiveRunProjector;
-  mayHaveChildExecution?: () => boolean;
-  visibleDelegatedWork?: (
-    key: string,
-    registryActive: boolean,
-  ) => { active: boolean; expiresAt: number } | undefined;
   subagentViewFor?: (
     key: string,
     includeDisplayDeadline?: boolean,
@@ -686,55 +686,103 @@ export function filterSessionEntries(
 
 /** Open membership is metadata; running state is read from the current runtime owners. */
 export function projectSessionOwnerRunningCounts(
-  params: SessionListFilterParams,
   selection: SessionEntrySelection,
-  activeRunCandidateKeys?: () => ReadonlySet<string> | undefined,
+  projection: SessionRowProjection,
+  presentation: ReturnType<typeof prepareProjectedSessionPresentation>,
+  getTarget: (key: string) => Pick<EntryRow, "generation"> | undefined,
+  now: number,
+  activeOnly?: boolean,
 ): SessionEntrySelection {
-  if (!selection.ownerSessionCounts || !selection.ownerSessionProfiles) {
+  const profiles = selection.ownerSessionProfiles;
+  if (!selection.ownerSessionCounts || !profiles?.size) {
     return selection;
   }
-  const context = params.getRowContext();
-  const activeRequesters = context.subagentRuns.activeRequesterSessionKeys();
-  const projected = context.projectedSubagentActivity;
-  const candidates = activeRunCandidateKeys?.();
-  if (!candidates?.size && !activeRequesters.size && !projected?.size) {
+  const { rowContext, canReadLinkedEntry } = presentation;
+  const registered = rowContext.subagentRuns.activeChildSessionKeys();
+  const candidates = presentation.executionCandidates();
+  if (!registered.size && !candidates?.size) {
     return selection;
   }
-  const canDelegate =
-    activeRequesters.size > 0 || Boolean(projected?.size) || params.mayHaveChildExecution?.();
-  const counts = new Map(
-    selection.ownerSessionCounts.map((count) => [count.profileId, { ...count, running: 0 }]),
+  const identities = registered.size
+    ? new Set([...registered, ...(candidates ?? [])])
+    : candidates!;
+  const rows = projection.selectEntries(
+    { candidateSessionIdsOrKeys: identities, sortBy: null },
+    true,
   );
+  const counted = new Set<string>();
+  const running = new Map<string, number>();
   let expiresAt = selection.activityExpiresAt ?? Infinity;
-  for (const [key, profileId] of selection.ownerSessionProfiles) {
-    const target = params.getTarget(key);
-    if (!target) {
+  const include = (row: EntryRow, deadline: number) => {
+    const key =
+      activeOnly && (row.key === "global" || row.key === "unknown")
+        ? JSON.stringify([row.key, row.agentId])
+        : row.key;
+    const profile = profiles.get(key);
+    if (!profile || getTarget(key)?.generation !== row.generation) {
+      return;
+    }
+    expiresAt = Math.min(expiresAt, deadline);
+    if (!counted.has(key)) {
+      counted.add(key);
+      running.set(profile, (running.get(profile) ?? 0) + 1);
+    }
+  };
+  for (const row of rows) {
+    const direct =
+      candidates?.has(row.key) || candidates?.has(row.entry.sessionId)
+        ? presentation.active(row)
+        : undefined;
+    if (direct?.active && direct.status === "queued") {
       continue;
     }
-    const storeKey = target.storeKey ?? key;
-    const directCandidate =
-      params.opts.activeOnly ||
-      candidates?.has(storeKey) ||
-      candidates?.has(target.entry.sessionId);
-    const run = directCandidate && params.projectActiveRun?.(key, target.entry, target.agentId);
-    if (run && run.active && run.status !== "queued") {
-      counts.get(profileId)!.running++;
+    const executing = direct?.active === true;
+    if (executing) {
+      include(row, Infinity);
+    }
+    const spawnedExecution =
+      executing &&
+      (isSubagentSessionKey(row.key) ||
+        Boolean(row.entry.spawnedBy) ||
+        rowContext.subagentRuns.latestRunsByChildSessionKey.has(row.key));
+    if (!row.parents.size || (!spawnedExecution && !registered.has(row.key))) {
       continue;
     }
-    const delegated = canDelegate
-      ? params.visibleDelegatedWork?.(
-          key,
-          activeRequesters.has(storeKey) || projected?.has(storeKey) === true,
-        )
-      : undefined;
-    if (delegated?.active) {
-      counts.get(profileId)!.running++;
-      expiresAt = Math.min(expiresAt, delegated.expiresAt);
+    const deadline = spawnedExecution
+      ? Infinity
+      : rowContext.subagentRuns.nextChangeAt(row.key, true);
+    const seen = new Set([row]);
+    for (const child of seen) {
+      for (const parent of projection.readLinkedWorkParents(child, canReadLinkedEntry)) {
+        if (
+          seen.has(parent) ||
+          (child === row &&
+            !spawnedExecution &&
+            !rowContext.subagentRuns.retainsChildRun(parent.key, row.key))
+        ) {
+          continue;
+        }
+        const contribution = projectSessionChildContribution(
+          child,
+          parent.key,
+          now,
+          rowContext,
+          true,
+          true,
+        );
+        if (contribution.included && contribution.active) {
+          include(parent, deadline);
+          seen.add(parent);
+        }
+      }
     }
   }
   return {
     ...selection,
-    ownerSessionCounts: [...counts.values()],
+    ownerSessionCounts: selection.ownerSessionCounts.map((count) => ({
+      ...count,
+      running: running.get(count.profileId) ?? 0,
+    })),
     ...(Number.isFinite(expiresAt) ? { activityExpiresAt: expiresAt } : {}),
   };
 }

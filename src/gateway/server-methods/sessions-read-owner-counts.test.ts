@@ -25,6 +25,7 @@ import { mergeProfiles } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { listProjectedSessions } from "../session-utils-list.js";
 import {
   identifiedClient,
   listSessions as readList,
@@ -377,6 +378,79 @@ it("counts delegated work only through readable children, including in the filte
       }
     } finally {
       subagentRuns.delete(run.runId);
+    }
+  }));
+
+it("counts only executing, readable work in the affected family across caller scopes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = ensureProfileForEmail("follow-up-owner@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const reader = identifiedClient(owner);
+    const admin = identifiedClient(owner);
+    admin.connect.scopes = ["operator.admin"];
+    const now = Date.now();
+    const root = mainScope("dashboard:roster").sessionKey;
+    const parent = mainScope("dashboard:family-31").sessionKey;
+    for (let n = 0; n < 32; n++) {
+      const family = mainScope(`dashboard:family-${n}`);
+      replaceSessionEntrySync(family, { ...profileEntry(`p${n}`, now, owner), spawnedBy: root });
+      replaceSessionEntrySync(mainScope(`subagent:history-${n}`), {
+        ...profileEntry(`h${n}`, now, owner),
+        spawnedBy: family.sessionKey,
+        status: "done",
+      });
+    }
+    const child = mainScope("dashboard:follow-up");
+    replaceSessionEntrySync(child, {
+      ...profileEntry("follow-up", now, owner),
+      spawnedBy: parent,
+      spawnDepth: 1,
+    });
+    const registered = createSubagentRunRecord({
+      runId: "original-spawn",
+      requesterSessionKey: parent,
+      childSessionKey: child.sessionKey,
+      startedAt: now,
+    });
+    const request = { spawnedBy: root, includeOwnerSessionCounts: true, limit: 1, offset: 32 };
+    const check = async (running: number) => {
+      for (const client of [reader, admin]) {
+        const result = await readList({ client, context, request });
+        expect(result.ownerSessionCounts).toEqual([count(owner, 32, running)]);
+      }
+    };
+    let releaseWait: (() => void) | undefined;
+    try {
+      finishRun(registered);
+      await check(0);
+      const idle = await readList({ client: reader, context, request });
+      idle.ownerSessionCounts![0]!.running = 42;
+      await check(0);
+      const projection = getSessionRowProjection(context)!;
+      const scans = vi.spyOn(projection, "readLinkedSubagentWork");
+      const parents = vi.spyOn(projection, "readLinkedWorkParents");
+      startRun("dashboard-follow-up", child.sessionKey);
+      await check(1);
+      const embedded = await listProjectedSessions({ projection, opts: request, client: reader });
+      expect(embedded.ownerSessionCounts).toEqual([count(owner, 32, 1)]);
+      releaseWait = registerAgentRunCapacityWait(
+        "dashboard-follow-up",
+        getAgentRunLifecycleGeneration(),
+      );
+      await check(0);
+      retainRun(registered);
+      await check(0);
+      releaseWait?.();
+      await check(1);
+      expect(scans).not.toHaveBeenCalled();
+      expect(new Set(parents.mock.calls.map(([row]) => row.key))).toEqual(
+        new Set([child.sessionKey, parent]),
+      );
+    } finally {
+      releaseWait?.();
+      clearAgentRunContext("dashboard-follow-up");
+      subagentRuns.delete(registered.runId);
     }
   }));
 

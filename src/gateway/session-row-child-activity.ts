@@ -5,8 +5,10 @@ import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { MAX_SESSION_ROW_AUDIENCES } from "../shared/session-list-limits.js";
 import { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import {
+  hasEntry,
   identity,
   present,
+  type EntryRow,
   type MaterializedRow,
   type Row,
   type Query,
@@ -201,7 +203,7 @@ export function createSessionRowChildActivity(
         );
         active ||= child.included && child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
-        if (active && (publishedLinks || executionOnly)) {
+        if (active && publishedLinks) {
           // Presentation consumes the work flag; only list selection schedules a deadline.
           break;
         }
@@ -450,11 +452,44 @@ export function createSessionRowChildActivity(
   };
 }
 
+/** Resolve physical parent links for a live worker without enumerating its siblings. */
+export function createSessionRowWorkParentReader(
+  referenced: (reference: string) => Row | undefined,
+  matching: (query: { key: string }) => Row[],
+) {
+  return (row: EntryRow, canRead?: CanReadChild) => {
+    const parents = Array.from(row.parents, referenced).filter(hasEntry);
+    if (!parents.length || !canRead) {
+      return parents;
+    }
+    // As in the downward view, an unreadable physical duplicate excludes that
+    // child's key for its parent. Only exact-key competitors can affect this edge.
+    let hiddenParents: Set<Row> | undefined;
+    for (const other of matching({ key: row.key })) {
+      if (
+        other.entry &&
+        !canRead(other.key, other.entry, other.agentId, other.storeTarget.storePath)
+      ) {
+        if (other === row) {
+          return [];
+        }
+        for (const ref of other.parents) {
+          const hidden = referenced(ref);
+          if (hidden) {
+            (hiddenParents ??= new Set()).add(hidden);
+          }
+        }
+      }
+    }
+    return hiddenParents ? parents.filter((parent) => !hiddenParents.has(parent)) : parents;
+  };
+}
+
 /** Bind derived child facts to the resident projection's publications and disposal. */
 export function createSessionRowChildProjection(params: {
   context(): SessionListRowContext;
-  matching(query: Query, kind?: string): Row[];
-  referenced(reference: string): Row | undefined;
+  matching(this: void, query: Query, kind?: string): Row[];
+  referenced(this: void, reference: string): Row | undefined;
   readChildLinks(row: Row): readonly SessionChildLink[];
 }) {
   const readChildren = (link: ChildIdentity) =>
@@ -555,6 +590,7 @@ export function createSessionRowChildProjection(params: {
       }
     },
     readers: {
+      readLinkedWorkParents: createSessionRowWorkParentReader(params.referenced, params.matching),
       readLinkedSubagentWork: activity.readLinkedSubagentWork,
       readChildVisibility: (...args: Parameters<typeof visibility.read>) => {
         const owner = args[0].privateSource ? createSessionRowChildVisibility() : visibility;
