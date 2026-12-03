@@ -84,10 +84,12 @@ export function splitCacheRoute(
 ): { suffix: string; cacheRoute?: string } | undefined {
   const at = afterToken(pathPrefix, 0);
   const match = url.startsWith(pathPrefix.slice(0, at)) ? CACHE_ROUTE.exec(url.slice(at)) : null;
-  const path = match ? pathPrefix.slice(0, at) + url.slice(at + match[0].length) : url;
-  return path.startsWith(pathPrefix + "/")
-    ? { suffix: path.slice(pathPrefix.length), cacheRoute: match?.[1] }
-    : undefined;
+  const path = match ? pathPrefix.slice(0, at) + url.slice(at + match[0].length) : undefined;
+  if (match && path?.startsWith(pathPrefix + "/")) {
+    return { suffix: path.slice(pathPrefix.length), cacheRoute: match[1] };
+  }
+  // An upstream path may itself start with a cache-shaped segment; unkeyed requests keep it.
+  return url.startsWith(pathPrefix + "/") ? { suffix: url.slice(pathPrefix.length) } : undefined;
 }
 
 export function providerKind(name: unknown): ProviderKind | undefined {

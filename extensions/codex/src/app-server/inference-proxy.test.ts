@@ -430,6 +430,55 @@ it("routes a thread URL's cache key per account from the startup prewarm handsha
   controller.abort();
 });
 
+it("keeps an upstream path that itself starts with a cache-shaped segment", async () => {
+  transport.fetch.mockImplementation(async () => ({
+    response: new Response("{}"),
+    release: async () => {},
+  }));
+  const own = `/c-${"0".repeat(32)}`;
+  const proxy = await createCodexInferenceProxy({
+    upstream: new URL(`https://api.openai.com${own}`),
+    assertCurrent: () => {},
+  });
+  proxies.push(proxy);
+  const controller = new AbortController();
+  const send = async (baseUrl: string, threadId: string) => {
+    const { generation } = await proxy.context.register({
+      threadId,
+      text: "",
+      signal: controller.signal,
+      assertCurrent: () => {},
+    });
+    const metadata = { thread_id: threadId, request_kind: "turn" };
+    const body = {
+      model: "synthetic",
+      input: [],
+      client_metadata: {
+        "x-codex-turn-metadata": JSON.stringify({
+          ...metadata,
+          [CODEX_INFERENCE_GENERATION_KEY]: generation,
+        }),
+      },
+    };
+    const headers = {
+      "content-type": "application/json",
+      "session-id": threadId,
+      "chatgpt-account-id": "account-a",
+    };
+    expect((await post(baseUrl + "/responses", body, headers)).status).toBe(200);
+    const sent = transport.fetch.mock.lastCall?.[0];
+    return [sent?.url, sent?.init.headers["session-id"]];
+  };
+  expect(await send(proxy.baseUrl, "plain")).toEqual([
+    `https://api.openai.com${own}/responses`,
+    "plain",
+  ]);
+  const [url, routed] = await send(withCacheRoute(proxy.baseUrl, "job"), "keyed");
+  expect(url).toBe(`https://api.openai.com${own}/responses`);
+  expect(routed).not.toBe("keyed");
+  controller.abort();
+});
+
 describe("private inference HTTP relay", () => {
   it("resolves host OAuth only for admitted Responses requests and refreshes once after 401", async () => {
     const resolve = vi.fn(async (forceRefresh: boolean) => ({
