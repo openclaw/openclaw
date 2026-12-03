@@ -326,12 +326,10 @@ On Telegram, `/verbose on` and `/verbose full` keep this temporary preamble
 headline while sending tool diagnostics separately. The preamble is not copied
 into the final answer.
 
-On Discord, when a utility model resolves for the agent — an explicit
-[`utilityModel`](/gateway/config-agents/models#agents-defaults-model), or the primary
-provider's declared small-model default (OpenAI → `gpt-5.6-luna`,
-Anthropic → `claude-haiku-4-5`) — it supplies a short plain-language filler
-when the model emits no preamble or has been quiet for about 20 seconds
-(Telegram's headline is preamble-only today):
+On Discord, the utility model can write a short progress update when the model
+emits no preamble or has been quiet for about 20 seconds. To check which model
+your agent uses, run `openclaw models status --agent <id>` and look for
+**Utility model**. Telegram uses only the preamble for its headline.
 
 ```text
 Updating the default model in your config, then restarting the gateway to pick
@@ -340,8 +338,8 @@ it up. One agent listing call failed and is being retried.
 
 Utility narration is on by default (`streaming.progress.narration`, default
 `true`) and never falls back to the primary model: it runs only with an explicit
-`utilityModel` or a provider-declared default for the agent's primary
-provider. Set `utilityModel: ""` to disable utility routing entirely. When
+[`utilityModel`](/gateway/config-agents/models#agents-defaults-model) or a
+provider-declared default for the agent's primary provider. Set `utilityModel: ""` to disable utility routing entirely. When
 `progress.toolProgress` is enabled, tool lines keep accumulating underneath. Draft
 edits still wait for the normal activity gate and an actual
 text change, which avoids flashes on fast turns and reduces edit churn in busy
