@@ -424,9 +424,9 @@ describe("runtime.llm.complete diagnostics", () => {
       });
       try {
         const result = await withModelTransportContext(foreground, async () => {
-          const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+          const completed = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
           expect(getModelTransportContext()).toBe(foreground);
-          return result;
+          return completed;
         });
         expect(result.stopReason).toBe("error");
         expect(fetchFailure).toHaveBeenCalledTimes(1);
@@ -437,8 +437,8 @@ describe("runtime.llm.complete diagnostics", () => {
         );
         const context = transportLog.mock.results[0]?.value;
         const terminal = log.mock.calls
-          .filter(([, , message]) => message === "plugin llm completion")
-          .map(([, , , meta]) => meta);
+          .filter((call) => call[2] === "plugin llm completion")
+          .map((call) => call[3]);
         expect.soft(context).toMatchObject({
           sessionKey,
           runId: expect.any(String),
