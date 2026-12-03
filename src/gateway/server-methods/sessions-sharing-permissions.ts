@@ -6,23 +6,114 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { intersectOperatorScopes } from "../../shared/operator-scope-compat.js";
 import { profileCatalogPath } from "../../state/user-profile-identity.read.js";
 import {
   listResidentUserProfileDisplayFacts,
   readResidentUserProfileRevision,
+  readResidentUserProfileId,
 } from "../../state/user-profile-list.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
-import { resolveOperatorRolePolicyForAssignment } from "../operator-role-policy.js";
-import { prepareSessionCreatorProfile } from "../session-creator.js";
+import { openclawIdSubjectRolePolicy } from "../openclaw-id/tunnel-principal.js";
+import { operatorRoleSubject } from "../operator-role-enforcement.js";
+import {
+  resolveOperatorRolePolicyForAssignment,
+  resolveOperatorRolePolicyForProfile,
+} from "../operator-role-policy.js";
+import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "../session-creator.js";
+import {
+  resolveSessionMemberAccess,
+  resolveSessionInvitationAccess,
+  type SessionMemberAccessFacts,
+} from "../session-member-access.js";
 import {
   authorizeOwnSessionMutation,
   authorizeSessionAgentRun,
+  wasSessionSendAdmitted,
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "../session-sharing-policy.js";
 import { prepareProjectedSessionSharing } from "../session-sharing-read.js";
 import { sessionSuggestionAddPermissionError } from "./sessions-suggestions-access.js";
-import type { GatewayClient } from "./types.js";
+import type { GatewayClient, GatewayRequestContext } from "./types.js";
+
+function currentMemberRole(identityId: string, cfg: OpenClawConfig) {
+  const profileId = readResidentUserProfileId(identityId);
+  return profileId
+    ? { profileId, policy: resolveOperatorRolePolicyForProfile(profileId, cfg) }
+    : undefined;
+}
+
+/** Admission explains why the run could send; the committed policy decides whether it still can. */
+export function stopWorkLosingSessionWrite(
+  context: GatewayRequestContext,
+  target: SessionSharingTarget,
+  identityId: string,
+  previousAccess: SessionMemberPermissionLevel | undefined,
+  remainingAccess?: SessionMemberPermissionLevel,
+) {
+  const cfg = context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig();
+  const current = currentMemberRole(identityId, cfg);
+  const currentVisibility = resolveSessionVisibility(target.entry);
+  const facts = {
+    creator: isSessionCreatorProfile(target.entry.createdActor, identityId),
+    incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
+  };
+  return stopWorkStartedBy(context, {
+    profileId: identityId,
+    sessionKey: target.canonicalKey,
+    stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
+    lostWriteAccess(initiator) {
+      const { scopes, readCurrentRoleFacts, openclawIdPrincipal } = initiator;
+      const canSend = (
+        member: SessionMemberAccessFacts["member"],
+        policy: SessionMemberAccessFacts["policy"],
+        effectiveScopes: readonly string[],
+      ) => {
+        const access = resolveSessionMemberAccess({
+          ...facts,
+          visibility: currentVisibility,
+          policy,
+          scopes: effectiveScopes,
+          admin: effectiveScopes.includes("operator.admin"),
+          member,
+        });
+        return access.canRead && (access.level === "send" || access.access === "send");
+      };
+      // A replacement membership cannot describe an admitted send. Other work, such as a
+      // channel command, can have a personal initiator without a Gateway send admission.
+      const wasAllowed =
+        wasSessionSendAdmitted(initiator, target) ||
+        canSend({ present: true, access: previousAccess }, readCurrentRoleFacts?.().policy, scopes);
+      if (!wasAllowed) {
+        return false;
+      }
+      // A linked owner device acts on its certificate, not on the role of its personal profile.
+      if (openclawIdPrincipal?.kind !== "owner" && current?.profileId !== identityId) {
+        return true;
+      }
+      const policy = openclawIdSubjectRolePolicy(openclawIdPrincipal, () => current?.policy);
+      return (
+        !canSend(
+          { present: remainingAccess !== undefined, access: remainingAccess },
+          policy,
+          policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes,
+        ) || authorizeSessionAgentRun({ cfg, client: null, target }, { policy }) !== null
+      );
+    },
+  });
+}
+
+/** Role ceilings govern people; non-human members retain unspecified access. */
+export function resolveSessionMemberInvitationAccess(
+  identityId: string,
+  access: SessionMemberPermissionLevel | undefined,
+  cfg: OpenClawConfig,
+) {
+  return resolveSessionInvitationAccess(currentMemberRole(identityId, cfg)?.policy, access);
+}
 
 /** Synchronous profile-policy projection, not a login or transport admission. */
 export function projectSessionMemberPermissions(params: {
@@ -34,7 +125,7 @@ export function projectSessionMemberPermissions(params: {
   profiles: ReturnType<typeof listResidentUserProfileDisplayFacts>;
 }): SessionMemberPermission[] {
   const visibility = resolveSessionVisibility(params.target.entry);
-  if (visibility === "shared" || visibility === "draft" || !params.client) {
+  if (!params.client) {
     return [];
   }
   const pathname = profileCatalogPath({});
@@ -45,6 +136,7 @@ export function projectSessionMemberPermissions(params: {
       profileId: string;
       role: string | null;
       githubLogin: string | null;
+      openclawIdAccountIds?: readonly string[];
       aliases: Set<string>;
     }
   >();
@@ -60,6 +152,7 @@ export function projectSessionMemberPermissions(params: {
         profileId: current.id,
         role: current.role ?? null,
         githubLogin: current.githubLogin ?? null,
+        openclawIdAccountIds: current.openclawIdAccountIds,
         aliases: new Set<string>(),
       };
       profiles.set(current.id, profile);
@@ -83,7 +176,32 @@ export function projectSessionMemberPermissions(params: {
       profile.role,
       params.cfg,
       profile.githubLogin ?? null,
+      operatorRoleSubject(profile),
     );
+    const ceiling = policy?.sessions.maxInvitedAccess;
+    if (ceiling) {
+      const levels = ["read", "suggest", "send"] as const;
+      const member = params.members.find((value) => value.identityId === profile.profileId);
+      const access = resolveSessionMemberAccess({
+        policy,
+        scopes: policy?.scopes ?? [],
+        creator: false,
+        admin: false,
+        member: { present: Boolean(member), access: member?.access },
+        // Draft visibility suspends access; its sharing editor still shows the saved bounded grant.
+        visibility: visibility === "draft" ? "read-only" : visibility,
+      });
+      permissions.push({
+        identityId: profile.profileId,
+        invitation: member ? "member" : "available",
+        level: access.access === "suggest" || access.access === "send" ? access.access : "read",
+        options: levels.slice(0, levels.indexOf(ceiling) + 1),
+      });
+      continue;
+    }
+    if (visibility === "shared" || visibility === "draft") {
+      continue;
+    }
     // With no named policy, the profile has no configured scope ceiling. A device can still be narrower.
     const scopes = policy?.scopes ?? ["operator.read", "operator.write"];
     const client: GatewayClient = {
@@ -119,7 +237,7 @@ export function projectSessionMemberPermissions(params: {
     const canSuggest = authorizeOperatorScopesForMethod("session.suggestions.add", scopes).allowed;
     const level = (member: boolean): SessionMemberPermissionLevel => {
       const access = member ? sharing(true) : baseline;
-      if (canStart && !access.authorizeTarget(params.target)) {
+      if (canStart && !access.authorizeTarget(params.target, undefined, true)) {
         return "send";
       }
       if (

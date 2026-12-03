@@ -90,7 +90,11 @@ function runAsCaller<T>(run: () => Promise<T>, localEmbedded = false) {
       ...source,
       operationalRunInstance,
       gatewayContextResolver: () => context,
-      receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+      receiptAuthority: () => {
+        if (!validateAgentRunDelegatedAuthority(authority)) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
+      },
     },
     run,
   );
@@ -154,6 +158,27 @@ describe("gateway tool defaults", () => {
       gateway: { auth: { token: "local-config-token" }, remote: { url: "wss://gateway.example" } },
     };
     expect(resolveGatewayOptions({ gatewayUrl: "wss://gateway.example" }).token).toBeUndefined();
+  });
+
+  it("routes a gatewayUrl naming the configured remote through the configured connection", async () => {
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://env.example");
+    mocks.config = {
+      gateway: {
+        mode: "remote",
+        remote: {
+          url: "wss://gateway.example",
+          token: "remote-token",
+          tlsFingerprint: "AB".repeat(32),
+        },
+      },
+    };
+    await callGatewayTool("health", { gatewayUrl: "wss://gateway.example" }, {});
+    // No URL or borrowed token: callGateway resolves gateway.remote.url with its auth and pin.
+    expect(capturedGatewayCall()).toMatchObject({
+      url: undefined,
+      token: undefined,
+      ignoreEnvUrlOverride: true,
+    });
   });
 
   it("replays approvals with the persisted device", async () => {

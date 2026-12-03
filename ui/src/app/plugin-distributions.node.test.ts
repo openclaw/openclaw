@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { build, createServer, type Plugin } from "vite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { controlUiPluginDistributionsPlugin } from "../../config/control-ui-plugin-distributions.ts";
+import { extractControlUiStartupAssetPaths } from "../../config/control-ui-startup-assets.ts";
 import controlUiViteConfig from "../../vite.config.ts";
 
 let root: string;
@@ -221,7 +223,11 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
   await writeFiles(at("extensions/manifest-only"), {
     "openclaw.plugin.json": { id: "manifest-only" },
   });
-  await fs.symlink(path.resolve("node_modules"), at("node_modules"), "junction");
+  await fs.symlink(
+    fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+    at("node_modules"),
+    "junction",
+  );
   await writeFiles(root, {
     "package.json": {
       name: "openclaw",
@@ -243,7 +249,9 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
       controlUi: {
         activation: "settings-only",
         entry: "dist/control-ui/source/index.js",
-        settingsViews: [placement],
+        settingsViews: [
+          { ...placement, settings: { [`plugin.${id}.example`]: { label: "Example" } } },
+        ],
       },
     },
   }));
@@ -251,7 +259,15 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     await sourcePlugin(id, manifest, `export default { pluginId: "${id}", settingsViews: [] };\n`);
   }
   await compile();
+  // Chat matches ordinary Gateway activations before Settings opens.
+  const boot = await Promise.all(
+    extractControlUiStartupAssetPaths(await readText(at("ui-output/index.html"))).map((file) =>
+      readText(at("ui-output", file)),
+    ),
+  );
+  expect(boot.join("\n")).toContain("@openclaw/workboard");
   for (const { id, manifest } of settings) {
+    expect(boot.join("\n")).not.toContain(id);
     const packaged = JSON.parse(await readText(at("dist/extensions", id, "openclaw.plugin.json")));
     expect(packaged.controlUi.settingsViews).toEqual(manifest.controlUi.settingsViews);
     expect(packaged.controlUi.activation).toBe("settings-only");
@@ -264,20 +280,4 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     expect(await readText(pluginRoot, generation, name)).toBe(body);
   }
   expect(JSON.parse(await readText(pluginRoot, "package.json")).name).toBe("@openclaw/workboard");
-});
-
-it("leaves the Labs-owned Access island to the flag-gated Gateway catalog", async () => {
-  const { pluginRoot, generation } = await fixture();
-  await fs.writeFile(
-    path.join(pluginRoot, "openclaw.plugin.json"),
-    JSON.stringify({
-      id: "openclaw-id-access",
-      configSchema: { type: "object" },
-      controlUi: { entry: `${generation}/index.js`, styles: [`${generation}/index.css`] },
-    }),
-  );
-  await compile();
-  await expect(fs.stat(at("ui-output/assets/plugins/openclaw-id-access"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
 });

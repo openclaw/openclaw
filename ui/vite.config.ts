@@ -22,7 +22,10 @@ import {
   isControlUiVersionedPublicAsset,
 } from "../src/gateway/control-ui-root-assets.ts";
 import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
-import { shouldPrecompressControlUiAsset } from "./config/control-ui-asset-compression.ts";
+import {
+  gzipControlUiAsset,
+  shouldPrecompressControlUiAsset,
+} from "./config/control-ui-asset-compression.ts";
 import {
   collectControlUiBootAssets,
   controlUiBootPreloadsPlugin,
@@ -39,6 +42,7 @@ import { controlUiPluginDistributionsPlugin } from "./config/control-ui-plugin-d
 import { controlUiSocialCardPlugin } from "./config/control-ui-social-card.ts";
 import { controlUiSolidPlugin } from "./config/control-ui-solid.ts";
 import { extractControlUiStartupAssetPaths } from "./config/control-ui-startup-assets.ts";
+import { inlineControlUiStatusSidebar } from "./config/control-ui-status-sidebar.ts";
 import { controlUiUpdateCachePlugins } from "./config/control-ui-update-cache.ts";
 import { normalizeControlUiBuildInfo } from "./src/build-info-normalizers.ts";
 import type { ControlUiBuildInfo } from "./src/build-info.ts";
@@ -117,9 +121,7 @@ export async function createControlUiPrecompressedAssetVariants(
     },
     {
       fileName: `${fileName}.gz`,
-      // Pinned WASM keeps gzip bytes independent of the host zlib and CPU.
-      // Prefer maximum gzip effort for shipped assets; benchmark the added build cost.
-      source: Buffer.from(gzip(body, 12)),
+      source: Buffer.from(gzipControlUiAsset(body, bootAssets.has(fileName))),
     },
   ];
   return variants.filter((variant) => variant.source.byteLength < body.byteLength);
@@ -699,6 +701,9 @@ function compactControlUiDocument(html: string): string {
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
       node.value = " ";
     }
+    if ("content" in node) {
+      compactIndentation(node.content);
+    }
     if ("childNodes" in node) {
       node.childNodes.forEach(compactIndentation);
     }
@@ -1012,6 +1017,10 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
+      {
+        name: "control-ui-status-sidebar",
+        transformIndexHtml: { order: "pre", handler: inlineControlUiStatusSidebar },
+      },
       controlUiBuildOutputPlugin(buildInfo, copiedInputs),
       ...controlUiUpdateCachePlugins(),
       {

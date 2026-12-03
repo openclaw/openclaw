@@ -1,6 +1,8 @@
 package ai.openclaw.app.gateway
 
 import android.annotation.SuppressLint
+import android.net.http.X509TrustManagerExtensions
+import androidx.annotation.Keep
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -207,6 +209,10 @@ internal fun decideGatewayTlsTrust(
   if (probeResult.failure == GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE) {
     return GatewayTlsTrustDecision.Failed(GatewayTlsProbeFailure.ENDPOINT_UNREACHABLE)
   }
+  // Recovery comes first; manual pin entry stays reachable from the recovery screen's advanced action.
+  if (probeResult.failure == GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT) {
+    return GatewayTlsTrustDecision.Failed(GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT)
+  }
   return GatewayTlsTrustDecision.PromptRequired(
     fingerprintSha256 = null,
     previousFingerprintSha256 = null,
@@ -308,6 +314,23 @@ internal fun buildGatewayTlsConfig(
           recordAcceptedFingerprint(chain)
         } else {
           checkServerTrusted(chain, authType)
+        }
+      }
+
+      // Android looks this overload up by name. Without it OkHttp indexes every system CA
+      // when constructing the client, even when the leaf pin is the only trust anchor.
+      @Keep
+      fun checkServerTrusted(
+        chain: Array<X509Certificate>,
+        authType: String,
+        host: String,
+      ): List<X509Certificate> {
+        if (expectedInput != null) {
+          checkServerTrusted(chain, authType)
+          return listOf(chain.first())
+        }
+        return X509TrustManagerExtensions(defaultTrust).checkServerTrusted(chain, authType, host).also {
+          recordAcceptedFingerprint(chain)
         }
       }
 

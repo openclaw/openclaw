@@ -50,6 +50,7 @@ import {
 } from "../../daemon/service-update-authority.js";
 import { resolveGatewayService, type GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
+import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
 import {
   defaultGatewayBindMode,
@@ -177,6 +178,10 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       return;
     }
     loaded = false;
+  }
+  if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
+    fail("File-only refresh requires an installed, enabled Linux Gateway service and --force.");
+    return;
   }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingServiceEnv = existingManagedCommand?.environment;
@@ -611,7 +616,8 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   const install =
     (beforeMutation?: () => Promise<void>, beforeRecovery?: () => Promise<void>) =>
     async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
-      await service.install({
+      const write = opts.stageOnly ? service.stage : service.install;
+      await write({
         beforeMutation,
         beforeRecovery,
         runtimePinUpdate: {
@@ -637,12 +643,19 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         definitionTransaction,
       });
     };
-  const successMessage = `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
+  const successMessage = opts.stageOnly
+    ? "Gateway service files refreshed without starting the service."
+    : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
   await installDaemonServiceAndEmit({
     serviceNoun: "Gateway",
     service,
     successMessage,
     onVerified: async () => {
+      await installGatewayTerminalCli({
+        env: installEnv,
+        command: { programArguments, workingDirectory, environment },
+        warn,
+      });
       if (!json) {
         defaultRuntime.log(successMessage);
       }

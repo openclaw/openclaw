@@ -96,6 +96,7 @@ export async function startCodexAttemptThread(params: {
   disableLoginShell?: boolean;
   buildAttemptParams: () => EmbeddedRunAttemptParams;
   runtimeModelId?: string;
+  preparedRuntimePrompt?: Parameters<typeof startOrResumeThread>[0]["preparedRuntimePrompt"];
   sessionAgentId: string;
   effectiveWorkspace: string;
   effectiveCwd: string;
@@ -104,8 +105,10 @@ export async function startCodexAttemptThread(params: {
   persistentWebSearchAllowed?: boolean;
   webSearchAllowed: boolean;
   developerInstructions: string | undefined;
+  onDeveloperInstructions?: Parameters<typeof startOrResumeThread>[0]["onDeveloperInstructions"];
   systemPromptReplaced?: boolean;
   refreshableInstructions?: string;
+  turnRefreshableInstructions?: string;
   agentWorkspaceDeveloperInstructions?: string;
   buildFinalConfigPatch?: Parameters<typeof startOrResumeThread>[0]["buildFinalConfigPatch"];
   nativeHookRelayRequired?: boolean;
@@ -451,6 +454,7 @@ export async function startCodexAttemptThread(params: {
                 authority: params.authority,
                 params: params.buildAttemptParams(),
                 runtimeModelId: params.runtimeModelId,
+                preparedRuntimePrompt: params.preparedRuntimePrompt,
                 agentId: params.sessionAgentId,
                 agentDir: params.agentDir,
                 cwd: startupExecutionCwd,
@@ -460,8 +464,10 @@ export async function startCodexAttemptThread(params: {
                 webSearchAllowed: params.webSearchAllowed,
                 appServer: pluginAppServer,
                 developerInstructions: params.developerInstructions,
+                onDeveloperInstructions: params.onDeveloperInstructions,
                 systemPromptReplaced: params.systemPromptReplaced,
                 refreshableInstructions: params.refreshableInstructions,
+                turnRefreshableInstructions: params.turnRefreshableInstructions,
                 agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions,
                 config: threadConfig,
                 shellEnvironment: params.shellEnvironment,

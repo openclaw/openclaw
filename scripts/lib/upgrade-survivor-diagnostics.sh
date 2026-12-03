@@ -4,7 +4,10 @@ prepare_diagnostics_capture() {
   # A previous attempt must never be published as this container's evidence.
   if [ -L "$ARTIFACT_DIR" ] || [ -L "$ARTIFACT_DIR/diagnostics" ] || [ -L "$ARTIFACT_DIR/missing-load-path" ] ||
     ! rm -f "$ARTIFACT_DIR/diagnostics/raw.json" "$ARTIFACT_DIR/diagnostics/post-core.json" "$ARTIFACT_DIR/summary.json" \
+      "$ARTIFACT_DIR"/formerly-bundled-doctor-*.{out,err,log} \
       "$ARTIFACT_DIR/update.json" "$ARTIFACT_DIR/repair.json" "$ARTIFACT_DIR/recovery-update.json" \
+      "$ARTIFACT_DIR"/{update,recovery-update}.json.{serving-before,trial,trial.after,status,settled,probe,probe.err} \
+      "$ARTIFACT_DIR"/pending-activation{.json,-launcher.log} \
       "$ARTIFACT_DIR"/update-noop.{json,err} \
       "$ARTIFACT_DIR/candidate-cohort.json" \
       "$ARTIFACT_DIR"/deferred-schema-private.json{,.after} \
@@ -26,7 +29,7 @@ prepare_diagnostics_capture() {
       "$ARTIFACT_DIR"/legacy-operator-{post-update,candidate}-transcript-{0,1}{,-earlier}.{out,err} \
       "$ARTIFACT_DIR/missing-load-path/baseline-gateway.log" \
       "$ARTIFACT_DIR/missing-load-path/baseline-gateway-convergence-refusal.log" \
-      "$ARTIFACT_DIR/sibling-registrations.jsonl" "$ARTIFACT_DIR/sibling-source.json" "$ARTIFACT_DIR/sibling-canary.json" \
+      "$ARTIFACT_DIR/sibling-registrations.jsonl" "$ARTIFACT_DIR/sibling-source.json" "$ARTIFACT_DIR/sibling-update-imports.json" \
       "$ARTIFACT_DIR/sibling-refusal.armed" "$ARTIFACT_DIR/sibling-refusal-preload.mjs" \
       "$ARTIFACT_DIR"/sibling-refusal-{update,status}.{json,err} \
       "$ARTIFACT_DIR"/sibling-refusal-{baseline,worker,child,cleanup}.json \

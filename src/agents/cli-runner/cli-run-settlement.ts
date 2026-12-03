@@ -502,7 +502,8 @@ export function buildCliRunResult(params: {
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
-  preparedContextAgentMeta: { contextTokens?: number };
+  /** Turn facts settled before the result: context size and the transcript-priced cost. */
+  preparedContextAgentMeta: { contextTokens?: number; costUsd?: number };
 }): EmbeddedAgentRunResult {
   const {
     assistantTranscriptOwned,
@@ -636,6 +637,11 @@ export function buildCliRunResult(params: {
     );
   }
 
+  const cliSessionBinding =
+    persistedCliSessionId &&
+    (runParams.controlOperation !== "compact" || output.resumeCheckpointId !== undefined)
+      ? buildCliSessionBinding(context, persistedCliSessionId, output, reseedReceipt)
+      : undefined;
   return {
     payloads: resultPayloads,
     meta: {
@@ -707,22 +713,17 @@ export function buildCliRunResult(params: {
         usage: output.usage,
         ...(output.usage ? { lastCallUsage: output.usage } : {}),
         ...(output.diagnosticUsage ? { diagnosticUsage: output.diagnosticUsage } : {}),
-        ...(persistedCliSessionId
-          ? {
-              cliSessionBinding: buildCliSessionBinding(
-                context,
-                persistedCliSessionId,
-                output,
-                reseedReceipt,
-              ),
-            }
-          : {}),
+        ...output.nativeCompaction,
+        ...(cliSessionBinding ? { cliSessionBinding } : {}),
         ...(cliSessionBindingCleared ? { clearCliSessionBinding: true } : {}),
       },
     },
     ...projectCliMessagingDeliveryEvidence(output),
     ...(output.acceptedSessionSpawns?.length
       ? { acceptedSessionSpawns: output.acceptedSessionSpawns }
+      : {}),
+    ...(output.latestMcpConnectAction
+      ? { latestMcpConnectAction: output.latestMcpConnectAction }
       : {}),
   };
 }

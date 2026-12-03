@@ -70,7 +70,10 @@ export type {
 } from "../plugins/agent-executor-controller.types.js";
 export { resolveAgentExecutorController } from "../plugins/agent-executor-controller.js";
 
-export { projectAgentActivityItem } from "../agents/agent-activity-presentation.js";
+export {
+  formatSubagentProgressReference,
+  projectAgentActivityItem,
+} from "../agents/agent-activity-presentation.js";
 export { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 export { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 export { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
@@ -88,7 +91,7 @@ export const execPolicy = Object.freeze({ resolveExecModePolicy, minSecurity, ma
  * Renders the Watched Sessions prompt block for plugin-owned harness prompts.
  * Harness runtimes that assemble their own instruction layers (e.g. Codex)
  * must surface the same watched-session facts as the embedded prompt, or the
- * model keeps refusing cross-session questions on those runtimes (openclaw#114797).
+ * model keeps refusing cross-session questions on those runtimes.
  * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function buildWatchedSessionsHarnessContext(params: {
@@ -163,7 +166,9 @@ export type {
   AgentHarnessSupportContext,
 } from "../agents/harness/types.js";
 export {
+  AgentHarnessModelRequestPolicyError,
   AgentHarnessPreflightError,
+  AgentHarnessRuntimeUpdateRequiredError,
   AgentHarnessSessionCleanupError,
   AgentHarnessSessionSupersededError,
 } from "../agents/harness/errors.js";
@@ -365,6 +370,7 @@ export {
 export { buildHarnessVisibleReplyGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 export { buildCredentialSafetyPrompt } from "../agents/credential-safety-prompt.js";
 export { buildAgentHarnessBasePrompt } from "../agents/system-prompt-harness-base.js";
+export { compactCatalogForSkillRead } from "../agents/system-prompt-skills.js";
 export { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 export { normalizeQuestionTimeoutSeconds } from "../agents/tools/ask-user-tool-normalization.js";
 export { resolveAttemptFsWorkspaceOnly } from "../agents/embedded-agent-runner/run/attempt-prompt-helpers.js";

@@ -69,6 +69,7 @@ function SecretRow(props: ConnectionProps & { authMode: GatewayAuthMode | undefi
         : "connection.access.secretHint";
   return (
     <SettingsRow
+      setting="local.token"
       title={t("connection.access.secret")}
       description={t(hintKey())}
       stackedOnNarrow
@@ -79,8 +80,6 @@ function SecretRow(props: ConnectionProps & { authMode: GatewayAuthMode | undefi
             value={props.secret}
             placeholder={t("connection.access.secretPlaceholder")}
             visible={props.showGatewaySecret}
-            showLabel={t("connection.access.showSecret")}
-            hideLabel={t("connection.access.hideSecret")}
             toggleLabel={t("connection.access.toggleSecretVisibility")}
             onInput={(next) => props.onSecretChange(next)}
             onToggle={() => props.onToggleGatewaySecretVisibility()}
@@ -129,8 +128,15 @@ function Ping(props: ConnectionProps) {
         <PingMetric name="p95" value={props.ping?.p95Ms} />
         <PingMetric name="p99" value={props.ping?.p99Ms} />
       </dl>
-      <p class="connection-ping__error" role="status">
-        {props.pingFailed ? t("connection.ping.failed") : undefined}
+      <p
+        class={["connection-ping__error", { "connection-ping__error--failed": props.pingFailed }]}
+        role="status"
+      >
+        {props.pingUnavailable
+          ? t("connection.ping.unavailable")
+          : props.pingFailed
+            ? t("connection.ping.failed")
+            : undefined}
       </p>
     </div>
   );
@@ -150,10 +156,10 @@ function ActivitySection(props: ConnectionProps) {
   const status = () => props.statusHistory.at(-1)?.status ?? {};
   // Rows hold their place until the first read answers; a metric the Gateway never reports has no row.
   const reported = (read: (sample: GatewayStatusSnapshot) => number | undefined) =>
-    (props.statusHistory.length === 0 && !props.statusFailed) ||
+    (!props.systemInfoUnavailable && props.statusHistory.length === 0 && !props.statusFailed) ||
     props.statusHistory.some((sample) => read(sample.status) !== undefined);
   const systemInfoFeedback = () => {
-    if (latest(props.systemInfoReady)) {
+    if (!props.systemInfoUnavailable && latest(props.systemInfoReady)) {
       throw new Error(t("connection.activity.failed"));
     }
     return null;
@@ -182,6 +188,11 @@ function ActivitySection(props: ConnectionProps) {
         >
           <Loading>{systemInfoFeedback()}</Loading>
         </Errored>
+        <Show when={connected() && props.systemInfoUnavailable}>
+          <p class="settings-row__desc connection-activity__note" role="status">
+            {t("connection.activity.unavailable")}
+          </p>
+        </Show>
         <Show when={!connected() && !props.statusFailed}>
           <p class="settings-row__desc connection-activity__note">
             {t("connection.activity.offline")}
@@ -211,12 +222,14 @@ function ConnectionActions(props: ConnectionProps & { connected: boolean }) {
           ? t("connection.access.applyReconnect")
           : t(props.lastError ? "connection.access.retry" : "common.connect");
   return (
-    <div class="settings-row connection-actions">
+    <div class="settings-row connection-actions" data-settings-info>
       <div class="settings-row__text">
         <span class="settings-row__desc" role="status">
           {props.dirty && !reloadRequired() ? t("connection.access.unsavedHint") : undefined}
         </span>
-        <Show when={!props.dirty || reloadRequired()}>
+        <Show
+          when={!props.dirty && !props.connected && Boolean(props.lastError) && !reloadRequired()}
+        >
           <span class="settings-row__desc">{t("connection.access.reconnectHint")}</span>
         </Show>
       </div>
@@ -246,6 +259,7 @@ function BrowserSection(props: ConnectionProps) {
   return (
     <SettingsSection title={t("connection.browser.title")}>
       <SettingsRow
+        setting="local.sessionKey"
         title={t("connection.access.sessionKey")}
         description={t("connection.access.sessionKeyHint")}
         control={
@@ -283,7 +297,7 @@ function BrowserSection(props: ConnectionProps) {
         }
       />
       <Show when={props.canForgetDevice}>
-        <div class="settings-row connection-forget">
+        <div class="settings-row connection-forget" id="connection.forgetDevice">
           <div class="settings-row__text">
             <span class="settings-row__title">{t("connection.browser.savedSignIn")}</span>
           </div>
@@ -325,6 +339,7 @@ export function ConnectionView(props: ConnectionProps) {
     <SettingsPage>
       <SettingsSection title={t("connection.access.title")}>
         <SettingsRow
+          info
           role="status"
           title={
             <SettingsStatus
@@ -342,6 +357,7 @@ export function ConnectionView(props: ConnectionProps) {
         />
         <Show when={!remoteIngress}>
           <SettingsRow
+            setting="local.gatewayUrl"
             title={t("connection.access.gatewayUrl")}
             description={t("connection.access.gatewayUrlHint")}
             control={
@@ -367,6 +383,7 @@ export function ConnectionView(props: ConnectionProps) {
             fallback={<SecretRow {...props} authMode={draftAuthMode()} />}
           >
             <SettingsRow
+              info
               title={t("connection.access.secret")}
               description={t("connection.access.trustedProxy")}
               control={
@@ -531,6 +548,7 @@ function SystemSection(props: ConnectionProps & { pending: boolean }) {
         <Show when={info() || props.pending}>
           <SettingsSection title={t("quickSettings.system.gatewayHost")}>
             <SettingsRow
+              info
               title={
                 <span class="config-host__name" title={hostTitle() ?? ""}>
                   <Show when={info()} fallback={<Placeholder />}>

@@ -41,6 +41,7 @@ export function createInitialConfigState(
     connected: snapshot?.phase === "connected",
     applySessionKey: snapshot?.sessionKey ?? "main",
     configLoading: false,
+    configReadFailed: false,
     configRaw: "{\n}\n",
     configRawOriginal: "",
     configRawOriginalParsed: initialConfigValue<Record<string, unknown> | null>(null),
@@ -95,13 +96,15 @@ export function markConfigAwaitingApply(state: RuntimeConfigState) {
 const requestVersionsByState = new WeakMap<RuntimeConfigState, number>();
 const connectionEpochsByState = new WeakMap<object, number>();
 const staleConfigSnapshots = new WeakSet<object>();
+export type ConfigReadResult = Result<void, string> & { denied?: boolean };
+
 export type ConfigRead = {
   version: number;
   client: GatewayBrowserClient;
   connectionEpoch: number;
-  completion: Deferred<Result<void, string>>;
-  invalidated: Deferred<Result<void, string>>;
-  settled: Promise<Result<void, string>>;
+  completion: Deferred<ConfigReadResult>;
+  invalidated: Deferred<ConfigReadResult>;
+  settled: Promise<ConfigReadResult>;
 };
 const configReadsByState = new WeakMap<object, ConfigRead>();
 
@@ -119,8 +122,8 @@ export function beginConfigRead(
   state: RuntimeConfigState,
   client: GatewayBrowserClient,
 ): ConfigRead {
-  const completion = createDeferredCore<Result<void, string>>();
-  const invalidated = createDeferredCore<Result<void, string>>();
+  const completion = createDeferredCore<ConfigReadResult>();
+  const invalidated = createDeferredCore<ConfigReadResult>();
   const read: ConfigRead = {
     version: nextRequestVersion(state),
     client,
@@ -218,13 +221,13 @@ export function currentConfigObject(
     : null;
 }
 
+export function currentSavedConfig(state: RuntimeConfigState): Record<string, unknown> | null {
+  return !staleConfigSnapshots.has(state) ? asConfigRecord(state.configSnapshot?.config) : null;
+}
+
 /** Read-only display facts cannot become an editor's base or write revision. */
 export function currentDisplayConfig(state: RuntimeConfigState): Record<string, unknown> | null {
-  return (
-    (!staleConfigSnapshots.has(state) ? asConfigRecord(state.configSnapshot?.config) : null) ??
-    state.bootstrapConfig ??
-    null
-  );
+  return currentSavedConfig(state) ?? state.bootstrapConfig ?? null;
 }
 
 export function currentDisplayRuntimeConfig(

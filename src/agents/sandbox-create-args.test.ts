@@ -11,7 +11,7 @@ import type { SandboxDockerConfig } from "./sandbox/types.js";
 describe("buildSandboxCreateArgs", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  function createSandboxConfig(overrides: Partial<SandboxDockerConfig> = {}): SandboxDockerConfig {
+  function createSandboxConfig(overrides: Partial<SandboxDockerConfig>): SandboxDockerConfig {
     return {
       image: "openclaw-sandbox:trixie-slim",
       containerPrefix: "openclaw-sbx-",
@@ -63,6 +63,7 @@ describe("buildSandboxCreateArgs", () => {
       );
       for (const docker of [config.docker, resolveSandboxBrowserDockerCreateConfig(config)]) {
         expect(valuesForFlag(build(docker).argv, "--pids-limit")).toEqual([expected]);
+        expect(valuesForFlag(build(docker).argv, "--ulimit")).toEqual(["core=0"]);
       }
     },
   );

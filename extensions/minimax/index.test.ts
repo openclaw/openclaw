@@ -30,8 +30,8 @@ const m31Model: Model<"anthropic-messages"> = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 
-vi.mock("./oauth.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./oauth.runtime.js")>()),
+vi.mock("./oauth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./oauth.js")>()),
   loginMiniMaxPortalOAuth: vi.fn(async () => ({
     access: "minimax-oauth-access-token",
     refresh: "minimax-oauth-refresh-token",
@@ -141,6 +141,77 @@ describe("minimax provider hooks", () => {
       "fetch",
       vi.fn(async () => Response.json({ data: [{ id: "MiniMax-M3" }] })),
     );
+  });
+
+  it.each(["minimax", "minimax-portal"])(
+    "uses the accepted account row on %s",
+    async (providerId) => {
+      const provider = providerId === "minimax" ? apiProvider : portalProvider;
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({
+          data: [
+            {
+              id: "MiniMax-M3",
+              reasoning: true,
+              capabilities: { image_input: { supported: false }, thinking: { supported: false } },
+              architecture: { input_modalities: ["text", "image"] },
+              top_provider: { context_length: 8192, max_completion_tokens: 512 },
+            },
+            { id: "MiniMax-M3", deprecated: true, context_length: 64000 },
+            {
+              id: "minimax-test-fixture",
+              reasoning: true,
+              architecture: { input_modalities: ["text"] },
+              model_info: { context_length: 4096, output_token_limit: 256 },
+            },
+            {
+              id: "sample-media",
+              capabilities: { image_input: { supported: true }, thinking: { supported: true } },
+            },
+            { id: "retired-fixture", archived: true },
+          ],
+        }),
+      );
+      const result = await runCatalog(provider, {
+        resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
+      });
+      const models = result && "provider" in result ? result.provider.models : [];
+      expect(models.map(({ id }) => id).toSorted()).toEqual([
+        "MiniMax-M3",
+        "minimax-test-fixture",
+        "sample-media",
+      ]);
+      expect(models.find(({ id }) => id === "sample-media")).toMatchObject({
+        reasoning: true,
+        input: ["text", "image"],
+      });
+      expect(models.find(({ id }) => id === "MiniMax-M3")).toMatchObject({
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 8192,
+        maxTokens: 512,
+      });
+      expect(models.find(({ id }) => id === "minimax-test-fixture")).toMatchObject({
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 4096,
+        maxTokens: 256,
+      });
+      expect(models.find(({ id }) => id === "minimax-test-fixture")?.compat).not.toHaveProperty(
+        "codeMode",
+      );
+    },
+  );
+
+  it("does not use anonymous discovery when a selected API secret is unresolved", async () => {
+    const result = await runCatalog(apiProvider, {
+      resolveProviderApiKey: () => ({ apiKey: "MINIMAX_API_KEY", profileId: "minimax:test" }),
+    });
+    expect(result).toMatchObject({
+      providers: {},
+      outcomes: [{ status: "unavailable", profileId: "minimax:test" }],
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -520,7 +591,7 @@ describe("minimax provider hooks", () => {
       assertCurrent,
     } as never);
 
-    const { loginMiniMaxPortalOAuth } = await import("./oauth.runtime.js");
+    const { loginMiniMaxPortalOAuth } = await import("./oauth.js");
     expect(vi.mocked(loginMiniMaxPortalOAuth)).toHaveBeenCalledWith(
       expect.objectContaining({ assertCurrent }),
     );
@@ -568,9 +639,10 @@ describe("minimax provider hooks", () => {
         runtimeBaseUrl ? modelConfig(baseUrl) : undefined,
       );
       if (!allowed) {
-        await expect(result).rejects.toThrow(
-          "openclaw models auth login --provider minimax-portal",
-        );
+        await expect(result).rejects.toMatchObject({
+          name: "ProviderAuthFailure",
+          reason: "refresh_rejected",
+        });
         expect(fetchMock).not.toHaveBeenCalled();
         return;
       }

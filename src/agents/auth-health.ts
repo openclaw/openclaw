@@ -12,6 +12,7 @@ import {
   DEFAULT_OAUTH_REFRESH_MARGIN_MS,
   type AuthCredentialReasonCode,
   evaluateStoredCredentialEligibility,
+  hasRefreshableOAuthGrant,
   resolveTokenExpiryState,
 } from "./auth-profiles/credential-state.js";
 import { resolveAuthProfileDisplayLabel } from "./auth-profiles/display.js";
@@ -90,6 +91,32 @@ export function formatRemainingShort(
   return `${days}d`;
 }
 
+/** Describe access-token expiry without implying the sign-in expires with it. */
+export async function formatAutoRefreshExpiry(
+  profile: AuthProfileHealth,
+  store: AuthProfileStore,
+  cfg: OpenClawConfig,
+): Promise<string | undefined> {
+  const credential = store.profiles[profile.profileId];
+  if (profile.status !== "expiring" || profile.type !== "oauth" || credential?.type !== "oauth") {
+    return undefined;
+  }
+  const effective = resolveEffectiveOAuthCredential({ profileId: profile.profileId, credential });
+  if (!hasRefreshableOAuthGrant(effective)) {
+    return undefined;
+  }
+  const { canRefreshOAuthCredential } =
+    await import("./auth-profiles/oauth-provider-operations.js");
+  if (
+    !(await canRefreshOAuthCredential(effective.provider, cfg, {
+      tokenEndpoint: effective.tokenEndpoint,
+    }).catch(() => false))
+  ) {
+    return undefined;
+  }
+  return `Access token expires in ${formatRemainingShort(profile.remainingMs)} (auto-refresh configured).`;
+}
+
 function resolveOAuthStatus(
   expiresAt: number | undefined,
   now: number,
@@ -111,6 +138,11 @@ function resolveOAuthStatus(
     expiresAt: normalizedExpiresAt,
     remainingMs,
   };
+}
+
+/** A grant that existed and lapsed or failed to refresh is expired, not missing. */
+function isExpiredReason(reasonCode: AuthCredentialReasonCode): boolean {
+  return reasonCode === "expired" || reasonCode === "refresh_failed";
 }
 
 /** Build profile and provider auth health rollups from an auth profile store. */
@@ -188,7 +220,7 @@ export function buildAuthHealthSummary(params: {
         (healthCredential.type !== "oauth" || storedEligibility.reasonCode === "unresolved_ref")
       ) {
         return Object.assign({}, profile, {
-          status: storedEligibility.reasonCode === "expired" ? "expired" : "missing",
+          status: isExpiredReason(storedEligibility.reasonCode) ? "expired" : "missing",
           reasonCode: storedEligibility.reasonCode,
         } satisfies Partial<AuthProfileHealth>);
       }
@@ -220,7 +252,7 @@ export function buildAuthHealthSummary(params: {
       });
       if (!eligibility.eligible) {
         return Object.assign({}, profile, {
-          status: eligibility.reasonCode === "expired" ? "expired" : "missing",
+          status: isExpiredReason(eligibility.reasonCode) ? "expired" : "missing",
           reasonCode: eligibility.reasonCode,
         } satisfies Partial<AuthProfileHealth>);
       }

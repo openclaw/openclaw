@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -149,6 +150,10 @@ it(
                 scenario.childStarted.resolve();
                 await scenario.releaseChild.promise;
                 return scenario.childResult;
+              }
+              // A completion check after a final reply is not a script step; nothing advances.
+              if (isCompletionCheckRequest(body)) {
+                return "NO_REPLY";
               }
               scenario.parentCalls++;
               const output = records(JSON.parse(body) as unknown).findLast(

@@ -1,5 +1,5 @@
 import type { NewSessionResponse, SessionUpdate } from "@agentclientprotocol/sdk";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { isAcpSessionKey } from "../sessions/session-key-utils.js";
 import {
   createNewSessionRequest,
@@ -10,11 +10,12 @@ import {
   createToolEvent,
   createChatFinalEvent,
   expectConfigOption,
-  sessionUpdatePayloads,
   expectSessionUpdate,
 } from "./translator.bridge-test-helpers.js";
 import type { GatewaySessionPresentationRow } from "./translator.presentation.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 const sessionId = "bridge-session";
 const row: GatewaySessionPresentationRow = {
@@ -47,7 +48,7 @@ function harness(
       if (method === "sessions.list" && options.row) {
         return { sessions: [options.row] };
       }
-      if (method === "sessions.get" && options.transcript) {
+      if (method === "chat.history" && options.transcript) {
         return options.transcript();
       }
       return { ok: true };
@@ -139,26 +140,82 @@ it("replays transcript text and thinking with current session controls and usage
   });
 });
 
-it("loads controls with an empty transcript when sessions.get fails", async () => {
+it.each([false, true])(
+  "restores a split reply once unless the chat changes: %s",
+  async (changed) => {
+    const note = { role: "assistant", content: "Checking", __openclaw: { id: "reply" } };
+    const text = (value: string) => ({ type: "text", text: value });
+    const { agent, sessionUpdate } = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.message.get") {
+          return { ok: true, message: { ...note, content: [text("Checking"), text("Done")] } };
+        }
+        if (method !== "chat.history") {
+          return {};
+        }
+        if (params?.cursor === "original") {
+          return changed
+            ? { kind: "reset" }
+            : { kind: "delta", messages: [], deltaCursor: "original" };
+        }
+        if (params?.offset === 2) {
+          return { messages: [{ role: "user", content: "Question" }] };
+        }
+        return {
+          deltaCursor: "original",
+          hasMore: true,
+          nextOffset: 2,
+          messages: [
+            { ...note, __openclaw: { id: "reply", truncated: true } },
+            { ...note, content: "Done" },
+          ],
+        };
+      },
+    });
+    const load = agent.loadSession(createLoadSessionRequest(sessionId));
+    if (changed) {
+      await expect(load).rejects.toThrow(/reload/i);
+      expect(sessionUpdate).not.toHaveBeenCalled();
+    } else {
+      await load;
+      expect(
+        sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+          (update.sessionUpdate === "user_message_chunk" ||
+            update.sessionUpdate === "agent_message_chunk") &&
+          update.content.type === "text"
+            ? [update.content.text]
+            : [],
+        ),
+      ).toEqual(["Question", "Checking", "Done"]);
+    }
+  },
+);
+
+it("reports a failed history read instead of loading an empty chat", async () => {
   const { agent, sessionUpdate } = harness({
-    row: { ...row, derivedTitle: undefined, thinkingLevel: "adaptive" },
     transcript: () => {
-      throw new Error("sessions.get unavailable");
+      throw new Error("history unavailable");
     },
   });
-  const result = await agent.loadSession(createLoadSessionRequest(sessionId));
-  expect(result.modes?.currentModeId).toBe("adaptive");
-  expectSessionUpdate(sessionUpdate, sessionId, "available_commands_update");
-  expect(sessionUpdatePayloads(sessionUpdate, "user_message_chunk")).toEqual([]);
+  await expect(agent.loadSession(createLoadSessionRequest(sessionId))).rejects.toMatchObject({
+    code: -32603,
+    message: expect.stringMatching(/Gateway history.*Reconnect.*reload/i),
+  });
+  expect(sessionUpdate).not.toHaveBeenCalled();
 });
 
-it("rate limits new session IDs without counting loadSession refreshes", async () => {
+it("rate limits new IDs, not load refreshes, across wall-clock steps", async () => {
+  const wall = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const elapsed = vi.spyOn(performance, "now").mockReturnValue(100);
   const { agent } = harness({ sessionCreateRateLimit: { maxRequests: 1, windowMs: 60_000 } });
   await agent.loadSession(createLoadSessionRequest(sessionId));
   await agent.loadSession(createLoadSessionRequest(sessionId));
   await expect(agent.loadSession(createLoadSessionRequest("new-session"))).rejects.toThrow(
     /session creation rate limit exceeded/i,
   );
+  wall.mockReturnValue(40_000);
+  elapsed.mockReturnValue(60_100);
+  await expect(agent.newSession(createNewSessionRequest())).resolves.toHaveProperty("sessionId");
 });
 
 it("streams partial tool output and retains file locations through completion", async () => {

@@ -3,7 +3,8 @@
 import { createMemo, createSignal } from "solid-js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createTestTranscript, stubSettledAnimationFrames } from "../chat-view.test-helpers.ts";
 import {
   mountChatThread as mountThread,
@@ -609,10 +610,10 @@ describe("conversation position rail", () => {
     expect(preview()).toBeUndefined();
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("Checkpoint 5");
+    state.search.setQuery(compileTranscriptSearch("Checkpoint 5"));
     rerender();
     expect(markers()).toHaveLength(1);
-    state.search.setQuery("not present");
+    state.search.setQuery(compileTranscriptSearch("not present"));
     rerender();
     expect(markers()).toHaveLength(0);
   });
@@ -683,15 +684,20 @@ describe("conversation position rail", () => {
     provisional.focus();
     flush();
     expect(preview()).toContain("Draft response");
-    const streamBubble = [...container.querySelectorAll<HTMLElement>(".chat-bubble")].find(
-      (bubble) => bubble.textContent?.includes("Draft response"),
-    )!;
     const root = query(".chat-thread")!;
     const marks = part(container, "marks")!;
     measure(marks, { clientHeight: 600 });
     emitTranscriptResize(marks, 44, 600);
-    await settleFrames();
-    expect(observed.has(streamBubble)).toBe(true);
+    // The rail preview can commit before the virtual transcript mounts its bubbles.
+    const waitForObservedBubble = (selector: string) =>
+      waitForSolid(() => {
+        const bubble = query(selector);
+        assert(bubble);
+        expect(observed.has(bubble)).toBe(true);
+        return bubble;
+      });
+    const streamBubble = await waitForObservedBubble(".chat-bubble.streaming");
+    expect(streamBubble.textContent).toContain("Draft response");
     const queryBubbles = vi.spyOn(root, "querySelectorAll");
     props.stream = "Draft **updated** response";
     rerender();
@@ -714,11 +720,9 @@ describe("conversation position rail", () => {
     expect(marker()).toBe(provisional);
     expect(document.activeElement).toBe(provisional);
     expect(preview()).toContain("Final response");
-    const persistedBubble = query('[data-entry-id="persisted-answer"]')!;
     // Ref retirement releases the old target before queued additions and layout.
     expect(observed.has(streamBubble)).toBe(false);
-    await settleFrames();
-    expect(observed.has(persistedBubble)).toBe(true);
+    const persistedBubble = await waitForObservedBubble('[data-entry-id="persisted-answer"]');
     marker().click();
     await settleFrames();
     expect(persistedBubble.classList.contains("chat-bubble--reply-target")).toBe(true);

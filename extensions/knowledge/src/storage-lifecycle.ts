@@ -2,14 +2,15 @@ import path from "node:path";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { inspectEvidence } from "./evidence-files.js";
+import { hashMatches } from "./hash-fence.js";
 import { lifecycleRecord, assertLifecycleTarget } from "./lifecycle.js";
 import { planMerge, planUnmerge, type MergeReport } from "./merge-write.js";
 import { mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import {
   CorrectInput,
+  correctInputErrors,
   WithdrawInput,
-  type WriteInput,
   type Receipt,
   MergeInput,
   UnmergeInput,
@@ -25,8 +26,13 @@ import { digest } from "./vault.js";
 /** Record lifecycle changes: correction, withdrawal, supersession, merge and unmerge. */
 export class StorageLifecycle extends StorageEdits {
   async correct(input: CorrectInput, access: VaultAccess, actor: string): Promise<Receipt> {
-    if (!Check(CorrectInput, input) || !input.reason.trim()) {
-      throw new Error("Invalid correction input.");
+    if (!Check(CorrectInput, input)) {
+      throw new Error(
+        `Invalid correction input: ${correctInputErrors(input).slice(0, 5).join("; ")}`,
+      );
+    }
+    if (!input.reason.trim()) {
+      throw new Error("Invalid correction input: /reason: must not be blank");
     }
     const { kind, ...replacement } = input.replacement;
     return this.publish(
@@ -35,8 +41,7 @@ export class StorageLifecycle extends StorageEdits {
         requestId: input.requestId,
         expectedVaultId: input.expectedVaultId,
         expectedOntologyFingerprint: input.expectedOntologyFingerprint,
-        // SAFETY: CorrectInput validated the replacement as a write of its declared kind.
-      } as WriteInput,
+      },
       kind,
       access,
       actor,
@@ -172,7 +177,7 @@ export class StorageLifecycle extends StorageEdits {
         !merged ||
         !merged.valid ||
         merged.lifecycle !== "merged" ||
-        merged.hash !== input.merged.expectedHash ||
+        !hashMatches(merged.hash, input.merged.expectedHash) ||
         merged.revision !== input.merged.expectedRevision
       ) {
         throw new Error(
@@ -245,7 +250,7 @@ export class StorageLifecycle extends StorageEdits {
       !page.valid ||
       page.kind !== "page" ||
       page.lifecycle !== "active" ||
-      page.hash !== fence.expectedHash ||
+      !hashMatches(page.hash, fence.expectedHash) ||
       page.revision !== fence.expectedRevision
     ) {
       throw new Error(

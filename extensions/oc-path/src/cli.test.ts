@@ -188,21 +188,23 @@ describe("openclaw path CLI", () => {
     },
   );
 
-  describe("resolve", () => {
-    it("CLI-R04 finds a leaf in yaml and prints it", async () => {
-      const { workspaceDir, filePath } = fileFixture("workflow.yaml");
-      writeFileSync(filePath, "name: inbox-triage\nsteps:\n  - id: fetch\n", "utf-8");
-      const rt = createTestRuntime();
-      await pathResolveCommand(
-        "oc://workflow.yaml/steps/0/id",
-        { cwd: workspaceDir, json: true },
-        rt,
-      );
-      expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out).toMatchObject({ resolved: true, match: { kind: "leaf", valueText: "fetch" } });
-    });
+  it.each([
+    ["oc://alias", "settings.json"],
+    ["oc://settings.json", "snapshot.md"],
+  ])("resolves, finds and sets %s/count in a JSON --file named %s", async (address, name) => {
+    const { filePath: file } = fileFixture(name);
+    writeFileSync(file, '{"count":1}');
+    const rts = [createTestRuntime(), createTestRuntime(), createTestRuntime()] as const;
+    await pathResolveCommand(`${address}/count`, { file, json: true }, rts[0]);
+    await pathFindCommand(`${address}/*`, { file, json: true }, rts[1]);
+    await pathSetCommand(`${address}/count`, "2", { file, json: true, valueJson: true }, rts[2]);
+    expect(rts.map((rt) => rt.exitCode)).toEqual([0, 0, 0]);
+    expect(JSON.parse(stdoutText(rts[0])).match.valueText).toBe("1");
+    expect(JSON.parse(stdoutText(rts[1])).matches).toMatchObject([{ path: `${address}/count` }]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ count: 2 });
+  });
 
+  describe("resolve", () => {
     it("CLI-R02 returns 1 for not-found path", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
       writeFileSync(filePath, '{ "version": "1.0" }', "utf-8");
@@ -559,6 +561,18 @@ describe("openclaw path CLI", () => {
           ok: false,
           reason: "wildcard-not-allowed",
           detail: "setOcPath requires a concrete path; use findOcPaths to enumerate matches first",
+        },
+      },
+      {
+        label: "an existing quoted Markdown frontmatter key",
+        file: "note.md",
+        before: '---\r\n"title": original\r\n---\r\nBody\r\n',
+        path: "oc://note.md/[frontmatter]/+title",
+        value: "new",
+        expected: {
+          ok: false,
+          reason: "type-mismatch",
+          detail: "frontmatter key 'title' already exists; use set, not insert",
         },
       },
       {
@@ -1038,31 +1052,18 @@ describe("openclaw path CLI", () => {
 
   describe("emit", () => {
     it.each([
-      ["comments", '// keep this comment\n{\n  "v": 1\n}\n'],
-      ["empty file", ""],
-    ])("CLI-E01 round-trips jsonc bytes verbatim: %s", async (_label, before) => {
-      const { filePath } = fileFixture("gateway.jsonc");
-      writeFileSync(filePath, before, "utf-8");
+      ["gateway.jsonc", undefined, "jsonc", '// keep this comment\n{\n  "v": 1\n}\n'],
+      ["empty.jsonc", undefined, "jsonc", ""],
+      ["AGENTS.md", undefined, "md", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"],
+      ["snapshot.tmp", "original.json", "jsonc", '{"count":7}\n'],
+      ["snapshot.yaml", "original.json", "yaml", '{"count":7}\n'],
+    ] as const)("round-trips %s with the expected kind", async (name, declared, kind, bytes) => {
+      const { filePath } = fileFixture(name);
+      writeFileSync(filePath, bytes, "utf-8");
       const rt = createTestRuntime();
-      await pathEmitCommand(filePath, { json: true }, rt);
+      await pathEmitCommand(declared ?? filePath, { json: true, file: declared && filePath }, rt);
       expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out.kind).toBe("jsonc");
-      expect(out.bytes).toBe(before);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ kind, bytes });
     });
-
-    it.each([["sections", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"]])(
-      "CLI-E02 round-trips md verbatim: %s",
-      async (_label, before) => {
-        const { filePath } = fileFixture("AGENTS.md");
-        writeFileSync(filePath, before, "utf-8");
-        const rt = createTestRuntime();
-        await pathEmitCommand(filePath, { json: true }, rt);
-        expect(rt.exitCode).toBe(0);
-        const out = JSON.parse(stdoutText(rt));
-        expect(out.kind).toBe("md");
-        expect(out.bytes).toBe(before);
-      },
-    );
   });
 });

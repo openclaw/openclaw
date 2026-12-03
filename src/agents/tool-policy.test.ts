@@ -13,10 +13,41 @@ import {
   couldNormalizeToolNamePrefixToAllowedTool,
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
   hasRestrictiveAllowPolicy,
+  mergeAlsoAllowPolicy,
   resolveToolProfilePolicy,
 } from "./tool-policy.js";
 
 describe("tool-policy", () => {
+  it.each(
+    [
+      { allow: undefined, permitted: ["read", "exec", "tool_search", "dispatch_action"] },
+      { allow: [], permitted: ["read", "exec", "tool_search", "dispatch_action"] },
+      { allow: ["read"], permitted: ["read"] },
+      { allow: ["read", "exec"], permitted: ["read", "exec"] },
+    ].flatMap(({ allow, permitted }) =>
+      [[], ["tool_search"], ["dispatch_action"], ["tool_search", "dispatch_action"]].flatMap(
+        (extras) =>
+          [
+            { deny: undefined, forbidden: [] },
+            { deny: ["exec"], forbidden: ["exec"] },
+            { deny: ["tool_search"], forbidden: ["tool_search"] },
+            { deny: ["*"], forbidden: ["read", "exec", "tool_search", "dispatch_action"] },
+          ].map(({ deny, forbidden }) => ({ allow, permitted, extras, deny, forbidden })),
+      ),
+    ),
+  )(
+    "preserves configured grants with allow=$allow, extras=$extras, deny=$deny",
+    ({ allow, permitted, extras, deny, forbidden }) => {
+      const names = ["read", "exec", "tool_search", "dispatch_action"];
+      const denied = new Set<string>(forbidden);
+      const expected = names.filter(
+        (name) => (permitted.includes(name) || extras.includes(name)) && !denied.has(name),
+      );
+      const merged = mergeAlsoAllowPolicy({ allow, deny }, extras);
+      expect(names.filter((name) => isToolAllowedByPolicyName(name, merged))).toEqual(expected);
+    },
+  );
+
   it("keeps shipped dispatcher policies effective in runtime and sandbox matching", () => {
     expect(isToolAllowedByPolicyName("dispatch_action", { deny: ["tool_call"] })).toBe(false);
     expect(isToolAllowedByPolicyName("dispatch_action", { allow: ["tool_call"] })).toBe(true);

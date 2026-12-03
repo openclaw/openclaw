@@ -27,6 +27,10 @@ export function createMediaGenerateExecute(params: {
     agentSessionKey?: string;
     requesterAgentId?: string;
   };
+  customAction?: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<MediaGenerateActionResult> | undefined;
   list: (
     auth: MediaGenerateProviderAuth,
   ) => MediaGenerateActionResult | Promise<MediaGenerateActionResult>;
@@ -38,6 +42,10 @@ export function createMediaGenerateExecute(params: {
 }): AnyAgentTool["execute"] {
   return async (_toolCallId, rawArgs: Record<string, unknown>, signal) => {
     const args = rawArgs;
+    const customResult = params.customAction?.(args, signal);
+    if (customResult !== undefined) {
+      return customResult;
+    }
     const action = resolveGenerateAction(args);
     const options = params.options;
     if (action === "list") {
@@ -69,6 +77,7 @@ type MediaGenerateProvider = {
   defaultModel?: string;
   models?: readonly string[];
   capabilities: unknown;
+  capabilitiesByModel?: Readonly<Record<string, unknown>>;
   catalogByModel?: Readonly<Record<string, { capabilities?: unknown; modes?: readonly string[] }>>;
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
@@ -150,6 +159,9 @@ export async function createMediaGenerateProviderListActionResult<
         }),
         authEnvVars: getProviderEnvVarsCore(provider.id),
         capabilities: provider.capabilities,
+        ...(provider.capabilitiesByModel
+          ? { capabilitiesByModel: provider.capabilitiesByModel }
+          : {}),
         // Catalog entries are generated for model browser/search without invoking provider code.
         catalog: synthesizeMediaGenerationCatalogEntries({
           kind: params.kind,
@@ -169,12 +181,19 @@ export async function createMediaGenerateProviderListActionResult<
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
-      if (!provider.catalogByModel?.[entry.model]) {
+      const hasCatalogOverride = Boolean(
+        provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
+      );
+      const hasCapabilitiesOverride = Boolean(
+        provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
+      );
+      if (!hasCatalogOverride && !hasCapabilitiesOverride) {
         return [];
       }
       const modelProvider = {
         ...provider,
         capabilities: entry.capabilities ?? provider.capabilities,
+        capabilitiesByModel: undefined,
       };
       const modelCapabilities = params.summarizeCapabilities(modelProvider, {
         modes: entry.modes,

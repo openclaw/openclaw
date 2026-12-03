@@ -43,12 +43,12 @@ import type {
   PluginHookInboundClaimContext,
   PluginHookInboundClaimEvent,
 } from "./hook-message.types.js";
+import { MODEL_HOOK_METADATA, type ModelRequestHooks } from "./hook-model.types.js";
 import type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.types.js";
 import type { PluginHookRunStoppedHandler } from "./hook-run-stopped.types.js";
 import type { PluginHookSkillChangedEvent, PluginHookSkillContext } from "./hook-skill.types.js";
 import type {
-  PluginHookToolKind,
-  PluginHookToolInputKind,
+  PluginHookBeforeToolCallEvent,
   PluginHookToolContext,
 } from "./hook-tool-context.types.js";
 import type {
@@ -122,6 +122,7 @@ type PluginHookMetadata = {
 
 export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMetadata>> = {
   before_model_resolve: { conversationAccess: true },
+  ...MODEL_HOOK_METADATA,
   agent_turn_prepare: { conversationAccess: true, promptInjection: true },
   before_prompt_build: {
     conversationAccess: true,
@@ -129,10 +130,6 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
     modifyingTimeoutMs: 15_000,
   },
   before_agent_reply: { conversationAccess: true },
-  model_call_started: {},
-  model_call_ended: {},
-  llm_input: { conversationAccess: true },
-  llm_output: { conversationAccess: true },
   // Terminal finalization hooks sit on the runner's completion path. A hung
   // handler must not freeze final delivery or keep compaction retry recovery
   // unresolved; timeout fail-opens with the original final answer.
@@ -487,34 +484,12 @@ export type PluginHookReplyPayloadSendingResult = {
 };
 
 export type {
+  PluginHookBeforeToolCallEvent,
   PluginHookToolKind,
   PluginHookToolInputKind,
   PluginHookToolRequesterContext,
   PluginHookToolContext,
 } from "./hook-tool-context.types.js";
-
-export type PluginHookBeforeToolCallEvent = {
-  toolName: string;
-  params: Record<string, unknown>;
-  /** Host-authoritative discriminator for tools that intentionally share names. */
-  toolKind?: PluginHookToolKind;
-  /** Host-authoritative input/runtime family for tools whose payloads need policy distinction. */
-  toolInputKind?: PluginHookToolInputKind;
-  runId?: string;
-  toolCallId?: string;
-  /**
-   * Optional best-effort destination path hints the host derived from `params`
-   * for well-known tool envelopes (e.g. `apply_patch`).
-   *
-   * This is a convenience hint, not an authoritative parse result: the host's
-   * extractor may be intentionally lenient and can return paths for malformed
-   * or partial envelopes. Plugins may use `derivedPaths` as a fast path, but
-   * should parse and validate `params` themselves when correctness or policy
-   * decisions depend on the exact set of affected paths. Absent for tools the
-   * host does not know how to derive paths for.
-   */
-  derivedPaths?: readonly string[];
-};
 
 export type PluginHookAfterToolCallEvent = {
   toolName: string;
@@ -753,7 +728,9 @@ export type PluginHookResolveExecEnvEvent = {
 
 export type PluginHookResolveExecEnvContext = PluginHookAgentContext;
 
-export type PluginHookHandlerMap = PluginMessageHookHandlerMap & {
+type RuntimeHooks = PluginMessageHookHandlerMap & ModelRequestHooks;
+
+export type PluginHookHandlerMap = RuntimeHooks & {
   agent_turn_prepare: AsyncPluginHook<
     PluginAgentTurnPrepareEvent,
     PluginHookAgentContext,
@@ -874,4 +851,3 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   conversationAccessAllowed?: true;
   source: string;
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

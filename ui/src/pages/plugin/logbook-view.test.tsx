@@ -117,22 +117,26 @@ it("keeps action focus and capture toggle state current across refreshes", async
     throw new Error(`Unexpected Logbook request: ${method}`);
   });
   const view = mountLogbook(request);
-  await waitForSolid(() => expect(view.queryByRole("button", { name: "Pause" })).not.toBeNull());
-  const toggle = view.getByRole("button", { name: "Pause" }) as HTMLButtonElement;
+  await waitForSolid(() =>
+    expect(view.queryByRole("button", { name: "Pause capture" })).not.toBeNull(),
+  );
+  const toggle = view.getByRole("button", { name: "Pause capture" }) as HTMLButtonElement;
   expect(toggle.disabled).toBe(true);
   const analyze = view.getByRole("button", { name: "Analyze now" });
   analyze.focus();
 
   serverStatus = { ...serverStatus, captureEnabled: true };
   await advance(30_000);
-  expect(view.getByRole("button", { name: "Pause" })).toBe(toggle);
+  expect(view.getByRole("button", { name: "Pause capture" })).toBe(toggle);
   expect(toggle.disabled).toBe(false);
   expect(document.activeElement).toBe(analyze);
 
   for (const paused of [true, false]) {
     toggle.click();
     await advance();
-    expect(view.getByRole("button", { name: paused ? "Resume" : "Pause" })).toBe(toggle);
+    expect(view.getByRole("button", { name: paused ? "Resume capture" : "Pause capture" })).toBe(
+      toggle,
+    );
     expect(toggle.disabled).toBe(false);
   }
 
@@ -232,10 +236,10 @@ describe("Logbook request ownership", () => {
         expect(request).toHaveBeenCalledTimes(2);
       }
       const analysis = model.analyze();
-      expect(state.actionPending).toBe(true);
+      expect(state.analysisPending).toBe(true);
       await model.analyze();
       await analysis;
-      expect(state.actionPending).toBe(false);
+      expect(state.analysisPending).toBe(false);
       expect(request).toHaveBeenCalledTimes(3);
       if (mode === "disposed") {
         model.dispose();
@@ -289,6 +293,31 @@ describe("Logbook request ownership", () => {
     expect(model.state.error).toBe("Capture status unavailable");
     expect(model.state.loading).toBe(false);
     expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a capture acknowledgement newer than a delayed analysis refresh", async () => {
+    const day = "2026-07-04";
+    const status = logbookStatus(day);
+    const timeline = createDeferred<ReturnType<typeof logbookTimeline>>();
+    const model = createModel((method) => {
+      if (method === "logbook.timeline") {
+        return timeline.promise;
+      }
+      return Promise.resolve(
+        method === "logbook.status"
+          ? status
+          : method === "logbook.capture.set"
+            ? { ...status, capturePaused: true }
+            : { started: true },
+      );
+    });
+    await model.analyze();
+    await model.setCapturePaused(true);
+    expect(model.state.status?.capturePaused).toBe(true);
+    timeline.resolve(logbookTimeline(day, [{ title: "Refreshed activity" }]));
+    await advance();
+    expect(model.state.timeline?.cards[0]?.title).toBe("Refreshed activity");
+    expect(model.state.status?.capturePaused).toBe(true);
   });
 
   it("discards a capture result after its polling owner retires", async () => {

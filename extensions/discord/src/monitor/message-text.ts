@@ -1,5 +1,6 @@
 import { ComponentType } from "discord-api-types/v10";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import type { Message } from "../internal/discord.js";
 import {
   formatDiscordSnapshotAuthor,
@@ -45,24 +46,14 @@ export function resolveDiscordMessageMentionDocuments(message: Message): string[
   return componentDocuments;
 }
 
-export function resolveDiscordMessageBatch(last: Message, preceding: readonly Message[]): Message {
-  if (preceding.length === 0) {
-    return last;
-  }
-  const content = [...preceding, last]
-    .map((message) => resolveDiscordMessageText(message, { includeForwarded: false }))
+export function resolveDiscordMessageBatchText(
+  messages: readonly Message[],
+  options: { includeForwarded: boolean },
+): string {
+  return messages
+    .map((message) => resolveDiscordMessageText(message, options))
     .filter(Boolean)
     .join("\n");
-  return Object.create(Object.getPrototypeOf(last), {
-    ...Object.getOwnPropertyDescriptors(last),
-    content: { value: content, enumerable: true, configurable: true },
-    attachments: { value: [], enumerable: true, configurable: true },
-    rawData: {
-      value: { ...last.rawData },
-      enumerable: true,
-      configurable: true,
-    },
-  }) as Message; // SAFETY: The prototype and own fields retain the Message contract.
 }
 
 /** Adds native media text only for history surfaces that cannot carry structured facts. */
@@ -70,7 +61,10 @@ export function resolveDiscordMessageHistoryText(
   message: Message,
   options?: { includeForwarded?: boolean },
 ): string {
-  const text = resolveDiscordMessageText(message, options);
+  return formatDiscordMessageHistoryText(message, resolveDiscordMessageText(message, options));
+}
+
+export function formatDiscordMessageHistoryText(message: Message, text: string): string {
   const mediaText = formatDiscordMediaText({
     attachments: message.attachments,
     stickers: resolveDiscordMessageStickers(message),
@@ -86,12 +80,14 @@ function resolveDiscordMentions(text: string, message: Message): string {
   if (!Array.isArray(mentions) || mentions.length === 0) {
     return text;
   }
-  let out = text;
-  for (const user of mentions) {
-    const label = user.globalName || user.username || user.id;
-    out = out.replace(new RegExp(`<@!?${user.id}>`, "g"), () => `@${label}`);
-  }
-  return out;
+  const codeRegions = findCodeRegions(text);
+  return text.replace(/<@!?(\d+)>/g, (mention: string, id: string, offset: number) => {
+    if (isInsideCode(offset, codeRegions)) {
+      return mention;
+    }
+    const user = mentions.find((mentionedUser) => mentionedUser.id === id);
+    return user ? `@${user.globalName || user.username || user.id}` : mention;
+  });
 }
 
 function resolveDiscordForwardedMessagesText(message: Message): string {

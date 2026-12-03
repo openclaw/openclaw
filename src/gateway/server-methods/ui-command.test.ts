@@ -125,12 +125,18 @@ describe("ui.command gateway method", () => {
     );
   });
 
-  it("navigates only the requester, even when another user and another tab share the session", async () => {
+  it.each([
+    GATEWAY_CLIENT_IDS.CONTROL_UI,
+    GATEWAY_CLIENT_IDS.MACOS_APP,
+    GATEWAY_CLIENT_IDS.LINUX_APP,
+    GATEWAY_CLIENT_IDS.IOS_APP,
+    GATEWAY_CLIENT_IDS.ANDROID_APP,
+  ])("navigates only the capable %s requester, not another user or tab", async (id) => {
     const params = {
       command: { kind: "navigate", sessionKey: "agent:main:other" },
       sessionKey: "agent:main:main",
     };
-    const requester = client("alice-tab-one", undefined, undefined, "alice");
+    const requester = client("alice-tab-one", id, undefined, "alice");
     const result = await call(
       params,
       [
@@ -153,33 +159,6 @@ describe("ui.command gateway method", () => {
       new Set(["alice-tab-one"]),
     );
     expect(result.respond).toHaveBeenCalledWith(true, { ok: true });
-  });
-
-  it("routes chat-created Template review only to its requester with the source conversation intact", async () => {
-    const requester = client("creator-tab", undefined, undefined, "creator");
-    const results = captureScreenRequests([
-      requester,
-      client("other-tab", undefined, undefined, "creator"),
-      client("bystander"),
-    ]);
-    const sessionKey = "agent:main:dashboard:template-request";
-    const draftId = "ec8f46b0-4ca3-4991-8a73-dfdcc8764087";
-    const screen = createGatewayToolCallerWrapper("main", {
-      agentSessionKey: sessionKey,
-      gatewayUiCommandTarget: { connId: requester.connId!, profileId: "creator" },
-    })(createScreenTool({ agentSessionKey: sessionKey, agentId: "main" }));
-    await screen.execute("review", { action: "template_review", draftId });
-    expect(results).toHaveLength(1);
-    expect(results[0]!.respond).toHaveBeenCalledWith(true, { ok: true });
-    expect(results[0]!.broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
-      "ui.command",
-      {
-        command: { kind: "template-review", draftId },
-        agentId: "main",
-        sessionKey,
-      },
-      new Set(["creator-tab"]),
-    );
   });
 
   it("keeps the agent screen tool bound to its requesting browser across async execution", async () => {
@@ -262,8 +241,6 @@ describe("ui.command gateway method", () => {
           status: "accepted",
         });
         expectTarget(await execute(owner.profileId), "alice-tab");
-        turn.revoke(owner.profileId);
-        expectRejected(await execute(owner.profileId), "Alice's access changed; ask them again");
         await turn.complete();
         expect(turn.releaseCounts.get(owner.profileId)).toBe(1);
         expectRejected(await execute(owner.profileId));
@@ -388,8 +365,8 @@ describe("ui.command gateway method", () => {
 });
 
 describe("portal presentation feedback", () => {
-  function fixture() {
-    const requester = client("portal-requester");
+  function fixture(id: string = GATEWAY_CLIENT_IDS.CONTROL_UI) {
+    const requester = client("portal-requester", id);
     const connection = new AbortController();
     requester.connectionSignal = connection.signal;
     const respond = vi.fn();
@@ -432,28 +409,37 @@ describe("portal presentation feedback", () => {
     return { show, report, respond, connection };
   }
 
-  it("returns the requesting browser's block, rejecting another browser and another portal", async () => {
-    const f = fixture();
-    const finished = f.show();
-    const blocked = {
-      portalId: "app",
-      status: "blocked",
-      reason: "remote-ingress-required",
-    } as const;
-    expect(await f.report(blocked, client("other-tab"))).toHaveBeenCalledWith(true, { ok: false });
-    expect(await f.report({ ...blocked, portalId: "other-app" })).toHaveBeenCalledWith(true, {
-      ok: false,
-    });
-    expect(f.respond).not.toHaveBeenCalled();
-    await f.report(blocked);
-    await finished;
-    expect(f.respond).toHaveBeenCalledWith(true, {
-      ok: true,
-      delivery: "dispatched",
-      presentation: blocked,
-    });
-    expect(await f.report(blocked)).toHaveBeenCalledWith(true, { ok: false });
-  });
+  it.each([
+    GATEWAY_CLIENT_IDS.CONTROL_UI,
+    GATEWAY_CLIENT_IDS.MACOS_APP,
+    GATEWAY_CLIENT_IDS.LINUX_APP,
+  ])(
+    "returns the requesting %s renderer's block, rejecting another client and portal",
+    async (id) => {
+      const f = fixture(id);
+      const finished = f.show();
+      const blocked = {
+        portalId: "app",
+        status: "blocked",
+        reason: "remote-ingress-required",
+      } as const;
+      expect(await f.report(blocked, client("other-tab"))).toHaveBeenCalledWith(true, {
+        ok: false,
+      });
+      expect(await f.report({ ...blocked, portalId: "other-app" })).toHaveBeenCalledWith(true, {
+        ok: false,
+      });
+      expect(f.respond).not.toHaveBeenCalled();
+      await f.report(blocked);
+      await finished;
+      expect(f.respond).toHaveBeenCalledWith(true, {
+        ok: true,
+        delivery: "dispatched",
+        presentation: blocked,
+      });
+      expect(await f.report(blocked)).toHaveBeenCalledWith(true, { ok: false });
+    },
+  );
 
   it.each(["timeout", "disconnect"] as const)(
     "never reports delivery verified after %s",

@@ -1,7 +1,13 @@
 import { createServer } from "node:net";
 import path from "node:path";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import {
+  createModelProviderRouteOverrideResolver,
+  resolveMergedModelProviderConfig,
+} from "../config/model-provider-config.js";
 import { selectSessionTranscriptActiveEntries } from "../config/sessions/transcript-tree.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import { runExec } from "./process-runtime.js";
 import { loadQaRuntimeModule as loadQaRunnerRuntimeModule } from "./qa-runner-runtime.js";
@@ -17,10 +23,69 @@ export function selectQaActiveSessionTranscriptEvents(events: readonly unknown[]
   });
 }
 
+// QA compares the same prepared provider facts the Gateway uses for runtime selection.
+export async function isQaOpenClawCodexRouteComparable(
+  config: OpenClawConfig,
+  provider: string,
+  modelId: string,
+) {
+  // Transport overrides alone rule out native Codex. This also works before
+  // provider plugins have been loaded in the QA command process.
+  const { model, profile } = splitTrailingAuthProfile(modelId);
+  const overrides = createModelProviderRouteOverrideResolver({ provider, authoredConfig: config });
+  if (overrides(model) === "present") {
+    return false;
+  }
+  const { resolveProviderModelAuthRoutes } =
+    await import("../agents/provider-model-route-fence.js");
+  const { resolveProviderModelRouteAuthRequirement } =
+    await import("../agents/provider-model-route-auth.js");
+  const configuredMode = profile
+    ? config.auth?.profiles?.[profile]?.mode
+    : resolveMergedModelProviderConfig(config, provider)?.auth;
+  const { resolveModelRouteIntent } = await import("../agents/model-runtime-policy.js");
+  // Each cell authors its own model runtime. Either eligible auth route can
+  // satisfy that cell, including a subscription route selected by the Codex pin.
+  return (["openclaw", "codex"] as const).every((runtimeId) => {
+    const routeIntent = resolveModelRouteIntent({
+      config,
+      provider,
+      modelId,
+      runtimePolicy: { policy: { id: runtimeId }, source: "model" },
+    });
+    const pinnedAuthRequirement =
+      routeIntent?.authRequirement ?? resolveProviderModelRouteAuthRequirement(configuredMode);
+    const decision = resolveProviderModelAuthRoutes({
+      config,
+      provider,
+      modelId: model,
+      routeIntent,
+      pinnedAuthRequirement,
+      env: process.env,
+      requestTransportOverrides: "none",
+    });
+    if (decision?.kind === "incompatible") {
+      return false;
+    }
+    return (
+      decision?.kind !== "routes" ||
+      decision.routes.some(
+        (route) =>
+          (!pinnedAuthRequirement || route.authRequirement === pinnedAuthRequirement) &&
+          (!route.runtimePolicy || route.runtimePolicy.compatibleIds.includes(runtimeId)),
+      )
+    );
+  });
+}
+
 export { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";
 export { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 export { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 export { writeGatewayRestartIntentSync } from "../infra/restart-intent.js";
+export { GATEWAY_RESTART_RESUME_TEXT } from "../gateway/session-restart-resume-prompt.js";
+// Private QA config projection reuses the canonical policy schema and target registry.
+export { SecretsConfigSchema } from "../config/zod-schema.core.js";
+export { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 export {
   createLazyCliRuntimeLoader,
   createLiveTransportQaCliRegistration,
@@ -95,9 +160,7 @@ export async function closeQaRuntimeStores(tempRoot: string): Promise<void> {
   }
 }
 
-export { initializeQaRuntimeState } from "./qa-state-initializer.js";
-
-/** Read startup facts through the same packaged owners as the QA initializer. */
+/** Read startup facts through the packaged state owners without preparing them. */
 export async function snapshotQaStartupState(env: NodeJS.ProcessEnv) {
   const { collectQaStartupState } = await import("./qa-startup-state.js");
   return collectQaStartupState(env);

@@ -5,18 +5,24 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { supportsSqliteSubqueryOrderReuse } from "../../infra/sqlite-native-runtime.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import type { SessionColdBatchInput } from "./session-accessor.sqlite-archive-types.js";
+import type {
+  SessionColdBatchInput,
+  SessionColdCleanupCursor,
+} from "./session-accessor.sqlite-archive-types.js";
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-references.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
-import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
+import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
+import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { prepareColdTranscriptPayload, readTranscriptPayload } from "./transcript-payload.js";
 
 export function selectSessionColdBatch(input: SessionColdBatchInput) {
   return withOpenClawAgentDatabaseReadOnly(
@@ -47,8 +53,21 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
             return archive ? [archive] : [];
           });
           let candidates: { session_id: string }[] = [];
-          if (externalizations.length < input.maxTranscripts) {
-            const excluded = readSessionColdStorageProtection(
+          // A window has to be old by both clocks before protection can affect selection.
+          // Check the indexed window age before reading every logical session on an idle tick.
+          if (
+            externalizations.length < input.maxTranscripts &&
+            executeSqliteQuerySync(
+              database.db,
+              db
+                .selectFrom("session_windows")
+                .select("session_id")
+                .where("updated_at", "<", input.beforeMs)
+                .where("transcript_updated_at", "<", input.beforeMs)
+                .limit(1),
+            ).rows.length > 0
+          ) {
+            const { protectedIds: excluded, busyKeys } = readSessionColdNodeProtection(
               database,
               input.beforeMs,
               new Set(input.liveSessionKeys),
@@ -70,6 +89,12 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
                 .$if(excluded.size > 0, (query) =>
                   query.where("window.session_id", "not in", sqliteStringSet([...excluded])),
                 )
+                // Match window-owned protection here so recent or busy generations never
+                // leave the database just to be sent back as exclusions.
+                .$if(busyKeys.size > 0, (query) =>
+                  query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
+                )
+                .where("window.updated_at", "<", input.beforeMs)
                 .where("window.transcript_updated_at", "<", input.beforeMs)
                 .where((eb) =>
                   eb.exists(
@@ -106,12 +131,147 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
               database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
             );
           }
-          return { plans, externalizations, freePages };
+          const cleanup = selectSessionColdCleanupSessions(
+            database,
+            input.maxTranscripts,
+            input.cleanupCursor,
+          );
+          return {
+            plans,
+            externalizations,
+            freePages,
+            ...cleanup,
+            needsReconcile: plans.some(({ sessionId }) =>
+              sessionTranscriptIndexNeedsReconcile(database.db, sessionId),
+            ),
+          };
         },
         { databaseLabel: database.path, operationLabel: "cold transcript selection" },
       ),
     input.databaseOptions,
   );
+}
+
+/** Bound discovery even when no archive needs cleanup; cursors wrap to revisit interrupted work. */
+function selectSessionColdCleanupSessions(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  limit: number,
+  cursor?: SessionColdCleanupCursor,
+): { cleanupSessionIds: string[]; cleanupCursor?: SessionColdCleanupCursor } {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  // PostgreSQL buffers the full page through the bridge before iteration.
+  const filterStrippedEvents =
+    !isPostgresSqlConnection(database.db) && supportsSqliteSubqueryOrderReuse();
+  const pending: string[] = [];
+  let remainingRows = 65_536;
+  let cleanupCursor: SessionColdCleanupCursor | undefined;
+  let archives = 0;
+  for (const cold of iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("session_transcript_cold_archives as cold")
+      .select("cold.session_id")
+      .where("cold.storage", "=", "file")
+      .$if(cursor !== undefined, (query) =>
+        query.where(
+          "cold.session_id",
+          cursor?.afterSeq === undefined ? ">" : ">=",
+          cursor!.sessionId,
+        ),
+      )
+      .select((eb) =>
+        eb
+          .or([
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_fts_rows as fts")
+                .select("fts.id")
+                .whereRef("fts.session_id", "=", "cold.session_id"),
+            ),
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archive_chunks as chunk")
+                .select("chunk.chunk_index")
+                .whereRef("chunk.session_id", "=", "cold.session_id")
+                .where("chunk.archive_blob", "is not", null),
+            ),
+          ])
+          .as("hasCleanup"),
+      )
+      .orderBy("cold.session_id")
+      .limit(limit),
+  )) {
+    archives++;
+    cleanupCursor = { sessionId: cold.session_id };
+    let needsCleanup = Boolean(cold.hasCleanup);
+    if (!needsCleanup) {
+      const events = db
+        .selectFrom("transcript_events")
+        .where("session_id", "=", cold.session_id)
+        .where("seq", ">", cursor?.sessionId === cold.session_id ? (cursor.afterSeq ?? -1) : -1)
+        .orderBy("seq")
+        .limit(remainingRows);
+      // Apply the row budget before filtering so stripped events still advance discovery.
+      const page = events
+        .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+        .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation"));
+      const rows = filterStrippedEvents
+        ? db
+            .selectFrom(page.as("page"))
+            .selectAll()
+            .where((eb) =>
+              eb.or([eb("event_json", "is not", null), eb("event_zstd", "is not", null)]),
+            )
+            .orderBy("seq")
+        : page;
+      let scannedRows = 0;
+      for (const row of iterateSqliteQuerySync(database.db, rows)) {
+        scannedRows++;
+        cleanupCursor.afterSeq = row.seq;
+        if (
+          (row.event_json !== null || row.event_zstd !== null) &&
+          (row.hasNavigation ||
+            prepareColdTranscriptPayload(database.db, readTranscriptPayload(row))
+              .navigation_json !== null)
+        ) {
+          needsCleanup = true;
+          break;
+        }
+      }
+      if (filterStrippedEvents) {
+        // Sequence gaps do not count. Charge physical rows through the hit or the end of the page.
+        const through = needsCleanup ? cleanupCursor.afterSeq : undefined;
+        const scanned = (through === undefined ? events : events.where("seq", "<=", through))
+          .select("seq")
+          .as("scanned");
+        const span = executeSqliteQuerySync(
+          database.db,
+          db
+            .selectFrom(scanned)
+            .select(({ fn }) => [
+              fn.countAll<number | bigint>().as("count"),
+              fn.max<number | null>("seq").as("lastSeq"),
+            ]),
+        ).rows[0]!;
+        scannedRows = Number(span.count);
+        if (span.lastSeq !== null) {
+          cleanupCursor.afterSeq = span.lastSeq;
+        }
+      }
+      remainingRows -= scannedRows;
+    }
+    if (needsCleanup) {
+      pending.push(cold.session_id);
+    }
+    if (remainingRows === 0) {
+      return { cleanupSessionIds: pending, cleanupCursor };
+    }
+    cleanupCursor = { sessionId: cold.session_id };
+  }
+  return {
+    cleanupSessionIds: pending,
+    cleanupCursor: archives === limit ? cleanupCursor : undefined,
+  };
 }
 
 /** Keys whose live admissions protect any selected generation, including entry references. */

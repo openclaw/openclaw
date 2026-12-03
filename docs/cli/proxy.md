@@ -62,6 +62,8 @@ See [Network Proxy](/security/network-proxy) for deployment guidance and denial 
 
 `run` starts a local debug proxy, then runs `<cmd...>` (after `--`) with the proxy env applied, under its own capture session. An OpenClaw child forwards instrumented HTTPS and WebSocket payloads to the parent through an ephemeral, session-bound capture token in its debug endpoint URL. Normal HTTP proxy variables and stored capture URLs remain credential-free. The parent remains the only persistence client; the child does not open a capture database. The private capture endpoint cannot read or purge captures and closes with the proxy. For child commands that mutate other OpenClaw state, run the Gateway first so those commands can route their writes. Offline capture retains exclusive parent ownership until the child exits.
 
+When OpenClaw captures an instrumented HTTP request, it masks short credentials from sensitive request headers in that exchange's saved request and response headers and bodies. This includes the content types stored with capture events and blobs. The standalone proxy applies the same masking to its saved headers and body previews. It forwards the original traffic to the upstream server and the client.
+
 If `run` has no command after `--`, or `blob` cannot find the requested id,
 the CLI prints the specific reason on stderr and exits with status `1`.
 

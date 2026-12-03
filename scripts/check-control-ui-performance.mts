@@ -38,7 +38,7 @@ const CONTROL_UI_STARTUP_JS_GZIP_TOLERANCE_BYTES = 512;
 // Generated hashes are normalized; retain only the cross-toolchain variance floor.
 const CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES = 64;
 const CONTROL_UI_STARTUP_CSS_GZIP_TARGET_BYTES = 45 * KIB;
-// Immediate Home and diagnostic frames approved in #147574, including shared header styles.
+// Approved growth for immediate Home and diagnostic frames, including shared header styles.
 const CONTROL_UI_CSS_GZIP_GROWTH_BYTES = 1.5 * KIB;
 const MERMAID_RENDERER_GZIP_BYTES = 256 * KIB;
 const CONTROL_UI_LOCALE_GZIP_BYTES = 300 * KIB;
@@ -46,8 +46,8 @@ const CONTROL_UI_LOCALE_GZIP_BYTES = 300 * KIB;
 // Small, explicit headroom over the optimized baseline. Budget changes should
 // accompany an intentional loading or chunking decision.
 const controlUiPerformanceBudgets = {
-  // Coordinator-approved full locale hints plus the warm-frame admission hint
-  // (#195865): measured 13,962 B plus 64 B headroom.
+  // Coordinator-approved full locale hints plus the warm-frame admission hint:
+  // measured 13,962 B plus 64 B headroom.
   documentGzipBytes: 14_026,
   // Consolidated eager/route partitions measure 5/20/17 requests over HTTP/1.1.
   // Preserve the initial two-request headroom; route limits match their measured graphs.
@@ -58,14 +58,48 @@ const controlUiPerformanceBudgets = {
   // Initial shell plus shared route styles and the route's own stylesheet.
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  // Entering-row forecasts (#196173): measured 1,300,731 B, plus 64 B headroom.
-  // Cold construction split: add CI-measured 336 B, coordinator-accepted (local +508 B).
-  chatBootJsGzipBytes: 1_301_131,
-  // Same warm reveal latch (#195865): measured 803,300 B (+623 B) plus 64 B.
-  newBootJsGzipBytes: 803_364,
+  // Coordinator-accepted shipped feature cost after paydown.
+  // Measured on main 5328b275: exact route totals, with no added headroom.
+  // Coordinator-accepted native signing: +235 B in the shared lazy signer.
+  // Chat reader stability: its anchor and row-admission code, measured +1,333 B.
+  // Josh approved the member-welcome cost (2026-11-14): measured 1,313,182 B
+  // (+1,215 B over main 97dd78cc) plus 64 B headroom.
+  // Continuation wakes: measured 1,314,286 B (+979 B over main 7f234bd9) plus 64 B.
+  // Ayaan approved the tool-call history cost (2026-11-16): measured +10,341 B
+  // over its merge base plus 64 B headroom.
+  // Approved publication task filtering: +90 B over 054fd978, with no added headroom.
+  // Popover prompt cache hit rate (Ayaan shipped 2026-11-17): measured +737 B
+  // over its merge base plus 64 B headroom.
+  // Vyctor-approved navigation stack: +5,501 B vs paired base 1d82bed0.
+  // Preserve the original main headroom; no additional margin.
+  // Ayaan approved the Codex update recovery (2026-11-18): measured 1,332,226 B
+  // (+911 B over paired base 1,331,315 B) plus 64 B headroom.
+  // Ayaan approved the plugin composer task card (2026-11-19): measured 1,332,573 B
+  // (+849 B over paired base 1,331,724 B) plus 64 B headroom.
+  // Josh approved the transcript file-link availability cost (2026-11-20): measured
+  // 1,333,835 B (+477 B over paired base 1,333,358 B at d5a99b07) plus 64 B headroom.
+  // First-frame composer banner: lazy loading had removed the banner included in the
+  // transcript file-link measurement; restoring it measured 1,334,416 B (+777 B over paired
+  // base 1,333,639 B at a3357794) plus 64 B headroom.
+  // Provider plugin labels on chat failure headings (standing merge authority):
+  // measured 1,334,559 B (+89 B over paired base 1,334,470 B at d16017ca) plus 64 B headroom.
+  // Voice API-key guidance: measured 1,335,688 B (+1,221 B over paired
+  // base 1,334,467 B at e2973f93), with no added headroom.
+  // Combined with b36ba3fed2: measured 1,335,757 B, retaining main's 64 B headroom.
+  // Peter requested the single Daybreak toggle (2026-11-23): model-switch remap and
+  // stale-program repair measured +451 B over paired base 1,334,559 B at 34c8570c; on top of
+  // main's 1,335,821 B limit (which keeps its 64 B headroom) that is 1,336,272 B.
+  chatBootJsGzipBytes: 1_336_272,
+  // The same shared lazy signer adds the coordinator-accepted +235 B here.
+  // Same member-welcome approval: measured 815,742 B (+1,122 B over main) plus 64 B headroom.
+  // Continuation wakes: measured 816,096 B (+390 B over main) plus 64 B.
+  // Same popover cache hit rate: measured +408 B over its merge base plus 64 B.
+  // Vyctor-approved navigation stack: +5,611 B vs paired base 1d82bed0.
+  // Preserve the original main headroom; no additional margin.
+  newBootJsGzipBytes: 822_243,
   startupCssRequests: 1,
   // Solid 2 action/optimistic runtime adoption; offset tracked by HF-STARTUP-BUDGET.
-  // Jacob Tomlinson approved +50 B for native inline views (#173135, 2026-10-22).
+  // Jacob Tomlinson approved +50 B for native inline views (2026-10-22).
   // The separate growth allowance stays 512 B; build variance is bounded above.
   startupJsGzipBytes: 325_131,
   // Keep 45 KiB advisory: tiny integrated changes must not exhaust the budget.
@@ -73,17 +107,31 @@ const controlUiPerformanceBudgets = {
   startupCssGzipBytes: 50 * KIB,
   // Same snapshot-save repair, measured shared chunk plus 64 B.
   // The same shared-chunk trade, measured plus 64 B.
-  largestJsGzipBytes: 564_484,
+  // Josh approved the key-warning delta: +2,527 B; inherited debt stays.
+  // Same member-welcome approval, absorbing inherited debt: measured 572,080 B (+1,010 B over main)
+  // plus 64 B headroom.
+  // Continuation wakes: measured 572,376 B plus 64 B.
+  // Vyctor-approved navigation stack: +4,803 B vs paired base 1d82bed0.
+  // Preserve the original main headroom; no additional margin.
+  largestJsGzipBytes: 577_243,
   // Route consolidation saves 4,189 B total CSS gzip while merging always-loaded
   // sheets. Approved 2026-10-22: 57,154 B plus the prior 53,400 / 52,337 headroom.
   largestCssGzipBytes: 58_315,
-  // Vincent Koc accepted the interface-wide text-scale cost in #196468
-  // (2026-11-10): +2,284 B gzip / +30,654 B raw versus a7ba22b9.
-  // Add only that accepted delta to the prior fixed ceilings (326,575 /
-  // 1,682,231). Preserve their existing allowance for concurrent main changes,
-  // rather than subtracting it by binding the caps to one stale build total.
-  totalCssGzipBytes: 328_859,
-  totalCssRawBytes: 1_712_885,
+  // Coordinator-accepted shipped feature cost after paydown.
+  // Measured on main a58dbe09: exact totals, with no added headroom.
+  // Josh approved the member-welcome styles (2026-11-14), absorbing inherited debt:
+  // measured 336,879 B gzip (+371 B over main) / 1,737,690 B raw (+771 B), plus 64 B each.
+  // Ayaan approved the tool-call history styles (2026-11-16), absorbing inherited debt:
+  // measured 337,248 B gzip (+209 B over main) / 1,740,170 B raw (+2,064 B), plus 64 B each.
+  // Ayaan accepted the automations and catalog/Skill Workshop redesign styles (2026-11-22):
+  // measured on main 265577c4 at 344,948 B gzip / 1,779,112 B raw, with no added headroom.
+  // Track the remaining redesign CSS reductions in #203445; measure them with pnpm ui:check-performance.
+  // Vyctor approved the Gridlines layout-fix batch (2026-11-25): main b21965c2 plus 30 of its
+  // 34 CSS PRs measured 348,171 B gzip / 1,792,058 B raw; 512 B / 2,048 B cover the other four.
+  // Josh approved moving the OpenClaw ID Access page from its plugin into core (2026-12-03):
+  // its stylesheet now counts here. Measured 351,912 B gzip / 1,799,387 B raw, plus 64 B each.
+  totalCssGzipBytes: 351_976,
+  totalCssRawBytes: 1_799_451,
 } satisfies Record<string, number>;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 

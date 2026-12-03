@@ -3,7 +3,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { PresenceEntry } from "../../api/types.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -30,6 +29,7 @@ import {
 import type { InventoryRemovalRequest } from "../../lib/nodes/page-operations.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
@@ -65,15 +65,18 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
   const gatewayPresence = createMemo(() => findGatewayPresence(presenceSnapshot()));
   const unpairedPresence = createMemo(() => listUnpairedPresence(presenceSnapshot(), groups()));
   const stale = createMemo(() => listStaleInventoryEntries(groups()));
-  // Mutation owners can also start internal reloads after their write settles.
-  const loading = () => props.pending || props.loading || props.devicesLoading;
+  // A pairing refresh still has a current list to show, even when that list is empty.
+  const loading = () =>
+    props.loading || (!props.devicesList && (props.pending || props.devicesLoading));
   const actions = (
     <>
       {stale().length > 0 ? (
         <button
           class="btn"
           title={
-            props.connected && !props.canManagePairing ? t("devices.readOnly.pairingRequired") : ""
+            props.connected && !props.canManagePairing
+              ? t("devices.readOnly.pairingRequiredTooltip")
+              : ""
           }
           disabled={props.inventorySaving || !props.connected || !props.canManagePairing}
           onClick={() => props.onInventoryCleanup(stale().map(toRemovalRequest))}
@@ -297,12 +300,15 @@ function InventoryEntry(props: {
   const showRoles = () => props.entry.roles.some((role) => !tokenRoles().has(role));
   const showScopes = () => props.entry.scopes.some((scope) => !tokenScopes().has(scope));
   const desktopUnavailable = () =>
-    !desktopEnvironment() && props.entry.node?.commands?.includes("desktop.stream");
+    props.devices.desktopEnvironments !== undefined &&
+    !desktopEnvironment() &&
+    props.entry.node?.commands?.includes("desktop.stream");
   const liveStats = () => (rowConnected() ? props.entry.node?.hostStats : undefined);
   const hasAlerts = () =>
     warnings().length > 0 || (liveStats() !== undefined && liveStats() !== null);
   return (
     <DeviceDisclosure
+      setting={`devices.device.${props.entry.id}`}
       deviceId={props.entry.id}
       name={props.entry.name}
       meta={entryMeta(props.entry, rowConnected())}
@@ -350,9 +356,7 @@ function InventoryEntry(props: {
         <Show when={managedByOpenClawId()}>
           <DeviceFact label={t("devices.inventory.openclawIdLabel")}>
             {t("devices.inventory.openclawIdManaged")}{" "}
-            <a
-              href={`${pathForRoute("plugin", props.devices.basePath)}?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`}
-            >
+            <a href={accessPageHref(props.devices.basePath)}>
               {t("devices.inventory.openclawIdOpen")}
             </a>
           </DeviceFact>
@@ -499,6 +503,7 @@ function GatewayEntry(props: { entry: PresenceEntry; devices: DevicesProps }) {
   });
   return (
     <DeviceDisclosure
+      setting="devices.gateway"
       name={name()}
       meta={meta()}
       status={<SettingsStatus kind={"ok"} label={t("devices.inventory.connected")} />}
@@ -564,7 +569,7 @@ function UnpairedEntry(props: { entry: PresenceEntry }) {
     return result;
   });
   return (
-    <div class="settings-row device-entry">
+    <div class="settings-row device-entry" data-settings-info>
       <div class="settings-row__text">
         <span class="settings-row__title">{title()}</span>
         <MetaLine parts={parts()} />
@@ -604,7 +609,7 @@ function TokenRow(props: {
     );
   });
   return (
-    <div class="device-token">
+    <div class="device-token" data-settings-info>
       <div class="device-token__text">
         <span class="device-token__role">
           {t(
@@ -641,7 +646,7 @@ function TokenRow(props: {
           <button
             class="btn btn--sm danger"
             disabled={disabled()}
-            onClick={() => props.devices.onDeviceRevoke(props.device.id, props.tokenSummary.role)}
+            onClick={() => props.devices.onDeviceRevoke(props.device, props.tokenSummary.role)}
           >
             {t("devices.inventory.revoke")}
           </button>

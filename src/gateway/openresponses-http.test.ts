@@ -216,7 +216,7 @@ const STREAM_FAILURE_CASES = [
         rawError: "Invalid top_p: expected a value less than or equal to 1.",
       }),
     tools: [],
-    expectedCode: "invalid_request_error",
+    expectedCode: "decimal_above_max_value",
     expectedMessage: "Invalid top_p",
   },
   {
@@ -1535,4 +1535,3 @@ describe("OpenResponses HTTP API (e2e)", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

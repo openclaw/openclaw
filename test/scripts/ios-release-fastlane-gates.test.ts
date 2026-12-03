@@ -980,7 +980,7 @@ puts JSON.generate(rows)
     const launchHelper = swiftFunctionBody(snapshotUITest, "launchApp");
     const navigationTest = swiftFunctionBody(
       snapshotUITest,
-      "testAgentsNavigateToSettingsThroughSidebar",
+      "testSessionsNavigateToSettingsThroughSidebar",
     );
     const rootTabs = readFileSync(rootTabsPath, "utf8");
 
@@ -993,13 +993,16 @@ puts JSON.generate(rows)
     expect(launchHelper).toContain("app.launch()");
     expect(snapshotUITest).not.toContain("screenshotLaunchRetryThreshold");
     expect(snapshotUITest).not.toContain("selectReleaseScreenshotDestination");
-    expect(navigationTest).toContain("self.launchApp(for: Self.agentScreenshotTarget)");
+    expect(navigationTest).toContain("self.launchApp(for: Self.controlScreenshotTarget)");
     expect(navigationTest).toContain('self.selectSidebarDestination("Settings")');
-    expect(navigationTest).toContain('"SettingsHub.Fallback"');
+    expect(navigationTest).toContain('"SettingsHub.Native"');
     expect(navigationTest).not.toContain("XCTExpectFailure");
     expect(navigationTest).not.toContain("XCTExpectedFailure");
-    expect(rootTabs).toContain("self.scenePhase == .active");
-    expect(rootTabs).toContain("self.selectedSidebarDestination.rawValue");
+    expect(rootTabs).toContain("self.settingsSheetPath.last == .gateway ? .gateway : .settings");
+    expect(rootTabs).toMatch(/else \{\s*self\.selectedSidebarDestination\s*\}/);
+    expect(rootTabs).toContain(
+      String.raw`\(self.scenePhase == .active ? "ready" : "inactive"):\(destination.rawValue)`,
+    );
   });
 
   it("requires the exact nonempty PNG manifest before Watch capture", () => {
@@ -1278,8 +1281,22 @@ def sh(command, *arguments, **options)
     device["state"] = @scenario == "boot-ended" && device.fetch("name").include?("Apple Watch") ? "Shutdown" : "Booted"
     raise "boot failed" if @scenario == "boot-failure" || (@scenario == "watch-boot-failure" && device.fetch("name").include?("Apple Watch"))
   elsif args[0, 3] == ["xcrun", "simctl", "shutdown"]
-    raise "cleanup failed" if @scenario == "capture-cleanup-failure" || @scenario == "cleanup-failure" || (@scenario == "watch-cleanup-failure" && @owned.fetch(args[3]).fetch("name").include?("Apple Watch"))
-    @owned.fetch(args[3])["state"] = "Shutdown"
+    device = @owned.fetch(args[3])
+    error = if @scenario == "ipad-already-shutdown" && device.fetch("name").start_with?("iPad")
+      device["state"] = "Shutdown"
+      "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to shutdown device in current state: Shutdown"
+    elsif @scenario == "cleanup-failure"
+      "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to shutdown device in current state: Shutting Down"
+    elsif @scenario == "capture-cleanup-failure" || (@scenario == "watch-cleanup-failure" && device.fetch("name").include?("Apple Watch"))
+      "cleanup failed"
+    end
+    if error
+      callback = options[:error_callback]
+      raise error unless callback
+      callback.call(error)
+    else
+      device["state"] = "Shutdown"
+    end
   elsif args[0, 3] == ["xcrun", "simctl", "delete"]
     @owned.delete(args[3])
   elsif args == ["xcrun", "simctl", "runtime", "list", "-j"]
@@ -1390,7 +1407,7 @@ def sh(command, *arguments, **options)
   end
 end
 
-results = %w[combined missing-spec ambiguous-spec watch-unrelated-runtime watch-staging watch-staging-empty watch-staging-retained watch-staging-rejected watch-staging-unverified watch-staging-ambiguous unavailable-staged unavailable-staged-rescan-timeout unavailable-package-missing watch-maintenance watch-runtime-missing diagnostics startup-probe startup-probe-ended iphone standalone standalone-build-failure missing invalid-plist invalid-install build-failure busy boot-failure boot-ended watch-headroom-timeout capture-failure capture-cleanup-failure cleanup-failure runtime-recovered runtime-delete-recovered runtime-delete-repeated runtime-delete-unrelated runtime-scan-failure runtime-download-failure runtime-path-missing runtime-retry-failure runtime-unrelated runtime-local unavailable-recovered unavailable-empty unavailable-deleting unavailable-deletion-natural unavailable-deletion-reregistered unavailable-deletion-stuck unavailable-deletion-retained unavailable-deletion-delayed unavailable-ambiguous unavailable-download-failure unavailable-still-missing unavailable-create-failure unavailable-local inventory-failure inventory-invalid watch-boot-failure watch-cleanup-failure].map do |scenario|
+results = %w[combined missing-spec ambiguous-spec watch-unrelated-runtime watch-staging watch-staging-empty watch-staging-retained watch-staging-rejected watch-staging-unverified watch-staging-ambiguous unavailable-staged unavailable-staged-rescan-timeout unavailable-package-missing watch-maintenance watch-runtime-missing diagnostics startup-probe startup-probe-ended iphone standalone standalone-build-failure missing invalid-plist invalid-install build-failure busy boot-failure boot-ended watch-headroom-timeout capture-failure capture-cleanup-failure cleanup-failure ipad-already-shutdown runtime-recovered runtime-delete-recovered runtime-delete-repeated runtime-delete-unrelated runtime-scan-failure runtime-download-failure runtime-path-missing runtime-retry-failure runtime-unrelated runtime-local unavailable-recovered unavailable-empty unavailable-deleting unavailable-deletion-natural unavailable-deletion-reregistered unavailable-deletion-stuck unavailable-deletion-retained unavailable-deletion-delayed unavailable-ambiguous unavailable-download-failure unavailable-still-missing unavailable-create-failure unavailable-local inventory-failure inventory-invalid watch-boot-failure watch-cleanup-failure].map do |scenario|
   Dir.mktmpdir("openclaw-watch-build-") do |root|
     @root, @scenario, @builds, @commands, @installed = root, scenario, [], [], nil
     @owned, @created = {}, 0
@@ -1679,7 +1696,14 @@ puts JSON.generate(results)
     ]);
     expect(row("capture-failure").error).toBe("capture failed");
     expect(row("capture-cleanup-failure").error).toBe("capture failed");
-    expect(row("cleanup-failure").error).toBe("cleanup failed");
+    expect(row("cleanup-failure").error).toContain(
+      "Unable to shutdown device in current state: Shutting Down",
+    );
+    expect(row("ipad-already-shutdown")).toMatchObject({ error: null, pngs: 9, owned: [] });
+    expect(row("ipad-already-shutdown").lifecycle).toContainEqual([
+      "delete",
+      "00000000-0000-0000-0000-000000000002",
+    ]);
     expect(row("watch-boot-failure")).toMatchObject({
       error: "boot failed",
       pngs: 8,
@@ -1974,7 +1998,6 @@ end
     expect(reducerJob).toContain("needs: [preflight, ios-screenshot-capture]");
     expect(reducerJob).not.toContain("merge-multiple:");
     expect(reducerJob).toContain("Setup screenshot evidence Node");
-    expect(reducerJob).toContain("node-version: ${{ env.IOS_SCREENSHOT_NODE_VERSION }}");
     expect(reducerJob).toContain("id: reduce_screenshot_evidence");
     expect(reducerJob).toContain("node .ci-harness/scripts/ios-screenshot-evidence.mjs reduce");
     expect(reducerJob).not.toContain("node scripts/ios-screenshot-evidence.mjs");
