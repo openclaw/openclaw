@@ -163,10 +163,7 @@ describe("command-analysis risks", () => {
     expectPayloads(["time", "sqlite3", "db"], [["time", "sqlite3", "db"]]);
     expectPayloads(["nice", "-n", "10", "sqlite3", "db"], [["nice", "-n", "10", "sqlite3", "db"]]);
     expectPayloads(["eval", "echo hi"], [["eval", "echo hi"]]);
-    expectPayloads(
-      ["env", "FOO=1", "time", "sqlite3", "db"],
-      [["time", "sqlite3", "db"]],
-    );
+    expectPayloads(["env", "FOO=1", "time", "sqlite3", "db"], [["time", "sqlite3", "db"]]);
   });
 
   it("unwraps transparent wrapper payloads and eval strings into guard candidates", () => {
@@ -216,6 +213,23 @@ describe("command-analysis risks", () => {
       ["flock", "-csqlite3 db .tables", "/tmp/l.lock"],
       ["sqlite3", "db", ".tables"],
     );
+    // The documented order is `flock <options> <file> -c '<cmd>'`; options may sit before
+    // or after the lock target, so the whole argv is scanned instead of stopping at it.
+    expectGuardCandidates(
+      ["flock", "/tmp/l.lock", "-c", "sqlite3 db .tables"],
+      ["sqlite3", "db", ".tables"],
+    );
+    expectGuardCandidates(
+      ["flock", "-x", "/tmp/l.lock", "-c", "sqlite3 db .tables"],
+      ["sqlite3", "db", ".tables"],
+    );
+    expectGuardCandidates(
+      ["flock", "--wait", "5", "/tmp/l.lock", "-c", "sqlite3 db .tables"],
+      ["sqlite3", "db", ".tables"],
+    );
+    // A benign `-c` payload and the bare command-run form stay payload-only, never a state open.
+    expectGuardCandidates(["flock", "/tmp/l.lock", "-c", "echo hi"], ["echo", "hi"]);
+    expectGuardCandidates(["flock", "/tmp/l.lock", "echo", "hi"], ["echo", "hi"]);
   });
 
   it("reports the guard walk as incomplete once the wrapper depth limit is reached", () => {

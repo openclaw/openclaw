@@ -218,6 +218,9 @@ function resolveShellStringCarrierPayload(argv: string[]): string | null {
   if (executable !== "flock") {
     return null;
   }
+  // `flock` takes its options before, between, and after the lock target, so the whole
+  // argv is scanned for the `-c`/`--command` string instead of stopping at the target.
+  let sawLockTarget = false;
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index]?.trim() ?? "";
     if (!token || token === "-") {
@@ -255,8 +258,12 @@ function resolveShellStringCarrierPayload(argv: string[]): string | null {
       }
       continue;
     }
-    // First non-option token is the lock file (or the command); no `-c` form follows.
-    break;
+    // The first bare token is the lock target. A second bare token is the command-run
+    // form (`flock <file> <command> …`), never a `-c` string carrier, so stop there.
+    if (sawLockTarget) {
+      return null;
+    }
+    sawLockTarget = true;
   }
   return null;
 }

@@ -239,10 +239,7 @@ describe("exec control command guard", () => {
         const direct = `sqlite3 ${JSON.stringify(databasePath)} .tables`;
 
         await expect(
-          detectUnsafeExecControlShellCommand(
-            `flock -c '${direct}' /tmp/exec-guard.lock`,
-            context,
-          ),
+          detectUnsafeExecControlShellCommand(`flock -c '${direct}' /tmp/exec-guard.lock`, context),
         ).resolves.toBe("live-state-sqlite");
         await expect(
           detectUnsafeExecControlShellCommand(
@@ -250,9 +247,26 @@ describe("exec control command guard", () => {
             context,
           ),
         ).resolves.toBe("live-state-sqlite");
+        // The documented order puts the lock target before `-c`; options may follow the file.
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock -c '${direct}'`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `flock -x /tmp/exec-guard.lock -c '${direct}'`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
         await expect(
           detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock ${direct}`, context),
         ).resolves.toBe("live-state-sqlite");
+        // A benign `-c` payload and the bare command-run form stay allowed.
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock echo hi`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(`flock /tmp/exec-guard.lock -c 'echo hi'`, context),
+        ).resolves.toBeNull();
       });
 
       it("proves the wrapped verdict comes from unwrapping, not a raw string hit", async () => {
@@ -289,6 +303,54 @@ describe("exec control command guard", () => {
         // A live-state target with the same broken quoting stays unsafe.
         await expect(
           detectUnsafeExecControlShellCommand(`${direct} "unterminated`, context),
+        ).resolves.toBe("live-state-sqlite");
+      });
+
+      it("pins the partial-parse sqlite3 raw rule", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const offline = path.join(root, "offline-copy.sqlite");
+
+        // A parsed command narrows by command site: `sqlite3` only as an argument is not an open.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `grep sqlite3 ${JSON.stringify(databasePath)}`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `printf "%s" sqlite3 ${JSON.stringify(databasePath)}`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        // The raw fallback stays position-independent: broken quoting with the word and a state
+        // path in the raw text is unsafe even when `sqlite3` is another command's argument.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `printf "%s" sqlite3 ${JSON.stringify(databasePath)} "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        // The word alone, or a path without state evidence, stays unknown.
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" sqlite3 "unterminated`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" hello "unterminated`, context),
+        ).resolves.toBeNull();
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(offline)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBeNull();
+        // A live-state target with the same broken quoting stays unsafe.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(databasePath)} .tables "unterminated`,
+            context,
+          ),
         ).resolves.toBe("live-state-sqlite");
       });
     },
