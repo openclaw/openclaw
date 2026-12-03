@@ -317,7 +317,7 @@
 }
 
 .agent-chat__capability-menu-panel .agent-chat__capability-menu-item {
-  min-height: 36px;
+  min-height: max(36px, var(--menu-item-height));
   gap: 10px;
   padding: 6px 10px;
   font-size: 13px;
