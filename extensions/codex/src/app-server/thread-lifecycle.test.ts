@@ -1536,6 +1536,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         startOrResumeThread({
           ...commonParams,
           client,
+          preparedRuntimePrompt: preparePrompt.mock.results[0]?.value,
           signal: AbortSignal.timeout(10_000),
           appServerRuntimeFingerprint: "codex-runtime-v2",
         }),
@@ -1549,7 +1550,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "thread/resume",
       "thread/inject_items",
     ]);
-    expect(preparePrompt).toHaveBeenCalledTimes(2);
+    expect(preparePrompt).toHaveBeenCalledTimes(1);
     expect(preparePrompt.mock.results.at(-1)?.value.modelProfile?.resolved.context).toMatchObject({
       providerId: "native-provider",
       canonicalModelId: "native-effective",

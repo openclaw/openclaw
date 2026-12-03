@@ -113,7 +113,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
   });
 
   it("passes the selected native profile through the retained OpenAI prompt owner", () => {
-    const owner = vi.fn(() => ({ stablePrefix: ["OpenAI-owned marker"] }));
+    const owner = vi.fn(() => ({ stablePrefix: "OpenAI-owned marker" }));
     const outer = runtime.buildAgentRuntimePlan({
       provider: "openai",
       modelId: "gpt-5.4",

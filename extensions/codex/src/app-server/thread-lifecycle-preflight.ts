@@ -256,6 +256,20 @@ export async function prepareCodexThreadRequestContext(
       : params.params;
   // Rendering and request construction reuse one preparation per selected native identity.
   const preparedPrompts = new Map<string, PreparedCodexThreadPrompt>();
+  const carriedPrompt = params.preparedRuntimePrompt;
+  const carriedContext = carriedPrompt?.modelProfile?.resolved.context;
+  if (
+    carriedPrompt &&
+    carriedContext?.runtime === "codex" &&
+    carriedContext.task === "chat" &&
+    carriedContext.providerId &&
+    carriedContext.canonicalModelId
+  ) {
+    preparedPrompts.set(
+      JSON.stringify([carriedContext.providerId, carriedContext.canonicalModelId]),
+      carriedPrompt,
+    );
+  }
   const preparedPrompt = (binding?: CodexAppServerThreadBinding) => {
     const attempt = binding ? resumeAttempt(binding) : params.params;
     const selectedBinding = binding ?? options.selectionBinding;

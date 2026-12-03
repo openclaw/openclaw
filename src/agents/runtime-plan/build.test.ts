@@ -109,7 +109,7 @@ describe("AgentRuntimePlan", () => {
   });
 
   it("binds an explicit profile without changing the prompt provider owner", () => {
-    const owner = vi.fn(() => ({ stablePrefix: ["provider-owned prompt"] }));
+    const owner = vi.fn(() => ({ stablePrefix: "provider-owned prompt" }));
     const handle = preparedHandle({
       id: "openai",
       label: "OpenAI",
