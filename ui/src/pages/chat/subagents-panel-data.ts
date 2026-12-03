@@ -1,5 +1,9 @@
+import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { NativeSubagentsSnapshot } from "../../../../packages/gateway-protocol/src/index.js";
+import type {
+  NativeSubagentsSnapshot,
+  SessionsResolveResult,
+} from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -7,6 +11,7 @@ import { createStandaloneSidebarNarration } from "../../components/app-sidebar-s
 import { readSidebarToolActivity } from "../../components/sidebar-tool-activity.ts";
 import { resolveToolDisplayIdentity } from "../../lib/chat/tool-display-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { compactModelName } from "../../lib/model-compact-name.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -15,7 +20,6 @@ import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts"
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import {
   areUiSessionKeysEquivalent,
-  isSubagentSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
   resolveUiConversationIdentity,
@@ -25,7 +29,7 @@ import {
   parseSessionChangedEvent,
   sessionChangedSnapshots,
 } from "../../lib/sessions/session-row-reconcile.ts";
-import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
+import type { SessionConnectionScope, SessionRowTarget } from "../../lib/sessions/session-types.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import { historySessionId, isHistoryCursor } from "./chat-history-snapshot.ts";
@@ -74,6 +78,9 @@ type DetailConfirmation = {
   invalidated?: boolean;
   requestedCover?: boolean;
   session?: GatewaySessionRow | null;
+  targets: SessionRowTarget[];
+  anchor?: string;
+  outside?: boolean;
 };
 
 type Metrics = SubagentActivitySnapshot & {
@@ -122,8 +129,7 @@ export class SubagentsPanelData {
     const check = this.missingInspection;
     return (
       this.rosterComplete &&
-      (!check ||
-        (check.settled && check.session !== undefined && !this.reachableParent(check.session)))
+      (!check || Boolean(this.inspectedKey && this.detailAbsent(this.inspectedKey)))
     );
   }
   loadingMore = false;
@@ -141,7 +147,6 @@ export class SubagentsPanelData {
   private metrics = new Map<string, Metrics>();
   private inspectedKey: string | null = null;
   private inspectedAgentId?: string;
-  private inspectedRow?: SubagentsPanelChildrenSnapshot["rows"][number];
   private missingInspection?: DetailConfirmation;
   private metricsRead?: { metrics: Metrics; controller: AbortController };
   private stopping = new Set<string>();
@@ -420,7 +425,6 @@ export class SubagentsPanelData {
     if (this.inspectedKey !== sessionKey || this.inspectedAgentId !== agent) {
       this.inspectedKey = sessionKey;
       this.inspectedAgentId = agent;
-      this.inspectedRow = undefined;
       this.missingInspection = undefined;
       this.checkInspectedMembership();
       this.syncNarration();
@@ -434,8 +438,8 @@ export class SubagentsPanelData {
     }
     const check = this.missingInspection;
     const row =
-      (check?.settled && !check.invalidated ? check.session : undefined) ??
-      this.inspectedRow?.session;
+      this.placements.get(key)?.session ??
+      (check?.settled && !check.invalidated ? check.session : undefined);
     // An off-page key can already name a successor while its descriptor is pending.
     if (!row?.sessionId) {
       return false;
@@ -447,32 +451,6 @@ export class SubagentsPanelData {
     );
   }
 
-  private reachableParent(session: GatewaySessionRow | null | undefined): string | undefined {
-    if (!session || session.archived || !isSubagentsPanelSession(session) || !this.input) {
-      return undefined;
-    }
-    const root = this.childQuery(this.input);
-    const parents = session.childOwnerSessionKeys ?? [
-      session.controlOwnerSessionKey ?? session.spawnedBy,
-      session.parentSessionKey,
-    ];
-    for (const parent of parents) {
-      if (
-        parent &&
-        areUiSessionKeysEquivalent(root.spawnedBy, parent) &&
-        (!root.agentId ||
-          resolveUiSessionRowAgentId(session, this.inspectedAgentId ?? this.input.agentId) ===
-            normalizeAgentId(root.agentId))
-      ) {
-        return root.spawnedBy;
-      }
-      if (parent && this.input.includeDescendants && this.placements.has(parent)) {
-        return parent;
-      }
-    }
-    return undefined;
-  }
-
   detailAbsent(key: string): boolean {
     if (this.inspectedKey !== key) {
       return false;
@@ -481,30 +459,139 @@ export class SubagentsPanelData {
       return true;
     }
     const check = this.missingInspection;
-    const session = check?.settled && !check.invalidated ? check.session : undefined;
-    if (!session || this.reachableParent(session)) {
-      return session === null;
+    if (!check?.settled || check.invalidated || check.session === undefined) {
+      return false;
     }
-    if (session.archived || !isSubagentsPanelSession(session)) {
+    if (
+      check.session === null ||
+      check.session.archived ||
+      !isSubagentsPanelSession(check.session)
+    ) {
       return true;
     }
-    // Only settled coverage excludes a possible off-page or transferring coordinator.
+    // A disappearing coordinator can still be waiting on its covering branch read.
     return (
-      this.rosterComplete ||
-      (session.childOwnerSessionKeys !== undefined &&
-        (!this.input?.includeDescendants ||
-          !session.childOwnerSessionKeys.some(isSubagentSessionKey)))
+      check.outside === true &&
+      !check.targets.some(({ key: parent }) => this.children?.awaitsBranchAbsence(parent))
     );
+  }
+
+  private async readInspectionTarget(
+    target: SessionRowTarget,
+    scope: SessionConnectionScope,
+    current: () => boolean,
+  ) {
+    try {
+      return (await this.context.sessions.describe(target, { client: scope.client, refresh: true }))
+        .session;
+    } catch (error) {
+      if (isGatewayAccessDeniedError(error)) {
+        return null;
+      }
+      if (
+        current() &&
+        error instanceof GatewayProtocolRequestError &&
+        error.gatewayCode === ErrorCodes.INVALID_REQUEST
+      ) {
+        // A hidden descriptor shares INVALID_REQUEST with malformed requests.
+        // Exact discovery filters by visibility and distinguishes a missing key.
+        const result = await scope.client
+          .request<SessionsResolveResult>("sessions.resolve", {
+            reference: { key: target.key },
+            agentId: target.agentId,
+            includeGlobal: true,
+            includeUnknown: true,
+            allowMissing: true,
+          })
+          .catch(() => undefined);
+        if (result?.ok === false && !result.candidates?.length) {
+          return null;
+        }
+      }
+      return undefined;
+    }
+  }
+
+  private async confirmInspection(
+    check: DetailConfirmation,
+    scope: SessionConnectionScope,
+    current: () => boolean,
+  ) {
+    const input = this.input;
+    if (!input) {
+      return;
+    }
+    const root = this.childQuery(input);
+    let uncertain = false;
+    // Walk only this inspection's unknown physical owners; a repeated target closes a cycle.
+    const add = (key: string, agentId: string) => {
+      if (
+        !check.targets.some(
+          (target) => target.agentId === agentId && areUiSessionKeysEquivalent(target.key, key),
+        )
+      ) {
+        check.targets.push({ key, agentId });
+      }
+    };
+    for (const target of check.targets) {
+      if (!current()) {
+        return;
+      }
+      const session = await this.readInspectionTarget(target, scope, current);
+      if (!current()) {
+        return;
+      }
+      if (target === check.targets[0]) {
+        check.session = session;
+      }
+      if (session === undefined) {
+        uncertain = true;
+        continue;
+      }
+      if (session === null || session.archived || !isSubagentsPanelSession(session)) {
+        continue;
+      }
+      const parents = session.childOwnerSessionKeys ?? [
+        session.controlOwnerSessionKey ?? session.spawnedBy,
+        session.parentSessionKey,
+      ];
+      if (!session.childOwnerSessionKeys && !parents.some(Boolean)) {
+        uncertain = true;
+      }
+      for (const parent of parents) {
+        if (!parent) {
+          continue;
+        }
+        const agent =
+          parseAgentSessionKey(parent)?.agentId ??
+          resolveUiSessionRowAgentId(session, target.agentId);
+        if (
+          areUiSessionKeysEquivalent(parent, root.spawnedBy) &&
+          (!root.agentId || root.agentId === agent)
+        ) {
+          check.anchor = root.spawnedBy;
+          return;
+        }
+        if (input.includeDescendants) {
+          const placed = this.placements.get(parent);
+          if (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent) {
+            check.anchor = parent;
+            return;
+          }
+          add(parent, agent);
+        }
+      }
+    }
+    check.outside = !uncertain;
   }
 
   private checkInspectedMembership(): void {
     const key = this.inspectedKey;
-    if (!key || !this.scope) {
+    const agentId = this.inspectedAgentId;
+    if (!key || !agentId || !this.scope) {
       return;
     }
-    const listed = this.placements.get(key);
-    if (listed) {
-      this.inspectedRow = listed;
+    if (this.placements.has(key)) {
       this.missingInspection = undefined;
       return;
     }
@@ -512,34 +599,33 @@ export class SubagentsPanelData {
       return;
     }
     const previous = this.missingInspection;
-    if (previous) {
-      const parent =
-        previous.settled && !previous.requestedCover
-          ? this.reachableParent(previous.session)
-          : undefined;
-      if (parent && this.children) {
+    const anchor = previous?.anchor;
+    if (
+      previous &&
+      (!anchor ||
+        !this.input ||
+        areUiSessionKeysEquivalent(anchor, this.childQuery(this.input).spawnedBy) ||
+        this.placements.has(anchor))
+    ) {
+      if (previous.settled && anchor && !previous.requestedCover && this.children) {
         // Mark before starting reads: a synchronous window publication can reenter here.
         previous.requestedCover = true;
-        if (!this.children.repairMissingChild(parent, this.placements.get(parent)?.parentKey)) {
+        if (!this.children.repairMissingChild(anchor, this.placements.get(anchor)?.parentKey)) {
           previous.requestedCover = false;
         }
       }
       return;
     }
-    const check: DetailConfirmation = { settled: false };
+    const check: DetailConfirmation = {
+      settled: false,
+      targets: [{ key, agentId }],
+    };
     this.missingInspection = check;
     const generation = this.generation;
-    const agentId = this.inspectedAgentId;
-    void this.context.sessions
-      .describe({ key, agentId }, { client: this.scope.client, refresh: true })
-      .then(({ session }) => {
-        check.session = session;
-      })
-      .catch(() => {
-        // Inconclusive reads leave the detail open until refresh or a relevant event.
-      })
-      .finally(() => {
-        if (!this.current(generation) || this.missingInspection !== check) {
+    const current = () => this.current(generation) && this.missingInspection === check;
+    void this.confirmInspection(check, this.scope, () => current() && !check.invalidated).finally(
+      () => {
+        if (!current()) {
           return;
         }
         check.settled = true;
@@ -548,7 +634,8 @@ export class SubagentsPanelData {
         }
         this.checkInspectedMembership();
         this.changed();
-      });
+      },
+    );
   }
 
   private metricsFor(key: string): Metrics {
@@ -681,20 +768,25 @@ export class SubagentsPanelData {
       const info = parseSessionChangedEvent(event.payload)?.[0];
       const inspected = this.inspectedKey;
       const envelope = asOptionalRecord(event.payload);
-      const coversAgent = (agentId: unknown) =>
-        !agentId ||
-        (typeof agentId === "string" && normalizeAgentId(agentId) === this.inspectedAgentId);
+      const targets = this.missingInspection?.targets ?? [];
+      const coversAgent = (agent: string, changed: unknown) =>
+        typeof changed !== "string" || normalizeAgentId(changed) === normalizeAgentId(agent);
       if (
         inspected &&
         !this.placements.has(inspected) &&
-        ((!info && envelope && coversAgent(envelope.agentId)) ||
+        ((!info &&
+          envelope &&
+          targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
           sessionChangedSnapshots(event.payload).some((payload) => {
             const changed = parseSessionChangedEvent(payload)?.[0];
             return (
               changed &&
               !changed.isAncestorReference &&
-              areUiSessionKeysEquivalent(inspected, changed.key) &&
-              coversAgent(changed.agentId)
+              targets.some(
+                (target) =>
+                  areUiSessionKeysEquivalent(target.key, changed.key) &&
+                  coversAgent(target.agentId, changed.agentId),
+              )
             );
           }))
       ) {
@@ -969,7 +1061,6 @@ export class SubagentsPanelData {
     this.children = null;
     this.placements.clear();
     this.scope = null;
-    this.inspectedRow = undefined;
     this.missingInspection = undefined;
     this.sessions = [];
     this.metrics.clear();

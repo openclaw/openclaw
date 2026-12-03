@@ -112,7 +112,7 @@ export function createSessionPrimaryWindows(
       listener: (snapshot: SessionListSnapshot) => void,
       pageActive: boolean,
       connectionOwner: SessionConnectionOwner,
-      refresh: () => Promise<unknown>,
+      refresh: (coverPending: boolean) => Promise<unknown>,
     ) {
       const unsubscribe = subscribe(entry, listener, pageActive);
       let disposed = false;
@@ -134,12 +134,19 @@ export function createSessionPrimaryWindows(
           if (!connection) {
             throw new Error("The session query is unavailable while disconnected. Try again.");
           }
+          const coverPending =
+            options !== undefined &&
+            [...entry.reads].some(
+              (read) =>
+                read.managed &&
+                ((read.params.offset ?? 0) > 0 || (read.params.limit ?? 0) < options.minimumRows),
+            );
           if (options) {
             // A caller can verify or restore a prefix it explicitly paged without
             // changing this observation's identity or its incremental page size.
             entry.retainedLimit = Math.max(entry.retainedLimit, options.minimumRows);
           }
-          await refresh();
+          await refresh(coverPending);
           check();
           if (!connectionOwner.isCurrent(connection)) {
             throw new Error("The session query connection changed. Try again.");

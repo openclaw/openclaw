@@ -212,11 +212,14 @@ export class SubagentsPanelChildren {
         await list.observation?.refresh(
           list.verifyThrough === undefined ? undefined : { minimumRows: list.verifyThrough },
         );
+        const page = list.snapshot?.pagination ?? list.snapshot?.result;
         if (
           list.verifyThrough !== undefined &&
           this.current(list) &&
           !list.error &&
-          list.snapshot?.readSucceeded !== false
+          list.snapshot?.readSucceeded !== false &&
+          page &&
+          (page.count >= list.verifyThrough || nextOffset(list) === null)
         ) {
           list.verifyThrough = undefined;
           if (!this.appending) {
@@ -253,6 +256,10 @@ export class SubagentsPanelChildren {
     if (this.current()) {
       await Promise.all([...this.branches.values()].map((branch) => this.refreshBranch(branch)));
     }
+  }
+
+  awaitsBranchAbsence(key: string): boolean {
+    return this.branches.has(key) && !this.presented.has(key);
   }
 
   repairMissingChild(parentKey: string, containingParent?: string): boolean {
