@@ -500,7 +500,7 @@ export function applyJobPatch(
     resetJobFailureState(job);
   }
   // Runs alone record results; an operator may only resolve the exact retained blocker they saw.
-  const retained = job.state.lastMeaningfulResult;
+  const retained = job.state?.lastMeaningfulResult;
   if (
     patch.resolveAttentionAtMs !== undefined &&
     (retained?.outcome === "blocked" || retained?.outcome === "needs_attention") &&
