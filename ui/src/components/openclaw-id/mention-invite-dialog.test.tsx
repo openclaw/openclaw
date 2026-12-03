@@ -69,3 +69,31 @@ it("creates an administrator invite after confirmation and resolves the invitee"
   button("Mention them")!.click();
   await expect(done).resolves.toEqual(dana);
 });
+
+it("defaults to a role that sees only the sessions it is invited into", async () => {
+  const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
+  const link = {
+    linked: true,
+    clawId: "claw-1",
+    ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
+    roles: [
+      { name: "operator", requiresSandbox: false, defined: true, sessions: "write", admin: false },
+      { name: "guest", requiresSandbox: false, defined: true, sessions: "invited", admin: false },
+    ],
+  };
+  const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
+  createInvite.mockResolvedValue({ email: "e@example.test", url: "u", expiresAt: 1 });
+  void showMentionInviteDialog({
+    client,
+    email: "e@example.test",
+    resolvePerson: vi.fn(async () => undefined),
+  });
+  const create = () =>
+    Array.from(document.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === "Create invite link",
+    );
+  await vi.waitFor(() => expect(create()?.disabled).toBe(false));
+  create()!.click();
+  await vi.waitFor(() => expect(createInvite).toHaveBeenCalled());
+  expect(createInvite.mock.calls.at(-1)?.[3]).toBe("guest");
+});
