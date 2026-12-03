@@ -37,8 +37,10 @@ const ownerId = "42";
 const forumConfig = { allowFrom: [ownerId], groupPolicy: "allowlist" as const };
 const listedConfig = { requireMention: false };
 const telegram = {
-  dmPolicy: "open" as const,
-  allowFrom: ["*"],
+  dmPolicy: "allowlist" as const,
+  allowFrom: [ownerId],
+  // No group sender list: the listed group's members are admitted by the group gate alone.
+  groupAllowFrom: [],
   groupPolicy: "allowlist" as const,
   groups: { [String(forumChatId)]: forumConfig, [String(listedChatId)]: listedConfig },
   accounts: { default: { botToken: "default-token" }, ops: { botToken: "ops-token" } },
@@ -73,9 +75,11 @@ const privateChat = { id: Number(ownerId), type: "private", first_name: "Pat" } 
 it.each([
   { name: "forum topic", accountId: "default", chat: forumChat, topic: topicId, messageIds: [7] },
   {
+    // A member, not the owner: owners pass the command gate, members only the group gate.
     name: "listed group without a sender list",
     accountId: "default",
     chat: listedChat,
+    senderId: "77",
     messageIds: [7],
   },
   {
@@ -100,10 +104,12 @@ it.each([
     topic: topicId,
     messageIds: [7, 8],
   },
-])("binds the configured owner for a $name message", ({ accountId, chat, topic, messageIds }) =>
+])("binds the sender's identity for a $name message", (row) =>
   withRegisteredChannelIngress(
     { plugin: telegramPlugin, config: cfg, setRuntime: setTelegramRuntime },
     async (runtime) => {
+      const { accountId, chat, topic, messageIds } = row;
+      const senderId = "senderId" in row ? row.senderId : ownerId;
       const isGroup = chat.type === "supergroup";
       const authorization = createTelegramHandlerAuthorization({
         accountId,
@@ -132,7 +138,7 @@ it.each([
             message_id: messageId,
             date: 1_700_000_000,
             chat,
-            from: { id: Number(ownerId), is_bot: false, first_name: "Pat" },
+            from: { id: Number(senderId), is_bot: false, first_name: "Pat" },
             ...(topic === undefined ? {} : { message_thread_id: topic, is_topic_message: true }),
             text: "hello",
           }) as Message,
@@ -144,7 +150,7 @@ it.each([
           chatId: chat.id,
           isGroup,
           isForum: "is_forum" in chat && chat.is_forum,
-          senderId: ownerId,
+          senderId,
           requireConfiguredGroup: false,
           dmAccess: "silent",
         });
@@ -179,7 +185,7 @@ it.each([
         ctx: context,
         commandAuthorized: false,
       });
-      expect(owner.senderIsOwner).toBe(true);
+      expect(owner.senderIsOwner).toBe(senderId === ownerId);
     },
   ),
 );
