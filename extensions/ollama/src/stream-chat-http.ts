@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard, isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -27,19 +28,24 @@ export async function openOllamaChatResponse(params: {
     }).catch((error: unknown) => {
       const cause = error instanceof TypeError ? error.cause : error;
       const sockets = cause instanceof AggregateError ? cause.errors : [cause];
+      const endpoint = URL.parse(params.request.url);
+      const hostname = endpoint?.hostname ?? "";
+      const host = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
       if (
         params.localDaemon &&
         !receivedHeaders &&
         !params.request.signal?.aborted &&
-        isLoopbackHost(URL.parse(params.request.url)?.hostname ?? "") &&
+        endpoint &&
+        isLoopbackHost(host) &&
         sockets.length > 0 &&
         sockets.every(
           (socket: unknown) =>
             isRecord(socket) &&
             socket.code === "ECONNREFUSED" &&
             socket.syscall === "connect" &&
+            socket.port === Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80)) &&
             typeof socket.address === "string" &&
-            isLoopbackHost(socket.address),
+            (isIP(host) ? socket.address === host : isLoopbackHost(socket.address)),
         )
       ) {
         throw Object.assign(new Error(OLLAMA_LOCAL_REFUSAL_MESSAGE), {
