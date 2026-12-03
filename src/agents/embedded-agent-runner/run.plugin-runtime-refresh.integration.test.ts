@@ -247,6 +247,11 @@ it("retains settled native work from an overloaded attempt through a later plugi
     model: "gpt-5.6-luna",
   });
   expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 2,
+    tools: ["write", "plugins"],
+    failures: 0,
+  });
   expect(attempt).toHaveBeenCalledTimes(3);
 });
 
@@ -753,5 +758,66 @@ it.each([
     },
   });
   expect(result.meta.error).toBeUndefined();
+  expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("preserves pre-refresh toolSummary across a tool-free continuation", async () => {
+  queueRefresh({ toolMetas: succeeded("read", "plugins") });
+  finalAttempt("Continuation complete.");
+
+  const result = await run();
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 2,
+    tools: ["read", "plugins"],
+    failures: 0,
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("merges toolSummary across plugin refresh generations and keeps only terminal unresolvedError", async () => {
+  queueRefresh({
+    toolMetas: [
+      { toolName: "read", isError: true },
+      { toolName: "plugins", isError: false },
+    ],
+    lastToolError: { toolName: "read", error: "pre-refresh ENOENT" },
+  });
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      assistantTexts: ["Checked write target."],
+      toolMetas: [{ toolName: "write", isError: true }],
+      lastToolError: { toolName: "write", error: "post-refresh EACCES" },
+    }),
+  );
+
+  const result = await run();
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 3,
+    tools: ["read", "plugins", "write"],
+    failures: 2,
+    unresolvedError: { toolName: "write" },
+  });
+  expect(attempt).toHaveBeenCalledTimes(2);
+});
+
+it("drops pre-refresh unresolvedError when a tool-free continuation succeeds", async () => {
+  queueRefresh({
+    toolMetas: [{ toolName: "read", isError: true }],
+    lastToolError: { toolName: "read", error: "pre-refresh ENOENT" },
+  });
+  finalAttempt("Recovered without more tools.");
+
+  const result = await run();
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.toolSummary).toStrictEqual({
+    calls: 1,
+    tools: ["read"],
+    failures: 1,
+  });
   expect(attempt).toHaveBeenCalledTimes(2);
 });
