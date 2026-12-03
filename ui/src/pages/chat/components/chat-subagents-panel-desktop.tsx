@@ -12,6 +12,7 @@ import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { isSessionRunStateActive } from "../../../lib/session-run-state.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import type { ChildView } from "../subagents-panel-children.ts";
 import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 import "../../../styles/session-panel-rail.css";
 import "./chat-subagents-working.css";
@@ -46,13 +47,13 @@ export type ChatSubagentsPanelDesktopProps = {
   emptyLoading?: boolean;
   error: string | null;
   hasResult: boolean;
-  nextPageView: SubagentsPanelData["nextPageView"];
+  nextPageViews: readonly ChildView[];
   canShowEmpty: boolean;
   formatCount: (count: number) => string;
   pageNotice: JSX.Element;
-  moreLabel: string;
+  moreLabel: (view: ChildView) => string;
   loadingMore: boolean;
-  onLoadMore: () => Promise<void>;
+  onLoadMore: (view: ChildView) => Promise<void>;
   nativeSnapshot?: SubagentsPanelData["nativeSnapshot"];
   nativeError?: SubagentsPanelData["nativeError"];
   active: boolean;
@@ -315,11 +316,11 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
   const visible = (group: Group) => families().filter(([root]) => groupFor(root) === group);
   const firstHiddenDone = () =>
     navigation.doneOpen && !allDone() && visible("done")[10]?.[0].session.key;
-  const showMore = async (source: HTMLButtonElement) => {
+  const showMore = async (source: HTMLButtonElement, view: ChildView) => {
     const currentScope = scope();
-    const hidden = firstHiddenDone();
+    const hidden = view === "finished" && firstHiddenDone();
     const previouslyShown = new Set(openButtons.keys());
-    if (hidden || props.nextPageView === "finished") {
+    if (view === "finished") {
       setNavigation((draft) => {
         draft.doneOpen = true;
         draft.showAllDone = true;
@@ -327,7 +328,7 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
       props.onDoneExpandedChange?.(true);
     }
     if (!hidden) {
-      await props.onLoadMore();
+      await props.onLoadMore(view);
     }
     onSettled(() => {
       if (scope() !== currentScope || !props.active) {
@@ -459,16 +460,26 @@ export function ChatSubagentsPanelDesktop(props: ChatSubagentsPanelDesktopProps)
           </For>
         </Show>
         {props.pageNotice}
-        <Show when={firstHiddenDone() || props.nextPageView}>
-          <button
-            class="subagents-desktop__more"
-            type="button"
-            disabled={props.loadingMore}
-            onClick={(event) => void showMore(event.currentTarget)}
-          >
-            {firstHiddenDone() ? t("chat.subagentsPanel.desktopShowMore") : props.moreLabel}
-          </button>
-        </Show>
+        <For each={["working", "finished"] as const}>
+          {(view) => (
+            <Show
+              when={
+                props.nextPageViews.includes(view) || (view === "finished" && firstHiddenDone())
+              }
+            >
+              <button
+                class="subagents-desktop__more"
+                type="button"
+                disabled={props.loadingMore}
+                onClick={(event) => void showMore(event.currentTarget, view)}
+              >
+                {view === "finished" && firstHiddenDone()
+                  ? t("chat.subagentsPanel.desktopShowMore")
+                  : props.moreLabel(view)}
+              </button>
+            </Show>
+          )}
+        </For>
       </div>
     </div>
   );

@@ -7,7 +7,7 @@ import { isShallowEqualSessionRow } from "../../lib/sessions/session-row-equalit
 import { isSubagentsPanelSession } from "./chat-spawned-subagent.ts";
 
 type ChildQuery = ReturnType<typeof childSessionListQuery> & { agentId?: string };
-type ChildView = "working" | "finished";
+export type ChildView = "working" | "finished";
 type ChildList = {
   query: ChildQuery & { subagentView: ChildView };
   snapshot?: SessionListSnapshot;
@@ -16,6 +16,8 @@ type ChildList = {
   retryContinuation?: boolean;
   verifyThrough?: number;
   requestedRows?: number;
+  missing?: Map<string, number>;
+  covering?: boolean;
 };
 type Branch = {
   key: string;
@@ -95,7 +97,7 @@ export type SubagentsPanelChildrenSnapshot = {
   rows: Array<{ session: GatewaySessionRow; depth: number; parentKey: string }>;
   loading: boolean;
   hasResult: boolean;
-  nextPageView?: ChildView;
+  nextPageViews: readonly ChildView[];
   pageError: string | null;
   hasCompleteRoster: boolean;
   loadingMore: boolean;
@@ -133,7 +135,7 @@ export class SubagentsPanelChildren {
   private presented = new Set<string>();
   private applying = false;
   private disposed = false;
-  private more?: ChildList;
+  private more: Partial<Record<ChildView, ChildList>> = {};
   private appending?: Promise<void>;
   private retry?: ChildList;
 
@@ -189,18 +191,83 @@ export class SubagentsPanelChildren {
     branch.windows[view] = list;
     list.observation = this.sessions.observeList(list.query, (snapshot) => {
       if (this.current(list)) {
+        const previous = list.snapshot;
         list.snapshot = snapshot;
         if (!snapshot.loading) {
           list.error = snapshot.error ?? undefined;
           if (!list.error) {
             list.retryContinuation = false;
+            this.checkDepartures(branch, list, previous);
           }
+          this.coverDepartures(list);
         }
         this.publish();
       }
     });
     void this.read(list, undefined, branch.initialRows?.[view]);
     return list;
+  }
+
+  private checkDepartures(branch: Branch, list: ChildList, previous?: SessionListSnapshot): void {
+    const before = previous?.result;
+    const after = list.snapshot?.result;
+    const other = branch.windows[list.query.subagentView === "working" ? "finished" : "working"];
+    const opposite = other?.snapshot?.result;
+    if (
+      !before?.sessions.length ||
+      !after ||
+      before === after ||
+      !completeWindow(list) ||
+      previous?.pagination?.hasMore ||
+      !other ||
+      !opposite ||
+      other.error ||
+      opposite.ts > after.ts
+    ) {
+      return;
+    }
+    const present = new Set([...after.sessions, ...opposite.sessions].map((row) => row.key));
+    for (const row of before.sessions) {
+      // Expanded coordinators already confirm the branch before releasing descendants.
+      if (!present.has(row.key) && !this.branches.has(row.key)) {
+        (other.missing ??= new Map()).set(row.key, after.ts);
+      }
+    }
+    this.coverDepartures(other);
+  }
+
+  private coverDepartures(list: ChildList): void {
+    if (!list.missing || list.covering || list.snapshot?.loading || !this.current(list)) {
+      return;
+    }
+    // One bounded read covers this window's missing siblings. If the opposite
+    // read is already underway, its observer first gets to satisfy the request.
+    list.covering = true;
+    void Promise.resolve()
+      .then(async () => {
+        const latest = list.snapshot?.result;
+        const missing = list.missing;
+        if (list.snapshot?.loading || !missing || !this.current(list)) {
+          return;
+        }
+        list.missing = undefined;
+        if (!latest || list.error) {
+          return;
+        }
+        for (const row of latest.sessions) {
+          missing.delete(row.key);
+        }
+        if ([...missing.values()].some((at) => latest.ts <= at)) {
+          await this.read(list);
+        }
+      })
+      .finally(() => {
+        list.covering = false;
+        if (this.current(list)) {
+          this.coverDepartures(list);
+          this.publish();
+        }
+      });
   }
 
   private async read(list: ChildList, offset?: number, minimumRows?: number): Promise<void> {
@@ -262,7 +329,8 @@ export class SubagentsPanelChildren {
     const branch = this.branches.get(parentKey);
     return Boolean(
       branch &&
-      (branch.refreshing || Object.values(branch.windows).some((list) => list.snapshot?.loading)),
+      (branch.refreshing ||
+        Object.values(branch.windows).some((list) => list.covering || list.snapshot?.loading)),
     );
   }
 
@@ -278,7 +346,7 @@ export class SubagentsPanelChildren {
     if (branch && this.presented.has(parentKey)) {
       if (
         !branch.windows.finished ||
-        branch.refreshing ||
+        this.isRevalidating(parentKey) ||
         !Object.values(branch.windows).every(completeWindow)
       ) {
         return false;
@@ -310,9 +378,10 @@ export class SubagentsPanelChildren {
     }
   }
 
-  async loadMore(): Promise<void> {
-    if (this.more) {
-      await this.continuePage(this.more);
+  async loadMore(view: ChildView): Promise<void> {
+    const list = this.more[view];
+    if (list) {
+      await this.continuePage(list);
     }
   }
 
@@ -455,22 +524,29 @@ export class SubagentsPanelChildren {
         list.snapshot?.result &&
         (list.verifyThrough !== undefined || nextOffset(list) != null),
     );
-    this.more = pageable.find((list) => list.query.subagentView === "working") ?? pageable[0];
+    this.more = {};
+    for (const list of pageable) {
+      this.more[list.query.subagentView] ??= list;
+    }
     const failures = lists.filter((list) => list.error);
     const failedRead = failures.find((list) => !this.recoverablePage(list));
     this.retry = failures.find(this.recoverablePage);
     const error = failedRead?.error ?? null;
     const pageError = this.retry?.error ?? null;
+    const covering = lists.some((list) => list.missing || list.covering);
     const hasResult =
       Boolean(root.working?.snapshot?.result) &&
-      (rows.length > 0 || Boolean(root.finished?.snapshot?.result) || Boolean(pageError));
+      (rows.length > 0 ||
+        (!covering && Boolean(root.finished?.snapshot?.result)) ||
+        Boolean(pageError));
     const complete =
       !conflictingRows &&
       !error &&
       !pageError &&
-      !this.more &&
+      !pageable.length &&
       !this.appending &&
       this.branches.size === retained.size &&
+      !covering &&
       lists.every(completeWindow);
     if (complete) {
       this.revealed.clear();
@@ -480,7 +556,7 @@ export class SubagentsPanelChildren {
       hasResult,
       error,
       pageError,
-      nextPageView: this.more?.query.subagentView,
+      nextPageViews: (["working", "finished"] as const).filter((view) => this.more[view]),
       loadingMore: Boolean(this.appending) || Boolean(this.retry?.snapshot?.loading),
       loading:
         !error &&

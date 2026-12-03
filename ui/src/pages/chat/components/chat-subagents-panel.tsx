@@ -27,6 +27,7 @@ import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { PaneSessionChangeOptions } from "../chat-pane-shared.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
+import type { ChildView } from "../subagents-panel-children.ts";
 import { SubagentsPanelData, type SubagentsPanelRow } from "../subagents-panel-data.ts";
 import {
   SessionPanelGroups,
@@ -316,9 +317,9 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       data().hasCompleteRoster
         ? String(count)
         : t("chat.subagentsPanel.loadedCount", { count: String(count) });
-    const moreLabel = () =>
+    const moreLabel = (view: ChildView) =>
       t(
-        data().nextPageView === "working"
+        view === "working"
           ? "chat.subagentsPanel.showMoreWorking"
           : "chat.subagentsPanel.showMoreFinished",
       );
@@ -334,25 +335,22 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         )}
       </Show>
     );
-    const MoreRows = () => (
-      <>
-        <PageNotice />
-        <Show when={data().hasMore}>
-          <button
-            class="btn btn--sm chat-subagents__more"
-            type="button"
-            disabled={data().loadingMore}
-            onClick={() => {
-              if (data().nextPageView === "finished") {
-                setFinishedOpen(true);
-              }
-              void data().loadMore();
-            }}
-          >
-            {moreLabel()}
-          </button>
-        </Show>
-      </>
+    const MoreRows = (paging: { view: ChildView }) => (
+      <Show when={data().nextPageViews.includes(paging.view)}>
+        <button
+          class="btn btn--sm chat-subagents__more"
+          type="button"
+          disabled={data().loadingMore}
+          onClick={() => {
+            if (paging.view === "finished") {
+              setFinishedOpen(true);
+            }
+            void data().loadMore(paging.view);
+          }}
+        >
+          {moreLabel(paging.view)}
+        </button>
+      </Show>
     );
     const mobileRunning = createMemo(() =>
       props.mobile === true ? running().map(mobileItem) : [],
@@ -407,6 +405,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                         </button>
                       </div>
                     )}
+                    <PageNotice />
                     <ChatSubagentsNative
                       snapshot={data().nativeSnapshot}
                       error={data().nativeError}
@@ -416,7 +415,8 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                 empty={<Empty />}
                 hasMore={data().hasMore}
                 formatCount={formatCount}
-                more={<MoreRows />}
+                runningMore={<MoreRows view="working" />}
+                finishedMore={<MoreRows view="finished" />}
               />
             </ReadBoundary>
           </div>
@@ -431,13 +431,13 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
               emptyLoading={emptyLoading()}
               error={data().stopError}
               hasResult={data().hasResult}
-              nextPageView={data().nextPageView}
+              nextPageViews={data().nextPageViews}
               canShowEmpty={canShowEmpty()}
               formatCount={formatCount}
               pageNotice={<PageNotice />}
-              moreLabel={moreLabel()}
+              moreLabel={moreLabel}
               loadingMore={data().loadingMore}
-              onLoadMore={() => data().loadMore()}
+              onLoadMore={(view) => data().loadMore(view)}
               nativeSnapshot={data().nativeSnapshot}
               nativeError={data().nativeError}
               active={!selected() && props.presented}
@@ -484,6 +484,8 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                       running={running()}
                       finished={finished()}
                       formatCount={formatCount}
+                      runningMore={<MoreRows view="working" />}
+                      finishedMore={<MoreRows view="finished" />}
                       keyFor={(row) => row.session.key}
                       finishedId={finishedId}
                       finishedOpen={finishedOpen()}
@@ -584,7 +586,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                       }}
                     </SessionPanelGroups>
                   </Show>
-                  <MoreRows />
+                  <PageNotice />
                 </div>
               </ReadBoundary>
             </Show>

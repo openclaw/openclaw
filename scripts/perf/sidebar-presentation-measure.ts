@@ -289,8 +289,8 @@ if (sources.size || values["surge-detail"] || values["refresh-counts"]) {
         } else {
           replace("  const present = (", "  const measuredPresent = (");
           replace(
-            "    let childActivity = projection.readChildActivity(",
-            '    let childActivity = r2Task("child", () => projection.readChildActivity(',
+            "childActivity = projection.readChildActivity(",
+            'childActivity = r2Task("child", () => projection.readChildActivity(',
           );
           replace(
             "      options.excludedChildKeys ? {} : visibility?.revision,\n    );",

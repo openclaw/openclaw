@@ -82,6 +82,8 @@ export function SessionPanelGroups<Row>(props: {
   children: (row: () => Row) => JSX.Element;
   finishedOpen: boolean;
   formatCount?: (count: number) => string;
+  runningMore?: JSX.Element;
+  finishedMore?: JSX.Element;
   onToggleFinished: () => void;
   finishedId?: string;
 }) {
@@ -101,6 +103,7 @@ export function SessionPanelGroups<Row>(props: {
         {!props.running.length && (
           <div class={[`chat-${props.kind}__empty`]}>{t(`chat.${props.kind}Panel.noRunning`)}</div>
         )}
+        {props.runningMore}
       </section>
       <section class={[`chat-${props.kind}__finished`]}>
         <button
@@ -124,6 +127,7 @@ export function SessionPanelGroups<Row>(props: {
             </For>
           )}
         </div>
+        {props.finishedMore}
       </section>
     </>
   );

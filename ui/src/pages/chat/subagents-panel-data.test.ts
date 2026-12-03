@@ -1059,32 +1059,108 @@ describe("subagent roster pages and selected membership", () => {
       const published = f.changed.mock.calls.length;
       result.resolve({ session: descriptor });
       await f.when(() => f.changed.mock.calls.length > published);
-      expect(f.data.selection.target?.key !== selected.key).toBe(change !== "successor");
+      await vi.waitFor(() =>
+        expect(f.data.selection.target?.key !== selected.key).toBe(change !== "successor"),
+      );
       if (change === "successor") {
         expect(f.data.selection.target?.key).toBe(selected.key);
       }
     },
   );
 
-  it("repairs the two complete parent windows if they both miss a settling inspected worker", async () => {
+  it.each(["working", "finished"] as const)(
+    "rechecks the other window once when unselected siblings depart %s",
+    async (source) => {
+      const destination = source === "working" ? "finished" : "working";
+      const before = ["moving", "deleted"].map((id) =>
+        source === "working" ? runningChild(id) : child(id),
+      );
+      const after = source === "working" ? child("moving") : runningChild("moving");
+      const gate = createDeferred<SessionsListResult>();
+      onTestFinished(() => gate.resolve(page([after], { ts: 3 })));
+      let moved = false;
+      const reads: unknown[] = [];
+      const f = fixture(
+        ({ subagentView }) => {
+          reads.push(subagentView);
+          if (subagentView === source) {
+            return page(moved ? [] : before, { ts: moved ? 2 : 1 });
+          }
+          return moved ? gate.promise : page([], { ts: 1 });
+        },
+        () => history(after),
+      );
+      await ready(f, () => f.data.hasCompleteRoster && f.data.rows.length === 2);
+      const refreshWindow = (window: "working" | "finished") =>
+        f.sessions.refreshList({
+          ...childSessionListQuery(parentKey, window === "working" ? 100 : 10),
+          subagentView: window,
+          force: true,
+        });
+      await refreshWindow(destination);
+      reads.length = 0;
+      moved = true;
+      await refreshWindow(source);
+      expect(f.data.rows).toEqual([]);
+      expect(f.data.hasCompleteRoster).toBe(false);
+      expect(reads).toEqual([source, destination]);
+      gate.resolve(page([after], { ts: 3 }));
+      await f.when(() => f.data.hasCompleteRoster && f.data.rows.length === 1);
+      expect(view(f)?.session).toMatchObject({ key: after.key, status: after.status });
+      expect(reads).toEqual([source, destination]);
+    },
+  );
+
+  it("accepts a covering Finished read already in flight without queuing another", async () => {
+    const worker = runningChild("pending-finished");
+    const done = child("pending-finished");
+    const response = createDeferred<SessionsListResult>();
+    onTestFinished(() => response.resolve(page([done], { ts: 3 })));
+    let moved = false;
+    let finishedReads = 0;
+    const f = fixture(
+      ({ subagentView }) => {
+        if (subagentView === "working") {
+          return page(moved ? [] : [worker], { ts: moved ? 2 : 1 });
+        }
+        return ++finishedReads === 1 ? page([], { ts: 1 }) : response.promise;
+      },
+      () => history(worker),
+    );
+    await ready(f, () => f.data.hasCompleteRoster && f.data.rows.length === 1);
+    const finished = f.sessions.refreshList({
+      ...childSessionListQuery(parentKey, 10),
+      subagentView: "finished",
+      force: true,
+    });
+    await vi.waitFor(() => expect(finishedReads).toBe(2));
+    moved = true;
+    await f.sessions.refreshList({
+      ...childSessionListQuery(parentKey),
+      subagentView: "working",
+      force: true,
+    });
+    expect(f.data.hasCompleteRoster).toBe(false);
+    response.resolve(page([done], { ts: 3 }));
+    await finished;
+    await f.when(() => f.data.hasCompleteRoster && view(f)?.session.status === "done");
+    expect(finishedReads).toBe(2);
+  });
+
+  it("keeps the settling inspected worker through a shared opposite-window check", async () => {
     const worker = runningChild("handoff", { childOwnerSessionKeys: [parentKey] });
     const finished = { ...worker, status: "done" as const, hasActiveRun: false, activeRunIds: [] };
-    const descriptor = createDeferred<{ session: GatewaySessionRow }>();
-    const requested = createDeferred();
+    const covering = createDeferred<SessionsListResult>();
+    onTestFinished(() => covering.resolve(page([finished])));
     let settled = false;
     const f = fixture(
-      (params) =>
-        page(
-          params.subagentView === "working" ? (settled ? [] : [worker]) : settled ? [finished] : [],
-        ),
-      () => history(worker),
       (params) => {
-        if (params.key !== worker.key) {
-          return { session: null };
+        if (params.subagentView === "working") {
+          return page(settled ? [] : [worker]);
         }
-        requested.resolve();
-        return descriptor.promise;
+        return settled ? covering.promise : page([]);
       },
+      () => history(worker),
     );
     await ready(f, () => f.data.hasCompleteRoster && view(f)?.session.key === worker.key);
     f.data.selection.select(worker.key);
@@ -1093,23 +1169,23 @@ describe("subagent roster pages and selected membership", () => {
       subagentView: "finished",
       force: true,
     });
+    f.request.mockClear();
     settled = true;
     await f.sessions.refreshList({
       ...childSessionListQuery(parentKey),
       subagentView: "working",
       force: true,
     });
-    await requested.promise;
     expect(f.data.rows).toEqual([]);
     expect(f.data.hasCompleteRoster).toBe(false);
-    f.request.mockClear();
-    descriptor.resolve({ session: finished });
+    expect(f.request.mock.calls.some(([method]) => method === "sessions.describe")).toBe(false);
+    expect(f.data.selection.target?.key).toBe(worker.key);
+    covering.resolve(page([finished]));
     await f.when(() => f.data.hasCompleteRoster && view(f)?.session.status === "done");
     const reads = f.request.mock.calls
       .filter(([method]) => method === "sessions.list")
       .map(([, params]) => asOptionalRecord(params)?.subagentView);
-    expect(reads).toHaveLength(2);
-    expect(reads).toEqual(expect.arrayContaining(["working", "finished"]));
+    expect(reads).toEqual(["working", "finished"]);
     f.data.selection.select(null);
     expect(f.data.rows.map((row) => row.session.key)).toEqual([worker.key]);
   });
@@ -1513,7 +1589,7 @@ describe("subagent roster pages and selected membership", () => {
       );
     expect(offsets()).toEqual([]);
     expect(f.data.hasMore).toBe(true);
-    await Promise.all([f.data.loadMore(), f.data.loadMore()]);
+    await Promise.all([f.data.loadMore("finished"), f.data.loadMore("finished")]);
     expect(offsets()).toEqual([10]);
     expect(f.data.rows.map((row) => row.session.key)).toEqual([
       last.key,
@@ -1553,7 +1629,7 @@ describe("subagent roster pages and selected membership", () => {
       } else {
         finished = [child("replacement"), ...finished.slice(1)];
       }
-      await f.data.loadMore();
+      await f.data.loadMore("finished");
       expect(reads).toEqual([
         [0, 10],
         [0, 20],
@@ -1593,7 +1669,7 @@ describe("subagent roster pages and selected membership", () => {
       () => history(workers[0]!),
     );
     await ready(f, () => f.data.rows.length === 100);
-    await f.data.loadMore();
+    await f.data.loadMore("working");
     expect(f.data.error).toBeNull();
     expect(f.data.pageError).toContain("Working page timed out");
     expect(f.data.rows[0]?.canStop).toBe(true);
@@ -1642,7 +1718,7 @@ describe("subagent roster pages and selected membership", () => {
     onTestFinished(() => verification.resolve(page([])));
     await ready(f, () => f.data.rows.length === 10);
     workers = workers.slice(1, 21);
-    const continuation = f.data.loadMore();
+    const continuation = f.data.loadMore("finished");
     await received.promise;
     expect(f.data.hasCompleteRoster).toBe(false);
     verification.reject(
@@ -1731,7 +1807,7 @@ describe("subagent roster pages and selected membership", () => {
           () => f.data.rows.length === 11 && f.data.rows[0]?.session.sessionId === coord.sessionId,
         );
       }
-      await f.data.loadMore();
+      await f.data.loadMore("finished");
       expect(f.data.rows.length).toBe(13);
       settling = true;
       await f.sessions.refreshList({
@@ -1749,7 +1825,7 @@ describe("subagent roster pages and selected membership", () => {
           subagentView: "finished" as const,
         };
         await vi.waitFor(() => expect(f.sessions.listSnapshot(childQuery).result).toBeNull());
-        await f.data.loadMore();
+        await f.data.loadMore("finished");
       }
       await f.when(() => f.data.rows.length === others.length + 13);
       expect(childLimits).toEqual(offPage ? [10, 10, 20, 12] : [10, 20]);
@@ -1897,7 +1973,7 @@ describe("subagent roster pages and selected membership", () => {
       () => ({}),
     );
     await ready(f, () => f.data.rows.length === 10);
-    await f.data.loadMore();
+    await f.data.loadMore("finished");
     await f.when(() => f.data.rows.length === 20);
     const hide = () => f.data.sync({ sessionKey: parentKey, agentId: "main", presented: false });
     hide();

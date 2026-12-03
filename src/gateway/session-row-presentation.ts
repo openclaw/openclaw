@@ -88,6 +88,7 @@ type PresentationOptions = Readonly<
 
 const DEFAULT_PRESENTATION_OPTIONS: PresentationOptions = {};
 
+const INACTIVE_RUN = { active: false } as const;
 type ActiveRunStates = Map<records.Row["generation"], ReturnType<VisibleActiveSessionRunProjector>>;
 
 const sharedLists = new WeakMap<
@@ -742,7 +743,7 @@ export function prepareProjectedSessionPresentation(
     subagentDescendants,
     active,
     activeCandidate(record: Parameters<typeof active>[0]) {
-      return isExecutionCandidate(record) ? active(record) : undefined;
+      return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
     },
     sharing,
     target,

@@ -465,6 +465,55 @@ it.each([undefined, false, true])(
   },
 );
 
+it.each([undefined, false, true])(
+  "pages Finished directly while Working also has more in the %s list",
+  async (mobile) => {
+    const working = Array.from({ length: 101 }, (_, index) => child(`working-${index}`));
+    const finished = Array.from(
+      { length: 11 },
+      (_, index) =>
+        ({
+          ...child(`finished-${index}`),
+          status: "done",
+          hasActiveRun: false,
+          activeRunIds: [],
+        }) satisfies GatewaySessionRow,
+    );
+    const requests: unknown[] = [];
+    const f = mountRows(() => [], mobile, {
+      list: ({ subagentView, offset, limit }) => {
+        requests.push([subagentView, limit]);
+        return rosterPage(
+          subagentView === "working" ? working : finished,
+          Number(offset ?? 0),
+          Number(limit),
+        );
+      },
+    });
+    await f.waitForCount(openSelector(mobile), 110);
+    const controls = () =>
+      Array.from(
+        f.panel.querySelectorAll<HTMLButtonElement>(
+          ".chat-subagents__more, .subagents-desktop__more",
+        ),
+      );
+    const button = (label: string) => controls().find((item) => item.textContent === label);
+    expect(button("Show more working agents")).toBeDefined();
+    const moreFinished = button("Show more finished agents");
+    expect(moreFinished).toBeDefined();
+    moreFinished!.click();
+    await f.waitForCount(openSelector(mobile), 111);
+    expect(f.panel.querySelector(`[data-session-key="${finished[10]!.key}"]`)).not.toBeNull();
+    expect(requests).toEqual([
+      ["working", 100],
+      ["finished", 10],
+      ["finished", 20],
+    ]);
+    expect(button("Show more working agents")).toBeDefined();
+    expect(button("Show more finished agents")).toBeUndefined();
+  },
+);
+
 it("identifies a working continuation without assigning its remaining rows to Done", async () => {
   const working = Array.from({ length: 101 }, (_, index) => child(`working-${index}`));
   const pages: Array<{ offset: number; limit: number }> = [];

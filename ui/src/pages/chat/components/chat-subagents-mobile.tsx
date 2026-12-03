@@ -37,7 +37,8 @@ export type ChatSubagentsMobileListProps = {
   finishedOpen: boolean;
   hasMore: boolean;
   formatCount: (count: number) => string;
-  more: JSX.Element;
+  runningMore: JSX.Element;
+  finishedMore: JSX.Element;
   onToggleFinished: () => void;
   onOpen: (key: string) => void;
   /** Parent-owned loading/error/retry and empty feedback. */
@@ -180,6 +181,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
               </For>
             </div>
           </Show>
+          {props.runningMore}
         </section>
         <section class="chat-subagents-mobile__group">
           <button
@@ -218,9 +220,9 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
               </For>
             </Show>
           </div>
+          {props.finishedMore}
         </section>
       </Show>
-      {props.more}
     </div>
   );
 }
