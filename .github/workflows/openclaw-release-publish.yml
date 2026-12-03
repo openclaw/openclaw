@@ -2250,7 +2250,7 @@ jobs:
           # Verify every original qualified package after the child settles. Only
           # authenticated ENEEDAUTH checkpoints or operator-approved deferrals may remain unpublished.
           if [[ -n "${PREPARED_NPM_ARTIFACT:-}" ]]; then
-            node --input-type=module <<'NODE'
+            node --import tsx --input-type=module <<'NODE'
           import { main } from './.release-harness/scripts/plugin-npm-prepared-release.mjs';
           const env = process.env;
           await main(['load', '--report-capacity', 'true', '--source-sha', env.TARGET_SHA, '--selection-mode', 'all-publishable',
