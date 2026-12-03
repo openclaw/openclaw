@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
-import { withWorktreeAllocationLease } from "./allocation.js";
 import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
@@ -16,6 +16,9 @@ const inventory = vi.hoisted(() => ({
   reasons: new Map<string, WorktreeEvictionReason>(),
   failures: new Set<string>(),
   evictions: new Array<string>(),
+  pendingCount: 0,
+  beforeScan: undefined as (() => Promise<void>) | undefined,
+  beforeEvict: undefined as ((id: string) => Promise<void>) | undefined,
   unreadable: false,
 }));
 vi.mock("./registry-read.js", async (importOriginal) => ({
@@ -32,13 +35,14 @@ vi.mock("./registry-read.js", async (importOriginal) => ({
 }));
 vi.mock("./pending-slots.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./pending-slots.js")>()),
-  readWorktreeSlotCount: async () => inventory.records.length,
+  readWorktreeSlotCount: async () => inventory.records.length + inventory.pendingCount,
   readPendingWorktrees: async () => [],
 }));
 vi.mock("../../infra/git-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/git-worker.js")>()),
   runGitWorkerOperation: vi.fn(async (operation: GitWorktreeOperation) => {
     if (operation.type === "worktree.eviction-repositories") {
+      await inventory.beforeScan?.();
       return operation.input.repoRoots.map((repoRoot) => ({
         repoRoot,
         commonDir: inventory.unreadable ? undefined : "/source/.git",
@@ -64,6 +68,7 @@ vi.mock("./eviction.js", async (importOriginal) => ({
     record: victim,
     reason,
   }: Parameters<typeof evictManagedWorktree>[0]) => {
+    await inventory.beforeEvict?.(victim.id);
     inventory.evictions.push(`${victim.id}:${reason}`);
     if (inventory.failures.has(victim.id)) {
       throw new Error("synthetic removal failure");
@@ -91,13 +96,16 @@ beforeEach(() => {
   inventory.reasons.clear();
   inventory.failures.clear();
   inventory.evictions = [];
+  inventory.pendingCount = 0;
+  inventory.beforeScan = undefined;
+  inventory.beforeEvict = undefined;
   inventory.unreadable = false;
   vi.clearAllMocks();
 });
 
-const owner = (maxCount: number) =>
+const owner = (maxCount: number, environment = env) =>
   createWorktreeCapacityOwner({
-    env,
+    env: environment,
     getConfig: () => ({ worktreeMaxCount: maxCount }),
   });
 
@@ -127,9 +135,9 @@ it("evicts merged, cumulative squash, then oldest protected manual work, retaini
     limitsSatisfied: false,
     protectionReasons: { "live-refused": 1 },
   });
-  await expect(
-    withWorktreeAllocationLease({ env }, (guard) => owner(1).admit(guard)),
-  ).rejects.toThrow(/cap 1.*owner-live.*worktreeMaxCount/);
+  await expect(owner(1).withAllocation({ env }, (guard) => owner(1).admit(guard))).rejects.toThrow(
+    /cap 1.*owner-live.*worktreeMaxCount/,
+  );
 });
 
 it("does no Git classification below the cap and stops after freeing the requested slot", async () => {
@@ -171,4 +179,118 @@ it("keeps unreadable idle repositories eligible instead of inventing mutual depe
     removed: ["unreadable-first", "unreadable-second"],
     limitsSatisfied: true,
   });
+});
+
+it("admits the first waiter before the next purge and shares the scan across independent callers", async ({
+  signal,
+}) => {
+  inventory.records = [
+    record("left-source", 0),
+    record("right-source", 1),
+    record("first-idle", 2),
+    record("second-idle", 3),
+    record("extra-idle", 4),
+  ];
+  // An unrelated producer owns a pending slot already. It keeps counting during this drain.
+  inventory.pendingCount = 1;
+  inventory.live.add("left-source");
+  inventory.live.add("right-source");
+  const scanned = createDeferred();
+  const release = createDeferred();
+  inventory.beforeScan = async () => {
+    scanned.resolve();
+    await release.promise;
+  };
+  const secondEviction = createDeferred();
+  const releaseSecond = createDeferred();
+  inventory.beforeEvict = async (id) => {
+    if (id === "second-idle") {
+      secondEviction.resolve();
+      await releaseSecond.promise;
+    }
+  };
+  const cancel = new AbortController();
+  const jobs: Promise<void>[] = [];
+  const allocate = (name: string, requestSignal = signal) => {
+    const environment = { ...env };
+    const capacity = owner(6, environment);
+    const contended = createDeferred();
+    let refused = false;
+    jobs.push(
+      capacity.withAllocation(
+        {
+          env: environment,
+          signal: requestSignal,
+          commitGuard: () => {
+            if (refused) {
+              contended.resolve();
+            }
+          },
+        },
+        async (guard) => {
+          try {
+            await capacity.admit(guard);
+          } catch (error) {
+            refused = true;
+            throw error;
+          }
+          inventory.records.push(record(name, 5));
+        },
+      ),
+    );
+    return contended.promise;
+  };
+  try {
+    void allocate("left");
+    await withinTest(scanned.promise, signal);
+    await withinTest(allocate("right"), signal);
+    await withinTest(allocate("canceled", AbortSignal.any([signal, cancel.signal])), signal);
+    const failure = expect(jobs[2]).rejects.toThrow("request canceled");
+    cancel.abort(new Error("request canceled"));
+    await withinTest(failure, signal);
+    expect(inventory.evictions).toEqual([]);
+    release.resolve();
+    await withinTest(secondEviction.promise, signal);
+    expect(inventory.records.filter((r) => r.id === "left" || r.id === "right")).toHaveLength(1);
+    expect(inventory.evictions).toEqual(["first-idle:idle-age"]);
+    releaseSecond.resolve();
+    await withinTest(Promise.all(jobs.slice(0, 2)), signal);
+  } finally {
+    release.resolve();
+    releaseSecond.resolve();
+    await Promise.allSettled(jobs);
+  }
+  expect(inventory.evictions).toEqual(["first-idle:idle-age", "second-idle:idle-age"]);
+  expect(inventory.records.map(({ id }) => id).toSorted()).toEqual([
+    "extra-idle",
+    "left",
+    "left-source",
+    "right",
+    "right-source",
+  ]);
+  expect(runGitWorkerOperation).toHaveBeenCalledExactlyOnceWith(
+    {
+      type: "worktree.eviction-repositories",
+      input: { repoRoots: ["/source"], includeHeads: false },
+    },
+    expect.anything(),
+  );
+});
+
+it("ranks only at high-water and preserves partial progress when leases block the low-water target", async () => {
+  const records = Array.from({ length: 32 }, (_, i) => record("checkout-" + i, i));
+  const protectedIds = records.slice(15).map(({ id }) => id);
+  inventory.records = records.slice(0, -1);
+  inventory.live = new Set(protectedIds);
+  expect(await cleanup(32)).toMatchObject({ removed: [], limitsSatisfied: true });
+  expect(runGitWorkerOperation).not.toHaveBeenCalled();
+
+  inventory.records = records;
+  const result = await cleanup(32);
+  expect(result).toMatchObject({
+    removed: Array.from({ length: 15 }, (_, i) => "checkout-" + i),
+    limitsSatisfied: true,
+    protectionReasons: { "live-refused": 17 },
+  });
+  expect(inventory.records.map(({ id }) => id)).toEqual(protectedIds);
 });

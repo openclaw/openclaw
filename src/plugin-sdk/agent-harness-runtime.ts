@@ -91,7 +91,7 @@ export const execPolicy = Object.freeze({ resolveExecModePolicy, minSecurity, ma
  * Renders the Watched Sessions prompt block for plugin-owned harness prompts.
  * Harness runtimes that assemble their own instruction layers (e.g. Codex)
  * must surface the same watched-session facts as the embedded prompt, or the
- * model keeps refusing cross-session questions on those runtimes (openclaw#114797).
+ * model keeps refusing cross-session questions on those runtimes.
  * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function buildWatchedSessionsHarnessContext(params: {
@@ -168,6 +168,7 @@ export type {
 export {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessPreflightError,
+  AgentHarnessRuntimeUpdateRequiredError,
   AgentHarnessSessionCleanupError,
   AgentHarnessSessionSupersededError,
 } from "../agents/harness/errors.js";
@@ -369,6 +370,7 @@ export {
 export { buildHarnessVisibleReplyGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 export { buildCredentialSafetyPrompt } from "../agents/credential-safety-prompt.js";
 export { buildAgentHarnessBasePrompt } from "../agents/system-prompt-harness-base.js";
+export { compactCatalogForSkillRead } from "../agents/system-prompt-skills.js";
 export { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 export { normalizeQuestionTimeoutSeconds } from "../agents/tools/ask-user-tool-normalization.js";
 export { resolveAttemptFsWorkspaceOnly } from "../agents/embedded-agent-runner/run/attempt-prompt-helpers.js";

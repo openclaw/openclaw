@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -34,6 +35,8 @@ const GENERIC_PROVIDER_INTERNAL_ERROR_USER_MESSAGE =
 
 export const MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE =
   "OpenClaw transport error: malformed_streaming_fragment";
+export const POSSIBLE_TOOL_SIDE_EFFECTS_NOTE =
+  "Note: some tool actions may have already been executed — please verify before retrying.";
 export const CONTEXT_OVERFLOW_ERROR_MESSAGE =
   "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
@@ -41,27 +44,67 @@ const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
 
 type ErrorPayload = Record<string, unknown>;
 
+// One sentence for every surface: the Control UI has Reset chat, channels have /reset.
 const PROVIDER_PRECAUTION_NOTICE =
-  "Chat stopped as a precaution. Review the findings in chat before continuing.";
+  "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
 // Older transcripts retain only the error code, so this copy is a live producer too.
 const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
+export const PROVIDER_CYBER_POLICY_NOTICE =
+  "The provider stopped this reply under its cybersecurity policy. Check any tool results first.";
 const PROVIDER_REFUSAL_NOTICE_RE =
   /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
 
 /** Recognize canonical display copy, not refusal or retry authority. */
 export function isProviderRefusalNoticeText(text: string): boolean {
+  const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+  const notice = text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
   return (
-    text === PROVIDER_PRECAUTION_NOTICE ||
-    text === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
-    PROVIDER_REFUSAL_NOTICE_RE.test(text)
+    text === PROVIDER_CYBER_POLICY_NOTICE ||
+    notice === PROVIDER_PRECAUTION_NOTICE ||
+    notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
+    PROVIDER_REFUSAL_NOTICE_RE.test(notice)
   );
+}
+
+/** User-facing copy for the exact provider code; never use it for retry decisions. */
+export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
+  return errorCode === "cyber_policy" ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+}
+
+/** Public lifecycle projections must not replace a sender-facing title with its private diagnostic. */
+export function resolvePublicLifecycleErrorNotice(
+  data:
+    | {
+        errorNotice?: unknown;
+        errorObservation?: unknown;
+        summaryAsTitle?: unknown;
+        providerAuthoredErrorNotice?: unknown;
+      }
+    | undefined,
+): { text: string; source: "policy" | "provider" | "host" } | undefined {
+  const policy = formatProviderCyberPolicyText(
+    asOptionalRecord(data?.errorObservation)?.providerErrorCode,
+  );
+  if (policy) {
+    return { text: policy, source: "policy" };
+  }
+  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+    ? {
+        text: data.errorNotice,
+        source: data.providerAuthoredErrorNotice === true ? "provider" : "host",
+      }
+    : undefined;
 }
 
 export function formatProviderRefusalText(message: {
   diagnostics?: unknown;
   errorCode?: unknown;
 }): string | undefined {
+  const cyberPolicy = formatProviderCyberPolicyText(message.errorCode);
+  if (cyberPolicy) {
+    return cyberPolicy;
+  }
   const refusal = Array.isArray(message.diagnostics)
     ? message.diagnostics.find(
         (diagnostic) => asOptionalRecord(diagnostic)?.type === "provider_refusal",
@@ -182,6 +225,32 @@ export function isGenericProviderInternalError(raw: string): boolean {
   );
 }
 
+/** Reads a direct bad-request envelope only, not proxy attempts or diagnostic details. */
+export function readPrimaryApiErrorCode(raw?: string): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const response = extractErrorHttpStatus(raw);
+  if (response && response.code !== 400) {
+    return undefined;
+  }
+  const candidate = response?.rest ?? raw.trim();
+  // The transport may append this presentation suffix after projecting the body.
+  const body = candidate.replace(
+    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
+    "",
+  );
+  if (!body.startsWith("{") || !body.endsWith("}")) {
+    return undefined;
+  }
+  const code = asOptionalRecord(safeParseJsonRecord(body)?.error)?.code;
+  return typeof code === "number" && Number.isSafeInteger(code)
+    ? String(code)
+    : typeof code === "string"
+      ? code
+      : undefined;
+}
+
 export function parseApiErrorInfo(raw?: string) {
   const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
@@ -251,7 +320,7 @@ export function formatRawAssistantErrorForUi(raw?: string): string {
   }
 
   if (isCloudflareOrHtmlErrorPage(trimmed)) {
-    return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the Control UI or run `openclaw logs --follow`.";
+    return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
   }
 
   const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
@@ -272,7 +341,7 @@ export function formatRawAssistantErrorForUi(raw?: string): string {
 }
 
 const CONNECTION_FAILED_MESSAGE =
-  "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.";
+  "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 const TRANSPORT_ERRORS = [
   {
     code: /\beconnrefused\b/i,
@@ -283,7 +352,7 @@ const TRANSPORT_ERRORS = [
     code: /\beconnreset\b|\beconnaborted\b|\benetreset\b|\bepipe\b/i,
     phrases: /socket hang up|connection reset|connection aborted/i,
     message:
-      "Lost the connection to the AI service. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+      "Lost the connection to the AI service. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
   },
   {
     code: /\benotfound\b|\beai_again\b|\benetunreach\b|\behostunreach\b|\behostdown\b/i,
@@ -295,6 +364,7 @@ const TRANSPORT_ERRORS = [
 
 export function isKnownTransportErrorCode(value: string): boolean {
   return (
+    value === "UND_ERR_BODY_TIMEOUT" ||
     TRANSPORT_ERRORS.some(({ code }) => code.exec(value)?.[0] === value) ||
     inspectTlsCertificateError({ code: value })?.code === value
   );

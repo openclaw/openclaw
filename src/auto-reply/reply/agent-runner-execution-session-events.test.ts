@@ -81,7 +81,7 @@ describe("ordinary session event execution", () => {
     async (runtime, { signal, onTestFinished }) => {
       const queue = createQueueCase({ cap: 1 }, 2);
       onTestFinished(() => {
-        clearFollowupQueue(queue.key);
+        clearFollowupQueue(queue.key, "reset");
       });
       const completion = createFollowupRun({
         inputProvenance: { kind: "internal_system", sourceTool: "exec" },
@@ -139,8 +139,8 @@ describe("ordinary session event execution", () => {
       expect(failures).toEqual([]);
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
-      expect(prompt).toContain("[Queue overflow]");
-      expect(prompt).not.toContain(completion.prompt);
+      // The overflowed exec completion keeps its full output.
+      expect(prompt).toContain(completion.prompt);
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");
@@ -288,15 +288,16 @@ describe("ordinary session event execution", () => {
       };
       using acquire = vi.spyOn(cronInference, "prepareCronRunInference");
       acquire.mockResolvedValue({
-        runParams: {
+        runParams: () => ({
           authProfileId: "scheduled-profile",
           authProfileIdSource: "auto",
           authProfileBinding,
           allowAuthProfileFallback: false,
           onSuccessfulAuthProfile,
-        },
+        }),
         runtimeSessionEntry: (entry) => entry,
         assertCandidate,
+        assertCurrent: () => assertCurrent(),
         resolveCliAuthProfile: vi.fn(async () => "scheduled-profile"),
         dispose,
       });
@@ -347,6 +348,54 @@ describe("ordinary session event execution", () => {
     },
   );
 
+  it("lets a cross-provider CLI fallback select its own account, not the recorded one", async () => {
+    const automation = createScheduledAutomation();
+    automation.job.inferenceBinding = {
+      version: 1,
+      provider: "openai",
+      profileId: "openai:primary",
+      authorizationId: "a".repeat(64),
+      authRequirement: "api-key",
+      source: "user",
+    };
+    // Admission selects the recorded account for the run; the CLI fallback is on another provider.
+    const followupRun = createFollowupRun({
+      scheduledAutomation: automation,
+      authProfileId: "openai:primary",
+      authProfileIdSource: "user",
+    });
+    useCliFallback(followupRun);
+    using acquire = vi.spyOn(cronInference, "prepareCronRunInference");
+    acquire.mockResolvedValue({
+      runParams: () => ({
+        scheduledLiveProviderAuth: true,
+        authProfileId: undefined,
+        authProfileIdSource: undefined,
+      }),
+      runtimeSessionEntry: (entry) => entry,
+      assertCandidate: vi.fn(),
+      assertCurrent: vi.fn(),
+      resolveCliAuthProfile: async (provider, _recorded, live) => {
+        expect(provider).toBe("claude-cli");
+        return await live();
+      },
+      dispose: vi.fn(),
+    });
+    state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+      // The recorded openai account never reaches the Claude CLI selection.
+      expect(params.authProfileId).not.toBe("openai:primary");
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+
+    expect(result.outcome, JSON.stringify(result.outcome)).toMatchObject({
+      kind: "settled",
+      status: "ok",
+    });
+    expect(state.runCliAgentMock).toHaveBeenCalledOnce();
+  });
+
   it("resolves a session job's candidates on its captured runtime, not the row's override", async () => {
     const automation = createScheduledAutomation();
     automation.job.inferenceBinding = {
@@ -364,13 +413,14 @@ describe("ordinary session event execution", () => {
     const assertCandidate = vi.fn();
     using acquire = vi.spyOn(cronInference, "prepareCronRunInference");
     acquire.mockResolvedValue({
-      runParams: {
+      runParams: () => ({
         authProfileId: "scheduled-profile",
         authProfileIdSource: "auto",
         allowAuthProfileFallback: false,
-      },
+      }),
       runtimeSessionEntry,
       assertCandidate,
+      assertCurrent: vi.fn(),
       resolveCliAuthProfile: vi.fn(async () => "scheduled-profile"),
       dispose: vi.fn(),
     });
@@ -382,7 +432,7 @@ describe("ordinary session event execution", () => {
     });
 
     expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
-    expect(runtimeSessionEntry).toHaveBeenCalledWith(rowEntry);
+    expect(runtimeSessionEntry).toHaveBeenCalledWith(rowEntry, "anthropic");
     expect(assertCandidate).toHaveBeenCalledWith("anthropic", false, "openclaw");
     expect(state.runCliAgentMock).not.toHaveBeenCalled();
   });

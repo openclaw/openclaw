@@ -1,3 +1,5 @@
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import {
   runOutsidePreparedModelRuntimePluginGenerationScope,
   scopePreparedModelRuntimeLease,
@@ -8,6 +10,7 @@ import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withPluginRetentionOwner } from "../../plugins/plugin-retention-diagnostics.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import {
   runOutsidePluginRuntimeGenerationScope,
   withPluginRuntimeGenerationScope,
@@ -28,6 +31,10 @@ import {
 export async function runPreparedReply(
   inputParams: RunPreparedReplyParams,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  if (inputParams.opts?.scheduledAutomation?.beforeModelRun?.(inputParams.provider) === false) {
+    inputParams.typing.cleanup();
+    return undefined;
+  }
   return withPluginRetentionOwner(
     { agentId: inputParams.agentId, sessionKey: inputParams.sessionKey },
     () => runPreparedReplyWithOwner(inputParams),
@@ -68,6 +75,7 @@ async function runPreparedReplyWithOwner(
       acquireAgentRunPreparedModelRuntime(
         {
           config: dispatchRuntime.config,
+          readPolicyConfig: dispatchRuntime.readPolicyConfig,
           agentId: dispatchRuntime.agentId,
           agentDir: dispatchRuntime.agentDir,
           allowGatewaySubagentBinding: true,
@@ -117,7 +125,23 @@ async function executePreparedReplyContext(
   context: Extract<Awaited<ReturnType<typeof prepareReplyRunContext>>, { kind: "ready" }>,
   readAdmissionConfig: () => OpenClawConfig,
 ) {
-  const admission = await prepareReplyRunAdmission(context);
+  const { params, thinkingRuntime } = context;
+  const preparedModelProfile = prepareCandidateModelProfile({
+    provider: params.provider,
+    modelId: params.model,
+    wireModelId: findModelInCatalog(
+      params.modelState.allowedModelCatalog,
+      params.provider,
+      params.model,
+    )?.id,
+    runtime: thinkingRuntime,
+    policy: resolveProviderModelProfilePolicy({ provider: params.provider }),
+    previous: params.preparedModelProfile,
+  });
+  const admission = await prepareReplyRunAdmission({
+    ...context,
+    params: { ...params, preparedModelProfile },
+  });
   return admission.kind === "reply"
     ? admission.reply
     : executePreparedReplyRun(admission, readAdmissionConfig);

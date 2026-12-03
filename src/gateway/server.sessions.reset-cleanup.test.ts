@@ -543,7 +543,7 @@ test("sessions.reset closes a spawned ACP child that lives in a different agent 
   testState.agentConfig = { systemAgent: { agentId: "main" } };
   for (const [agentId, sessionKey, sessionId, mode] of [
     ["main", "agent:main:main", "sess-main", "persistent"],
-    ["codex", "agent:codex:acp:cross-store-child", "sess-codex-child", "oneshot"],
+    ["codex", "agent:codex:acp:cross-store-child", "sess-codex-child", "persistent"],
   ] as const) {
     await writeSessionStore({
       agentId,
@@ -596,7 +596,7 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     "agent:main:unrelated-acp-child",
     "agent:main:acp-grandchild",
   ]) {
-    seedAcp(sessionKey, { runtimeSessionName: `runtime:${sessionKey}`, mode: "oneshot" });
+    seedAcp(sessionKey, { runtimeSessionName: `runtime:${sessionKey}` });
   }
 
   // All children must enter cancellation before any is released.
@@ -635,7 +635,7 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
     }
     const reset = await resetPromise;
     expect(reset.ok).toBe(true);
-    // Direct-child cleanup (#68916) must neither orphan children nor cascade to peers/grandchildren.
+    // Direct-child cleanup must neither orphan children nor cascade to peers/grandchildren.
     expect(closedAcpKeys()).toEqual(
       expect.arrayContaining([
         "agent:main:main",
@@ -653,6 +653,61 @@ test("sessions.reset closes child ACP runtimes concurrently so stuck children do
       release();
     }
     await resetPromise.catch(() => {});
+  }
+});
+
+test("sessions.reset prepares finished one-shot ACP children fresh without cancelling or closing them", async () => {
+  const prepareFreshSession = installAcpRuntimeBackendWithFreshSession();
+  const finished = Array.from({ length: 10 }, (_, index) => `agent:main:acp-oneshot-${index}`);
+  const [running, persistent] = ["agent:main:acp-running", "agent:main:acp-persistent"];
+  await seedMainSession(
+    Object.fromEntries(
+      [...finished, running, persistent].map((key) => [
+        key.slice("agent:main:".length),
+        sessionStoreEntry(`sess-${key}`, { spawnedBy: "agent:main:main" }),
+      ]),
+    ),
+  );
+  seedAcp("agent:main:main");
+  for (const key of [...finished, running]) {
+    seedAcp(key, { runtimeSessionName: `runtime:${key}`, mode: "oneshot" });
+  }
+  seedCanonicalAcpSessionMeta({
+    sessionKey: running,
+    meta: { ...readAcpSessionEntry({ sessionKey: running })!.acp!, state: "running" },
+  });
+  seedAcp(persistent, { runtimeSessionName: `runtime:${persistent}` });
+  // Every counted mock takes the ACP target as its first argument.
+  const callsFor = (mock: { mock: { calls: unknown } }, key: string) =>
+    (mock.mock.calls as Array<[{ sessionKey?: string }]>).filter(
+      ([request]) => request.sessionKey === key,
+    ).length;
+
+  for (const round of [1, 2]) {
+    acpManagerMocks.cancelSession.mockClear();
+    acpManagerMocks.closeSession.mockClear();
+    prepareFreshSession.mockClear();
+    expect((await resetMainSession()).ok).toBe(true);
+    // A finished one-shot child keeps its fresh-session preparation and pending identity, so its
+    // next turn starts a new conversation; it gets no cancel or close (each starts an agent).
+    for (const key of finished) {
+      expect([
+        callsFor(acpManagerMocks.cancelSession, key),
+        callsFor(acpManagerMocks.closeSession, key),
+        callsFor(prepareFreshSession, key),
+        readAcpSessionEntry({ sessionKey: key })?.acp?.identity?.state,
+      ]).toEqual([0, 0, round === 1 ? 1 : 0, "pending"]);
+    }
+    if (round === 1) {
+      for (const key of [running, persistent]) {
+        expect([
+          callsFor(acpManagerMocks.cancelSession, key),
+          callsFor(acpManagerMocks.closeSession, key),
+          callsFor(prepareFreshSession, key),
+          readAcpSessionEntry({ sessionKey: key })?.acp?.identity?.state,
+        ]).toEqual([1, 1, 1, "pending"]);
+      }
+    }
   }
 });
 

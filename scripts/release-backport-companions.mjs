@@ -140,16 +140,34 @@ function pullRequestNumbers(body) {
   );
 }
 
-function commitsMentioning(range, numbers) {
+function commitsMentioning(range, references) {
   const commits = new Set();
-  for (const number of numbers) {
-    const output = git(["log", "--format=%H%x00", "--fixed-strings", `--grep=#${number}`, range], {
-      allowEmpty: true,
-    });
+  for (const reference of references) {
+    const isSha = /^[a-f0-9]{40}$/u.test(reference);
+    const output = git(
+      [
+        "log",
+        "--format=%H%x00",
+        "--fixed-strings",
+        "--regexp-ignore-case",
+        `--grep=${isSha ? reference.slice(0, 7) : reference}`,
+        range,
+      ],
+      { allowEmpty: true },
+    );
     for (const sha of output
       .split("\0")
       .map((value) => value.trim())
       .filter(Boolean)) {
+      // Seven-character or longer whole tokens are evidence, not dependency closure.
+      if (
+        isSha &&
+        ![...commitBody(sha).matchAll(/\b[a-f0-9]{7,40}\b/giu)].some((match) =>
+          reference.startsWith(match[0].toLowerCase()),
+        )
+      ) {
+        continue;
+      }
       commits.add(sha);
     }
   }
@@ -290,7 +308,14 @@ export function analyzeBackportCompanions({ baseline, candidate, scanEnd, select
       commitRecord(commit, new Set(paths)),
     );
     const prNumbers = pullRequestNumbers(commitBody(sha));
-    const laterPrMentions = commitsMentioning(range, prNumbers).map((commit) => ({
+    const laterPrMentions = commitsMentioning(
+      range,
+      prNumbers.map((number) => `#${number}`),
+    ).map((commit) => ({
+      sha: commit,
+      subject: commitSummary(commit),
+    }));
+    const laterShaMentions = commitsMentioning(range, [sha]).map((commit) => ({
       sha: commit,
       subject: commitSummary(commit),
     }));
@@ -302,6 +327,7 @@ export function analyzeBackportCompanions({ baseline, candidate, scanEnd, select
       entries,
       laterSamePath,
       laterPrMentions,
+      laterShaMentions,
     };
   });
 
@@ -339,8 +365,125 @@ export function analyzeBackportCompanions({ baseline, candidate, scanEnd, select
   };
 }
 
+function logRecords(range) {
+  return git(["log", "--format=%H%x1f%ct%x1f%B%x1e", range])
+    .split("\x1e")
+    .map((record) => record.trim())
+    .filter(Boolean)
+    .map((record) => {
+      const [sha, time, message] = record.split("\x1f");
+      return { sha, time: Number(time), message, subject: message.split("\n", 1)[0] };
+    });
+}
+
+function shaTokens(message) {
+  return [...message.matchAll(/\b[a-f0-9]{7,40}\b/giu)].map((match) => match[0].toLowerCase());
+}
+
+function assessFollowUp({ recorded, pick, correction, candidate, carried }) {
+  if (!recorded) {
+    return { disposition: "lead", evidence: "reference only" };
+  }
+  const changed = (from, paths) =>
+    git(["diff", "--name-only", "-z", from, candidate, "--", ...paths]);
+  const paths = entryPaths(changedEntries(correction));
+  if (paths.length && !changed(correction, paths)) {
+    return {
+      disposition: carried ? "carried" : "present-equivalent",
+      evidence: "candidate has the corrected files",
+    };
+  }
+  if (recorded.disposition !== "missing") {
+    const affected = [...paths, ...entryPaths(changedEntries(pick))];
+    if (affected.length && changed(recorded.sha, affected)) {
+      return {
+        disposition: "unresolved",
+        evidence: "affected files changed since review; reassess this correction",
+      };
+    }
+  }
+  return { disposition: recorded.disposition, evidence: recorded.reason };
+}
+
+export function findPickFollowUps({ candidate, scanEnd }) {
+  const candidateSha = resolveCommit(candidate, "candidate");
+  const scanEndSha = resolveCommit(scanEnd, "scan end");
+  const baseSha = git(["merge-base", candidateSha, scanEndSha]).trim();
+  const picks = new Map();
+  const decisions = new Map();
+  for (const commit of logRecords(baseSha + ".." + candidateSha).toReversed()) {
+    for (const m of commit.message.matchAll(/^\(cherry picked from commit ([a-f0-9]{40})\)$/gmu)) {
+      picks.set(m[1], commit);
+    }
+    for (const m of commit.message.matchAll(
+      /^Backport-companion: ([a-f0-9]{40}) ([a-f0-9]{40}) (carried|present-equivalent|missing|not-applicable) (\S[^\n]*)$/gmu,
+    )) {
+      const rows = decisions.get(m[2]) ?? new Map();
+      rows.set(m[1], { sha: commit.sha, disposition: m[3], reason: m[4] });
+      decisions.set(m[2], rows);
+    }
+  }
+  const upstreamCommits = logRecords(baseSha + ".." + scanEndSha);
+  const byPr = new Map();
+  const byPrefix = new Map();
+  for (const source of picks.keys()) {
+    const prefix = source.slice(0, 7);
+    byPrefix.set(prefix, [...(byPrefix.get(prefix) ?? []), source]);
+  }
+  for (const { sha, subject } of upstreamCommits) {
+    const pr = /\(#(\d+)\)$/u.exec(subject)?.[1];
+    if (pr && picks.has(sha)) {
+      byPr.set(pr, [...(byPr.get(pr) ?? []), sha]);
+    }
+  }
+  const followUps = [];
+  for (const { sha, time, subject, message } of upstreamCommits) {
+    const reviewed = decisions.get(sha);
+    const sources = new Set([
+      ...(reviewed?.keys() ?? []),
+      ...shaTokens(message).flatMap((token) =>
+        (byPrefix.get(token.slice(0, 7)) ?? []).filter((source) => source.startsWith(token)),
+      ),
+      ...pullRequestNumbers(message).flatMap((pr) => byPr.get(pr) ?? []),
+    ]);
+    for (const source of sources) {
+      const pick = picks.get(source);
+      const recorded = reviewed?.get(source);
+      if (!pick || source === sha || (!recorded && time < pick.time)) {
+        continue;
+      }
+      const result = assessFollowUp({
+        recorded,
+        pick: pick.sha,
+        correction: sha,
+        candidate: candidateSha,
+        carried: picks.has(sha),
+      });
+      followUps.push({ sha, subject, source, pick: pick.sha, ...result });
+    }
+  }
+  return {
+    scanEndSha,
+    pickCount: picks.size,
+    followUps,
+    blocked: followUps.some(
+      (row) => row.disposition === "missing" || row.disposition === "unresolved",
+    ),
+  };
+}
+
+export function formatPickFollowUps(report) {
+  return [
+    `Pick follow-ups at ${short(report.scanEndSha)} (${report.pickCount} picks):`,
+    ...report.followUps.map(
+      (row) =>
+        `- ${row.disposition}: ${short(row.sha)} ${row.subject} (source ${short(row.source)}): ${row.evidence}`,
+    ),
+  ].join("\n");
+}
+
 function parseArgs(argv) {
-  const options = { selected: [], json: false };
+  const options = { selected: [], json: false, check: false };
   let packageManagerSeparator = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -348,8 +491,8 @@ function parseArgs(argv) {
       packageManagerSeparator = true;
       continue;
     }
-    if (arg === "--json") {
-      options.json = true;
+    if (arg === "--check" || arg === "--json") {
+      options[arg.slice(2)] = true;
       continue;
     }
     if (["--baseline", "--candidate", "--scan-end", "--selected"].includes(arg)) {
@@ -366,9 +509,14 @@ function parseArgs(argv) {
     }
     throw new Error(`unknown argument: ${arg}`);
   }
-  if (!options.baseline || !options.scanend || options.selected.length === 0) {
+  const followUps = !options.baseline && options.selected.length === 0 && options.candidate;
+  if (
+    !options.scanend ||
+    (options.check && !followUps) ||
+    (!followUps && (!options.baseline || options.selected.length === 0))
+  ) {
     throw new Error(
-      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]",
+      "usage: release-backport-companions --baseline <ref> --scan-end <ref> --selected <commit> [--selected <commit>...] [--candidate <ref>] [--json]\n       release-backport-companions --candidate <ref> --scan-end <ref> [--json] [--check]",
     );
   }
   return {
@@ -377,6 +525,7 @@ function parseArgs(argv) {
     scanEnd: options.scanend,
     selected: options.selected,
     json: options.json,
+    check: options.check,
   };
 }
 
@@ -418,6 +567,7 @@ function formatMarkdown(report) {
       )}`,
       `- Later same-path commits: ${formatList(item.laterSamePath.map((commit) => `\`${short(commit.sha)}\` ${commit.subject}`))}`,
       `- Later PR-number mentions: ${formatList(item.laterPrMentions.map((commit) => `\`${short(commit.sha)}\` ${commit.subject}`))}`,
+      `- Later commit-SHA mentions: ${formatList(item.laterShaMentions.map((commit) => `\`${short(commit.sha)}\` ${commit.subject}`))}`,
     );
   }
   lines.push("", "## Existing companion candidates");
@@ -437,6 +587,16 @@ function formatMarkdown(report) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
+  if (options.selected.length === 0) {
+    const report = findPickFollowUps(options);
+    if (options.check && report.blocked) {
+      process.exitCode = 1;
+    }
+    process.stdout.write(
+      `${options.json ? JSON.stringify(report, null, 2) : formatPickFollowUps(report)}\n`,
+    );
+    return;
+  }
   const report = analyzeBackportCompanions(options);
   process.stdout.write(
     options.json ? `${JSON.stringify(report, null, 2)}\n` : formatMarkdown(report),

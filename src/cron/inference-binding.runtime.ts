@@ -21,14 +21,14 @@ import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { workerInferencePlacement } from "../gateway/worker-environments/inference-placement.js";
-import { type CronInferenceBinding, describeCronInferenceBinding } from "./inference-binding.js";
+import type { CronInferenceBinding } from "./inference-binding.js";
 import { resolveCronCandidateExecution } from "./isolated-agent/candidate-execution.js";
 import {
   resolveCronModelSelection,
   resolveCronModelSelectionOwner,
 } from "./isolated-agent/model-selection.js";
 
-/** Capture a current owner; null means an explicit, validated native CLI account selection. */
+/** Capture a current owner; null means a validated configured-key or native CLI selection. */
 export async function captureCronInferenceBinding(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -213,7 +213,16 @@ export async function captureCronInferenceBinding(params: {
     if (attempt?.kind !== "profile") {
       // A configured key keeps the job unbound, the same rule its runs follow.
       const source = attempt?.plan.credentialSource;
-      if (source?.kind === "direct" && !isConfiguredKeyAuthSource(source)) {
+      if (isConfiguredKeyAuthSource(source)) {
+        const { runtime } = resolveExecution(params.runtimeSessionEntry);
+        if (params.recordedRuntime && params.recordedRuntime !== runtime) {
+          throw new Error(
+            `The automation runs on runtime ${params.recordedRuntime}, which is unavailable for this account; the edit would move it to runtime ${runtime}.`,
+          );
+        }
+        return null;
+      }
+      if (source?.kind === "direct") {
         throw new Error(
           "Automation requires a stored inference account or a key in the environment or provider config. Select an account with model@profile.",
         );
@@ -283,12 +292,18 @@ export async function captureCronInferenceBinding(params: {
   }
 }
 
-/** Reacquire the same owner, including its live revocation and replacement checks. */
+/**
+ * Reacquire the recorded account's current owner, including its live revocation checks. A
+ * profile signed in again keeps the job: its new authorization serves the run. Returns nothing
+ * when the profile is gone (removed, signed out, or expired with nothing to refresh): the run
+ * then selects its account the way a chat turn does. Other refusals, such as a state database
+ * lifecycle change, can pass at the next occurrence and are thrown.
+ */
 export async function acquireCronInferenceAuthorization(params: {
   binding: CronInferenceBinding;
   cfg: OpenClawConfig;
   agentDir: string;
-}) {
+}): Promise<AuthProfileAuthorization | undefined> {
   let authority: AuthProfileAuthorization | undefined;
   try {
     authority = await captureAuthProfileAuthorization({
@@ -297,23 +312,20 @@ export async function acquireCronInferenceAuthorization(params: {
       cfg: params.cfg,
       assertCurrent() {},
     });
-    if (authority.authorizationId !== params.binding.authorizationId) {
-      throw new Error(
-        `Automation inference ${describeCronInferenceBinding(params.binding)} was replaced. Explicitly select an authorized account again.`,
-      );
-    }
     authority.assertCurrent();
     return authority;
   } catch (error) {
     authority?.dispose();
-    // The shared authorization owner names its retired error for MCP callers; say what an
-    // automation lost instead.
+    if (error instanceof AuthProfileAuthorizationError && error.accountGone) {
+      return undefined;
+    }
+    // The shared owner names its retired error for MCP callers; say what an automation lost.
     if (
       error instanceof AuthProfileAuthorizationError &&
       error.code === "MCP_AUTHORIZATION_RETIRED"
     ) {
       throw new Error(
-        `Automation inference ${describeCronInferenceBinding(params.binding)} was removed or signed out. Explicitly select an authorized account again.`,
+        `Automation could not confirm account ${params.binding.profileId}. The next run checks it again.`,
         { cause: error },
       );
     }

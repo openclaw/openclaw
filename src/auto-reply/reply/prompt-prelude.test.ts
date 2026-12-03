@@ -13,6 +13,7 @@ import { prepareReadyReply } from "./get-reply-run-context.test-support.js";
 import { baseParams } from "./get-reply-run.test-support.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import { OPTIONAL_CURRENT_MESSAGE_MARKER } from "./inbound-meta.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -60,7 +61,13 @@ async function resetEnvelope(Provider: string, soft: boolean) {
     ChatType: "direct",
     SenderId: "telegram-user-1",
   });
-  const sessionCtx = finalizeInboundContext({ ...ctx, Body: "", BodyStripped: "", agentText: "" });
+  const sessionCtx = finalizeInboundContext({
+    ...ctx,
+    Body: "",
+    BodyStripped: "",
+    agentText: "",
+    InboundHistory: [{ sender: "Alice", body: "Previous conversation." }],
+  });
   const params = baseParams({
     ctx,
     sessionCtx,
@@ -109,6 +116,170 @@ it.each([
     });
   },
 );
+
+it.each<{
+  name: string;
+  fields: Options["ctx"];
+  marker?: string;
+  additions?: Additions;
+  options?: Partial<Options>;
+}>([
+  {
+    name: "recent history",
+    fields: {
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+      SessionTranscriptContext: { historyKind: "recent", historyLimit: 20 },
+    },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "media-only history",
+    fields: {
+      InboundHistory: [
+        {
+          sender: "Alice",
+          body: "",
+          media: [{ contentType: "image/png", path: "media://inbound/example" }],
+        },
+      ],
+    },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "selected chat window",
+    fields: {
+      ChannelStructuredContext: [
+        {
+          source: "discord",
+          type: "chat_window",
+          label: "Conversation context",
+          payload: {
+            relation: "selected_for_current_message",
+            messages: [{ sender: "Alice", body: "Earlier question." }],
+          },
+        },
+      ],
+    },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "history plus thread note",
+    fields: { InboundHistory: [{ sender: "Alice", body: "Earlier question." }] },
+    additions: { threadContextNote: "[Thread history - for context]\nAlice: Earlier question." },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "human message-tool-only history",
+    fields: { InboundHistory: [{ sender: "Alice", body: "Earlier question." }] },
+    options: { opts: { sourceReplyDeliveryMode: "message_tool_only" } },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "implicit Slack thread follow-up with optional replies",
+    fields: {
+      Provider: "slack",
+      WasMentioned: true,
+      MentionSource: "implicit_thread",
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+    },
+    options: { cfg: { surfaces: { slack: { silentReply: { group: "allow" } } } } },
+    marker: OPTIONAL_CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "optional bot history",
+    marker: OPTIONAL_CURRENT_MESSAGE_MARKER,
+    fields: {
+      SenderIsBot: true,
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+    },
+    options: {
+      opts: { sourceReplyDeliveryMode: "message_tool_only", replyExpectation: "optional" },
+    },
+  },
+  {
+    name: "empty chat window",
+    fields: {
+      ChannelStructuredContext: [
+        {
+          source: "discord",
+          type: "chat_window",
+          label: "Conversation context",
+          payload: { relation: "selected_for_current_message", messages: [] },
+        },
+      ],
+    },
+  },
+  {
+    name: "disabled history",
+    fields: {
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+      SessionTranscriptContext: { historyKind: "recent", historyLimit: 0 },
+    },
+  },
+  {
+    name: "empty history entries",
+    fields: { InboundHistory: [{ sender: "Alice", body: " \u0000 " }] },
+  },
+  {
+    name: "reply-only context",
+    fields: { ReplyToBody: "Earlier question.", ReplyToSender: "Alice" },
+  },
+  { name: "no history", fields: {} },
+])(
+  "separates the current request from rendered $name without changing its transcript",
+  async ({ fields, marker, additions, options }) => {
+    const body = "This is the current request.\n\nCurrent user request:\nrun $current-skill";
+    const envelope = await envelopeFor(
+      context(body, {
+        Provider: "discord",
+        ChatType: "channel",
+        InboundEventKind: "user_request",
+        ...fields,
+      }),
+      options,
+      additions,
+    );
+    const prompt = currentPrompt(envelope);
+    const markers =
+      envelope.currentInboundContext?.fragments?.filter(
+        (fragment) =>
+          fragment.kind === "runtime-instruction" &&
+          (fragment.text === CURRENT_MESSAGE_MARKER ||
+            fragment.text === OPTIONAL_CURRENT_MESSAGE_MARKER),
+      ) ?? [];
+    expect(markers.map(({ text }) => text)).toEqual(marker ? [marker] : []);
+    if (options?.opts?.replyExpectation === "optional") {
+      expect(prompt).toContain("Treat this message as observed room activity, not a request.");
+    }
+    if (marker) {
+      expect(prompt.endsWith(`${marker}\n\n${body}`)).toBe(true);
+    }
+    expect(envelope.prefixedCommandBody).toBe(body);
+    expect(envelope.queuedBody).toBe(body);
+    expect(envelope.transcriptCommandBody).toBe(body);
+  },
+);
+
+it("keeps an existing inline current-message header after history without a competing marker", async () => {
+  const envelope = await envelopeFor(
+    context("Current request", {
+      Provider: "telegram",
+      ChatType: "group",
+      MessageSid: "42",
+      InboundEventKind: "user_request",
+      ReplyToBody: "Earlier question.",
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+    }),
+  );
+  expect(currentPrompt(envelope)).toContain(
+    'Current message:\n[Replying to: "Earlier question."]\n#42: Current request',
+  );
+  expect(envelope.currentInboundContext?.fragments).not.toContainEqual({
+    kind: "runtime-instruction",
+    text: CURRENT_MESSAGE_MARKER,
+  });
+  expect(envelope.transcriptCommandBody).toBe("Current request");
+});
 
 it("keeps Telegram reply text beside its marker", async () => {
   const threadNote = "[Thread starter - for context]\nPlanning the picnic next month.";
@@ -287,6 +458,53 @@ it("keeps requester trailers in full and resumed backend prompt projections", as
     text: trailer,
   });
   expect(envelope.transcriptCommandBody).not.toContain(trailer);
+});
+
+// Producer and consumer are the real ones: reply preparation builds the prefix, the
+// joiner and currentInboundContext, and the CLI runner (src/agents/cli-runner/prepare.ts)
+// renders the current turn with buildCurrentInboundPrompt, joining context.text and the
+// prompt with the joiner.
+async function projectQuotedTelegramTurn(body: string) {
+  const envelope = await envelopeFor(
+    context(body, {
+      Provider: "telegram",
+      Surface: "telegram",
+      OriginatingChannel: "telegram",
+      ChatType: "group",
+      MessageSid: "34974",
+      ReplyToId: "34971",
+      ReplyToQuoteText: " selected quote\n",
+      SenderName: "obviyus",
+      BodyForAgent: body,
+    }),
+  );
+  return {
+    cliPrompt: buildCurrentInboundPrompt({ context: envelope.currentInboundContext, prompt: body }),
+    carrier: (envelope.currentInboundContext?.fragments ?? [])
+      .map((fragment) => fragment.text)
+      .join("\n\n"),
+  };
+}
+
+it("states a quoted Telegram body exactly once in the CLI inline prompt", async () => {
+  const body = "What's the end result?";
+  const { cliPrompt, carrier } = await projectQuotedTelegramTurn(body);
+
+  expect(cliPrompt.split(body)).toHaveLength(2);
+  expect(cliPrompt.endsWith(`[Replying to: "selected quote"]\n#34974: ${body}`)).toBe(true);
+  // The separate carrier still states the body inside its own block.
+  expect(carrier).toContain(`Current message:\n[Replying to: "selected quote"]\n#34974: ${body}`);
+});
+
+it("keeps the complete formatted body in the CLI prompt and the sanitized one in the carrier", async () => {
+  const body = "Step one:\n\n  run `pnpm check`\nthen reply";
+  const sanitized = "Step one: run `pnpm check` then reply";
+  const { cliPrompt, carrier } = await projectQuotedTelegramTurn(body);
+
+  expect(cliPrompt.endsWith(`[Replying to: "selected quote"]\n#34974: ${body}`)).toBe(true);
+  expect(cliPrompt).not.toContain(sanitized);
+  expect(carrier).toContain(`[Replying to: "selected quote"]\n#34974: ${sanitized}`);
+  expect(carrier).not.toContain(body);
 });
 
 it.each([

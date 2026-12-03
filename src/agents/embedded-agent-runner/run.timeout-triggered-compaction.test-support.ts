@@ -42,7 +42,9 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
     const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
     const state = await createOpenClawTestState({ label: "run.timeout-triggered-compaction" });
     const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-    setRuntimeConfigSnapshot({});
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { model: { primary: "anthropic/test-model" } } },
+    });
     fixture = state;
     return { state, setRuntimeConfigSnapshot };
   }
@@ -96,11 +98,19 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
         }),
       );
     mockedCompactDirect.mockResolvedValueOnce(compacted(successor));
+    const onAgentEvent = vi.fn();
 
     const result = await runEmbeddedAgent({
       ...session.runParams,
       messageChannel: "slack",
       currentThreadTs: "thread-1",
+      onAgentEvent,
+    });
+
+    // Channel progress shows the retry while the compacted request runs.
+    expect(onAgentEvent).toHaveBeenCalledWith({
+      stream: "run_status",
+      data: expect.objectContaining({ phase: "retrying", reason: "timeout" }),
     });
 
     expect(mockedRunEmbeddedAttempt.mock.calls[1]?.[0]).toMatchObject({
@@ -113,6 +123,7 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
       sessionId: session.runParams.sessionId,
       tokenBudget: 200_000,
       force: true,
+      reason: "timeout",
       compactionTarget: "budget",
       runtimeContext: {
         trigger: "timeout_recovery",

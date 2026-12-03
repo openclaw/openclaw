@@ -23,12 +23,10 @@ import { withClientVoiceSessionSettlement } from "../../../talk/client-voice-ses
 import {
   captureClientVoiceSessionSource,
   type ClientVoiceSessionSource,
-} from "../../../talk/client-voice-session-source.js";
-import {
-  ensureClientVoiceAgentSessionEntry,
   captureClientVoiceSessionWriter,
   type ClientVoiceSessionWriter,
-} from "../../../talk/client-voice-session-write.js";
+} from "../../../talk/client-voice-session-source.js";
+import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-session-write.js";
 import {
   closeClientVoiceSession,
   closeStaleClientVoiceSessions,
@@ -62,6 +60,7 @@ import {
   buildRealtimeInstructions,
   buildRealtimeVoiceLaunchOptions,
   buildTalkRealtimeConfig,
+  resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
   resolveTalkClientLaunchError,
 } from "../session-config.js";
@@ -163,6 +162,16 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
+    const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
+      providerCapabilities,
+      "browser-session",
+    );
+    if (brain === "none" && effectiveBrain !== "none") {
+      return rejectRequest(
+        ErrorCodes.INVALID_REQUEST,
+        'This realtime provider requires brain="agent-consult"',
+      );
+    }
     if (wantsGatewayControl && providerCapabilities?.supportsGatewayControl !== true) {
       return rejectRequest(
         ErrorCodes.UNAVAILABLE,
@@ -187,17 +196,15 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       await restoreTalkSessionTarget(request, target, replacement?.source(target).assertCurrent);
       const initialItems = await readTalkRealtimeInitialItems(target, assertTargetCurrent);
       assertTargetCurrent();
-      const controlSource =
-        providerCapabilities?.handlesAgentConsult === true ? "delegation" : "transcript";
       const tools =
-        providerCapabilities?.supportsToolCalls === false
+        effectiveBrain === "none" || providerCapabilities?.supportsToolCalls === false
           ? []
           : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL];
       if (wantsCameraFrames && tools.length > 0) {
         tools.push(REALTIME_VOICE_DESCRIBE_VIEW_TOOL);
       }
       const instructions =
-        controlSource === "delegation"
+        controlSource !== "transcript"
           ? normalizeOptionalString(providerInstructions)
           : buildRealtimeInstructions(providerInstructions);
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
@@ -305,7 +312,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         context,
         sessionTarget: target,
         ownerConnId,
-        authority: resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+        authority: resolveTalkAgentConsultAuthority(client),
         runAuthority,
         getVoiceSessionId: () => activeVoiceSessionId,
         getVoiceSessionSource: () => (logicalSessionCreated ? voiceSessionSource : undefined),
@@ -435,7 +442,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         providerConfig: resolution.providerConfig,
         instructions,
         initialItems,
-        runAgentConsult: gatewayControlOwner.runAgentConsult,
+        ...(effectiveBrain === "none"
+          ? {}
+          : { runAgentConsult: gatewayControlOwner.runAgentConsult }),
         ...controlRequest,
         ...(tools.length > 0 ? { tools } : {}),
         ...launchOptions,
@@ -520,6 +529,11 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
           replacement?.assertCurrent(target);
           gatewayControlOwner.assertOpen();
           const initialVoiceSource = captureClientVoiceSessionSource(agentId);
+          await initialVoiceSource.prepare();
+          sessionMutationCommitGuard?.();
+          sessionMutationAuthorization?.assertTargetCurrent({ ...sessionTarget, ensuredSessionId });
+          replacement?.assertCurrent(target);
+          gatewayControlOwner.assertOpen();
           voiceSessionSource = initialVoiceSource;
           // Recovering 6h-abandoned calls (and retrying their digests) is not on the
           // start path; running it inline would delay use of time-sensitive provider

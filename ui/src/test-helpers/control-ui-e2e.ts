@@ -268,7 +268,7 @@ export {
 // Pause an installed virtual clock slightly ahead of its current time so
 // elapsed time advances only through clock.runFor/fastForward. Without this,
 // page.clock.install() keeps ticking at real-time rate, and slow runners break
-// assertions that a virtual deadline has or has not elapsed yet (#115187). The
+// assertions that a virtual deadline has or has not elapsed yet. The
 // headroom keeps the pauseAt target ahead of the still-ticking clock between
 // the Date.now() read and the pause; jumping to it fires nothing relevant.
 export async function pauseVirtualClock(page: Page): Promise<void> {
@@ -736,6 +736,20 @@ function installControlUiMockGateway(
     {
       rows: canonicalSessionRows,
       mainKey: scenario.mainSessionKey,
+      models: scenario.models,
+      hasMessages: (row) => {
+        if (typeof row.key !== "string") {
+          return undefined;
+        }
+        // Inspect the configured initial read without advancing wire-response sequences.
+        for (const method of ["chat.startup", "chat.history"]) {
+          const { value } = responseFixtures.select(method, { sessionKey: row.key }, false);
+          if (isRecord(value) && Array.isArray(value.messages)) {
+            return value.messages.length > 0 || value.hasMore === true;
+          }
+        }
+        return chatHistoryMessages(row.key).length > 0;
+      },
     },
     isRecord,
   );
@@ -1571,8 +1585,8 @@ function installControlUiMockGateway(
       case "agent.identity.get":
         return {
           agentId: scenario.assistantAgentId,
-          avatar: "",
-          avatarStatus: "none",
+          avatar: scenario.assistantAvatar,
+          avatarStatus: scenario.assistantAvatarStatus,
           name: scenario.assistantName,
         };
       case "agents.list":
@@ -1580,7 +1594,7 @@ function installControlUiMockGateway(
           agents: [
             {
               id: scenario.defaultAgentId,
-              identity: { name: scenario.assistantName },
+              identity: { name: scenario.assistantName, avatar: scenario.assistantAvatar },
               ...(scenario.agentModel ? { model: { primary: scenario.agentModel } } : {}),
               name: scenario.assistantName,
               ...(scenario.workspace ? { workspace: scenario.workspace } : {}),
@@ -1812,6 +1826,14 @@ function installControlUiMockGateway(
         return groupsPayload();
       case "sessions.groups.defaults":
         return groupDefaultsPayload();
+      case "sessions.groups.create": {
+        groupsState.names = normalizedGroupNames([
+          ...groupsState.names,
+          isRecord(params) ? params.name : undefined,
+        ]);
+        persistGroupsState();
+        return { ok: true, ...groupsPayload() };
+      }
       case "sessions.groups.put": {
         groupsState.names = normalizedGroupNames(isRecord(params) ? params.names : undefined);
         if (isRecord(params) && Array.isArray(params.sectionOrder)) {
@@ -2379,9 +2401,7 @@ function installControlUiMockGateway(
       isViteHmr ||
       scenario.webSocketPassthroughPrefixes.some((prefix) => resolvedUrl.startsWith(prefix))
     ) {
-      return protocols === undefined
-        ? new NativeWebSocket(resolvedUrl)
-        : new NativeWebSocket(resolvedUrl, protocols);
+      return new NativeWebSocket(resolvedUrl, protocols);
     }
     return new MockWebSocket(resolvedUrl);
   };
@@ -2460,4 +2480,3 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         : "production",
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

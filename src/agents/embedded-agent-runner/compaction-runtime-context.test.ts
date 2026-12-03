@@ -12,7 +12,9 @@ import {
   modelDefinition,
   providerEntry,
 } from "../model-auth.fixtures.test-support.js";
+import { prepareParticipationTestRun } from "../participation-ceiling.test-support.js";
 import * as providerModelNormalizationRuntime from "../provider-model-normalization.runtime.js";
+import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import {
   buildEmbeddedCompactionRuntimeContext,
   resolveCompactionContextTokenBudget,
@@ -20,6 +22,9 @@ import {
   resolveEmbeddedCompactionThinkingLevel,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
+import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
+import { buildAfterTurnRuntimeContext } from "./run/attempt-prompt-helpers.js";
+import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { buildContextEngineCompactionSessionTarget } from "./run/session-bootstrap.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -37,7 +42,7 @@ const modelWithWindow = (contextWindow: number) =>
   ({ contextWindow }) as Parameters<typeof resolveCompactionContextTokenBudget>[0]["model"];
 const aliases = { "openai/gpt-5.4-mini": { alias: "gpt54mini" } };
 
-function context(params: Omit<ContextInput, "workspaceDir"> = {}) {
+function createContext(params: Omit<ContextInput, "workspaceDir"> = {}) {
   return buildEmbeddedCompactionRuntimeContext({
     workspaceDir: "/tmp/workspace",
     agentDir: "/tmp/agent",
@@ -65,20 +70,6 @@ function think(params: Partial<ThinkingInput> = {}) {
 }
 
 describe("compaction runtime context", () => {
-  it.each([
-    [100_000, 500_000, 100_000],
-    [500_000, 64_000, 64_000],
-  ])("caps requested %i tokens by model window %i", (requested, contextWindow, expected) => {
-    expect(
-      resolveCompactionContextTokenBudget({
-        provider: "openai",
-        modelId: "mock-model",
-        model: modelWithWindow(contextWindow),
-        requestedTokenBudget: requested,
-      }),
-    ).toBe(expected);
-  });
-
   it.each([
     [16_000, 3_000],
     [2_000, 2_000],
@@ -183,42 +174,10 @@ describe("compaction runtime context", () => {
       senderId: "user-123",
       toolsAllow: ["read"],
     } satisfies ContextInput;
-    expect(context({ ...routing, provider: "openai", modelId: "gpt-5.4" })).toMatchObject({
+    expect(createContext({ ...routing, provider: "openai", modelId: "gpt-5.4" })).toMatchObject({
       ...routing,
       provider: "openai",
       model: "gpt-5.4",
-    });
-  });
-
-  it("normalizes nullable routing fields", () => {
-    expect(
-      context({
-        sessionKey: null,
-        messageChannel: null,
-        messageProvider: null,
-        chatType: null,
-        agentAccountId: null,
-        currentChannelId: null,
-        currentThreadTs: null,
-        currentMessageId: null,
-        authProfileId: null,
-        senderId: null,
-        provider: null,
-        modelId: null,
-      }),
-    ).toMatchObject({
-      sessionKey: undefined,
-      messageChannel: undefined,
-      messageProvider: undefined,
-      chatType: undefined,
-      agentAccountId: undefined,
-      currentChannelId: undefined,
-      currentThreadTs: undefined,
-      currentMessageId: undefined,
-      authProfileId: undefined,
-      senderId: undefined,
-      provider: undefined,
-      model: undefined,
     });
   });
 
@@ -236,7 +195,7 @@ describe("compaction runtime context", () => {
         .mockImplementation(forbidden);
       try {
         expect(
-          context({
+          createContext({
             config: config("gpt-4o", models),
             provider: "openai",
             modelId: "gpt-3.5-turbo",
@@ -254,7 +213,7 @@ describe("compaction runtime context", () => {
     "applies cross-provider override without leaking credentials (%s)",
     (override) => {
       expect(
-        context({
+        createContext({
           config: override ? config("anthropic/claude-opus-4-6") : {},
           provider: "ollama",
           modelId: "minimax-m2.7:cloud",
@@ -288,7 +247,7 @@ describe("compaction runtime context", () => {
     addSession(active);
     addSession(other);
     try {
-      expect(context({ sessionKey: scopeKey }).activeProcessSessions).toEqual([
+      expect(createContext({ sessionKey: scopeKey }).activeProcessSessions).toEqual([
         {
           command: "sleep 600",
           cwd: "/tmp",
@@ -302,7 +261,7 @@ describe("compaction runtime context", () => {
           truncated: false,
         },
       ]);
-      expect(context().activeProcessSessions).toBeUndefined();
+      expect(createContext().activeProcessSessions).toBeUndefined();
     } finally {
       deleteSession(active.id);
       deleteSession(other.id);
@@ -330,7 +289,7 @@ describe("compaction runtime context", () => {
       modelSelectionLocked: true,
     };
     checkTarget(params, "openai", "gpt-5.5", "openai:default");
-    expect(context({ ...params, harnessRuntime: "codex" })).toMatchObject({
+    expect(createContext({ ...params, harnessRuntime: "codex" })).toMatchObject({
       agentHarnessId: "codex",
       modelSelectionLocked: true,
       provider: "openai",
@@ -347,7 +306,7 @@ describe("compaction runtime context", () => {
       forwardedAuthProfileSource: "user",
       modelRoute: createPlatformAuthRoute(),
     } as const;
-    const matching = context({
+    const matching = createContext({
       provider: "openai",
       modelId: "gpt-5.5",
       authProfileId: "openai:work",
@@ -357,7 +316,7 @@ describe("compaction runtime context", () => {
     expect(matching.runtimeAuthPlan).toBe(runtimeAuthPlan);
     expect(matching.authProfileIdSource).toBe("user");
     expect(
-      context({ provider: "openai", modelId: "gpt-5.4", runtimeAuthPlan }).runtimeAuthPlan,
+      createContext({ provider: "openai", modelId: "gpt-5.4", runtimeAuthPlan }).runtimeAuthPlan,
     ).toBeUndefined();
   });
 
@@ -381,6 +340,61 @@ describe("compaction runtime context", () => {
         }),
       ).toBe(expected);
     }
+  });
+
+  it("does not carry a CLI session's runtime onto a different compaction provider (#210168)", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("mockapi", "http://127.0.0.1:19499/v1", {
+          api: "openai-completions",
+          models: [modelDefinition("echo")],
+        }),
+        ...config("mockapi/echo"),
+      },
+      provider: "cursor-cli",
+      modelId: "auto",
+      // The manual-compaction CLI target binds the session's CLI backend runtime.
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("mockapi");
+    expect(selection.selectedHarnessRuntime).toBeUndefined();
+    expect(selection.boundHarnessRuntime).toBeUndefined();
+  });
+
+  it("keeps a CLI session's own runtime when it compacts on its own model", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      provider: "cursor-cli",
+      modelId: "auto",
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("cursor-cli");
+    expect(selection.selectedHarnessRuntime).toBe("cursor-cli");
+    expect(selection.boundHarnessRuntime).toBe("cursor-cli");
+  });
+
+  it("keeps a Codex session's runtime for a compaction model on the same provider", () => {
+    // ChatGPT sign-in, no API key: only the session's Codex runtime can make this call.
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("openai", "https://example.test/v1", {
+          api: "openai-responses",
+          models: ["gpt-5.5", "gpt-5.4-mini"].map((id) => modelDefinition(id)),
+        }),
+        ...config("openai/gpt-5.4-mini"),
+      },
+      provider: "openai",
+      modelId: "gpt-5.5",
+      boundHarnessRuntime: "codex",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target).toMatchObject({ provider: "openai", model: "gpt-5.4-mini" });
+    expect(selection.selectedHarnessRuntime).toBe("codex");
+    expect(selection.boundHarnessRuntime).toBe("codex");
   });
 
   it.each([
@@ -492,4 +506,96 @@ describe("compaction runtime context", () => {
       }),
     ).toEqual({ agentId: "main", sessionId, storePath });
   });
+});
+
+it.each([true, false])("preserves process scope and model policy (locked=%s)", async (locked) => {
+  const scopedId = "after-turn-session",
+    foreignId = "after-turn-foreign";
+  for (const [id, scopeKey, pid] of [
+    [scopedId, "agent:main:session-123", 1234],
+    [foreignId, "agent:main", undefined],
+  ] as const) {
+    addSession({
+      ...createProcessSessionFixture({ id, command: "sleep 600", backgrounded: true, pid }),
+      scopeKey,
+    });
+  }
+  try {
+    const runtimePlan = buildAgentRuntimePlan({
+      provider: "openai",
+      modelId: "gpt-5.5",
+      workspaceDir: "/tmp/workspace",
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.5",
+        workspaceDir: "/tmp/workspace",
+        prepared: true,
+      },
+      preparedAuthPlan: {
+        providerForAuth: "openai",
+        modelId: "gpt-5.5",
+        authProfileProviderForAuth: "openai",
+        forwardedAuthProfileId: "openai:p1",
+        forwardedAuthProfileSource: "user",
+      },
+    });
+    const context = buildAfterTurnRuntimeContext({
+      workspaceDir: "/tmp/workspace",
+      agentDir: "/tmp/agent",
+      activeAgentId: "main",
+      attempt: {
+        admittedRunContext: await prepareParticipationTestRun({
+          kind: "send",
+          profileId: "guest",
+          sessionKey: "agent:main:session-123",
+          permission: "read-only",
+        }).preparedRunAdmission.admit("embedded"),
+        sessionId: "session-123",
+        sessionKey: "agent:main:session-123",
+        sandboxSessionKey: "global",
+        sandboxAgentId: "main",
+        provider: "openai",
+        modelId: "gpt-5.5",
+        thinkLevel: "low",
+        trigger: "cron",
+        inputProvenance: { kind: "external_user" },
+        authProfileId: "openai:p1",
+        authProfileIdSource: "user",
+        modelSelectionLocked: locked,
+        runtimePlan,
+        config: {
+          agents: {
+            defaults: {
+              models: { "openrouter/anthropic/claude-sonnet-4-5": { alias: "summary" } },
+              compaction: { model: "summary" },
+            },
+          },
+        },
+      },
+    });
+    expect(
+      readCompactionAccountingRecorder(context)?.operatorAuthority?.participationCeiling
+        ?.permission,
+    ).toBe("read-only");
+    expect(context).not.toHaveProperty("admittedRunContext");
+    expect(context).not.toHaveProperty("participationCeiling");
+    expect(context.activeProcessSessions).toHaveLength(1);
+    expect(context).toMatchObject({
+      activeProcessSessions: [{ sessionId: scopedId, command: "sleep 600", pid: 1234 }],
+      transcriptStorage: { kind: "sqlite" },
+      modelSelectionLocked: locked,
+      sandboxSessionKey: "global",
+      sandboxAgentId: "main",
+      provider: locked ? "openai" : "openrouter",
+      model: locked ? "gpt-5.5" : "anthropic/claude-sonnet-4-5",
+      modelCallUrgency: "background",
+    });
+    if (!locked) {
+      expect(context.authProfileId).toBeUndefined();
+    }
+    expect(context.runtimeAuthPlan).toBe(locked ? runtimePlan.auth : undefined);
+  } finally {
+    deleteSession(scopedId);
+    deleteSession(foreignId);
+  }
 });

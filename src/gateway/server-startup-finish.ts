@@ -19,7 +19,7 @@ import {
   buildGatewayReloadPlan,
   listConfigReloadRefinementPrefixes,
 } from "./config-reload-plan.js";
-import { controlUiPluginPolicyKey } from "./control-ui-plugin-policy.js";
+import { isCustomPluginUiEnabled } from "./control-ui-plugin-policy.js";
 import { GATEWAY_EVENTS } from "./events.js";
 import { startOpenClawIdPeopleEvents } from "./openclaw-id/people-events.js";
 import {
@@ -129,6 +129,17 @@ export async function finishGatewayStartup(params: {
   } = runtime;
   const databaseStartupAdmission = getAgentDatabaseStartupAdmission();
   const databasePreparationReady = createDeferredCore();
+  const scheduleSessionFactsBackfill =
+    minimalTestGateway || opts.updateCanary
+      ? undefined
+      : (
+          await import("./server-startup-session-migration.js")
+        ).createGatewaySessionFactsBackfillScheduler({
+          scheduler: runtime.scheduler,
+          signal: runtime.connectionWork.signal,
+          waitForReady: () => kernel.startupMethodsReady,
+          log,
+        });
   const getReadiness = runtime.createHttpTransportOptions().getReadiness;
   const { attachGatewayWsConnectionHandler } = await startupTrace.measure(
     "gateway.ws-imports",
@@ -183,6 +194,7 @@ export async function finishGatewayStartup(params: {
         context: gatewayRequestContext,
         preparationReady: databasePreparationReady.promise,
         waitForPostReadyWork: params.waitForPostReadyWork,
+        scheduleSessionFactsBackfill,
         getConfig: getRuntimeConfig,
         getPluginRegistry: () => pluginRuntime.registry,
         getPluginMetadataSnapshot,
@@ -387,13 +399,10 @@ export async function finishGatewayStartup(params: {
       ? []
       : await startupTrace.measure("runtime.worker-pool-metrics", collectGatewayWorkerPoolMetrics)),
   ]);
-  if (getReadiness().ready) {
-    startupTrace.mark("ready");
-    logGatewayReady(
-      { getReadiness, log },
-      opts.updateCanary ? "candidate gateway ready; autonomous sidecars suppressed" : undefined,
-    );
-  }
+  await logGatewayReady(
+    { getReadiness, log, startupTrace, isClosing: () => lifecycle.closePreludeStarted },
+    opts.updateCanary,
+  );
   finishGatewayRestartTrace("restart.ready", collectGatewayProcessMemoryUsageMb());
   if (opts.updateCanary) {
     // Copied queues and jobs must not resume; the canary owns only startup probes.
@@ -457,7 +466,7 @@ export async function finishGatewayStartup(params: {
   if (tlsRenewal) {
     registerGatewayLifetimeSidecars(tlsRenewal);
   }
-  let appliedPluginUiPolicy = controlUiPluginPolicyKey(gatewayPluginConfigAtStart);
+  let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
   const configReloaderParams: Parameters<typeof startManagedGatewayConfigReloader>[0] = {
     scheduler: runtime.scheduler,
     onReloadEnabledChange: tlsRenewal?.setEnabled,
@@ -569,20 +578,24 @@ export async function finishGatewayStartup(params: {
       for (const nodeSession of runtime.nodeRegistry.refreshRuntimePolicy(nextConfig)) {
         refreshConnectedNodeSurfaceCaches({ context: gatewayRequestContext, nodeSession });
       }
+      // Preset persistence needs managed write preflight after this publication releases
+      // its secrets lock. The service's queue and stop handle own this reconciliation.
+      void runtime.openclawIdService.reconcileRuntimePolicy().catch((error: unknown) => {
+        logReload.warn(`OpenClaw ID policy reconciliation failed: ${String(error)}`);
+      });
       const reconciled = await Promise.allSettled([
         runtime.hostDesktopService.reconcileRuntimePolicy(),
-        runtime.openclawIdService.reconcileRuntimePolicy(),
         runtime.gatewayComputerService.reconcileRuntimePolicy(),
         workerEnvironmentService?.reconcileDesktopPolicy(),
         runtime.nodeDesktopService.reconcileRuntimePolicy(),
         runtimeState.discovery?.update({ mdnsMode: nextConfig.discovery?.mdns?.mode }),
         (async () => {
-          const nextPluginUiPolicy = controlUiPluginPolicyKey(nextConfig);
-          if (nextPluginUiPolicy !== appliedPluginUiPolicy) {
+          const customPluginUiEnabled = isCustomPluginUiEnabled(nextConfig);
+          if (customPluginUiEnabled !== appliedCustomPluginUiEnabled) {
             const { listControlUiPluginCatalog } = await import("./control-ui-plugin-assets.js");
             const catalog = await listControlUiPluginCatalog();
             broadcast("plugins.controlUi.changed", { revision: catalog.revision });
-            appliedPluginUiPolicy = nextPluginUiPolicy;
+            appliedCustomPluginUiEnabled = customPluginUiEnabled;
           }
         })(),
       ]);
@@ -637,6 +650,7 @@ export async function finishGatewayStartup(params: {
       isClosing: () => lifecycle.closePreludeStarted,
       waitForPostReadyWork: params.waitForPostReadyWork,
       startupMaintenance: runtime,
+      scheduleSessionFactsBackfill,
       startMaintenance: () =>
         earlyRuntime.startMaintenance(activeWorkInspectors, resolvePluginGatewayContext),
       applyMaintenance: async (maintenance) => {

@@ -1,35 +1,38 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import {
-  sliceUtf16Safe,
-  truncateUtf16Safe,
-  truncateWithMarker,
-} from "@openclaw/normalization-core/utf16-slice";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
+import { readUserProfileGitHubIdentity } from "../../state/user-profile-list.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
 import { formatAgentEnvelopeTimestamp } from "../envelope.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
-import {
-  formatContextJsonBlock,
-  MAX_CONTEXT_JSON_STRING_CHARS,
-  neutralizeMarkdownFences,
-  selectInboundHistoryContext,
-} from "./channel-prompt-context.js";
+import { formatContextJsonBlock, selectInboundHistoryContext } from "./channel-prompt-context.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
+import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
+import {
+  MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS,
+  normalizePromptMetadataString,
+  normalizePromptMetadataStringArray,
+  sanitizePromptBody,
+  sanitizeTranscriptText,
+  truncateBodyHeadTail,
+} from "./inbound-meta.text.js";
 
-const MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS = 500;
 const MAX_ACTIVE_GOAL_OBJECTIVE_CHARS = 200;
+export const OPTIONAL_CURRENT_MESSAGE_MARKER =
+  "[Current message - only respond if you have something useful to add]";
+
 const ACTIVE_GOAL_CONTEXT_PREFIX = "Active goal: ";
 const ACTIVE_GOAL_CONTEXT_SUFFIX =
-  " — advance; keep active until fully achieved; block only after the same blocker on 3 consecutive turns; after update_goal, provide the requested visible final.";
+  " — Advance until fully achieved. Block immediately when a confirmed authorization limit prevents a required action and no meaningful authorized work remains. For other blockers, require the same blocker on 3 consecutive turns with no meaningful progress possible. After update_goal, give the requested visible final.";
 const INBOUND_SOURCE_MODALITIES = new Set(["text", "voice", "audio", "image", "video", "document"]);
 
 export function formatActiveGoalContext(sessionEntry?: SessionEntry): string | undefined {
@@ -72,7 +75,9 @@ function refreshActiveGoalContextText(
   if (!activeGoalContext) {
     return retained.join("\n\n");
   }
-  const markerIndex = retained.lastIndexOf(CURRENT_MESSAGE_MARKER);
+  const markerIndex = retained.findLastIndex(
+    (block) => block === CURRENT_MESSAGE_MARKER || block === OPTIONAL_CURRENT_MESSAGE_MARKER,
+  );
   // A thread marker can precede a separate inline current-message header.
   const anchorIndex =
     markerIndex >= 0
@@ -119,10 +124,6 @@ export function refreshActiveGoalContext(
   };
 }
 
-function normalizePromptMetadataString(value: unknown): string | undefined {
-  return normalizeOptionalString(value)?.replaceAll("\u0000", "") || undefined;
-}
-
 function normalizePromptMediaPath(value: unknown): string | undefined {
   const mediaPath = normalizePromptMetadataString(value);
   if (!mediaPath) {
@@ -159,52 +160,6 @@ function normalizePromptMediaPath(value: unknown): string | undefined {
     return undefined;
   }
   return toInboundMediaPath(path.posix.basename(normalized));
-}
-
-function normalizePromptMetadataStringArray(value: string[] | undefined): string[] | undefined {
-  const normalized = value
-    ?.map(normalizePromptMetadataString)
-    .filter((entry): entry is string => Boolean(entry));
-  return normalized?.length ? normalized : undefined;
-}
-
-function sanitizePromptBody(value: unknown): string | undefined {
-  return typeof value === "string" ? value.replaceAll("\u0000", "") || undefined : undefined;
-}
-
-const HEAD_TAIL_OMISSION_MARKER = "…[omitted]…";
-
-// Retain actionable tail content within the downstream JSON string cap.
-function truncateBodyHeadTail(body: string): string {
-  if (body.length <= MAX_CONTEXT_JSON_STRING_CHARS) {
-    return body;
-  }
-  const available = MAX_CONTEXT_JSON_STRING_CHARS - HEAD_TAIL_OMISSION_MARKER.length;
-  const headChars = Math.floor(available * 0.6);
-  const tailChars = available - headChars;
-  const head = truncateUtf16Safe(body, headChars);
-  const tail = sliceUtf16Safe(body, -tailChars);
-  return `${head}${HEAD_TAIL_OMISSION_MARKER}${tail}`;
-}
-
-function sanitizeTranscriptText(
-  value: unknown,
-  kind: "field" | "body" = "field",
-): string | undefined {
-  const body = sanitizePromptBody(value);
-  if (!body) {
-    return undefined;
-  }
-  const truncated =
-    kind === "body"
-      ? truncateBodyHeadTail(body)
-      : truncateWithMarker(body, MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS, {
-          marker: "…[truncated]",
-          reserve: 14,
-          trimEnd: true,
-        });
-  const sanitized = neutralizeMarkdownFences(truncated).replace(/\s+/g, " ").trim();
-  return kind === "body" ? sanitized || undefined : sanitized;
 }
 
 function formatChatWindowTimestamp(
@@ -259,30 +214,6 @@ function isChatWindowHistoryContext(
   }
   const relation = normalizePromptMetadataString(entry.payload["relation"]);
   return relation === "before_current_message" || relation === "selected_for_current_message";
-}
-
-function isTelegramInboundContext(ctx: TemplateContext): boolean {
-  return [ctx.OriginatingChannel, ctx.Surface, ctx.Provider].some(
-    (value) => normalizePromptMetadataString(value) === "telegram",
-  );
-}
-
-function formatTelegramCurrentMessageContext(ctx: TemplateContext): string | undefined {
-  if (!isTelegramInboundContext(ctx)) {
-    return undefined;
-  }
-  const quote =
-    sanitizeTranscriptText(ctx.ReplyToQuoteText) ?? sanitizeTranscriptText(ctx.ReplyToBody, "body");
-  if (!quote) {
-    return undefined;
-  }
-  const messageId =
-    normalizePromptMetadataString(ctx.MessageSid) ??
-    normalizePromptMetadataString(ctx.MessageSidFull);
-  const header = messageId ? `#${messageId}:` : undefined;
-  return ["Current message:", `[Replying to: ${JSON.stringify(quote)}]`, header]
-    .filter((line) => line !== undefined)
-    .join("\n");
 }
 
 export function resolveInboundUserContextPromptJoiner(ctx: TemplateContext): " " | undefined {
@@ -372,12 +303,13 @@ export function buildInboundMetaSystemPrompt(
 }
 
 /** Builds per-turn context with host-generated structural facts and untrusted human content. */
-export function buildInboundUserContextPrefix(
+export function buildInboundUserContext(
   ctx: TemplateContext,
   envelope?: EnvelopeFormatOptions,
   sessionEntry?: SessionEntry,
-): string {
+): { text: string; hasHistory: boolean } {
   const blocks: string[] = [];
+  let hasHistory = false;
   const appendJsonContext = (label: string, payload: unknown) => {
     blocks.push(formatContextJsonBlock(markInboundContextLabel(label), payload));
   };
@@ -457,6 +389,7 @@ export function buildInboundUserContextPrefix(
   const senderIdDigits = senderId?.replace(/\D/gu, "");
   const senderE164Digits = senderE164?.replace(/\D/gu, "");
   const requester = getRequesterProfile(ctx);
+  const requesterGitHub = requester ? readUserProfileGitHubIdentity(requester.id) : undefined;
   const senderIdentity = {
     id: senderId,
     name: normalizePromptMetadataString(ctx.SenderName),
@@ -469,7 +402,17 @@ export function buildInboundUserContextPrefix(
   // prompt stays byte-stable across task-scoped sessions and reply turns.
   const conversationInfo = {
     requester_profile: requester
-      ? { id: requester.id, display_name: sanitizeTranscriptText(requester.displayName) }
+      ? {
+          id: requester.id,
+          display_name: sanitizeTranscriptText(requester.displayName),
+          github: requesterGitHub
+            ? {
+                login: requesterGitHub.login,
+                profile_url: requesterGitHub.profileUrl,
+                host: requesterGitHub.host,
+              }
+            : undefined,
+        }
       : undefined,
     // Inside the marked block so display, history and memory strippers drop it with the rest.
     requester_profile_hint: requester
@@ -581,6 +524,7 @@ export function buildInboundUserContextPrefix(
         const qualifiers = [order, relation].filter(Boolean).join(", ");
         const header = qualifiers ? `${label} (${qualifiers}):` : `${label}:`;
         blocks.push([markInboundContextLabel(header), ...lines].join("\n"));
+        hasHistory = true;
         continue;
       }
     }
@@ -616,6 +560,7 @@ export function buildInboundUserContextPrefix(
     });
     if (historyLines.length > 0) {
       blocks.push([markInboundContextLabel(historyLabel), ...historyLines].join("\n"));
+      hasHistory = true;
     }
   }
 
@@ -628,5 +573,5 @@ export function buildInboundUserContextPrefix(
     blocks.push(currentMessageContext);
   }
 
-  return blocks.join("\n\n");
+  return { text: blocks.join("\n\n"), hasHistory };
 }

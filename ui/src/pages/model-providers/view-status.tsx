@@ -1,32 +1,93 @@
-import type { ModelAuthStatusProfile } from "../../api/types.ts";
+import type { ModelAuthStatusProfile, ModelsProbeResult } from "../../api/types.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { providerUsageAttention } from "../../components/solid/provider-usage.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import {
+  hasRoutineOAuthExpiry,
+  isAccessTokenExpiry,
+  isOAuthRefreshPending,
+} from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
-/** The auth owner supplies a reason for unusable grants, not for routine access expiry. */
-export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
+/** A failed refresh or a lost grant: only a fresh sign-in recovers the account. */
+export function needsOAuthSignIn(profile: ModelAuthStatusProfile): boolean {
   return (
     profile.type === "oauth" &&
-    (profile.status === "expiring" || profile.status === "expired") &&
-    profile.reasonCode === undefined
+    (profile.reasonCode === "refresh_failed" ||
+      profile.reasonCode === "missing_credential" ||
+      (profile.refreshExpiresAt !== undefined && profile.refreshExpiresAt <= Date.now()))
   );
 }
 
-export function profileAuthProblem(profile: ModelAuthStatusProfile): string | undefined {
-  if (profile.type !== "oauth") {
+function profileAuthProblem(profile: ModelAuthStatusProfile): string | undefined {
+  if (!needsOAuthSignIn(profile)) {
     return undefined;
   }
-  if (profile.reasonCode === "missing_credential") {
-    return "modelProviders.status.signInAgain";
+  return profile.reasonCode !== "missing_credential"
+    ? "modelProviders.status.signInExpired"
+    : "modelProviders.status.missing";
+}
+
+/** `quiet` keeps only an account's own problem; the provider row reports everything else. */
+export function profileStatus(
+  profile: ModelProviderCard["profiles"][number],
+  providerAuthRejected: boolean,
+  quiet = false,
+) {
+  const problem = profileAuthProblem(profile);
+  if (problem) {
+    return <SettingsStatus kind="danger" label={t(problem)} />;
   }
-  // The existing reason covers both pending and failed refresh markers, not just rejection.
-  return profile.reasonCode === "expired" ? "modelProviders.status.signInUnavailable" : undefined;
+  if (isOAuthRefreshPending(profile)) {
+    return <SettingsStatus kind="muted" label={t("modelProviders.status.refreshing")} />;
+  }
+  if (
+    isAccessTokenExpiry(profile) ||
+    (profile.externallyManaged && (profile.status === "expired" || profile.status === "expiring"))
+  ) {
+    return quiet ? undefined : (
+      <SettingsStatus
+        kind="muted"
+        label={t(
+          profile.externallyManaged
+            ? "modelProviders.status.managedExternally"
+            : "modelProviders.status.configured",
+        )}
+      />
+    );
+  }
+  switch (profile.status) {
+    case "ok":
+      if (quiet) {
+        return undefined;
+      }
+      return (
+        <SettingsStatus
+          kind={providerAuthRejected ? "muted" : "ok"}
+          label={t(
+            providerAuthRejected ? "modelProviders.status.configured" : "modelProviders.status.ok",
+          )}
+        />
+      );
+    case "static":
+      return quiet ? undefined : (
+        <SettingsStatus kind={"ok"} label={t("modelProviders.status.configured")} />
+      );
+    case "expiring":
+      // Its meta line already says when, and the provider row already says "Expiring".
+      return quiet && profile.expiry ? undefined : (
+        <SettingsStatus kind={"warn"} label={t("modelProviders.status.expiring")} />
+      );
+    case "expired":
+      return <SettingsStatus kind={"danger"} label={t("modelProviders.status.expired")} />;
+    default:
+      return <SettingsStatus kind={"muted"} label={t("modelProviders.status.missing")} />;
+  }
 }
 
 const AUTH_STATUS: Record<
@@ -73,20 +134,6 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
   );
 }
 
-/** Setup owns the page until a usable model exists; its call to action is the only one. */
-export function needsModelSetup(props: {
-  connected: boolean;
-  loading: boolean;
-  catalogDiscovering?: boolean;
-  configuredModels: readonly { available?: boolean }[];
-}): boolean {
-  return (
-    (props.connected || !props.loading) &&
-    !props.catalogDiscovering &&
-    !props.configuredModels.some((model) => model.available !== false)
-  );
-}
-
 export function needsAuthAttention(card: ModelProviderCard): boolean {
   if (card.auth?.kind === "missing") {
     return true;
@@ -95,8 +142,8 @@ export function needsAuthAttention(card: ModelProviderCard): boolean {
     return false;
   }
   // A rollup has no credential type. Unknown or mixed expiry retains its warning.
-  const expiring = card.profiles.filter((profile) => profile.status === card.auth?.kind);
-  return expiring.length === 0 || !expiring.every(isAccessTokenExpiry);
+  // A refresh in progress is routine too; it settles without the operator.
+  return !hasRoutineOAuthExpiry(card.auth.kind, card.profiles);
 }
 
 /**
@@ -116,21 +163,27 @@ export function hasVerifiedProvider(card: ModelProviderCard): boolean {
   return card.catalogStatus === "ready" && !needsAuthAttention(card);
 }
 
-export function renderProviderStatus(card: ModelProviderCard) {
-  if (card.checkingModels) {
-    return (
-      <SettingsStatus
-        kind="muted"
-        dot={false}
-        label={
-          <span class="model-providers__checking" role="status">
-            <span class="btn__spinner" aria-hidden="true" />
-            <span>{t("modelProviders.status.checking")}</span>
-          </span>
-        }
-      />
-    );
-  }
+/** Codex samples one login; it doesn't report a pool shared by the other credentials. */
+export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
+  return (
+    card.id === "openai" &&
+    card.profiles.some((profile) => profile.type !== "api_key") &&
+    (card.profiles.length > 1 || Boolean(card.apiKey) || card.configApiKeys.length > 0)
+  );
+}
+
+export function probeStatus(result: ModelsProbeResult): {
+  kind: "ok" | "warn" | "danger";
+  label: string;
+} {
+  const partial = result.status === "ok" && result.results.some((target) => target.status !== "ok");
+  return {
+    kind: partial ? "warn" : result.status === "ok" ? "ok" : "danger",
+    label: t(`modelProviders.probe.status.${partial ? "partial" : result.status}`),
+  };
+}
+
+export function renderProviderStatus(card: ModelProviderCard, result?: ModelsProbeResult) {
   if (card.catalogStatus === "auth-rejected") {
     // The card-wide outcome does not identify which saved credential was rejected.
     return <SettingsStatus kind="danger" label={t("modelProviders.status.denied")} />;
@@ -141,10 +194,16 @@ export function renderProviderStatus(card: ModelProviderCard) {
   if (card.catalogStatus === "unavailable") {
     return <SettingsStatus kind={"warn"} label={t("modelProviders.status.modelsUnavailable")} />;
   }
+  // A successful catalog lists models; it does not prove inference access.
+  // No inference was attempted without a model; keep the known setup status.
+  const checked = result && result.status !== "no_model" && probeStatus(result);
+  if (checked && checked.kind !== "ok") {
+    return <SettingsStatus {...checked} />;
+  }
   if (!isProviderUsable(card)) {
     return renderAuthStatus(card.auth);
   }
-  const attention = providerUsageAttention(card.usage);
+  const attention = hasSeparateAccountLimits(card) ? undefined : providerUsageAttention(card.usage);
   if (attention) {
     return <SettingsStatus kind={attention.kind} label={attention.label} />;
   }
@@ -180,23 +239,5 @@ export function renderMutationMessage(message: ModelProviderRowMessage | undefin
         </InlineAlert>
       ) : undefined}
     </>
-  );
-}
-
-export function ModelProviderConnectAction(props: {
-  onConnect: () => void;
-  connectDisabled: boolean;
-  primary?: boolean;
-  compact?: boolean;
-}) {
-  return (
-    <button
-      class={["btn", { primary: props.primary, "btn--sm": props.compact }]}
-      data-models-connect
-      disabled={props.connectDisabled}
-      onClick={() => props.onConnect()}
-    >
-      {t("modelProviders.login.action")}
-    </button>
   );
 }

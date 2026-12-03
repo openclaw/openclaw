@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
+import { createOpenClawCodingTools, createOpenClawCodingToolsAsync } from "./agent-tools.js";
 import { resolveEmbeddedAttemptToolConstructionPlan } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
@@ -36,13 +36,17 @@ it.each([undefined, "agent:main:cron:job:run:detached"])(
   },
 );
 
-it("applies tool policy to recovered dashboard authoring", () => {
+it("applies tool policy to recovered dashboard authoring", async () => {
   const options = {
     sessionKey: "agent:main:dashboard:recovered",
     pinnedWidgetAuthoring: true,
     toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
   };
   expectPinnedOnlySchema(createOpenClawCodingTools(options));
+  expectPinnedOnlySchema(await createOpenClawCodingToolsAsync({ ...options, clientCaps: [] }));
+  for (const listingClientCaps of [[], ["tool-events"]]) {
+    expect(widget(createOpenClawCodingTools({ ...options, listingClientCaps }))).toBeUndefined();
+  }
   const deniedTools = createOpenClawCodingTools({
     ...options,
     config: { tools: { deny: ["show_widget"] } },
@@ -97,12 +101,29 @@ it("pins from a recovered turn that keeps the session's inline widget catalog", 
   const recorded = createWidget({ agentSessionKey, clientCaps: ["inline-widgets"] });
   const recovered = createWidget({
     agentSessionKey,
-    pinnedWidgetAuthoring: true,
     listingClientCaps: ["inline-widgets"],
     clientCaps: [],
   });
+  const scheduled = createWidget({
+    agentSessionKey,
+    listingClientCaps: ["inline-widgets"],
+    clientCaps: [],
+    gatewayCallerScheduled: true,
+  });
+  expect(scheduled?.requiredClientCaps).toEqual(["inline-widgets"]);
   expect(recovered?.parameters).toEqual(recorded?.parameters);
   expect(recovered?.description).toBe(recorded?.description);
+  expect(
+    widget(
+      createOpenClawCodingTools({
+        sessionKey: agentSessionKey,
+        listingClientCaps: ["inline-widgets"],
+        clientCaps: [],
+        config: { tools: { deny: ["show_widget"] } },
+        toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
+      }),
+    ),
+  ).toBeUndefined();
   const put = vi.spyOn(gateway, "callInProcessGatewayTool").mockResolvedValue({
     widgets: [{ name: "status", tabId: "main", grantState: "none" }],
     resolvedWidgetName: "status",

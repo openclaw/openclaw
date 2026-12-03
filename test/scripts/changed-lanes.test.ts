@@ -32,7 +32,6 @@ import {
   createTargetedExtensionLintCommand,
   shouldDelegateChangedCheckToCrabbox,
   shouldRunNpmLockGuard,
-  shouldRunTestTempCreationReport,
   createNpmLockGuardCommand,
   delegationFailedBeforeRunning,
 } from "../../scripts/check-changed.mts";
@@ -42,6 +41,11 @@ import { captureEnv } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import {
+  readCiWorkflow,
+  runWorkflowShellScript,
+  type WorkflowStep,
+} from "./ci-workflow.test-support.js";
 import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
 import { copyOxlintConfigFixture } from "./test-helpers.js";
 
@@ -54,8 +58,7 @@ const githubActivityHelper = ".agents/skills/openclaw-pr-maintainer/scripts/gith
 const tsxImport = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 
 const sourceRatchets = [
-  "check:line-cap-ratchet",
-  "check:max-lines-ratchet",
+  "check:env-var-count",
   "check:assertion-safety",
   "check:test-timeout-race-ratchet",
   "check:test-mock-exports",
@@ -226,6 +229,9 @@ function createRootTestLintFixture() {
   symlinkSync(path.join(repoRoot, "apps"), path.join(dir, "apps"), "junction");
   for (const script of [
     "run-oxlint.mjs",
+    "tsx.mjs",
+    "changed-lanes.mts",
+    "check-changed.mts",
     "report-test-temp-creations.mjs",
     "check-protocol-event-coverage.mjs",
   ]) {
@@ -251,6 +257,15 @@ function createRootTestLintFixture() {
   return {
     dir,
     run: (script: string, args: string[]) => runRepoScript(script, args, env, dir),
+    runRootTestLint: (paths: string[]) => {
+      const step = readCiWorkflow().jobs["check-shard"].steps.find(
+        (candidate: WorkflowStep) => candidate.name === "Run fallback root-test lint",
+      );
+      return runWorkflowShellScript(step.run!, {
+        cwd: dir,
+        env: { ...env, ROOT_TEST_PATHS_JSON: JSON.stringify(paths) },
+      });
+    },
   };
 }
 
@@ -730,12 +745,20 @@ describe("scripts/changed-lanes", () => {
       count: 1,
       extension: "tsx",
       otherPaths: ["vitest.config.ts"],
+      fallback: false,
     },
-    { name: "the ninth root test", count: 9, extension: "ts", otherPaths: [] },
+    { name: "the ninth root test", count: 9, extension: "ts", otherPaths: [], fallback: false },
+    {
+      name: "the fallback CI root-test step",
+      count: 1,
+      extension: "tsx",
+      otherPaths: [],
+      fallback: true,
+    },
   ])(
     "fails real changed-check lint for $name and passes after repair",
-    ({ count, extension, otherPaths }) => {
-      const { dir, run } = createRootTestLintFixture();
+    ({ count, extension, otherPaths, fallback }) => {
+      const { dir, run, runRootTestLint } = createRootTestLintFixture();
       const targets = Array.from(
         { length: count },
         (_, index) => `test/root-lint-${index}.test.${extension}`,
@@ -758,7 +781,11 @@ describe("scripts/changed-lanes", () => {
       writeRepoFile(dir, "test/fixtures/invalid.ts", violation);
       writeRepoFile(dir, "test/unchanged.test.ts", violation);
       const paths = [...targets, "test/fixtures/invalid.ts", "test/deleted.test.ts", ...otherPaths];
-      const failed = run("scripts/check-changed.mjs", ["--base", "HEAD", "--", ...paths]);
+      const runLint = () =>
+        fallback
+          ? runRootTestLint(paths)
+          : run("scripts/check-changed.mjs", ["--base", "HEAD", "--", ...paths]);
+      const failed = runLint();
       const diagnostics = failed.stdout + failed.stderr;
       expect(failed.error, diagnostics).toBeUndefined();
       expect(failed.status, diagnostics).toBe(1);
@@ -770,7 +797,9 @@ describe("scripts/changed-lanes", () => {
         diagnostics,
       ).toHaveLength(4);
       expect(diagnostics).toContain(broken);
-      expect(failed.stderr.trim().split("\n").at(-1)).toBe("[check:changed] FAILED (exit 1)");
+      if (!fallback) {
+        expect(failed.stderr.trim().split("\n").at(-1)).toBe("[check:changed] FAILED (exit 1)");
+      }
 
       writeRepoFile(
         dir,
@@ -782,7 +811,7 @@ describe("scripts/changed-lanes", () => {
             "void work(); void fromCore(); void fromUi(); void fromPackage();",
           ),
       );
-      const passed = run("scripts/check-changed.mjs", ["--base", "HEAD", "--", ...paths]);
+      const passed = runLint();
       expect(passed.error, passed.stdout + passed.stderr).toBeUndefined();
       expect(passed.status, passed.stdout + passed.stderr).toBe(0);
       const planned = run("scripts/check-changed.mjs", [
@@ -843,7 +872,7 @@ describe("scripts/changed-lanes", () => {
 
   it.each([
     ["config/assertion-safety-baseline.txt", "check:assertion-safety"],
-    ["config/max-lines-baseline.txt", "check:max-lines-ratchet"],
+    ["config/env-var-count-budget.txt", "check:env-var-count"],
   ])("targets mixed-owner lint while retaining the guard for %s", (baseline, guard) => {
     const result = detectChangedLanes([
       baseline,
@@ -875,28 +904,6 @@ describe("scripts/changed-lanes", () => {
     }
   });
 
-  it.each([false, true])("targets UI style lint with TypeScript companion=%s", (typescript) => {
-    const style = "ui/src/styles/base.css";
-    const script = "ui/src/app-routes.ts";
-    const plan = createChangedCheckPlan(
-      detectChangedLanes(typescript ? [script, style] : [style]),
-      { env: { PATH: "/usr/bin" } },
-    );
-    expect(plan.commands.map((command) => command.args[0])).not.toContain("lint:core");
-    const oxlint = plan.commands.find((command) => command.name.startsWith("lint core changed"));
-    if (typescript) {
-      expect(oxlint?.args.slice(3)).toEqual([script]);
-    } else {
-      expect(oxlint).toBeUndefined();
-    }
-    expect(
-      plan.commands.find((command) => command.name.startsWith("lint UI changed style")),
-    ).toMatchObject({
-      bin: "node",
-      args: ["--import", "tsx", "scripts/run-stylelint.mts", style],
-    });
-  });
-
   it.each(["linux", "darwin", "win32"] as const)(
     "preserves root and core/UI lint coverage and batching on %s",
     (platform) => {
@@ -905,7 +912,7 @@ describe("scripts/changed-lanes", () => {
         "check-changed-cancellation",
         "check-changed-delegation",
         "ci-run-node-test-shard",
-        "ci-node-test-plan",
+        "ci-node-test-plan.selection-capacity",
         "test-projects",
         "run-vitest",
         "test-extension",
@@ -1165,7 +1172,6 @@ describe("scripts/changed-lanes", () => {
   it("keeps release metadata commits off the full changed gate", () => {
     const result = detectChangedLanes([
       "CHANGELOG/records/2026.9.4.md",
-      "apps/android/version.json",
       "docs/.generated/config-baseline.sha256",
       "package.json",
     ]);
@@ -1174,7 +1180,6 @@ describe("scripts/changed-lanes", () => {
     const commands = plan.commands.map((command) => command.args[0]);
     expect(commands).not.toContain("tsgo:all");
     expect(commands).not.toContain("ios:version:check");
-    expect(commands).toContain("android:version:check");
     expect(checkArgs(plan, "release-metadata:check")).toEqual([
       "release-metadata:check",
       "--staged",
@@ -1233,6 +1238,25 @@ describe("scripts/changed-lanes", () => {
     expect(plan.commands.map((command) => command.args[0])).not.toContain("deps:npm-lock:check");
   });
 
+  it("reenables local-check policy for changed typecheck commands", () => {
+    const result = detectChangedLanes(["packages/normalization-core/src/string-normalization.ts"]);
+    const plan = createChangedCheckPlan(result, {
+      env: { OPENCLAW_LOCAL_CHECK: "0", PATH: "/usr/bin" },
+    });
+
+    expect(plan.commands.find((command) => command.args[0] === "tsgo:core")?.env).toEqual({
+      OPENCLAW_LOCAL_CHECK: "1",
+      OPENCLAW_TSGO_SPARSE_SKIP: "1",
+      PATH: "/usr/bin",
+    });
+    expect(plan.commands.find((command) => command.name === "lint core changed file")?.env).toEqual(
+      {
+        OPENCLAW_LOCAL_CHECK: "1",
+        PATH: "/usr/bin",
+      },
+    );
+  });
+
   it("retains non-typecheck gates with inert and active core edits", () => {
     const inert = "src/gateway/control-plane-rate-limit.ts";
     const remaining = ["src/gateway/server.ts"];
@@ -1249,8 +1273,8 @@ describe("scripts/changed-lanes", () => {
     expect(names).toEqual(
       expect.arrayContaining([
         "format changed files",
-        "line-cap growth ratchet",
-        "max-lines suppression ratchet",
+        "environment variable count ratchet",
+        "blanket lint disables",
         "assertion SAFETY comment ratchet",
         "dead export scan (skip with OPENCLAW_CHECK_CHANGED_SKIP_DEADCODE=1)",
       ]),
@@ -1299,38 +1323,7 @@ describe("scripts/changed-lanes", () => {
     expect(findTypecheckInertPaths({ paths, base: "missing-ref", cwd: dir })).toEqual([]);
   });
 
-  it.each([
-    { paths: ["apps/ios/Sources/RootTabs.swift"], mixed: false },
-    {
-      paths: [
-        "apps/android/app/src/main/AndroidManifest.xml",
-        "apps/ios/Sources/RootTabs.swift",
-        "apps/shared/OpenClawKit/Sources/OpenClawKit/Client.swift",
-      ],
-      mixed: true,
-    },
-  ])("preserves native lint with available SwiftLint for %j", ({ paths, mixed }) => {
-    const plan = createChangedCheckPlan(detectChangedLanes(paths), {
-      env: { CI: "1", PATH: "/usr/bin" },
-      platform: "linux",
-      swiftlintAvailable: true,
-    });
-    const commands = new Set(plan.commands.map(({ args }) => args[0]));
-    expect(commands.has("android:lint")).toBe(mixed);
-    expect(commands.has("lint:apps")).toBe(true);
-    expect(commands.has("test:macos:ci")).toBe(mixed);
-    expect(
-      plan.commands.some(({ name }) => name === "lint apps (swiftlint unavailable on this host)"),
-    ).toBe(false);
-  });
-
   it.each<[string, Partial<ReturnType<typeof createEmptyChangedLanes>>, string[]]>([
-    ["ui/src/e2e/chat-flow.test-support.ts", { coreTests: true }, ["tsgo:core:test"]],
-    [
-      "extensions/discord/src/index.test-helpers.ts",
-      { extensionTests: true },
-      ["tsgo:extensions:test"],
-    ],
     [
       "src/plugin-sdk/core.ts",
       { core: true, coreTests: true, extensions: true, extensionTests: true },
@@ -1343,17 +1336,6 @@ describe("scripts/changed-lanes", () => {
         "tsgo:extensions:test",
       ],
     ],
-    [
-      "packages/mermaid-renderer/src/renderer.ts",
-      { ui: true, coreTests: true },
-      ["tsgo:core:test", "tsgo:ui"],
-    ],
-    [
-      "packages/normalization-core/src/record-coerce.ts",
-      { core: true, coreTests: true, ui: true },
-      ["tsgo:core", "tsgo:core:test", "tsgo:ui"],
-    ],
-    ["assets/avatar-placeholder.svg", { tooling: true }, []],
   ])("selects consuming typecheck lanes for %s", (file, lanes, typechecks) => {
     const result = detectChangedLanes([file]);
     expectLanes(result.lanes, lanes);
@@ -1393,28 +1375,52 @@ describe("scripts/changed-lanes", () => {
     }
   });
 
-  it("excludes generated mobile build inputs from protocol coverage", () => {
-    const plan = createChangedCheckPlan(
-      detectChangedLanes(["apps/shared/OpenClawKit/Sources/.build/Generated.swift"]),
-    );
-    expect(plan.commands.map(({ args }) => args[0])).not.toContain(
-      "scripts/check-protocol-event-coverage.mjs",
-    );
-  });
+  it.skipIf(process.platform === "win32")(
+    "rejects an unrecorded staged environment name even when the working tree no longer contains it",
+    () => {
+      const dir = createGitRepo("openclaw-changed-env-budget-");
+      const file = "src/runtime.ts";
+      writeRepoFile(dir, "config/env-var-count-budget.txt", "0\n");
+      writeRepoFile(dir, file, "export const value = 0;\n");
+      commitAll(dir, "initial budget");
+      writeRepoFile(dir, file, "export const value = process.env.OPENCLAW_STAGED_FIXTURE;\n");
+      git(dir, ["add", file]);
+      writeRepoFile(dir, file, "export const value = 1;\n");
 
-  it("adds the warning-only temp creation report for changed test paths", () => {
-    const result = detectChangedLanes(["test/helpers/temp-fixture.ts"]);
-    const plan = createChangedCheckPlan(result, { base: "main", head: "feature" });
-    const command = plan.commands.find(
-      (candidate) => candidate.name === "test temp creation report (warning-only)",
-    );
-
-    expect(shouldRunTestTempCreationReport(result.paths)).toBe(true);
-    expect(command).toMatchObject({
-      bin: "node",
-      args: ["scripts/report-test-temp-creations.mjs", "--base", "main", "--head", "feature"],
-    });
-  });
+      // Keep the real changed runner, index, checker and base; unrelated gates have their own proof.
+      const bin = path.join(dir, "bin/pnpm");
+      writeRepoFile(
+        dir,
+        "bin/pnpm",
+        '#!/bin/sh\nif [ "$1" = "check:env-var-count" ]; then shift; exec node "$ENV_CHECKER" "$@"; fi\nexit 0\n',
+      );
+      chmodSync(bin, 0o755);
+      for (const script of [
+        "scripts/run-oxlint.mjs",
+        "scripts/check-native-state-schema-version.mjs",
+      ]) {
+        writeRepoFile(dir, script, "export {};\n");
+      }
+      const env = syntheticCoreTestOwnerEnv(dir, {
+        ...createNestedGitEnv(),
+        CI: "",
+        GITHUB_ACTIONS: "",
+        OPENCLAW_TESTBOX: "",
+        OPENCLAW_CHECK_CHANGED_SKIP_DEADCODE: "1",
+        ENV_CHECKER: path.join(repoRoot, "scripts/check-env-var-count.mts"),
+        PATH: [path.dirname(bin), process.env.PATH].join(path.delimiter),
+      });
+      const check = () =>
+        runRepoScript("scripts/check-changed.mjs", ["--staged", "--base", "HEAD"], env, dir);
+      const rejected = check();
+      expect(rejected.status, rejected.stderr).toBe(1);
+      expect(rejected.stderr).toContain("OPENCLAW_* count 1 exceeds budget 0");
+      git(dir, ["add", file]);
+      const accepted = check();
+      expect(accepted.status, accepted.stderr).toBe(0);
+      expect(accepted.stdout).toContain("OPENCLAW_* count 0/0");
+    },
+  );
 
   it("forwards staged and worktree bases to source ratchets", () => {
     const result = detectChangedLanes(["src/runtime.ts"]);

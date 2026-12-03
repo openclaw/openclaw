@@ -15,13 +15,14 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES, type ToolSearchConfig } from "../tool-search-protocol.js";
 import {
   buildToolSchemaDirectoryPrompt,
   restrictToolSearchCatalog,
   type ToolSearchCatalogEntry,
   type ToolSearchCatalogRef,
 } from "../tool-search.js";
+import type { ToolUsageRankingSnapshot } from "../tool-usage-ranking.js";
 import type { AnyAgentTool } from "../tools/common.js";
 
 type NamedTool = { name: string };
@@ -91,7 +92,8 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
     agentId?: string;
     sessionKey?: string;
     contextTokenBudget?: number;
-    toolSearchDirectoryLean?: boolean;
+    usageRanking?: ToolUsageRankingSnapshot;
+    toolSearchConfig?: ToolSearchConfig;
   };
 }) {
   const baselineTools = [...params.tools];
@@ -167,12 +169,13 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
               ? buildCodeModeCatalogPrompt(
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
                   catalog.ref.current?.entries ?? [],
+                  params.catalogPrompt.usageRanking,
                 )
               : buildToolSchemaDirectoryPrompt(
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
                   {
                     contextTokenBudget: params.catalogPrompt.contextTokenBudget,
-                    toolSearchDirectoryLean: params.catalogPrompt.toolSearchDirectoryLean,
+                    usageRanking: params.catalogPrompt.usageRanking,
                   },
                 )
             : undefined,

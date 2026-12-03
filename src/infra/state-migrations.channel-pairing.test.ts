@@ -146,7 +146,69 @@ it.each([
   }
 });
 
-it("imports requests and exact scoped accounts while ignoring invalid candidates", async () => {
+it.each(
+  ["telegram", "property-chat"].flatMap((channel) =>
+    ["*", "?", "/", "\\", ":", '"', "<", ">", "|", ".."].flatMap((invalid) =>
+      [0, 1, 2].map((position) => ({ channel, invalid, position })),
+    ),
+  ),
+)(
+  "imports valid $channel accounts around invalid candidate $invalid at position $position",
+  async ({ channel, invalid, position }) => {
+    const accountIds = ["alerts", "reports"];
+    accountIds.splice(position, 0, invalid);
+    const legacyRequest = {
+      ...request,
+      id: "legacy-user",
+      code: "LEGACY12",
+      meta: { accountId: "reports" },
+    };
+    const state = await fixture(
+      {
+        [`${channel}-alerts-allowFrom.json`]: [
+          "existing-alert",
+          "incoming-alert",
+          "incoming-alert",
+        ],
+        [`${channel}-reports-allowFrom.json`]: [
+          "incoming-report",
+          "existing-report",
+          "incoming-report",
+        ],
+        [`${channel}-pairing.json`]: {
+          version: 1,
+          requests: [{ ...request, code: "LEGACY99" }, legacyRequest],
+        },
+      },
+      accounts({ [channel]: accountIds }, [channel]),
+    );
+    writeChannelPairingStateSnapshot(
+      channel,
+      {
+        version: 1,
+        requests: [request],
+        allowFrom: { alerts: ["existing-alert"], reports: ["existing-report"] },
+      },
+      state.env,
+    );
+
+    const result = state.migrate();
+
+    expect(result.warnings).toEqual([]);
+    expect(result.changes).toHaveLength(3);
+    expect(readPairing(channel, state.env)).toEqual({
+      version: 1,
+      requests: [request, legacyRequest],
+      allowFrom: {
+        alerts: ["existing-alert", "incoming-alert"],
+        reports: ["existing-report", "incoming-report"],
+      },
+    });
+    expect(fs.readdirSync(state.sourceDir)).toEqual([]);
+  },
+);
+
+it("imports requests and exact scoped accounts", async () => {
   const state = await fixture(
     {
       "telegram-pairing.json": { version: 1, requests: [request] },
@@ -154,7 +216,7 @@ it("imports requests and exact scoped accounts while ignoring invalid candidates
       "telegram-alerts-allowFrom.json": ["1002"],
       "telegram-Ops_Bot-allowFrom.json": ["1003"],
     },
-    accounts({ telegram: ["*", "alerts", "ops/bot", "ops_bot"] }),
+    accounts({ telegram: ["alerts", "ops/bot", "ops_bot"] }),
   );
   const result = state.migrate();
   expect(result.warnings).toEqual([]);

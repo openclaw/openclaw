@@ -1,6 +1,7 @@
 import { AgentHarnessProjectionSettlement } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessModelRequestPolicyError,
+  AgentHarnessRuntimeUpdateRequiredError,
   classifyAgentHarnessTerminalOutcome,
   prepareAgentRunTerminalReply,
   type AgentMessage,
@@ -98,7 +99,8 @@ export abstract class CodexTurnProjection {
   /** Structured overloads may continue once the exact settled transcript is captured. */
   settledTurnFailureFinalizationAllowed = false;
   protected promptError: unknown;
-  private requestPolicyDenialMessage: string | undefined;
+  /** Native message behind a host-owned prompt error; a bare completion keeps that error. */
+  private hostPromptErrorMessage: string | undefined;
   protected promptErrorSource: AttemptFailureSource | null = null;
   protected providerRefusal: CodexProviderRefusal | undefined;
   protected synthesizedMissingToolResultError: string | null = null;
@@ -107,6 +109,8 @@ export abstract class CodexTurnProjection {
   protected contextTokensSource: "runtime" | "runtime-configured" | "resolved" | undefined;
   protected readonly usageProjection = new CodexUsageProjection();
   protected completedCompactionCount = 0;
+
+  readonly rawToolName = (callId: string) => this.toolTranscriptProjection.rawToolName(callId);
 
   /** Materialize terminal native-tool gaps while the durable checkpoint is still open. */
   prepareTerminalToolResultCheckpoint(
@@ -191,7 +195,9 @@ export abstract class CodexTurnProjection {
         ? AbortSignal.any([options.runAbortSignal, this.projectionController.signal])
         : this.projectionController.signal,
     });
-    this.toolProgressProjection = new CodexToolProgressProjection(params);
+    this.toolProgressProjection = new CodexToolProgressProjection(params, (event) =>
+      this.emitAgentEvent(event),
+    );
     this.toolTranscriptProjection = new CodexToolTranscriptProjection(
       params,
       threadId,
@@ -400,7 +406,10 @@ export abstract class CodexTurnProjection {
       Boolean(toolTelemetry.successfulCronAdds || toolTelemetry.acceptedSessionSpawns?.length) ||
       this.generatedMediaProjection.hasGeneratedMedia() ||
       this.toolProgressProjection.hasPotentialSideEffects;
-    const mediaDelivery = this.generatedMediaProjection.projectDelivery(toolTelemetry);
+    const mediaDelivery = this.generatedMediaProjection.projectDelivery({
+      ...toolTelemetry,
+      silentReply: preparedTerminalReply.terminalReply.disposition === "silent",
+    });
     const sentMediaUrls = new Set(
       mediaDelivery.messagingToolSentMediaUrls.map((url) => url.trim()),
     );
@@ -440,6 +449,9 @@ export abstract class CodexTurnProjection {
       toolAudioAsVoice: toolTelemetry.toolAudioAsVoice,
       successfulCronAdds: toolTelemetry.successfulCronAdds,
       acceptedSessionSpawns: toolTelemetry.acceptedSessionSpawns,
+      ...(toolTelemetry.latestMcpConnectAction
+        ? { latestMcpConnectAction: toolTelemetry.latestMcpConnectAction }
+        : {}),
       cloudCodeAssistFormatError: false,
       contextTokens,
       contextTokensSource,
@@ -495,25 +507,32 @@ export abstract class CodexTurnProjection {
       if (this.promptError instanceof AgentHarnessModelRequestPolicyError) {
         this.promptError = undefined;
         this.promptErrorSource = null;
-        this.requestPolicyDenialMessage = undefined;
+        this.hostPromptErrorMessage = undefined;
       }
       return;
     }
     if (
-      this.promptError instanceof AgentHarnessModelRequestPolicyError &&
+      (this.promptError instanceof AgentHarnessModelRequestPolicyError ||
+        this.promptError instanceof AgentHarnessRuntimeUpdateRequiredError) &&
       params.codexErrorInfo == null &&
-      (!params.message || params.message === this.requestPolicyDenialMessage)
+      (!params.message || params.message === this.hostPromptErrorMessage)
     ) {
       return;
     }
     this.promptError =
-      resolveCodexPromptError({
-        message: params.message,
-        codexErrorInfo: params.codexErrorInfo,
-        rateLimits: params.rateLimits,
-      }) ?? params.fallbackMessage;
-    this.requestPolicyDenialMessage =
-      this.promptError instanceof AgentHarnessModelRequestPolicyError ? params.message : undefined;
+      resolveCodexPromptError(
+        {
+          message: params.message,
+          codexErrorInfo: params.codexErrorInfo,
+          rateLimits: params.rateLimits,
+        },
+        { model: this.params.modelId, ...this.options.codexRuntime },
+      ) ?? params.fallbackMessage;
+    this.hostPromptErrorMessage =
+      this.promptError instanceof AgentHarnessModelRequestPolicyError ||
+      this.promptError instanceof AgentHarnessRuntimeUpdateRequiredError
+        ? params.message
+        : undefined;
     this.promptErrorSource = params.promptErrorSource;
   }
 

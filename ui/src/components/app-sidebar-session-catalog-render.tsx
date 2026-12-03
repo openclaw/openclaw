@@ -5,6 +5,7 @@ import type {
   SessionCatalogHost,
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
@@ -18,11 +19,10 @@ import {
   CATALOG_SESSION_GROUP_LIMIT,
   catalogSessionGroups,
   createCatalogSessionRowRef,
+  formatSidebarTimestamp,
 } from "./app-sidebar-session-catalog-row.ts";
 import {
   catalogErrorMessages,
-  formatSidebarTimestamp,
-  normalizeCatalogTimestamp,
   type CatalogSessionMenuRequest,
   type CatalogRowControls,
   catalogSessionActivity,
@@ -31,6 +31,7 @@ import {
 import type { SessionCatalogGroupsParams } from "./app-sidebar-session-render-types.ts";
 import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-render.tsx";
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
+import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { hasProviderBrandIcon } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
@@ -41,6 +42,8 @@ import {
   SessionRowBadges,
   sessionRunVisibility,
 } from "./solid/session-presentation.tsx";
+// Rendering and applying a cursor page share the catalog's lazy entry. Its data owner stays usable on its own.
+export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
   revealSidebarCatalogSelection,
@@ -114,9 +117,11 @@ function renderCatalogHostGroup(
     );
     const catalogMenu = createMemo<CatalogSessionMenuRequest>(() => ({
       key: catalogKey(),
+      originalUrl: readSession().originalUrl,
       agentId: params.snapshot.newSessionAgentId,
       routeId,
       navigation: target().options,
+      profileRelation: readHost().profileRelation,
       canOpenTerminal: readSession().canOpenTerminal === true,
       canDelete: readSession().canArchive && readCatalog().capabilities.archive,
       name: readSession().name ?? readSession().threadId,
@@ -135,14 +140,12 @@ function renderCatalogHostGroup(
     }));
     const color = createMemo(() => normalizeSessionColorValue(readSession().color ?? ""));
     const active = createMemo(() => key() === params.snapshot.routeSessionKey);
-    const ownRunActive = () => {
+    const running = () => {
       const row = adoptedRow();
       return row
         ? row.isRunVisuallyActive === true
         : readSession().status === "active" || readSession().status === "running";
     };
-    const background = () => !ownRunActive() && (adoptedRow()?.backgroundProcessCount ?? 0) > 0;
-    const running = () => ownRunActive() || background();
     const canOpenTerminal = () =>
       readSession().canOpenTerminal === true && params.snapshot.terminalAvailable;
     const openMenu = (x: number, y: number, trigger?: HTMLElement) =>
@@ -206,6 +209,11 @@ function renderCatalogHostGroup(
                     params.snapshot.newSessionAgentId,
                   );
                 } else {
+                  params.host.prepareSessionNavigation(
+                    key(),
+                    target().options.pathname,
+                    readHost().profileRelation,
+                  );
                   params.host.onNavigate?.(routeId, target().options);
                 }
               })
@@ -216,7 +224,6 @@ function renderCatalogHostGroup(
                 <SessionGlyph
                   content={undefined}
                   running={running()}
-                  background={background()}
                   runVisibility={sessionRunVisibility}
                 />
               ) : undefined}
@@ -237,7 +244,6 @@ function renderCatalogHostGroup(
                 class="session-action"
                 data-catalog-session-menu="true"
                 type="button"
-                title={t("chat.sidebar.openSessionMenu")}
                 aria-label={`${t("chat.sidebar.openSessionMenu")}: ${label()}`}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen() ? "true" : "false"}
@@ -398,7 +404,7 @@ function renderCatalogHostGroup(
                     onClick={() => params.host.toggleSection(collapsedSectionId() ?? sectionId())}
                   >
                     <span class="sidebar-session-catalog-project__icon" aria-hidden="true">
-                      {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+                      <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
                     </span>
                     <span class="sidebar-session-catalog-project__label">{group().label}</span>
                     <Show when={collapsed() && activity().running}>
@@ -445,16 +451,7 @@ function renderCatalogGroup(
   params: SessionCatalogGroupsParams,
 ) {
   const newSessionAccess = createMemo(() => params.host.readNewSessionAccess());
-  const groupWriteAccess = createMemo(() =>
-    params.host.readSessionMutationAccess({
-      method: "sessions.groups.put",
-      requiredScope: "operator.write",
-    }),
-  );
-  const sectionDragDisabledReason = () => {
-    const access = groupWriteAccess();
-    return access.allowed ? undefined : access.reason;
-  };
+  const canWriteGroups = createMemo(() => canWriteSidebarGroups(params.host));
   const sectionId = createMemo(() => `catalog:${readCatalog().id}`);
   const collapsed = createMemo(() => params.host.collapsedSessionSections.has(sectionId()));
   const rows = createMemo(() => readCatalog().visibleHosts.flatMap((host) => host.sessions));
@@ -482,6 +479,11 @@ function renderCatalogGroup(
       error: errorMessage(),
     }),
   );
+  const sectionDrag = (event: DragEvent) => {
+    if (canWriteGroups()) {
+      params.host.sessionOrganizer.sectionDrag(event, sectionId());
+    }
+  };
   return (
     <div
       class={[
@@ -495,25 +497,13 @@ function renderCatalogGroup(
         },
       ]}
       data-session-section={sectionId()}
-      onDragOver={(event: DragEvent) => {
-        if (!sectionDragDisabledReason()) {
-          params.host.sessionOrganizer.sectionDragOver(event, sectionId());
-        }
-      }}
-      onDragLeave={(event: DragEvent) => {
-        if (!sectionDragDisabledReason()) {
-          params.host.sessionOrganizer.sectionDragLeave(event, sectionId());
-        }
-      }}
-      onDrop={(event: DragEvent) => {
-        if (!sectionDragDisabledReason()) {
-          params.host.sessionOrganizer.sectionDrop(event, sectionId());
-        }
-      }}
+      onDragOver={sectionDrag}
+      onDragLeave={(event) => params.host.sessionOrganizer.sectionDragLeave(event, sectionId())}
+      onDrop={sectionDrag}
     >
       <SessionSectionHeader
         sectionId={sectionId()}
-        sectionHeaders={params.host.sessionOrganizer.sectionHeaders}
+        organizer={params.host.sessionOrganizer}
         status={
           hasError()
             ? {
@@ -533,9 +523,7 @@ function renderCatalogGroup(
               }
             : undefined
         }
-        disabledReason={sectionDragDisabledReason()}
-        onStartDrag={(id) => params.host.sessionOrganizer.startSidebarSectionDrag(id)}
-        onFinishDrag={() => params.host.sessionOrganizer.finishSidebarSectionDrag()}
+        draggable={canWriteGroups()}
         onContextMenu={(event) => {
           event.preventDefault();
           params.host.sidebarMenus.openCatalogViewMenu(
@@ -571,7 +559,7 @@ function renderCatalogGroup(
                   />
                 ) : undefined}
                 <span class="sidebar-session-group-toggle__icon">
-                  {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+                  <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
                 </span>
               </span>
               {renderHoverMarquee(readCatalog().label, "sidebar-recent-sessions__label-text")}

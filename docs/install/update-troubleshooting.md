@@ -47,6 +47,11 @@ same attempt reports its final failure or cancellation. A newer recorded attempt
 can also replace it. Intentional cancellations, already-current installs, and
 updates still in progress do not start triage.
 
+If a package update reports `missing-tool` for npm, the Gateway service may not
+see the npm executable your shell uses. Install npm alongside the Node.js
+executable in the directory named by the updater, then retry from the Gateway.
+You do not need to copy your shell's entire `PATH` into the service.
+
 When a managed-service update cannot hand off to its helper, the saved attempt
 includes a bounded failure kind and a next step: runtime or spawn failure,
 permission or service refusal, ownership refusal, payload/control-channel
@@ -521,8 +526,7 @@ retain their existing diagnostics.
 
 Official version-bound runtime plugins installed through ClawHub use their
 declared ClawHub source for the new core release cohort. The released 2026.9.4
-catalog omitted that source for Codex; the correction is on main in
-[#148518](https://github.com/openclaw/openclaw/pull/148518).
+catalog omitted that source for Codex. The catalog on main includes it.
 
 ### Missing temporary plugin captures
 
@@ -623,6 +627,11 @@ Windows host-wide legacy capture cleanup remains report-only.
   verified offline. Inspect `openclaw gateway status --deep`, stop it through its
   service owner, and retry. On macOS, a loaded LaunchAgent can respawn even when
   disabled and temporarily has no PID; `openclaw gateway stop` unloads it.
+  On Linux, source builds use loaded command locations to prove that their
+  output paths are physically separate from managed Gateways without reading
+  those services’ environment files. Overlapping or unverified locations retain
+  the full inspection and offline-owner checks; changing service-file permissions
+  is not a build prerequisite for a positively separate checkout.
 - `update-ledger-busy`: another process held the state database's write lock
   beyond the update step budget. The command exited successfully without admitting
   a run and left previous history intact. Retry once the Gateway's writes settle.
@@ -646,6 +655,14 @@ Windows host-wide legacy capture cleanup remains report-only.
   confirmed ENOSPC instead of trying older commits; it does not delete shared
   package-manager stores. See [Git checkout flow](/cli/update#git-checkout-flow)
   for staging placement and the older published-updater limitation.
+- `preflight-local-replay-conflict`: a local commit on a dev checkout conflicts
+  with every update candidate that was tried. The failed replay names the local
+  commit and the conflicted paths. Rebase the local
+  commits onto the update target and resolve those paths, or drop the commits,
+  then retry. For linear replay the updater skips older candidates whose content
+  at the conflicted paths is unchanged and still tries any candidate that
+  differs there. When replaying a local merge, it tries the older candidates
+  because their merge bases can differ.
 - `deps-install-failed`, `build-failed`, `ui-build-failed`: inspect the failing
   step, fix the dependency or build error, then retry.
 - `global-install-failed`: the package-manager install, staging, verification,
@@ -665,9 +682,7 @@ Windows host-wide legacy capture cleanup remains report-only.
   same installed updater can repeat them. Install the target once with the
   [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
   This manual install bypasses the installed updater once. Releases 2026.9.5 and later contain both
-  fixes ([#145282](https://github.com/openclaw/openclaw/pull/145282) and
-  [#144758](https://github.com/openclaw/openclaw/pull/144758)), so later
-  `openclaw update` runs use the repaired updater.
+  fixes, so later `openclaw update` runs use the repaired updater.
   Other causes show the package manager's error:
   `EACCES`, `EPERM`, or a prefix mismatch mean the global prefix is custom or
   not writable by the invoking user; fix ownership and permissions, then retry.

@@ -16,7 +16,7 @@ import {
 } from "../skill-instruction-result.js";
 import {
   resolveToolResultBudget,
-  toolResultFitsBudget,
+  toolResultFitsDeliveryBudget,
   type ToolResultBudget,
 } from "../tool-result-limits.js";
 import {
@@ -36,28 +36,22 @@ const SkillsReadSchema = Type.Object({
   relativePath: Type.Optional(Type.String({ minLength: 1 })),
 });
 
-// Covers the deferred dispatch envelope that wraps this text as a JSON string.
-const DISPATCH_ENVELOPE_RESERVE_CHARS = 512;
-
-function fitsModelOutput(text: string, budget: ToolResultBudget): boolean {
-  return toolResultFitsBudget(JSON.stringify(text), {
-    maxChars: budget.maxChars - DISPATCH_ENVELOPE_RESERVE_CHARS,
-    maxContextChars: budget.maxContextChars - DISPATCH_ENVELOPE_RESERVE_CHARS * 2,
-  });
-}
-
 /**
  * Fit SKILL.md text to the model output budget. An oversized document returns its
  * first lines and names the `read` call that continues it, instead of letting a
  * generic output cap remove the middle without a way to recover it.
  */
-function formatSkillInstructionsForModel(
+export function formatSkillInstructionsForModel(
   instructions: SkillInstructionResult,
   budget: ToolResultBudget | undefined,
   readCallable: boolean,
 ): { text: string; whole: boolean } {
   const text = formatSkillInstructions(instructions);
-  if (!budget || instructions.relativePath !== undefined || fitsModelOutput(text, budget)) {
+  if (
+    !budget ||
+    instructions.relativePath !== undefined ||
+    toolResultFitsDeliveryBudget(text, budget)
+  ) {
     return { text, whole: true };
   }
   const lines = instructions.content.split("\n");
@@ -74,7 +68,7 @@ function formatSkillInstructionsForModel(
   let high = lines.length - 1;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (fitsModelOutput(render(middle), budget)) {
+    if (toolResultFitsDeliveryBudget(render(middle), budget)) {
       low = middle;
     } else {
       high = middle - 1;
@@ -158,7 +152,11 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
-          if (relativePath === undefined && whole) {
+          if (
+            relativePath === undefined &&
+            whole &&
+            skills.find((skill) => skill.name === name)?.instructionDelivery !== "forwarded"
+          ) {
             rememberSkillInstructionDelivery(result, instructions.content);
           }
           return result;

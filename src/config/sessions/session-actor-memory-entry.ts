@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { clearSessionActorProgressCardForReset } from "../../session-cards/session-actor-progress-card-memory.js";
 import { shouldPreserveSessionCleanupEntry } from "./cleanup-service-read.policy.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import { isInternalSessionEffectsKey } from "./internal-session-key.js";
 import { syncSessionActorMemoryConversations } from "./session-actor-memory-conversation.js";
 import type {
   SessionActorMemoryEntryCommand,
@@ -15,6 +16,7 @@ import { installSessionActorMemoryEntry } from "./session-actor-memory-entry-ins
 import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js";
 import { planMemoryLifecycleArtifacts } from "./session-actor-memory-lifecycle-artifacts.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
+import { matchesSessionEntryKey } from "./session-entry-key-selection.js";
 import { projectSessionEntryPatch } from "./session-entry-patch-operation.js";
 import {
   attachSessionEntrySnapshots,
@@ -79,7 +81,11 @@ export function readSessionActorMemoryEntryQuery(
     case "session.entries.read": {
       const selected = query.input.sessionKeys && new Set(query.input.sessionKeys);
       return [...context.entries()].flatMap(([sessionKey, state]) => {
-        if (!state.hot.entry) {
+        if (
+          !state.hot.entry ||
+          (query.input.keySelection &&
+            !matchesSessionEntryKey(sessionKey, query.input.keySelection))
+        ) {
           return [];
         }
         if (
@@ -360,8 +366,20 @@ export function executeSessionActorMemoryEntryCommand(
       };
     }
     case "session.lifecycle.reclaim": {
-      const countEntries = () =>
-        [...context.entries()].filter(([, value]) => value.hot.entry).length;
+      const countEntries = (removed?: Set<string>) => {
+        let count = 0;
+        for (const [key, { hot }] of context.entries()) {
+          if (hot.entry) {
+            count++;
+            if (removed?.size && !isInternalSessionEffectsKey(key)) {
+              removed.delete(hot.entry.sessionId.trim());
+            }
+          }
+        }
+        return count;
+      };
+      const retainedMcp = command.input.retainedMcpSessionIds;
+      const removedMcp = retainedMcp?.length ? new Set<string>() : undefined;
       const beforeCount = countEntries();
       const removedSessionKeys: string[] = [];
       const archivedSessionKeys: string[] = [];
@@ -389,6 +407,14 @@ export function executeSessionActorMemoryEntryCommand(
             ? eligible.entries.some((entry) => entry.sessionKey === candidate.sessionKey)
             : isDeepStrictEqual(current?.hot.entry, candidate.expected)
         ) {
+          const id = current?.hot.entry?.sessionId.trim();
+          if (
+            id &&
+            retainedMcp?.includes(id) &&
+            !isInternalSessionEffectsKey(candidate.sessionKey)
+          ) {
+            removedMcp?.add(id);
+          }
           context.remove(candidate.sessionKey);
           removedSessionKeys.push(candidate.sessionKey);
         }
@@ -410,7 +436,15 @@ export function executeSessionActorMemoryEntryCommand(
           archivedSessionKeys.push(archive.sessionKey);
         }
       }
-      return { removedSessionKeys, archivedSessionKeys, beforeCount, afterCount: countEntries() };
+      // Archives and sibling entries can still own the ID after the removals.
+      const afterCount = countEntries(removedMcp);
+      return {
+        removedSessionKeys,
+        archivedSessionKeys,
+        beforeCount,
+        afterCount,
+        ...(removedMcp?.size ? { retiredMcpSessionIds: [...removedMcp] } : {}),
+      };
     }
   }
   throw new Error("Unknown memory entry command");

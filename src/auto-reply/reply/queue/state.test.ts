@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { prepareCandidateModelProfile } from "../../../agents/model-profile-selection.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../../cron/scheduled-occurrence.test-support.js";
 import {
@@ -15,7 +15,6 @@ import {
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { createQueueTestRun } from "../queue.test-helpers.js";
 import type { ScheduledSessionAutomation } from "../session-event-contract.js";
-import { scheduleFollowupDrain } from "./drain.js";
 import { enqueueFollowupRun } from "./enqueue.js";
 import {
   clearFollowupQueue,
@@ -24,7 +23,7 @@ import {
   hasPendingFollowupQueueWork,
   refreshQueuedFollowupSession,
 } from "./state.js";
-import type { FollowupRun } from "./types.js";
+import type { FollowupRun, InternalFollowupRun } from "./types.js";
 
 const QUEUE_KEY = "agent:main:dm:test";
 
@@ -36,8 +35,7 @@ async function clearOwnedQueues() {
   for (const queue of queues) {
     const sources = [
       ...queue.entries.flatMap((input) => (input.source ? [input.source] : [])),
-      ...queue.summaryEntries.map(({ source }) => source),
-      ...queue.summaryElisions.flatMap((part) => part.entries.map(({ source }) => source)),
+      ...queue.summarySources,
     ];
     // Bind synthetic summaries to their exact owner before retiring them.
     for (const source of sources.filter((candidate) => !candidate.controllerInput)) {
@@ -49,7 +47,7 @@ async function clearOwnedQueues() {
     }
     const inputs = [...queue.entries];
     const claim = queue.claim;
-    clearFollowupQueue(QUEUE_KEY, queue);
+    clearFollowupQueue(QUEUE_KEY, "reset", queue);
     if (claim) {
       releaseSessionControllerClaim(claim);
     }
@@ -60,7 +58,7 @@ async function clearOwnedQueues() {
 }
 afterEach(clearOwnedQueues);
 
-function makeRun(overrides: Partial<FollowupRun["run"]> = {}): FollowupRun["run"] {
+function makeRun(overrides: Partial<InternalFollowupRun["run"]> = {}): InternalFollowupRun["run"] {
   return createQueueTestRun(
     { prompt: "queued message" },
     {
@@ -78,35 +76,66 @@ function makeRun(overrides: Partial<FollowupRun["run"]> = {}): FollowupRun["run"
   ).run;
 }
 
-function makeSource(run = makeRun(), prompt = "queued message", enqueuedAt = 1): FollowupRun {
+function makeSource(
+  run = makeRun(),
+  prompt = "queued message",
+  enqueuedAt = 1,
+): InternalFollowupRun {
   return { prompt, enqueuedAt, run };
-}
-
-function elision(sources: FollowupRun[], contextKey = "context") {
-  return {
-    contextKey,
-    entries: sources.map((source) => ({ source, line: source.prompt })),
-    sourceRefs: new Map<FollowupRun, FollowupRun>(),
-  };
 }
 
 function populateRepresentations(
   queue: SessionControllerMailbox,
-  overrides: Partial<FollowupRun["run"]> = {},
+  overrides: Partial<InternalFollowupRun["run"]> = {},
 ) {
   const run = () => makeRun(overrides);
   const runs = [run(), run(), run(), run()] as const;
   queue.lastRun = runs[0];
   addSources(queue, makeSource(runs[1]!));
-  const summary = makeSource(runs[2]!);
-  queue.summaryEntries.push({ source: summary, line: summary.prompt });
-  queue.summaryElisions.push(elision([makeSource(runs[3]!)]));
+  queue.summarySources.push(makeSource(runs[2]!), makeSource(runs[3]!));
   return runs;
 }
 
 function refresh(params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "key">) {
   refreshQueuedFollowupSession({ key: QUEUE_KEY, ...params });
 }
+
+it.each(["session", "thinking", "model", "runtime"] as const)(
+  "retains only matching prepared profile facts after a queued %s change",
+  (change) => {
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: "gpt-5.4",
+      runtime: "openclaw",
+    });
+    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
+    const runs = populateRepresentations(queue, {
+      provider: "openai",
+      model: "gpt-5.4",
+      preparedModelProfile,
+    });
+    if (change === "session") {
+      refresh({ previousSessionId: "session-1", nextSessionId: "session-2" });
+    } else if (change === "model") {
+      // Fallback accounting can retarget without supplying thinking metadata.
+      refresh({ nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
+    } else {
+      refresh({
+        nextThinking: {
+          level: "high",
+          catalog: [{ provider: "openai", id: "gpt-5.4", name: "GPT-5.4", reasoning: true }],
+          agentRuntime: change === "runtime" ? "codex" : "openclaw",
+        },
+      });
+    }
+    for (const run of runs) {
+      expect(run.preparedModelProfile).toBe(
+        change === "session" || change === "thinking" ? preparedModelProfile : undefined,
+      );
+    }
+  },
+);
 
 function thinkingRoute(model: string, level?: string, reasoning = true) {
   return {
@@ -324,78 +353,13 @@ describe("getFollowupQueue", () => {
     );
   });
 
-  it("closes evicted summary selection while retaining custody and surviving correlations", async () => {
-    const receipt = createDeferred();
-    const execute = vi.fn(async (_run: FollowupRun) => {});
-    const sources = Array.from({ length: 4 }, (_, index) => ({
-      prompt: `queued message ${index}`,
-      enqueuedAt: index,
-      run: makeRun(),
-      onQueueDisposition: vi.fn(),
-      turnAdoptionLifecycle: {
-        onAdopted: vi.fn(),
-        onDropped: vi.fn(() => receipt.promise),
-        onAbandoned: vi.fn(),
-      },
-      deliveryCorrelations: [{ begin: () => undefined }],
-    }));
-    const settings = { mode: "followup", debounceMs: 0, cap: 1, dropPolicy: "summarize" } as const;
-    for (const source of sources) {
-      expect(enqueueFollowupRun(QUEUE_KEY, source, settings)).toBe(true);
-    }
-    const queue = getFollowupQueue(QUEUE_KEY, settings);
-    expect(sources[0]?.onQueueDisposition).toHaveBeenCalledExactlyOnceWith("queue-cap-old");
-    expect(sources[0]?.turnAdoptionLifecycle.onDropped).toHaveBeenCalledExactlyOnceWith(
-      "queue-cap-old",
-    );
-    expect(sources[0]?.turnAdoptionLifecycle.onAbandoned).not.toHaveBeenCalled();
-    for (const source of sources.slice(1)) {
-      expect(source.onQueueDisposition).not.toHaveBeenCalled();
-    }
-    expect(queue.summaryElisions[0]?.entries[0]?.source.deliveryCorrelations).toBe(
-      sources[1]?.deliveryCorrelations,
-    );
-    try {
-      scheduleFollowupDrain(QUEUE_KEY, execute);
-      expect(execute).not.toHaveBeenCalled();
-    } finally {
-      receipt.resolve();
-      await clearOwnedQueues();
-    }
-    expect(execute.mock.calls.flatMap(([run]) => run.prompt).join("\n")).not.toContain(
-      "queued message 0",
-    );
-  });
-
   it("aborts work owned by a cleared queue", () => {
     const queuedRun = makeSource();
     enqueueFollowupRun(QUEUE_KEY, queuedRun, { mode: "followup" });
 
     expect(queuedRun.queueAbortSignal?.aborted).toBe(false);
-    clearFollowupQueue(QUEUE_KEY);
+    clearFollowupQueue(QUEUE_KEY, "reset");
     expect(queuedRun.queueAbortSignal?.aborted).toBe(true);
-  });
-
-  it("trims overflow metadata when a live queue cap shrinks", () => {
-    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup", cap: 3 });
-    for (const [contextKey, count] of [
-      ["oldest", 2],
-      ["middle", 3],
-      ["newest", 4],
-    ] as const) {
-      queue.summaryElisions.push(
-        elision(
-          Array.from({ length: count }, () => makeSource(makeRun(), contextKey)),
-          contextKey,
-        ),
-      );
-    }
-
-    const updated = getFollowupQueue(QUEUE_KEY, { mode: "followup", cap: 1 });
-
-    expect(updated.summaryElisions.map((entry) => entry.contextKey)).toEqual(["newest"]);
-    expect(updated.summaryElisions[0]?.entries).toHaveLength(1);
-    expect(updated.summaryElisions[0]?.entries.map(({ line }) => line)).toEqual(["newest"]);
   });
 });
 
