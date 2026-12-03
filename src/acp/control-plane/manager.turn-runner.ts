@@ -13,6 +13,8 @@ import { logVerbose } from "../../globals.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { SessionControllerProducer } from "../../sessions/session-controller.producer-custody.js";
+import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
 import { AcpRuntimeError, formatAcpErrorChain, toAcpRuntimeError } from "../runtime/errors.js";
@@ -344,6 +346,7 @@ export async function runManagerTurn(params: {
             let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
             let onTurnAborted: (() => void) | undefined;
+            let watchdogAttempt: SessionControllerWatchdogAttempt | undefined;
             try {
               // Failed setup still belongs to the runtime selected before ensure yielded.
               runtimeLocator = {
@@ -446,6 +449,7 @@ export async function runManagerTurn(params: {
               // A caller Stop after submission reaches the backend here; before it, the stream cancels.
               // Internal aborts (timeout, model revocation, discard) own their backend cleanup.
               onTurnAborted = () => {
+                watchdogAttempt?.close();
                 if (turnTerminal) {
                   return;
                 }
@@ -457,7 +461,18 @@ export async function runManagerTurn(params: {
               };
               signal.addEventListener("abort", onTurnAborted, { once: true });
               const eventGate = { open: true };
-              const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              watchdogAttempt =
+                operation && !signal.aborted
+                  ? operation.watchdog.attachAttempt({
+                      assertCurrent: () => {
+                        assertActorCurrent();
+                        signal.throwIfAborted();
+                        modelExecution?.assertCurrent();
+                        assertSessionControllerOperation(operation);
+                      },
+                    })
+                  : undefined;
+              const reportProgress = createAcpTurnProgressReporter(watchdogAttempt, signal);
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -644,6 +659,7 @@ export async function runManagerTurn(params: {
               }
               break;
             } finally {
+              watchdogAttempt?.close();
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }
