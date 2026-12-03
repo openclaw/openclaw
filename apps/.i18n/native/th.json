@@ -5173,6 +5173,7 @@
     "native.apple.e00ba94979473403": "แก้ไข",
     "native.apple.e04d9251a64e2283": "ไม่ทราบผลการสร้างแชทย่อย",
     "native.apple.e04df4e4341bd87d": "จับคู่ Gateway เพื่อให้แสดงที่นี่",
+    "native.apple.e04e35b94288da2c": "OpenClaw ไม่สามารถอัปเดต Gateway ได้",
     "native.apple.e051fdadf264e938": "OpenClaw ไม่สามารถอ่านใบรับรอง Gateway สำหรับ %@ ได้",
     "native.apple.e0521e70c34d32b2": "macOS · อุปกรณ์นี้",
     "native.apple.e06933dfffd86644": "ไม่สามารถอัปเดต Gateway ที่มาพร้อมแอปให้เสร็จสมบูรณ์ได้",
