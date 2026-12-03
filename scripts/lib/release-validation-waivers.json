@@ -144,6 +144,86 @@
       "jobName": "Kova mock provider performance",
       "reason": "Previously assessed Kova thresholds only: status and restart latency and bundled-plugin peak RSS",
       "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (3/3)",
+      "reason": "UI leak-guard self-test missed synthetic listeners; passed on both runtimes in C5",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "PostgreSQL conformance (1/6)",
+      "reason": "Migration test hit 60s limit without assertion; passed in C5 in 45s",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-29 (node)",
+      "reason": "Outbound recovery fixture exceeded time budget; passed in C5",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-7 (node)",
+      "reason": "Native Talk 5s harness poll, diagnosed in C4; passed in C5",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-47 (node)",
+      "reason": "Placement test saw DB access error instead of authorization error, still fails closed; passed in C5",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-48 (node)",
+      "reason": "Pending skill-install callback miss; passed in C5",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (tests)",
+      "reason": "One Quick Chat AppKit AX call returned -25205 on hosted runner; passed in C5",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "Telegram Test Server proxy rejected sendMessage; same scenario passed in C5",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Aggregate of the Telegram proxy failure only",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate of the Telegram proxy failure only",
+      "aggregates": []
     }
   ]
 }
