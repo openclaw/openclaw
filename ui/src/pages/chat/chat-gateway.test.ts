@@ -1562,7 +1562,6 @@ describe("loadChatHistory retry handling", () => {
     expect(state.chatMessages).toEqual([replyText("visible old")]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 function createAbortDiagnosticState(runId = "run-validation-abort") {
   return runningSession("Partial assistant reply", { chatRunId: runId, chatRunError: null });

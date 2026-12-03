@@ -984,7 +984,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.isEnabled)
         send.tap()
 
-        // Regression proof for #108692 and #135214: the transcript remains rendered while typing,
+        // The transcript remains rendered while typing,
         // then the sent turn follows the live edge without a manual redraw or scroll.
         XCTAssertTrue(keyboard.exists)
         let sentPrompt = app.staticTexts.matching(

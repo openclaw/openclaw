@@ -281,7 +281,7 @@ describe("ClawHub chat recommendations", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ severity: "warning", message: "Link a phone to finish setup." }),
     );
-    expect(part(card, "installed svg")).not.toBeNull();
+    expect(part(card, "installed svg")).toBeNull();
     expect(part(card, "install")).toBeNull();
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
@@ -338,7 +338,8 @@ describe("ClawHub chat recommendations", () => {
         { pluginId: "whatsapp" },
         expect.anything(),
       );
-      expect(part(card, "status")?.textContent).toContain("Installed · Sign in needed");
+      expect(part(card, "status")?.textContent?.trim()).toBe("Installed");
+      expect(part(card, "installed svg")).toBeNull();
       expect(part(card, "status .btn__spinner")).toBeNull();
       part(card, "sign-in")!.click();
       await waitForSolid(() =>
@@ -354,6 +355,7 @@ describe("ClawHub chat recommendations", () => {
       harness.emit(client, false);
       harness.emit(client, true, { hello });
       await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Connected"));
+      expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "sign-in")).toBeNull();
     },
   );

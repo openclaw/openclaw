@@ -52,9 +52,8 @@ headers. An explicitly blank key disables authentication. In noninteractive
 setup, omit `--custom-api-key` to reuse the saved connection, or pass
 `--custom-api-key ""` to clear its authentication.
 
-The inference catalog does not report model types, so it can also list embedding
-models. Choose a chat model for conversations and configure the embedding model
-separately below.
+The server's model list can include chat, embedding, and audio models. Choose a
+chat model for conversations and configure the embedding model separately below.
 
 Chat model references use the `omlx/` prefix:
 
@@ -168,8 +167,13 @@ Configure the embedding model separately under `memory.search`.
 
 - **Connection refused:** start oMLX and check that the configured host and port
   match `curl http://127.0.0.1:8000/v1/models`.
-- **HTTP 401:** set the key required by your server. Leave it blank only when
-  the server permits unauthenticated requests.
+- **HTTP 401 or 403:** check that the oMLX API key permits access to the model
+  list. Leave it blank only when the server permits unauthenticated requests.
+- **Other HTTP errors or an invalid model list:** check that the base URL ends
+  in `/v1` and that the running server returns a model list at `GET /v1/models`.
+- **No chat models:** load a chat model in oMLX. If setup rejects
+  `--custom-model-id`, use the exact ID of a chat model from that list, not an
+  embedding or audio model.
 - **Embedding model rejected:** use the exact ID of an embedding model in
   `/v1/models`, not a chat model or its `omlx/` chat reference.
 - **Index identity warning after switching models:** run

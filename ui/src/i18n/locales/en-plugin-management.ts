@@ -50,7 +50,6 @@ const enPluginManagement = {
       connectionFailed: "Connection failed",
       reopenAuthorization: "Reopen authorization",
       statusUnavailable: "Status unavailable",
-      signInNeeded: "Installed · Sign in needed",
       connecting: "Waiting for authorization",
       connected: "Connected",
       disabled: "Disabled",
@@ -160,6 +159,8 @@ const enPluginManagement = {
         "Activating a plugin can start background services, including screen capture or mail watchers, and replace your active memory provider. Review its settings first if needed. The prompt will open as an unsent draft.",
       enableContinue: "Enable and continue",
       installContinue: "Install and continue",
+      lookupFailed:
+        "Couldn’t load the published example. Reopen the example in ClawHub to try again.",
     },
     compatibilityDeprecatedDated:
       "Uses older OpenClaw APIs. Migration date: {date}. Check for a plugin update.",

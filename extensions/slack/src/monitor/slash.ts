@@ -1160,4 +1160,3 @@ function isSlackBoltRespondError(error: unknown): boolean {
     (error as { code?: unknown }).code === "slack_bolt_respond_error"
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

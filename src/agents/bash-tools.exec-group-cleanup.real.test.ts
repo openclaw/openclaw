@@ -4,13 +4,16 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { getSpawnBroker } from "../process/spawn-broker/context.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createWorkerPlacementTools } from "../worker/worker-placement-tools.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import {
+  captureExecRequestCancellation,
   registerOneShotExecScopeCleanup,
   stopSessionExecProcesses,
 } from "./bash-process-control.js";
@@ -238,7 +241,7 @@ child.once("spawn", () => {
         const hosts = new Set([process.pid, getSpawnBroker()?.pid]);
         helpers.push(...group.filter((pid) => !hosts.has(pid)));
       }
-      // OpenClaw's own relay and anchor processes always exit (#150750).
+      // OpenClaw's own relay and anchor processes always exit.
       expect(await waitFor(() => helpers.every((pid) => !isPidAlive(pid)))).toBe(true);
       expect(adopted.filter((pid) => !isPidAlive(pid))).toEqual([]);
       // Adopted survivors are ordinary background sessions of this session.
@@ -883,4 +886,54 @@ it.skipIf(process.platform === "win32")(
     }
   },
   30_000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "access loss stops only the named person's adopted survivor",
+  async () => {
+    const cwd = tempDirs.make("exec-access-loss-survivor-");
+    const scopeKey = "agent:main:access-loss-survivor";
+    await withEnvAsync(testEnv(cwd, "access-loss-survivor"), async () => {
+      const launch = async (profileId: string) => {
+        const result = await withExecRequestTurn(
+          {
+            identity: {
+              runId: profileId,
+              sessionKey: scopeKey,
+              sessionId: "physical-survivor",
+              agentId: "main",
+              initiatingPersonalOperator: createTestOperatorAuthority({ profileId, scopes: [] }),
+            },
+          },
+          () =>
+            createExecTool({
+              host: "gateway",
+              mode: "full",
+              ask: "off",
+              notifyOnExit: false,
+              scopeKey,
+              cwd,
+              runId: profileId,
+              sessionId: "physical-survivor",
+            }).execute(profileId, {
+              command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
+            }),
+        );
+        return firstPid(aggregated(result.details));
+      };
+      const selected = await launch("selected");
+      const unrelated = await launch("unrelated");
+      expect(captureExecRequestCancellation({ runId: "selected" }).cancel()).toBe(false);
+      const stopped = captureExecRequestCancellation(
+        {},
+        (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
+        { includeIndependentServices: true },
+      );
+      expect(stopped.cancel()).toBe(true);
+      await stopped.settle();
+      expect(await waitFor(() => !isPidAlive(selected))).toBe(true);
+      expect(isPidAlive(unrelated)).toBe(true);
+    });
+  },
+  120_000,
 );

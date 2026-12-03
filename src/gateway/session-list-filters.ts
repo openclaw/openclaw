@@ -426,6 +426,13 @@ export function filterSessionEntries(
       ? params.involvementKeys(profileRelation.profileId, false)
       : undefined;
 
+  // Activity pages run newest first. Partition scans can visit newer rows later.
+  // A snoozed personal pin can set the next refresh even after its session ages out.
+  const canStopAtExpiredActivity =
+    window !== undefined &&
+    params.entriesSorted === true &&
+    opts.sortBy === "activity" &&
+    !params.personalPins?.size;
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
@@ -511,6 +518,9 @@ export function filterSessionEntries(
         opts.sortBy === "activity" ? sessionActivityTimestamp(entry) : (entry.updatedAt ?? 0);
       const expiresAt = activity + activeMinutes * 60_000;
       if (expiresAt < now) {
+        if (canStopAtExpiredActivity) {
+          break;
+        }
         continue;
       }
       // Facets include candidates absent from the selected person or returned page.

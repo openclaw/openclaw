@@ -313,18 +313,24 @@ async function runCatalogRequest(
     }
     const { prepareAgentCatalogSource } =
       await import("./prepared-model-runtime.scoped-catalog.js");
+    const { collectPreparedModelRuntimeProviderIds } =
+      await import("./prepared-model-runtime.configured.js");
     const { prepareFullCatalogFacts } = await import("./prepared-model-runtime.full-catalog.js");
     const { AuthStorage } = await import("./sessions/auth-storage.core.js");
     const startupProviderIds = new Set(value.providerIds.map(normalizeProviderId));
+    const credentialIds =
+      request.providerIds || config.models?.mode === "replace"
+        ? Object.keys(credentials)
+        : collectPreparedModelRuntimeProviderIds(config, credentials, true, []);
+    const discoveryIds = [...value.providerIds, ...credentialIds, ...(request.providerIds ?? [])];
+    const selectedIds = new Set(request.providerIds ?? discoveryIds);
     const exactAgentFacts = {
       ...value.catalogFacts,
       input: value.input,
       env: value.input.env,
       templateAuthStorage: AuthStorage.inMemory(credentials),
       credentials,
-      providerIds: [
-        ...new Set(request.providerIds ?? [...value.providerIds, ...Object.keys(credentials)]),
-      ].toSorted((left, right) => left.localeCompare(right)),
+      providerIds: [...selectedIds].toSorted((left, right) => left.localeCompare(right)),
     };
     const { pluginMetadataSnapshot } = prepared.pluginGeneration;
     const discoveryScope = resolveImplicitProviderDiscoveryScope({
@@ -332,13 +338,7 @@ async function runCatalogRequest(
       env: value.input.env,
       workspaceDir: value.input.workspaceDir,
       pluginMetadataSnapshot,
-      providerDiscoveryProviderIds: [
-        ...new Set([
-          ...value.providerIds,
-          ...Object.keys(credentials),
-          ...exactAgentFacts.providerIds,
-        ]),
-      ],
+      providerDiscoveryProviderIds: discoveryIds,
     });
     // Unknown credential providers are not plugin owners. Keep planning coverage bounded
     // by this metadata generation, independently of which owners require runtime loading.

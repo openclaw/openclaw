@@ -802,6 +802,7 @@
 
 .sw-files__list ul {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   margin: 0;
   padding: 0;
@@ -810,6 +811,7 @@
 
 .sw-files__folder {
   margin: 12px 0 6px 8px;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 12.5px;
 }

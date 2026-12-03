@@ -201,7 +201,7 @@ export function isOllamaIncompleteTurnProvider(params: {
 }
 // Model APIs eligible for the non-visible turn retry guard.  OpenAI Responses
 // family can produce reasoning-only turns where usage.output > 0 but no visible
-// text is emitted; without the guard these pass through as successful. (#85364)
+// text is emitted; without the guard these pass through as successful.
 const RETRY_GUARD_MODEL_APIS = new Set([
   "openai-completions",
   "anthropic-messages",

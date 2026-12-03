@@ -1,5 +1,5 @@
 /**
- * Prepares the Watched Sessions awareness snapshot (openclaw#114797).
+ * Prepares the Watched Sessions awareness snapshot.
  *
  * Ambient group watches make same-agent group sessions readable from the main
  * session, but the model only acts on that when the prompt names them. Prepare

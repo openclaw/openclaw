@@ -848,7 +848,7 @@ var External = [
     /(^requestId$)/u,
     IsUuid,
     /(^profile$)/u,
-    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^roleSource$)/u,
+    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^isGuest$|^roleSource$)/u,
     /(^host$|^login$|^profileUrl$|^avatarUrl$)/u,
     /(^name$|^email$)/u,
     /\S/u,
@@ -5831,6 +5831,7 @@ var External = [
     (value.effectiveRole === void 0 ||
       !("effectiveRole" in value) ||
       check_775(value.effectiveRole)) &&
+    (value.isGuest === void 0 || !("isGuest" in value) || check_64(value.isGuest)) &&
     (value.roleSource === void 0 || !("roleSource" in value) || check_776(value.roleSource)),
   check_761 = (value) => check_762(value) || check_14(value),
   check_762 = (value) =>
@@ -16323,7 +16324,7 @@ var External = [
       check_65(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
-      check_65(value.expectedLifecycleRevision)) &&
+      check_19(value.expectedLifecycleRevision)) &&
     (value.expectedPermissionMode === void 0 ||
       !("expectedPermissionMode" in value) ||
       check_897(value.expectedPermissionMode)) &&
@@ -16657,7 +16658,7 @@ var External = [
       check_65(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
-      check_65(value.expectedLifecycleRevision)) &&
+      check_19(value.expectedLifecycleRevision)) &&
     (value.expectedSandboxMode === void 0 ||
       !("expectedSandboxMode" in value) ||
       check_2438(value.expectedSandboxMode)) &&

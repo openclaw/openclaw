@@ -301,9 +301,8 @@ retain statement identity, method, SQL source, and integrity/coverage facts, not
 database objects, catalog snapshots, or queried row values.
 
 - **Platforms:** a Linux systemd user service, a Linux container without a user
-  bus, a macOS LaunchAgent and a Windows Scheduled Task. (#203497 merged with
-  macOS-only package proof; #203735 and #203769 fixed Linux container failures
-  afterwards.)
+  bus, a macOS LaunchAgent and a Windows Scheduled Task. A macOS-only package
+  check previously missed Linux container failures.
 - **Route:** each run records the update run's `trigger` (`control-ui` or `api`),
   the Gateway log line for `update.run`, and the environment of the Gateway and the
   CLI. A run with `OPENCLAW_UPDATE_PACKAGE_SPEC`, `--tag` or `--no-restart` does

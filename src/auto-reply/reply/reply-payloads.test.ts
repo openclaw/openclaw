@@ -40,7 +40,7 @@ const emptyEvidence = {
 };
 
 // Telegram is reachable only through bundled discovery, never the active registry,
-// so these cases cover dedupe before the channel registers (#93107).
+// so these cases cover dedupe before the channel registers.
 const bundled = vi.hoisted(() => ({ telegram: undefined as unknown }));
 // mock-isolation: Bundled discovery serves only the real Telegram plugin.
 vi.mock("../../channels/plugins/bundled.js", () => ({

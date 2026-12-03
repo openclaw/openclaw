@@ -111,7 +111,7 @@ export function readInlineProviderApiKeyUsage(store: AuthProfileStore, provider:
   return { stats, unusableUntil: stats ? resolveProfileUnusableUntil(stats) : null };
 }
 
-// Per-attempt transient failures (#87462, #116464): block only the failing
+// Per-attempt transient failures: block only the failing
 // model so fallback models on the same auth profile can still try. A model that
 // the provider does not serve (model_not_found) says nothing about sibling
 // models, so it stays model-scoped too. Other reasons (auth, billing, format,
@@ -270,7 +270,7 @@ export function getSoonestCooldownExpiry(
 }
 
 /** Returns the next usable deadline only when its account recorded a rate limit for this model. */
-export function getStoredRateLimitResetAt(
+function getStoredRateLimitResetAt(
   store: AuthProfileStore,
   profileIds: string[],
   model: string,
@@ -317,7 +317,7 @@ export function getStoredRateLimitReset(
 }
 
 /** One account's provider-stated reset; accounts are numbered in auth profile ID order. */
-export type RateLimitAccountReset = { account: number; at: number };
+type RateLimitAccountReset = { account: number; at: number };
 
 /** Per-account resets when every admitted account is rate-limited for one model. */
 export type RateLimitAccountResets = {
@@ -329,15 +329,15 @@ export type RateLimitAccountResets = {
  * Names the account that resets first without changing the enforced model-wide expiry.
  * Returns facts only when each admitted account has its own provider reset for this model.
  */
-export function resolveRateLimitAccountResets(
+function resolveRateLimitAccountResets(
   store: AuthProfileStore,
-  profileIds: readonly (string | undefined)[],
+  profileIds: readonly string[],
   model: string,
-  now = Date.now(),
 ): RateLimitAccountResets | undefined {
+  const now = Date.now();
   const ids = [...new Set(profileIds)];
   // An unnamed entry is a direct credential, which records no reset.
-  if (ids.length < 2 || !ids.every((id): id is string => Boolean(id))) {
+  if (ids.length < 2 || ids.some((id) => !id)) {
     return undefined;
   }
   let earliest: RateLimitAccountReset | undefined;
