@@ -233,7 +233,7 @@ has_visible_prompt_output() {
 
 # Prints the controlling terminal's own device, such as /dev/ttys003, for OpenClaw stdin.
 # macOS resolves /dev/tty against the caller's session on every use, so a detached
-# Node grandchild that inherits it aborts at startup (#200244). The device keeps working.
+# Node grandchild that inherits it aborts at startup. The device keeps working.
 controlling_tty_path() {
     local name=""
     name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
@@ -553,6 +553,7 @@ show_install_plan() {
     fi
     if [[ "$INSTALL_METHOD" == "git" ]]; then
         ui_kv "Git directory" "$GIT_DIR"
+        ui_info "Git installs compile OpenClaw locally. For a prebuilt installation on a small host, use --install-method npm."
         ui_kv "Git update" "$GIT_UPDATE"
     fi
     if [[ -n "$detected_checkout" ]]; then
@@ -645,7 +646,7 @@ run_with_spinner() {
 }
 
 # Quiet steps hide output, so they never read the terminal. A terminal stdin
-# under sudo-rs use_pty with redirected output stops apt with SIGTTOU (#203460).
+# under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
 run_quiet_step() {
     local title="$1"
     shift
@@ -3004,6 +3005,11 @@ install_openclaw_from_git() {
     fi
 
     ensure_node "$repo_dir" || return $?
+    # Older checkouts own different build budgets and may have no standalone check.
+    local memory_check="$repo_dir/scripts/lib/tsdown-memory-admission.mts"
+    if [[ -f "$memory_check" ]]; then
+        node "$memory_check" || return $?
+    fi
     ensure_pnpm "$repo_dir"
 
     local install_lockfile_flag
@@ -3170,31 +3176,27 @@ maybe_open_dashboard() {
 }
 
 has_openclaw_config() {
-    local effective_home
-    effective_home="$(resolve_openclaw_effective_home)"
+    local config_path state_dir
     if [[ -n "${OPENCLAW_CONFIG_PATH:-}" ]]; then
-        local config_path
         config_path="$(resolve_openclaw_user_path "$OPENCLAW_CONFIG_PATH")"
         [[ -f "$config_path" ]]
         return
     fi
 
     if [[ -n "${OPENCLAW_STATE_DIR:-}" ]]; then
-        local state_dir
-        state_dir="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")"
-        if [[ -f "$state_dir/openclaw.json" || -f "$state_dir/clawdbot.json" ]]; then
-            return 0
-        fi
-        return 1
+        config_path="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")/openclaw.json"
+    elif [[ -n "${OPENCLAW_PROFILE:-}" ]]; then
+        config_path="$("$OPENCLAW_BIN" config file)" || return 1
+    else
+        config_path="$(resolve_openclaw_effective_home)/.openclaw/openclaw.json"
     fi
 
-    if [[ -f "$effective_home/.openclaw/openclaw.json" ||
-        -f "$effective_home/.openclaw/clawdbot.json" ||
-        -f "$effective_home/.clawdbot/openclaw.json" ||
-        -f "$effective_home/.clawdbot/clawdbot.json" ]]; then
+    state_dir="${config_path%/*}"
+    if [[ -f "$config_path" || -f "$state_dir/clawdbot.json" ]]; then
         return 0
     fi
-    return 1
+    [[ -z "${OPENCLAW_STATE_DIR:-}" && "${state_dir##*/}" == .openclaw &&
+        ( -f "${state_dir%/*}/.clawdbot/openclaw.json" || -f "${state_dir%/*}/.clawdbot/clawdbot.json" ) ]]
 }
 
 load_install_version_helpers() {

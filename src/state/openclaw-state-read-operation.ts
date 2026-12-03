@@ -30,12 +30,14 @@ import {
 } from "../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
+import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
 import {
   borrowOpenClawStateDatabaseForAsyncRead,
   retainOpenClawStateDatabaseForIndependentRead,
   openClawStateDatabaseCache,
   registerOpenClawStateDatabaseAsyncResource,
 } from "./openclaw-state-db-cache.js";
+import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { canReadWarmNativeSourceIndependently } from "./openclaw-state-db-readonly-reuse.js";
 import { captureOpenClawStateReadSource } from "./openclaw-state-read-worker.js";
 import type {
@@ -322,13 +324,26 @@ export function startOpenClawStateReadOperation(
         pathname,
         context.admission.identity.key,
       );
-    if (!snapshot && !borrowed && !(await statIfExists(pathname))) {
-      authority.assertCurrent();
-      return undefined;
+    if (!snapshot && !borrowed) {
+      const admitExisting = prepareStateReadAdmission(pathname, signal, async () => {
+        if (await statIfExists(pathname)) {
+          return true;
+        }
+        // A schema owner can create the missing database. Check again after it releases.
+        authority.assertCurrent();
+        return false;
+      });
+      if (!(await admitExisting())) {
+        return undefined;
+      }
     }
     if (!snapshot && !independentWarmSource) {
+      // The live Gateway reads its own plugin ledger through the shared-state worker.
+      // External and sealed readers still need the isolated startup inspection.
+      const ownedPluginRead = context.liveStateReads && stateAccess?.role === "gateway";
       const currentMetadata =
-        (command.type === "plugins.metadata.read" ||
+        !isStatePostgres() &&
+        ((command.type === "plugins.metadata.read" && !ownedPluginRead) ||
           command.type === "config.health.read" ||
           isUpdateRunAdmissionReadCommand(command)) &&
         !context.existingSchemaPath &&

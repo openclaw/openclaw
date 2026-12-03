@@ -96,6 +96,13 @@ Classify a failure before changing Git state:
 - P-only admission/verifier/publisher, credential, infrastructure, monitor,
   approval, or selector failure: keep C/Q and recover the smallest failed surface.
   Change independent P only when needed; preserve original producer identities.
+- Stale notes on an already signed regular stable tag (first seen in the
+  [2026.12.2 recovery](https://github.com/openclaw/openclaw/pull/211596) after
+  [#211194](https://github.com/openclaw/openclaw/pull/211194)): regenerate the notes and
+  contribution record for the exact tagged SHA, land them on main, and pin the
+  publisher to that reviewed tooling commit. Preflight, stable carry, and GitHub
+  rendering use the repaired notes only when the record names the exact signed
+  candidate. Neither the signed tag nor its qualification evidence changes.
 - Uncertain qualification dispatch: reconcile the retained request read-only.
   Explicit resume is allowed only before any Q ref mutation or FRV POST; never
   retry an uncertain mutation or relabel historical requests as candidate-owned.
@@ -309,15 +316,15 @@ If the parent fails after staging, retain the original parent, child, and public
 attempt IDs. A resumed parent may unblock finalization, but does not adopt or
 prove the original ClawHub publication; verify it separately with this command.
 Escalate sustained lack of movement to the ClawHub owner. Elapsed time alone is
-not failure; see the pending-versus-failed history in PR #168153.
+not failure.
 
 ClawHub publication and recovery run independently from the existing dispatch
 point. A ClawHub failure must not fail or stall core publication, GitHub
 finalization, main closeout, or the retrospective PR; a core-parent failure
 must not cancel already-authorized ClawHub work. Retain the original authorization
-and revalidate the ClawHub lane's own authority before effects. Historical
-`wait_for_clawhub=true` parents could fail on one plugin and strand staged
-siblings; recover those ClawHub attempts separately, without holding core recovery.
+and revalidate the ClawHub lane's own authority before effects. Older coupled
+parents could fail on one plugin and strand staged siblings; recover those
+ClawHub attempts separately, without holding core recovery.
 The release plan checks the public version publication-state endpoint: pending
 and failed versions are excluded from republishing, while only absent versions become
 candidates. Reconcile pending attempts with their original publication owner;
@@ -413,14 +420,14 @@ node --import tsx .release-tooling/scripts/plugin-npm-security-scan.mts \
 ```
 
 If it fails the same way, review the flagged file. Record the new hash on `main`
-only after review confirms the flagged logic is unchanged (see #192489), then
+only after review confirms the flagged logic is unchanged, then
 publish from protected tooling that contains the update. If it passes, diagnose
 the runner before you dispatch again.
 
 ## Docker mirror
 
 The Vercel Container Registry mirror is advisory and fails without failing the
-parent. 2026.9.6 hit a stale 500 MB layer cap, which #156954 raised to 2 GB.
+parent. The mirror's layer cap is 2 GB.
 After a failed mirror, dispatch `vercel-container-registry-publish.yml` from
 `main` with `version`, `include_browser`, and the `source_digests` block copied
 from the parent's mirror job log. Verify the `latest`, `main`, `slim`, and
@@ -447,10 +454,9 @@ version; it does not publish stable or substitute for stable validation. npm
 selector management requires `NPM_TOKEN`. Verify cache-bypassed registry readback
 after an approved change.
 
-To promote an already-published core version to `extended-stable`, use
-`mode=promote_extended_stable` with an exact public final release tag after
-[openclaw/releases#27](https://github.com/openclaw/releases/pull/27) is merged
-and available on the release repository's `main`:
+To promote an already-published core version to `extended-stable`, confirm that
+[the dist-tag workflow on `openclaw/releases` main](https://github.com/openclaw/releases/blob/main/.github/workflows/openclaw-npm-dist-tags.yml)
+offers `promote_extended_stable`. Dispatch that mode with the exact public final release tag:
 
 ```bash
 gh workflow run openclaw-npm-dist-tags.yml \

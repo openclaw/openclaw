@@ -1,0 +1,288 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { expectDefined } from "@openclaw/normalization-core";
+import { expect, it, vi } from "vitest";
+import type { AgentHarnessAttemptParamsV2 } from "../agents/harness/types.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
+import { resolveThinkingSelection } from "../agents/model-thinking-default.js";
+import * as preparedCatalog from "../agents/prepared-model-catalog.js";
+import { AuthStorage, ModelRegistry } from "../agents/sessions/index.js";
+import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
+import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.js";
+import { loadPluginRegistryHandle } from "../plugins/loader.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { buildStatusText } from "./status-text.js";
+
+// Loaded plugins use the native host graph, where turn authority is module-local.
+const requireHost = createRequire(import.meta.url);
+const { createOperationalRunInstanceRef, prepareAgentRunAdmission } = requireHost(
+  "../agents/admitted-run-context.ts",
+) as typeof import("../agents/admitted-run-context.js"); // SAFETY: Both specifiers name the run admission owner.
+const { createAgentHarnessHostCapabilities } = requireHost(
+  "../agents/harness/host-capability.ts",
+) as typeof import("../agents/harness/host-capability.js"); // SAFETY: Both specifiers name the host capability factory.
+const { resolveAgentHarnessOwnerPluginId, resolveAgentHarnessQueueInputAdapter } = requireHost(
+  "../agents/harness/registry.ts",
+) as typeof import("../agents/harness/registry.js"); // SAFETY: Both specifiers name the harness registry.
+const { withPreparedEmbeddedRunToolAuthority } = requireHost(
+  "../agents/harness/tool-authority.runtime.ts",
+) as typeof import("../agents/harness/tool-authority.runtime.js"); // SAFETY: Both specifiers name the turn authority owner.
+
+vi.mock(
+  import("../agents/model-profiles/meta-muse-spark-1-3.generated.js"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    const profile = actual.META_MUSE_SPARK_1_3_MODEL_PROFILE;
+    const { common } = profile.spec;
+    const behavior = common?.behavior;
+    const chat = behavior?.chat;
+    const defaults = chat?.defaults;
+    const reasoning = defaults?.reasoning;
+    // Use a different level from Meta's fallback so the test catches an ignored profile.
+    if (reasoning?.level !== "high") {
+      throw new Error("Expected the shipped Muse Spark profile to declare High");
+    }
+    const alternateProfile: typeof profile = {
+      ...profile,
+      spec: {
+        ...profile.spec,
+        common: {
+          ...common,
+          behavior: {
+            ...behavior,
+            chat: {
+              ...chat,
+              defaults: { ...defaults, reasoning: { ...reasoning, level: "medium" } },
+            },
+          },
+        },
+      },
+    };
+    return { ...actual, META_MUSE_SPARK_1_3_MODEL_PROFILE: alternateProfile };
+  },
+);
+
+it("uses the same accepted Muse profile default for status and the bound MSP session", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const binaryPath = fileURLToPath(
+      new URL("../../extensions/muse/src/test-support/fake-muse.mjs", import.meta.url),
+    );
+    const cfg: OpenClawConfig = {
+      plugins: {
+        enabled: true,
+        allow: ["meta", "muse"],
+        entries: { meta: { enabled: true }, muse: { enabled: true, config: { binaryPath } } },
+        slots: { memory: "none" },
+      },
+    };
+    await state.writeConfig(cfg);
+    const registry = loadPluginRegistryHandle({
+      config: cfg,
+      workspaceDir: state.workspaceDir,
+      env: state.env,
+      onlyPluginIds: ["meta", "muse"],
+      cache: false,
+      throwOnLoadError: true,
+    });
+    const requestLog = state.path("msp-requests.jsonl");
+    vi.stubEnv("MUSE_REQUEST_LOG", requestLog);
+    try {
+      const provider = "meta";
+      const modelId = "muse-spark-1.3";
+      const runtime = "muse";
+      const registration = expectDefined(
+        registry.providers.find(
+          ({ pluginId, provider: plugin }) => pluginId === provider && plugin.id === provider,
+        ),
+        "registered Meta provider",
+      );
+      expect(registration.provider.resolveThinkingProfile).toBeTypeOf("function");
+      const { harness } = expectDefined(
+        registry.agentHarnesses.find(
+          (entry) => entry.pluginId === runtime && entry.harness.id === runtime,
+        ),
+        "registered Muse harness",
+      );
+      const record = expectDefined(
+        registry.plugins.find(({ id }) => id === runtime),
+        "Muse record",
+      );
+      const instance = expectDefined(getPluginInstance(record), "Muse owner instance");
+      const row = { provider, id: modelId, name: "Muse Spark 1.3", nativeRuntime: runtime };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider,
+        modelId,
+        wireModelId: row.id,
+        runtime,
+        policy: registration.provider,
+      });
+      expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/meta-muse-spark-1-3",
+        selection: { source: "model" },
+      });
+      const input = {
+        cfg,
+        provider,
+        model: modelId,
+        catalog: [row],
+        agentRuntime: runtime,
+        providerPolicySource: registry,
+      };
+      expect(resolveThinkingSelection(input)).toMatchObject({
+        requestedLevel: "high",
+        level: "high",
+      });
+      const implicit = resolveThinkingSelection({ ...input, preparedModelProfile });
+      expect(implicit).toEqual({
+        requestedLevel: "medium",
+        level: "medium",
+        supported: true,
+        requestedProfileDefault: true,
+      });
+      const explicit = resolveThinkingSelection({ ...input, level: "off", preparedModelProfile });
+      expect(explicit).toEqual({ requestedLevel: "off", level: "off", supported: true });
+
+      const scope = {
+        agentId: "main",
+        sessionId: randomUUID(),
+        sessionKey: "agent:main:muse-profile",
+        storePath: state.statePath("sessions.sqlite"),
+      };
+      replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
+      const authStorage = AuthStorage.inMemory();
+      const modelRegistry = ModelRegistry.inMemory(authStorage);
+      const run = (thinkLevel: ThinkLevel, prompt: string) =>
+        instance.runInRegistry(registry, async () => {
+          const attempt: Omit<AgentHarnessAttemptParamsV2, "hostCapabilities"> = {
+            ...scope,
+            runId: randomUUID(),
+            workspaceDir: state.workspaceDir,
+            agentDir: state.agentDir("main"),
+            config: cfg,
+            provider,
+            modelId,
+            model: {
+              ...row,
+              api: "openai-responses",
+              baseUrl: "https://api.meta.ai/v1",
+              reasoning: true,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 8192,
+            },
+            sessionTarget: scope,
+            sessionFile: formatSqliteSessionFileMarker(scope),
+            authStorage,
+            authProfileStore: { version: 1, profiles: {} },
+            modelRegistry,
+            thinkLevel,
+            prompt,
+            timeoutMs: 10_000,
+          };
+          expect(resolveAgentHarnessOwnerPluginId(harness)).toBe(runtime);
+          const queueInputAdapter = resolveAgentHarnessQueueInputAdapter(harness);
+          const admission = prepareAgentRunAdmission({
+            cfg,
+            facts: {
+              runId: attempt.runId,
+              agentId: scope.agentId,
+              ingress: { kind: "system", boundary: "plugin-test-runtime", state: "present" },
+            },
+            operationalRunInstance: createOperationalRunInstanceRef(attempt.runId),
+          });
+          try {
+            const admittedRunContext = await admission.admit("plugin-harness", runtime);
+            const host = createAgentHarnessHostCapabilities({
+              attempt: { ...attempt, admittedRunContext },
+              pluginId: runtime,
+            });
+            try {
+              return await withPreparedEmbeddedRunToolAuthority(
+                { admittedRunContext, queueInputAdapter },
+                { ...attempt, hostCapabilities: host.capabilities },
+                undefined,
+                (admitted) => harness.runAttempt(admitted),
+              );
+            } finally {
+              host.close();
+            }
+          } finally {
+            admission.close();
+          }
+        });
+      for (const [level, prompt] of [
+        [explicit.level, "hello"],
+        [implicit.level, "next"],
+      ] as const) {
+        const result = await run(level, prompt);
+        const terminal = "terminal" in result ? result.terminal : undefined;
+        expect(
+          terminal?.kind,
+          terminal?.kind === "failed" ? `${prompt}: ${String(terminal.error)}` : prompt,
+        ).toBe("ok");
+      }
+      const requests: Array<{
+        method?: string;
+        params?: { sessionId?: string; reasoningEffort?: string };
+      }> = (await readFile(requestLog, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const starts = requests.filter(({ method }) => method === "session/start");
+      expect(starts).toHaveLength(1);
+      expect(starts[0]?.params).toMatchObject({ providerId: provider, modelId });
+      const turns = requests.filter(({ method }) => method === "turn/start");
+      const sessionId = turns[0]?.params?.sessionId;
+      expect(sessionId).toEqual(expect.any(String));
+      expect(turns.map(({ params }) => params)).toMatchObject([
+        { sessionId, reasoningEffort: "minimal" },
+        { sessionId, reasoningEffort: "medium" },
+      ]);
+
+      const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+        workspaceDir: state.workspaceDir,
+        pluginRegistry: registry,
+        modelCatalog: { entries: [row], routeVariants: [row] },
+      });
+      using preparedOwner = vi
+        .spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot")
+        .mockReturnValue(owner);
+      const status = await buildStatusText({
+        cfg,
+        provider,
+        model: modelId,
+        sessionKey: scope.sessionKey,
+        storePath: scope.storePath,
+        statusChannel: "mobilechat",
+        workspaceDir: state.workspaceDir,
+        resolvedHarness: runtime,
+        resolvedThinkLevel: "high",
+        resolvedVerboseLevel: "off",
+        resolvedReasoningLevel: "off",
+        thinkingExplicit: false,
+        resolveDefaultThinkingLevel: async () => "high",
+        isGroup: false,
+        defaultGroupActivation: () => "mention",
+        modelAuthOverride: "api-key",
+        includeTranscriptUsage: false,
+        pluginHealthLineOverride: "Plugins: test",
+      });
+      expect(status).toContain("think medium");
+      expect(preparedOwner).toHaveBeenCalledTimes(1);
+    } finally {
+      try {
+        await disposePluginRegistryInstances(registry);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  });
+});

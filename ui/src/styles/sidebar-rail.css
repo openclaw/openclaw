@@ -1,7 +1,7 @@
 .shell--navigation-rail,
 .sidebar--rail {
   --rail-radius: calc(18px * var(--openclaw-corner-radius-scale));
-  --rail-hairline: color-mix(in srgb, var(--text) 4.5%, transparent);
+  --rail-hairline: var(--shell-divider-color);
 }
 
 .sidebar.sidebar--rail {
@@ -247,15 +247,17 @@
       color: var(--text-strong);
     }
 
-    /* Preserve the build's existing hover guard while splitting the subject keys. */
     @media (hover: hover) {
-      &:hover,
-      &[aria-current="page"],
-      &[aria-pressed="true"],
-      &.nav-item--active {
+      &:hover {
         --rail-control-surface: var(--rail-hover-surface);
         background: var(--rail-control-surface);
         color: var(--text-strong);
+      }
+
+      &[aria-current="page"]:hover,
+      &[aria-pressed="true"]:hover,
+      &.nav-item--active:hover {
+        --rail-control-surface: var(--rail-selected-hover-surface);
       }
     }
 
@@ -263,12 +265,8 @@
     &[aria-pressed="true"],
     &.nav-item--active {
       --rail-control-surface: var(--sidebar-rail-selected-surface);
-    }
-
-    &[aria-current="page"]:hover,
-    &[aria-pressed="true"]:hover,
-    &.nav-item--active:hover {
-      --rail-control-surface: var(--rail-selected-hover-surface);
+      background: var(--rail-control-surface);
+      color: var(--text-strong);
     }
 
     &:active {
@@ -410,32 +408,6 @@
 
 .sidebar-rail .sidebar-footer-bar__home .session-glyph__ring {
   inset: -4px;
-}
-
-.sidebar-footer-bar__home {
-  position: relative;
-}
-
-/* Home keeps its centered activity glyph; compact badges never move the rail. */
-.sidebar-footer-bar__home .session-row-badges {
-  position: absolute;
-  inset-block-end: 0;
-  inset-inline-end: 0;
-  gap: 2px;
-  padding: 1px;
-  border-radius: var(--radius-sm);
-  align-items: center;
-  background: var(--rail-control-surface);
-}
-
-.sidebar-footer-bar__home .session-row-badge > i {
-  width: 10px;
-  height: 10px;
-}
-
-/* The tooltip and accessible label retain the full outbox count. */
-.sidebar-footer-bar__home .session-row-badge--attention > span {
-  display: none;
 }
 
 .sidebar-rail__pin {

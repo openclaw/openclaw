@@ -2,8 +2,12 @@ import { closeSync, existsSync, openSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
-import { tryGetLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
+import {
+  inheritLegacyDefaultAgentId,
+  tryGetLegacyDefaultAgentId,
+} from "../config/legacy.default-agent-owner.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { copyConfigResolutionFactsThroughRewrite } from "../config/resolution-facts.js";
 import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -170,7 +174,10 @@ async function runDoctorConfigPreflightOperation(
     process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1"
       ? prepareSnapshot
       : undefined;
-  const planScopedConfigRepair = (configSnapshot: ConfigFileSnapshot) =>
+  const planScopedConfigRepair = (
+    configSnapshot: ConfigFileSnapshot,
+    modelMetadata?: { config: OpenClawConfig; changes: string[] },
+  ) =>
     pluginMetadata.run(
       { config: configSnapshot.sourceConfig ?? configSnapshot.config ?? {} },
       async () => {
@@ -178,17 +185,20 @@ async function runDoctorConfigPreflightOperation(
           const { normalizeHeartbeatRepairSource } =
             await import("./doctor-automatic-heartbeat-repair.js");
           const { tryProjectRetiredHeartbeatConfig } = await import("./doctor-heartbeat-legacy.js");
-          const migrated = normalizeHeartbeatRepairSource(configSnapshot);
+          const source = modelMetadata
+            ? { ...configSnapshot, sourceConfig: modelMetadata.config }
+            : configSnapshot;
+          const migrated = normalizeHeartbeatRepairSource(source);
           const projected = tryProjectRetiredHeartbeatConfig(migrated.sourceConfig);
-          if (projected && !isDeepStrictEqual(projected, configSnapshot.sourceConfig)) {
+          if (projected && !isDeepStrictEqual(projected, source.sourceConfig)) {
             return planAutomaticConfigRepair(configSnapshot, {
               config: projected,
-              changes: migrated.changes,
+              changes: [...(modelMetadata?.changes ?? []), ...migrated.changes],
               pendingStateMigration: true,
             });
           }
         }
-        return planAutomaticConfigRepair(configSnapshot);
+        return planAutomaticConfigRepair(configSnapshot, modelMetadata);
       },
     );
   // Updater-managed rewrites may leave plugin validation stale until convergence.
@@ -540,6 +550,26 @@ async function runDoctorConfigPreflightOperation(
     snapshot = configSnapshotRead.snapshot;
     baseConfig = snapshot.sourceConfig ?? snapshot.config ?? {};
     automaticConfigRepair = await planAdmittedConfigRepair(snapshot);
+  }
+  if (
+    automaticConfigRepair &&
+    options.invocationPurpose === "doctor" &&
+    options.repairPrefixedConfig === true &&
+    baseConfig.models?.providers
+  ) {
+    // This single-file write would invalidate the exact hash that proves the historical writer.
+    const { repairSnapshotModelMetadata } =
+      await import("./doctor/shared/model-metadata-corruption-repair.js");
+    const { writeConfig } = automaticConfigRepair;
+    const metadata = pluginMetadata.run({ config: baseConfig }, () =>
+      repairSnapshotModelMetadata(baseConfig, snapshot, writeConfig),
+    );
+    if (metadata.changes.length > 0) {
+      inheritLegacyDefaultAgentId(baseConfig, metadata.config);
+      copyConfigResolutionFactsThroughRewrite(baseConfig, metadata.config);
+      automaticConfigRepair =
+        (await planScopedConfigRepair(snapshot, metadata)) ?? automaticConfigRepair;
+    }
   }
   if (automaticConfigRepair && !skipLegacyParentConfigWrite) {
     configChanged = true;

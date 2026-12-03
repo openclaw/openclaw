@@ -1,3 +1,4 @@
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
@@ -87,7 +88,9 @@ suite.define(() => {
         // The chat pane follows the mocked cursor too; only sidebar pages count here.
         const sidebarOlderPage = { offset: pageSize, source: "sidebar" };
         const rows = Array.from({ length: pageSize + 1 }, (_, index) =>
-          sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index),
+          sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index, {
+            category: index === pageSize - 1 ? "Research" : "Inbox",
+          }),
         );
         const gateway = await installMockGateway(page, {
           sessions: rows,
@@ -127,9 +130,20 @@ suite.define(() => {
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
         expect(await olderPageRequests()).toEqual([]);
 
+        if (autoLoads) {
+          // Stop at the local page boundary, before the control that fetches older sessions.
+          const showMore = sidebar.getByRole("button", { name: "Show more", exact: true });
+          await showMore.evaluate((button) => button.scrollIntoView({ block: "end" }));
+          await sidebar
+            .locator(`[data-session-section="ungrouped"] [aria-setsize="${pageSize}"]`)
+            .first()
+            .waitFor();
+          expect(await olderPageRequests()).toEqual([]);
+        }
         await more.scrollIntoViewIfNeeded();
         if (autoLoads) {
           await gateway.waitForRequest("sessions.list", { match: sidebarOlderPage });
+          await sidebar.getByText(`Conversation ${pageSize}`, { exact: true }).waitFor();
           await more.waitFor({ state: "detached" });
           return;
         }
@@ -141,8 +155,18 @@ suite.define(() => {
             }),
         );
         expect(await olderPageRequests()).toEqual([]);
-        await more.click();
+        await gateway.deferNext("sessions.list", sidebarOlderPage);
+        await more.press("Enter");
         await gateway.waitForRequest("sessions.list", { match: sidebarOlderPage });
+        const heading = sidebar.locator(
+          '[data-session-section="category:Research"] .sidebar-session-group-toggle',
+        );
+        await heading.focus();
+        await expectBrowser(heading).toBeInViewport({ ratio: 1 });
+        await gateway.resolveDeferred("sessions.list");
+        await sidebar.locator(".sidebar-session-pagination--roster").waitFor({ state: "detached" });
+        await expectBrowser(heading).toBeFocused();
+        await expectBrowser(heading).toBeInViewport({ ratio: 1 });
       });
     },
   );

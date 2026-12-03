@@ -1,3 +1,4 @@
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { resolvePluginDoctorContractArtifact } from "./doctor-contract-artifact.js";
 import {
@@ -54,9 +55,11 @@ export async function preparePluginDoctorContractModules(
     for (const surface of surfaces) {
       const records =
         params.inventory?.records ??
-        (surface === "stateMigrations"
-          ? resolvePluginDoctorStateMigrationRecords(params)
-          : resolvePluginDoctorManifestRecords(params, surface === "configRepair"));
+        withEngineStoreAdmission(() =>
+          surface === "stateMigrations"
+            ? resolvePluginDoctorStateMigrationRecords(params)
+            : resolvePluginDoctorManifestRecords(params, surface === "configRepair"),
+        );
       await prepareDoctorContractRecords(
         surface === "sessionRouteStateOwners"
           ? records.filter((record) => record.sessionRouteStateOwners === undefined)
@@ -97,8 +100,9 @@ async function prepareDoctorContractRecords(
     if (isPluginDoctorMigrationDeferred(record.id)) {
       continue;
     }
+    // The loader checks custody around actual preparation. Scanning a record with
+    // no module does not need to reopen the maintenance locks.
     signal?.throwIfAborted();
-    assertCurrent?.();
     if (
       !record.doctorContract ||
       declaresPluginDoctorContractSurface(record.doctorContract, surface)
@@ -124,7 +128,6 @@ async function prepareDoctorContractRecords(
         signal,
       });
     }
-    assertCurrent?.();
   }
 }
 

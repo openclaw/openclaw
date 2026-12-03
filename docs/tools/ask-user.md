@@ -34,7 +34,9 @@ You can answer from any supported conversation surface:
   multi-question prompts, the panel shows one question at a time and advances
   through a short stepper. After resolution, the panel closes and the chat
   keeps the full question alongside your answer in a compact summary. Skipped
-  or expired questions keep their wording alongside the outcome.
+  or expired questions keep their wording alongside the outcome. When you reply
+  in the main composer instead, your text stays visible as a user message and
+  the resolved question disappears without a summary or **Skipped** rows.
   A pending question from a direct child session also docks in the parent
   chat, marked **Asked by** with a link to the child's session. The parent's
   composer stays available, including its draft and attachments. Collapsing the
@@ -81,6 +83,12 @@ If a standalone question link cannot refresh after reconnecting, use **Retry**
 to load it again without losing the answer you typed in that page. A question
 that is no longer available remains unavailable.
 
+The Control UI renders Markdown, including hyperlinks and fenced code blocks,
+in the question area. Other clients retain their platform formatting. Put only
+the actual question or human-action request in the question arguments. Send
+preamble, progress, context, commands, and explanatory prose in a regular
+assistant message **before calling the tool**, not in the question or its options.
+
 For ordinary decision questions, OpenClaw enables a free-text **Other** answer. The agent must not add an
 `Other` option to the authored option list.
 
@@ -90,16 +98,15 @@ without it entering the chat, the transcript, or the model's context.
 
 ## Required manual steps
 
-Use `requiredAction` instead of `questions` when the task is blocked on a
-specific, observed external step only the human can perform while the current
-run waits—for example, completing a browser challenge or a manual device step
-in an already selected surface.
-The existing question panel shows the reason, instructions, and an optional
-**Open link** action while the original agent turn waits.
-Code mode includes this handoff guidance when the built-in `ask_user` tool is
-available, even when full tool descriptions are deferred. The agent should use
-the handoff for these external steps instead of ending the task with manual
-sign-in instructions.
+If a tool fails to start, try supported recovery within the task's permissions
+and finish independent work. Use `requiredAction` instead of `questions` for an
+observed step only the human can perform, such as a browser sign-in. The panel
+shows the reason, instructions, and optional **Open link** while the run waits.
+Keep `reason` to the brief observed blocker and `instructions` to the actual
+human-only action request. Explain the background and detailed steps in a regular
+assistant message before calling the tool.
+Code Mode includes this guidance when `ask_user` is available, even if full tool
+descriptions are deferred.
 
 Do not invent an approval or manual prerequisite for work the user has already
 authorized. An inactive [Goal](/tools/goal) stops automatic pursuit, not the
@@ -116,11 +123,11 @@ successful completion, and it grants no additional authority. The agent
 continues from the conversation's recorded progress only when the prerequisite
 is actually satisfied, without repeating completed or uncertain side effects.
 
-**Stop this task**, **Skip**, and expiry return `status: "action_unresolved"`
-with `declined`, `cancelled`, or `expired`. Dependent work stays blocked; the
-agent reports the outcome instead of using a best-judgment fallback or repeatedly
-requesting the same handoff. Free-text answers are disabled for this fixed manual
-step. A failed recheck must remain a blocker, not a successful recovery.
+For `status: "action_unresolved"`, follow `nextAction`: **Stop this task**
+(`declined`) ends the task; **Skip** (`cancelled`) or expiry (`expired`) leaves
+dependent work blocked but allows independent work on an active request. A new
+composer message replaces the request without satisfying the step. Do not
+repeat the handoff. Manual steps do not accept free-text answers.
 
 Reuse existing approval and native permission cards when they already own the
 interruption; this is not another approval prompt. An incorrect denial must be
@@ -199,19 +206,28 @@ For an ordinary decision question, if it expires or is cancelled before an answe
 returns `status: "no_answer"`. The agent then continues with its best judgment.
 An aborted agent run cancels its pending Gateway question.
 
-In the Control UI, sending a new ordinary prompt from the composer supersedes
-the Gateway questions already docked in that conversation, including child-session
-questions shown there. They are cancelled through the normal question lifecycle,
-not answered: an ordinary question returns `status: "no_answer"`, and a required
-manual step remains `action_unresolved`. A new prompt never grants approval, requests
-verification, or proves the manual step complete. Blank, rejected, command, and
-explicitly queued submissions do not dismiss questions. Questions arriving during the send remain
-answerable; failed cancellation leaves the question and its error visible.
+In the Control UI, a reply from the main composer can answer one ordinary
+question in the active turn, including an answer outside its options. It appears
+as a user message without starting another turn. For a multi-question prompt,
+the Gateway passes the text to that same turn as a new instruction instead of
+guessing which question it answers. The question panel and its summary disappear.
+
+The same replacement behavior applies to required manual steps and credential
+requests, but does not complete the step or store a credential. The manual step
+remains `action_unresolved` and dependent actions remain blocked; credentials
+belong in the protected question input, never the chat composer. Child-session
+questions, MCP forms, commands, and explicitly queued messages keep their existing
+input handling. A rejected message does not dismiss the pending question.
 
 Gateway question records include the optional originating `runId`. Clients can
 use it to keep the prompt and its terminal answer summary with the correct agent
 turn, including after reconnecting and recovering the question with
 `question.list` or `question.get`.
+
+Gateway clients that advertise `question-form-message` receive an MCP form's
+explanation in the optional `message` field. Display it above the current
+question. Other clients receive the explanation at the start of each question's
+text, including when they reopen a pending form.
 
 ## Tool schema
 
@@ -220,7 +236,7 @@ turn, including after reconnecting and recovering the question with
   questions?: Array<{
     id: string; // unique snake_case answer key
     header: string; // short label; truncated to 12 characters
-    question: string; // one sentence
+    question: string; // actual question only; supports Markdown
     options: Array<{
       label: string;
       description?: string;
@@ -272,8 +288,11 @@ The model-facing contract tells the agent to:
 - verify the actual prerequisite after `ready_to_verify`;
 - keep dependent work blocked after `action_unresolved`.
 
-The agent should not use `ask_user` to ask whether it may proceed or to confirm
-its own plan.
+The agent should not use `ask_user` to ask whether it may proceed, to confirm
+its own plan, or to turn a blocked-status notice into an “I did that” question.
+Explain blockers in ordinary chat when no supported human action can resolve
+them. Genuine external prerequisites still use `requiredAction` and retain the
+existing pending-question attention indicator on supported surfaces.
 
 ## Related
 

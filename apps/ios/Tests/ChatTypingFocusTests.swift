@@ -82,7 +82,7 @@ private struct ChatTypingRenderBoundary: UIViewRepresentable {
 private struct ChatTypingRenderedOwner: View {
     var body: some View {
         NavigationStack {
-            ChatProTab(headerSidebarAction: nil, openSettings: {}, startFirstGatewaySetup: nil)
+            ChatProTab(headerSidebarAction: nil, startFirstGatewaySetup: nil)
         }
     }
 }
@@ -124,7 +124,74 @@ private struct ChatTypingRenderedComposer: View {
 /// XCTest keeps key-window checks outside Swift Testing's concurrent suites.
 @MainActor
 final class ChatTypingFocusTests: XCTestCase {
-    func testDraftKeepsSeparateStopAndSendDuringResponse() throws {
+    private enum TalkDraft {
+        case empty
+        case text
+        case attachment
+    }
+
+    func testEndTalkRemainsSeparateFromRunAndDraftActions() throws {
+        let appModel = NodeAppModel()
+        appModel.enterScreenshotFixtureMode()
+        appModel.chatPresentation.sync(appModel: appModel)
+        let model = try XCTUnwrap(appModel.chatPresentation.viewModel)
+        defer { model.detachTransport() }
+        let cases: [(run: Bool, draft: TalkDraft, live: ChatComposerPrimaryRole?, off: ChatComposerPrimaryRole)] = [
+            (false, .empty, nil, .talk),
+            (true, .empty, .stop, .stop),
+            (false, .text, nil, .send),
+            (true, .text, .stop, .stop),
+            (false, .attachment, nil, .send),
+            (true, .attachment, .stop, .stop),
+        ]
+        for scenario in cases {
+            model.pendingRuns = scenario.run ? ["accepted-run"] : []
+            model.input = scenario.draft == .text ? "Keep this draft" : ""
+            model.attachments = scenario.draft == .attachment ? [OpenClawPendingAttachment(
+                url: nil, data: Data([1, 2, 3]), fileName: "image.png", mimeType: "image/png", preview: nil)] : []
+            for talkActive in [false, true] {
+                let composer = OpenClawChatComposer(
+                    viewModel: model,
+                    style: .standard,
+                    showsSessionSwitcher: false,
+                    userAccent: nil,
+                    composerChrome: .clean,
+                    isComposerEnabled: true,
+                    isAttachmentInputEnabled: true,
+                    messagePlaceholder: nil,
+                    talkControl: OpenClawChatTalkControl(
+                        isEnabled: talkActive,
+                        isListening: talkActive,
+                        isSpeaking: false,
+                        isGatewayConnected: true,
+                        statusText: "",
+                        providerLabel: "",
+                        toggle: { _ in }),
+                    dictationControl: nil,
+                    voiceNoteControl: nil)
+                let expected = talkActive ? scenario.live : scenario.off
+                let context = "Talk=\(talkActive), run=\(scenario.run), draft=\(scenario.draft)"
+                XCTAssertEqual(composer.phonePrimaryRole, expected, context)
+                XCTAssertEqual(
+                    try Self.renderedControlCount(composer.cleanCaptureAndPrimaryControls.body),
+                    expected == nil ? 0 : 1,
+                    context)
+            }
+        }
+    }
+
+    private static func renderedControlCount(_ content: some View) throws -> Int {
+        var count = 0
+        func capture(_ subviews: SubviewsCollection) -> some View {
+            count = subviews.count
+            return Color.clear.frame(width: 1, height: 1)
+        }
+        let renderer = ImageRenderer(content: Group(subviews: content) { capture($0) })
+        _ = try XCTUnwrap(renderer.uiImage)
+        return count
+    }
+
+    func testComposerShowsOnePrimaryButtonDuringResponse() throws {
         let appModel = NodeAppModel()
         appModel.enterScreenshotFixtureMode()
         appModel.chatPresentation.sync(appModel: appModel)
@@ -166,12 +233,18 @@ final class ChatTypingFocusTests: XCTestCase {
             return count
         }
 
-        XCTAssertEqual(try primaryControlCount(), 2, "A draft must retain both Stop and Send")
+        // Stop and Send never show together. The fixture has no outbox, so this draft cannot be
+        // queued behind the reply and the one button stays Stop.
+        XCTAssertEqual(try primaryControlCount(), 1)
+        XCTAssertFalse(model.canSend)
+        XCTAssertEqual(composer.phonePrimaryRole, .stop)
         model.input = ""
         XCTAssertEqual(try primaryControlCount(), 1)
+        XCTAssertEqual(composer.phonePrimaryRole, .stop)
         model.input = "Keep this follow-up draft"
         model.pendingRuns.removeAll()
         XCTAssertEqual(try primaryControlCount(), 1)
+        XCTAssertEqual(composer.phonePrimaryRole, .send)
         XCTAssertEqual(model.input, "Keep this follow-up draft")
     }
 

@@ -89,7 +89,7 @@ There are four separate pieces:
 
 ### Adding an account
 
-Open **Settings → Profile → Connected accounts**, select **Add account**, then choose a provider and sign-in method. Adding an account needs an identified connection with `operator.write`.
+Open **Settings → Profile → Saved accounts** and select **Add account**. When the list has just one provider with sign-in methods, that provider is already selected. If it has only one method, that is selected too. Choose among any remaining options, then select **Sign in**. Adding an account needs an identified connection with `operator.write`.
 
 - **Anthropic** accepts an API key for personal setup, not a Claude subscription token.
 - **OpenAI** offers API key, Codex login (device code), and Sign in with ChatGPT.
@@ -233,15 +233,24 @@ Selected mentions render as distinct person references in the transcript. Hover,
 
 The picker includes known Gateway profiles eligible to read the session, including people who are offline. Its online indicator is only a connection hint, not an eligibility requirement. Sign in with a durable Gateway profile to use human mentions. Guests with session-only permissions can select eligible people in existing conversations they are allowed to write in. A mention adds personal discovery involvement, not authored participation or Git contributor credit. The Gateway rechecks the recipient's current access when creating and displaying it.
 
-For roles with `sessions.others: "invited"`, the creator or an administrator can
-also select people who are not yet session members. Sending that selected
+For roles with `sessions.others: "invited"`, or `"view"` and `"suggest"` roles
+with `sessions.maxInvitedAccess`, the creator or an administrator can also
+select people who are not yet session members. Sending that selected
 @mention grants membership when the original human message is committed.
 Plain text, assistant output, and mentions removed by approval do not grant access.
 Other participants cannot invite new members. Draft and incognito restrictions
 remain in force, and mentions never change the session's visibility.
 
-Remove a person from session members to revoke invitation access. An old message
-retry cannot restore it, even after a restart. A new selected mention from the
+Removing a member or lowering their access from send to read stops their work in that
+session unless their device can still send. Already admitted history reads and
+streams retain their original request lifetime. For example, if an invitee starts a reply
+in a shared session, making the session a draft does not stop that reply. Removing the
+invitee afterward does. A stopped reply keeps its partial text, and its child agents and
+commands end. Lowering a person's role with `users.setRole` stops their work in every
+session. The session shows "Stopped 1 run started by Carol: their access to this session
+changed." Their next message is checked against the new access. Configuration reloads and role
+definition edits apply to the next message only. An old message retry cannot restore
+access, even after a restart. A new selected mention from the
 creator or an administrator can invite them again. Access is committed with the message. If the later Inbox notification fails,
 the sender receives a notice that the message was posted but notifications failed.
 Membership does not grant broader operator scopes. See
@@ -255,7 +264,7 @@ Mentions work for ordinary messages, queued or steered input, and the first mess
 
 ## Mentions Inbox
 
-Open **Inbox → Mentions** to see messages addressed to your signed-in profile across accessible agents. Opening a mention opens its session without dismissing it. Select **Dismiss** to remove the entry from your Inbox. That change follows the same profile across connected browsers, without deleting the chat message.
+Open **Inbox → Mentions** to see messages addressed to your signed-in profile across accessible agents. Select **Open** on a mention to open its session and dismiss that entry. Expanding the preview leaves the entry in your Inbox. Select **Dismiss** to remove it without opening the session. Dismissals follow the same profile across connected browsers and don't delete chat messages.
 
 Mentions and dismissals survive Gateway restarts and upgrades. Entries keep their original identifiers and expiry times: **up to seven days**, with at most **100 entries per profile** and **10,000 across the Gateway**. Older entries can be evicted earlier by capacity limits. Refreshing or reconnecting reloads the retained Inbox without resending old browser alerts. Old transcript messages are not scanned to rebuild missing entries.
 
@@ -265,7 +274,7 @@ Personal involvement and hide/show choices live in private metadata on the logic
 
 The Inbox and its replay bookkeeping use the shared database's existing machine-state records, with no SQLite schema change. Mention annotations stay in the existing message JSON, and notification preferences use existing preference records. See [Inbox storage and retention](/reference/database-schemas#mentions-inbox).
 
-The Inbox works without browser notification permission. For optional alerts while away from the Control UI, enable **Someone mentions me** in [Notifications](/web/notifications#receive-human-mention-alerts). See [WebChat](/web/webchat#human-mention-delivery) for the send and retry contract.
+The Inbox works without browser notification permission. For optional alerts while away from the Control UI, enable **Someone mentions me** in [Notifications](/web/notifications#receive-human-mention-alerts). The same alerts can also reach your linked chat accounts as direct messages; see [chat app notifications](/web/notifications#receive-notifications-in-chat-apps). See [WebChat](/web/webchat#human-mention-delivery) for the send and retry contract.
 
 ## Agent-spawned sessions
 
@@ -310,7 +319,7 @@ The normal admission limit is 32 identities per logical session. Existing identi
 
 The schema-18 migration, which first ships in v2026.8.1, preserves historical membership and recorded contribution aggregates. Earlier writers could merge profile and channel timestamps, so ambiguous first and last input times become unknown. A later accepted input establishes a new recorded last time, but cannot recover a first-ever input time. No transcript, display-name, or UUID-based backfill runs. See [Database schemas](/reference/database-schemas#participant-identity-migration).
 
-New transcript messages keep qualified sender identity separate from display names. Only qualified profile senders get profile portraits, person Activity links, or recognition as the signed-in person, and only their messages clear that profile's typing indicator. A matching channel sender ID is not enough. Write hooks can redact sender identity, but cannot replace it with another trusted identity. Suggestion attribution identifies the suggestion's author rather than the operator who accepts it.
+New transcript messages keep qualified sender identity separate from display names. Only qualified profile senders get profile portraits, person Activity links, or recognition as the signed-in person, and only their messages clear that profile's typing indicator. A matching channel sender ID is not enough. Write hooks can redact sender identity, but cannot replace it with another trusted identity. An accepted suggestion is the accepting operator's turn: it runs with their access, shows their name and portrait, and reaches the agent as their message. The suggestion's author is credited only by a "Suggested by" label under the message.
 
 Older or otherwise unqualified messages retain their saved text and sender labels, with initials instead of inferred profile portraits and no person Activity link. When neither a sender nor a source label was recorded, chat and reply previews use the label “Message,” with no avatar rather than the current viewer’s name or portrait. Markdown exports likewise never assume an unattributed input was written by the viewer. This applies to existing history without changing its stored messages. OpenClaw does not rewrite those messages or reconstruct their authors from UUIDs, profile lookups, or participant history. This can remove profile presentation from an older message that really was profile-authored, because it did not record enough evidence to establish that fact. Transcript attribution, participant aggregates, and creator-based access decisions remain separate contracts. Attribution and participation never grant session access.
 
@@ -323,3 +332,12 @@ GitHub-backed sign-in through Cloudflare Access or Tailscale Serve automatically
 - [Session tools](/concepts/session-tool)
 - [Presence](/concepts/presence)
 - [Gateway security](/gateway/security)
+
+### Restarted command output without requester custody
+
+A legacy queued command result may predate recorded requester authority. On
+restart, OpenClaw retires that exact input as `restart-unrecoverable` and saves
+its output as a display-only System message in the original conversation. The
+report and retirement commit together. Replaying recovery does not duplicate
+the report, and the output is excluded from model context. It starts no model,
+tool, or automation turn and cannot borrow the session creator's permissions.

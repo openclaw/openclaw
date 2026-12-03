@@ -1,4 +1,5 @@
 import { type ThinkingConfig, ThinkingLevel } from "@google/genai";
+import { isGemini4LiveModel, isGoogleLiveTranslateModel } from "./realtime-voice-metadata.js";
 import { resolveGoogleGemini3ThinkingLevel } from "./thinking-api.js";
 
 /** The thinking-related provider settings the Live model contracts read. */
@@ -33,12 +34,31 @@ function isGemini38LiveExtendedThinkingModel(model: string): boolean {
   return modelId.startsWith("gemini-3.8-live") && modelId.includes("extended-thinking");
 }
 
+// https://aistudio.google.com/docs/live-api/thinking: LOW and above use background
+// reasoning, NON_BLOCKING tools and a single unscheduled final function response.
+export function usesGemini4BackgroundReasoning(
+  model: string,
+  config: GoogleLiveThinkingSettings,
+): boolean {
+  return (
+    isGemini4LiveModel(model) &&
+    config.thinkingLevel !== undefined &&
+    config.thinkingLevel !== "minimal"
+  );
+}
+
 export function isResponseDone(
   model: string,
   interactionStatus: string | undefined,
   interrupted: boolean,
+  config: GoogleLiveThinkingSettings,
 ): boolean {
-  return interrupted || !isGemini38LiveExtendedThinkingModel(model) || interactionStatus === "IDLE";
+  return (
+    interrupted ||
+    (!isGemini38LiveExtendedThinkingModel(model) &&
+      !usesGemini4BackgroundReasoning(model, config)) ||
+    interactionStatus === "IDLE"
+  );
 }
 
 // Gemini 3.1 and 3.8 Live send each spoken utterance as one complete inputTranscription
@@ -53,18 +73,25 @@ export function emitsCompleteInputTranscripts(model: string): boolean {
 // stops streaming (with or without `audioStreamEnd`) the turn never completes (verified on the
 // wire on 2026-09-19). 3.8 therefore needs every silent frame forwarded.
 export function endsTurnOnAudioStreamEnd(model: string): boolean {
-  return !isGemini38LiveModel(model);
+  return !isGemini38LiveModel(model) && !isGoogleLiveTranslateModel(model);
 }
 
 export function supportsAsyncFunctionCalling(model: string): boolean {
-  return !isGemini31LiveModel(model);
+  return !isGemini31LiveModel(model) && !isGoogleLiveTranslateModel(model);
 }
 
 // Continuation means an interim `willContinue` response scheduled WHEN_IDLE before the
 // final result. Extended Thinking rejects the scheduling and abandons the call after the
 // interim, so it gets one final response per call like Gemini 3.1 Live.
-export function modelSupportsToolResultContinuation(model: string): boolean {
-  return supportsAsyncFunctionCalling(model) && !isGemini38LiveExtendedThinkingModel(model);
+export function modelSupportsToolResultContinuation(
+  model: string,
+  config: GoogleLiveThinkingSettings,
+): boolean {
+  return (
+    supportsAsyncFunctionCalling(model) &&
+    !isGemini38LiveExtendedThinkingModel(model) &&
+    !usesGemini4BackgroundReasoning(model, config)
+  );
 }
 
 // Gemini Live has no response.cancel. Extended Thinking documents that a completed
@@ -128,6 +155,15 @@ export function buildThinkingConfig(
   config: GoogleLiveThinkingSettings,
   model: string,
 ): ThinkingConfig | undefined {
+  if (isGemini4LiveModel(model)) {
+    const levels = {
+      minimal: ThinkingLevel.MINIMAL,
+      low: ThinkingLevel.LOW,
+      medium: ThinkingLevel.MEDIUM,
+      high: ThinkingLevel.HIGH,
+    };
+    return config.thinkingLevel ? { thinkingLevel: levels[config.thinkingLevel] } : undefined;
+  }
   if (isGemini31LiveModel(model)) {
     const thinkingLevel = resolveGoogleGemini3ThinkingLevel({
       modelId: model,

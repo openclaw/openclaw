@@ -41,17 +41,29 @@ it("lists page labels and unfiled recent claims, never bodies, sources or filed 
   });
   const unfiled = rec("claim", {
     title: "Use the newest client email",
-    meta: { claim_kind: "preference" },
+    meta: { claim_kind: "preference", occurred_at: "2025-01-03" },
   });
   const text = buildMemoryIndex([project, source, filed, unfiled], AS_OF);
   expect(text).toContain(
     "- project: Partnership contract playbook [aka Partnership Contract] (1 new claims)",
   );
-  expect(text).toContain("- preference 10-22: Use the newest client email");
+  expect(text).toContain("- preference (2025-01-03): Use the newest client email");
   expect(text).not.toContain("Filed claim headline");
   expect(text).not.toContain("Raw meeting transcript");
   expect(text).not.toContain("BODY TEXT");
   expect(text).toContain("All pages are listed.");
+});
+
+it("labels the saved source without treating a personal preference as everyone's", () => {
+  const preference = rec("claim", {
+    title: "Use short reports",
+    meta: { claim_kind: "preference", attribution: "Ada" },
+  });
+  const team = rec("page", { title: "Team runbook" });
+  const index = buildMemoryIndex([preference, team], AS_OF);
+  expect(index).toContain("[Attribution: Ada] - preference: Use short reports");
+  expect(index).toMatch(/another person's memory/iu);
+  expect(index).toContain("\n- note: Team runbook");
 });
 
 it("is a pure function of the cutoff: later records and withdrawn records are excluded", () => {
@@ -128,17 +140,15 @@ it("lists the busiest pages' newest decisions and commitments under them, once e
   expect(text).toContain(
     [
       "- project: Busy hub (6 new claims)",
-      "  - commitment 10-22: Newest commitment",
-      "  - decision 10-22: Newer decision",
-      "  - decision 10-22: New decision",
+      "  - commitment: Newest commitment",
+      "  - decision: Newer decision",
+      "  - decision: New decision",
     ].join("\n"),
   );
   expect(text).not.toContain("Old decision");
   expect(text).not.toContain("A plain fact");
   // The quiet page's only headline was not shown under the hub, so it gets it.
-  expect(text).toContain(
-    "- project: Quiet page (1 new claims)\n  - decision 10-21: Shared decision",
-  );
+  expect(text).toContain("- project: Quiet page (1 new claims)\n  - decision: Shared decision");
 });
 
 it("gives leftover space back to unfiled claims when every page fits", () => {
@@ -150,6 +160,6 @@ it("gives leftover space back to unfiled claims when every page fits", () => {
     }),
   );
   const text = buildMemoryIndex([page, ...claims], AS_OF);
-  expect(text.match(/^- fact /gmu)).toHaveLength(12);
+  expect(text.match(/^- fact:/gmu)).toHaveLength(12);
   expect(text).toContain("All pages are listed.");
 });

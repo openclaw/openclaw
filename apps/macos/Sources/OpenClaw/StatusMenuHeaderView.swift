@@ -215,8 +215,11 @@ struct StatusMenuHeaderView: View {
         guard self.state.connectionMode != .unconfigured else { return [] }
         var lines: [(label: String, diagnostic: String?, color: Color)] = []
 
+        let token = ControlChannel.protectedTokenFailure(self.controlChannel.state, in: self.state.connectionMode)
+        if let token { lines.append((token, nil, .red)) }
         if self.state.connectionMode == .local,
-           let failure = GatewayProcessManager.shared.lastFailureReason
+           let failure = GatewayProcessManager.additionalFailure(
+               GatewayProcessManager.shared.lastFailureReason, alongside: token ?? self.healthStore.degradedSummary)
         {
             lines.append((failure, nil, .red))
         }
@@ -233,7 +236,8 @@ struct StatusMenuHeaderView: View {
         case .linkingNeeded:
             lines.append((String(localized: "Login required"), nil, .red))
         case let .degraded(reason):
-            lines.append((self.healthStore.degradedSummary ?? reason, nil, .orange))
+            let message = self.healthStore.degradedSummary ?? reason
+            if message != token { lines.append((message, nil, .orange)) }
         }
 
         if let macNodeStatus = self.macNodeStatus {

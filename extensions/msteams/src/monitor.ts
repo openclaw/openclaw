@@ -429,6 +429,11 @@ export async function monitorMSTeamsProvider(opts: MonitorMSTeamsOpts): Promise<
   const processActivity = app.process.bind(app);
   app.process = async (event) => {
     const activity = event.body;
+    // The Bot Framework signature authenticates every configured bot channel.
+    // Only the Teams connector supplies identities in the Teams namespace.
+    if (activity.channelId !== "msteams") {
+      return { status: 403, body: {} };
+    }
     if (
       activity.type !== "invoke" ||
       !("name" in activity) ||

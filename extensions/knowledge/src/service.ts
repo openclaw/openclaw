@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type {
   FeatureHandlers,
   FeatureEventEmitter,
@@ -22,13 +22,16 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import { resolveMemoryImportFile } from "./memory-import-file.js";
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
 import { locatePluginFiles } from "./plugin-files.js";
+import { deriveMemoryFlushRequestId, rememberRequest } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import type { StorageOperations } from "./storage-host.js";
+import { scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import { parsePolicy } from "./stores-config.js";
@@ -54,6 +57,8 @@ type StoreHandlers = Omit<
 >;
 const WRITE_TOOLS = new Set([
   "knowledge_remember",
+  "knowledge_finish_conversation",
+  "knowledge_memory_import_progress",
   "knowledge_relink",
   "knowledge_edit_body",
   "knowledge_extract_section",
@@ -72,24 +77,6 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
-
-const normalizeFlushTitle = (title: string) =>
-  title.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-
-/** Derive a stable UUIDv8 request ID for one title within one host memory flush. */
-export function deriveMemoryFlushRequestId(flushId: string, title: string): string {
-  const bytes = createHash("sha256")
-    .update("knowledge-memory-flush\0")
-    .update(flushId)
-    .update("\0")
-    .update(normalizeFlushTitle(title))
-    .digest()
-    .subarray(0, 16);
-  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -184,10 +171,11 @@ export function createKnowledgeService(
     // never-provisioned store; operator inspection never does.
     const use = async <T>(
       context: FeatureInvocationContext,
-      write: boolean,
+      mode: "read" | "write" | "progress",
       work: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
       whenEmpty?: () => T,
     ): Promise<T> => {
+      const write = mode !== "read";
       if (write && !policy.writesEnabled) {
         throw new Error("Knowledge writes are disabled.");
       }
@@ -228,7 +216,7 @@ export function createKnowledgeService(
       const result = await opened.runtime.enqueue(access.assertCurrent, () =>
         work(opened.runtime, access),
       );
-      if (write && opened.access.scope.visibility === "private") {
+      if (mode === "write" && opened.access.scope.visibility === "private") {
         opened.runtime.client.invalidate();
       }
       return result;
@@ -243,7 +231,7 @@ export function createKnowledgeService(
       (input: unknown, context: FeatureInvocationContext) =>
         use(
           context,
-          write,
+          write ? "write" : "read",
           (runtime, access) =>
             // SAFETY: the host validated input against this operation's schema; erases the per-Op rest tuple.
             (runtime.client.call as StorageCall<Op>)(op, access, input),
@@ -257,7 +245,7 @@ export function createKnowledgeService(
     const authored =
       <Op extends "save" | "createClaim" | "createRelationship">(op: Op) =>
       (input: unknown, context: FeatureInvocationContext) =>
-        use(context, true, (runtime, access) =>
+        use(context, "write", (runtime, access) =>
           // SAFETY: the host validated input against this operation's schema; erases the per-Op rest tuple.
           (runtime.client.call as StorageCall<Op>)(op, access, {
             value: input,
@@ -324,7 +312,7 @@ export function createKnowledgeService(
       recent: call("recent", false, () => ({ items: [], upperSequence: 0, nextBefore: null })),
       attach: call("attach", true),
       attach_file: (input, context) =>
-        use(context, true, (runtime, access) =>
+        use(context, "write", (runtime, access) =>
           attachWorkspaceFile(input, context, access.assertCurrent, (chunk) =>
             runtime.client.call("attach", access, chunk),
           ),
@@ -350,24 +338,100 @@ export function createKnowledgeService(
           context,
         );
       },
-      // Same flush rule as save_page; the claim texts stand in for the title.
-      remember: (input, context) => {
-        const flushId = context.source === "tool" ? context.tool.memoryFlush?.flushId : undefined;
-        if (input.requestId === undefined && !flushId) {
-          return Promise.reject(
-            new Error(
-              "knowledge_remember requires requestId outside a host pre-compaction memory flush.",
-            ),
-          );
+      remember: async (input, context) => {
+        if (context.source !== "tool") {
+          throw chatOnly();
         }
-        return agentChange("remember")(
-          {
-            ...input,
-            requestId:
-              input.requestId ??
-              deriveMemoryFlushRequestId(flushId!, input.items.map((i) => i.text).join("\n")),
-          },
+        const request = rememberRequest(input, context);
+        try {
+          return await call("remember", true)(request, context);
+        } catch (error) {
+          if (
+            input.requestId !== undefined ||
+            !(error instanceof Error) ||
+            context.signal?.aborted
+          ) {
+            throw error;
+          }
+          const recovery = request.legacyFlushRequestId
+            ? "If acceptance is uncertain, the original host flush can redeliver the same input."
+            : `This call used request ID ${request.value.requestId}. If acceptance is uncertain, check this ID with knowledge_mutation. Use knowledge_resume for an accepted receipt.`;
+          throw new Error(`${error.message} ${recovery}`, {
+            cause: error,
+          });
+        }
+      },
+      plan_conversations: (input, context) => {
+        if (context.source !== "tool") {
+          return Promise.reject(chatOnly());
+        }
+        const listed = context.tool.toolBindings?.knowledge_plan_conversations;
+        const sources =
+          typeof listed === "function"
+            ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
+            : input.sources;
+        return call("planConversations")({ sources }, context);
+      },
+      finish_conversation: async (input, context) => {
+        if (context.source !== "tool") {
+          throw chatOnly();
+        }
+        const window = context.tool.toolBindings?.knowledge_finish_conversation;
+        const observed: unknown =
+          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+        return {
+          ...(await agentChange("finishConversation")(
+            {
+              input,
+              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              recoverOnly: observed === "covered",
+            },
+            context,
+          )),
+          sessionKey: input.sessionKey,
+          through: input.through,
+        };
+      },
+      memory_import_progress: async (input, context) => {
+        if (context.source !== "tool") {
+          throw chatOnly();
+        }
+        const tool = context.tool;
+        return use(
           context,
+          input.operation === "complete" ? "progress" : "read",
+          async (runtime, access) => {
+            const progress = api.runtime.state.openKeyedStoreV2<string>(
+              { namespace: "memory-import-progress", retention: "retained" },
+              { assertCurrent: access.assertCurrent },
+            );
+            const key = (path: string) =>
+              JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+            if (input.operation === "complete") {
+              await progress.register(key(input.file.path), input.file.sha256);
+              return { completed: [input.file.path] };
+            }
+            const files = [];
+            for (const file of input.files) {
+              const resolved = await resolveMemoryImportFile(file, tool, context.signal);
+              if (resolved) {
+                files.push(resolved);
+              }
+            }
+            const hashes = await progress.lookupMany(files.map((file) => key(file.path)));
+            return {
+              files,
+              completed: files
+                .filter((file, index) => {
+                  const current = hashes[index]!;
+                  if (!current.ok) {
+                    throw current.error;
+                  }
+                  return file.sha256 !== undefined && current.value === file.sha256;
+                })
+                .map((file) => file.path),
+            };
+          },
         );
       },
       relink: (input, context) =>
@@ -401,17 +465,17 @@ export function createKnowledgeService(
             "Automatic recall approval requires the owner's private memory audience or an owner grant to read and save private knowledge.",
           );
         }
-        return use(context, true, (runtime, access) =>
+        return use(context, "write", (runtime, access) =>
           runtime.client.call("recall", access, input),
         );
       },
       connections_detail: call("connections"),
       resume: (input, context) =>
-        use(context, true, (runtime, access) =>
+        use(context, "write", (runtime, access) =>
           runtime.client.call("resume", access, { requestId: input.requestId }),
         ),
       revision: (input, context) =>
-        use(context, false, (runtime, access) => runtime.client.call("revision", access, input)),
+        use(context, "read", (runtime, access) => runtime.client.call("revision", access, input)),
       mutation: call("mutation"),
       history: call("history", false, () => ({
         entries: [],

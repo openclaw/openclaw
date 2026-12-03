@@ -1,4 +1,6 @@
 import { setImmediate } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
+import { stop as stopEsbuild } from "esbuild";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ModelCompatConfig } from "openclaw/plugin-sdk/provider-model-types";
 import {
@@ -7,7 +9,7 @@ import {
   drainSessionDiskBudgetWorkers,
   getTrackedWorkerLifecycleSnapshot,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createStartedThreadHarness,
   createTestParams,
@@ -25,6 +27,11 @@ beforeAll(() => {
   // The scan pool is shared across cases; verify its file owner after all fixture cleanup.
   return async () => {
     try {
+      // A cold tsx transform starts esbuild's process-wide worker. stop() requests
+      // termination but does not await native exit; join only the work it starts.
+      using terminate = vi.spyOn(Worker.prototype, "terminate");
+      await stopEsbuild();
+      await Promise.all(terminate.mock.results.map(({ value }) => value));
       await setImmediate();
       // Unlike process.on("worker"), this includes children of the retained-worker supervisor.
       const { workerLifecycle } = getTrackedWorkerLifecycleSnapshot();

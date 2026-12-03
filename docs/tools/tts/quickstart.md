@@ -54,25 +54,44 @@ audio as a file attachment; the WhatsApp send fails. See
 
 ## Supported providers
 
-| Provider              | Auth                                                                                                             | Notes                                                                                    |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| **Azure Speech**      | `AZURE_SPEECH_KEY` + `AZURE_SPEECH_REGION` (also `AZURE_SPEECH_API_KEY`, `SPEECH_KEY`, `SPEECH_REGION`)          | Native Ogg/Opus voice-note output and telephony.                                         |
-| **DeepInfra**         | `DEEPINFRA_API_KEY`                                                                                              | OpenAI-compatible TTS. Defaults to `hexgrad/Kokoro-82M`.                                 |
-| **ElevenLabs**        | `ELEVENLABS_API_KEY` or `XI_API_KEY`                                                                             | Voice cloning, multilingual, repeatable via `seed`; streamed for Discord voice playback. |
-| **Fish Audio**        | `FISH_API_KEY` or `FISH_AUDIO_API_KEY`                                                                           | S2.1 hosted TTS, expressive tags, voice discovery, streaming, and telephony.             |
-| **Google Gemini**     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                                                                             | Gemini API TTS; opt in to Gemini 3.8, where persona style is metadata, not spoken text.  |
-| **Gradium**           | `GRADIUM_API_KEY`                                                                                                | Voice-note and telephony output.                                                         |
-| **Inworld**           | `INWORLD_API_KEY`                                                                                                | Streaming TTS API. Native Opus voice-note and PCM telephony.                             |
-| **Local CLI**         | none                                                                                                             | Runs a configured local TTS command.                                                     |
-| **Microsoft**         | none                                                                                                             | Public Edge neural TTS via `node-edge-tts`. Best-effort, no SLA.                         |
-| **MiniMax**           | `MINIMAX_API_KEY` (or Token Plan: `MINIMAX_OAUTH_TOKEN`, `MINIMAX_CODE_PLAN_KEY`, `MINIMAX_CODING_API_KEY`)      | T2A v2 API. Defaults to `speech-2.8-hd`.                                                 |
-| **OpenAI**            | `OPENAI_API_KEY`                                                                                                 | Also used for auto-summary; supports persona `instructions`.                             |
-| **OpenRouter**        | `OPENROUTER_API_KEY` (can reuse `models.providers.openrouter.apiKey`)                                            | Default model `hexgrad/kokoro-82m`.                                                      |
-| **Vercel AI Gateway** | `AI_GATEWAY_API_KEY` (or the `vercel-ai-gateway` chat auth profile)                                              | Any AI Gateway speech model. Defaults to `openai/tts-1`.                                 |
-| **Volcengine**        | `VOLCENGINE_TTS_API_KEY` or `BYTEPLUS_SEED_SPEECH_API_KEY` (legacy AppID/token: `VOLCENGINE_TTS_APPID`/`_TOKEN`) | BytePlus Seed Speech HTTP API.                                                           |
-| **Vydra**             | `VYDRA_API_KEY`                                                                                                  | Shared image, video, and speech provider.                                                |
-| **xAI**               | `XAI_API_KEY`                                                                                                    | xAI batch TTS. Native Opus voice-note is **not** supported.                              |
-| **Xiaomi MiMo**       | `XIAOMI_API_KEY`                                                                                                 | MiMo TTS through Xiaomi chat completions.                                                |
+<!-- openclaw-plugin-inventory:speech-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve text-to-speech, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer tts providers` to see providers on this host.
+
+| Provider id         | Plugin                                                    | Availability                                                            |
+| ------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `azure`             | [azure-speech](/plugins/reference/azure-speech)           | Included in OpenClaw                                                    |
+| `azure-speech`      | [azure-speech](/plugins/reference/azure-speech)           | Included in OpenClaw                                                    |
+| `bytedance`         | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
+| `clawrouter`        | [clawrouter](/plugins/reference/clawrouter)               | Included in OpenClaw                                                    |
+| `cli`               | [tts-local-cli](/plugins/reference/tts-local-cli)         | Included in OpenClaw                                                    |
+| `deepinfra`         | [deepinfra](/plugins/reference/deepinfra)                 | [Install separately](/plugins/reference/deepinfra#distribution)         |
+| `doubao`            | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
+| `edge`              | [microsoft](/plugins/reference/microsoft)                 | Included in OpenClaw                                                    |
+| `elevenlabs`        | [elevenlabs](/plugins/reference/elevenlabs)               | Included in OpenClaw                                                    |
+| `fish-audio`        | [fish-audio-speech](/plugins/reference/fish-audio-speech) | [Install separately](/plugins/reference/fish-audio-speech#distribution) |
+| `google`            | [google](/plugins/reference/google)                       | Included in OpenClaw                                                    |
+| `gradium`           | [gradium](/plugins/reference/gradium)                     | [Install separately](/plugins/reference/gradium#distribution)           |
+| `inworld`           | [inworld](/plugins/reference/inworld)                     | [Install separately](/plugins/reference/inworld#distribution)           |
+| `microsoft`         | [microsoft](/plugins/reference/microsoft)                 | Included in OpenClaw                                                    |
+| `mimo`              | [xiaomi](/plugins/reference/xiaomi)                       | [Install separately](/plugins/reference/xiaomi#distribution)            |
+| `minimax`           | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                                    |
+| `openai`            | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                                    |
+| `openrouter`        | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                                    |
+| `tts-local-cli`     | [tts-local-cli](/plugins/reference/tts-local-cli)         | Included in OpenClaw                                                    |
+| `vercel-ai-gateway` | [vercel-ai-gateway](/plugins/reference/vercel-ai-gateway) | [Install separately](/plugins/reference/vercel-ai-gateway#distribution) |
+| `volcengine`        | [volcengine](/plugins/reference/volcengine)               | [Install separately](/plugins/reference/volcengine#distribution)        |
+| `vydra`             | [vydra](/plugins/reference/vydra)                         | [Install separately](/plugins/reference/vydra#distribution)             |
+| `xai`               | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                                    |
+| `xiaomi`            | [xiaomi](/plugins/reference/xiaomi)                       | [Install separately](/plugins/reference/xiaomi#distribution)            |
+
+<!-- openclaw-plugin-inventory:speech-end -->
+
+Authentication requirements vary by provider. See the linked plugin reference
+and [TTS configuration](/tools/tts/configuration) for setup.
 
 If multiple providers are configured, the selected one is used first and the
 others are fallback options. Auto-summary uses `summaryModel` (or

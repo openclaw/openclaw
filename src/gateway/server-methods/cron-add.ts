@@ -7,7 +7,10 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
-import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
+import {
+  resolveCronJobEffectiveAgentId,
+  tryResolveCronJobEffectiveAgentId,
+} from "../../cron/agent-id.js";
 import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import { cronAddResultReadView } from "../../cron/job-read-view.js";
@@ -19,6 +22,7 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
   assertCronModelJobAllowed,
@@ -120,14 +124,14 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     sessionMutationCommitGuard,
     hasCurrentClientAuthority,
   });
-  if (
-    !cronCreateMatchesCallerScope({
-      job: jobCreate,
-      callerScope,
-      defaultAgentId: context.cron.getDefaultAgentId(),
-    })
-  ) {
-    respondInvalidCronParams(respond, "cron.add", "job agentId outside caller scope");
+  const defaultAgentId = context.cron.getDefaultAgentId();
+  if (!cronCreateMatchesCallerScope({ job: jobCreate, callerScope, defaultAgentId })) {
+    if (resolveCronJobEffectiveAgentId(jobCreate, defaultAgentId) !== callerScope?.agentId) {
+      const refusal = operatorRefusalText("automation-agent-admin-only", "create this automation");
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
+    } else {
+      respondInvalidCronParams(respond, "cron.add", "session target outside caller scope");
+    }
     return;
   }
   if (requiresExplicitAgentRuntimeToolsAllow({ job: jobCreate, callerScope })) {
@@ -159,7 +163,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     capture?.assertCurrent();
     creatorOptions?.assertInferenceSelectionCurrent?.();
     assertCronModelJobAllowed(client, cfg, jobCreate);
-    creatorOptions?.assertOperatorSourceCurrent?.();
     creator.assertCurrent();
     execPolicy?.assertCurrentSource?.();
   };
