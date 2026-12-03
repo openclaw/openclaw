@@ -150,6 +150,7 @@ vi.mock("../agents/tools/model-config.helpers.js", () => ({
   hasAuthProfileForProvider,
 }));
 
+// mock-isolation: Setup summaries use fixture providers, not installed plugins.
 vi.mock("../web-search/runtime.js", () => ({
   listWebSearchProviders,
 }));

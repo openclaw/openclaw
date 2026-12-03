@@ -15,11 +15,13 @@ const mocks = vi.hoisted(() => ({
   })),
 }));
 
+// mock-isolation: Load calls are the observed boundary; no real plugin registers.
 vi.mock("./loader.js", () => ({
   loadOpenClawPlugins: mocks.loadOpenClawPlugins,
   loadOpenClawPluginsAsync: vi.fn(),
 }));
 
+// mock-isolation: No process-global registry participates in lookup selection.
 vi.mock("./runtime.js", () => ({
   getActivePluginRegistryWorkspaceDir: mocks.getActivePluginRegistryWorkspaceDir,
 }));

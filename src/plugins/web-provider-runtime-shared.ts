@@ -1,4 +1,5 @@
 import { hasSetupAutoEnableRelevantConfig } from "../config/plugin-auto-enable.shared.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withActivatedPluginIds } from "./activation-context.js";
 import { normalizePluginId } from "./config-state.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
@@ -13,6 +14,7 @@ import {
   buildPluginRuntimeLoadOptions,
   pluginRuntimeLoaderLogger,
 } from "./runtime/load-context.js";
+import { getCurrentPluginToolInspection, samePluginToolSource } from "./tool-inspection-state.js";
 
 export type ResolvePluginWebProvidersParams = {
   config?: PluginLoadOptions["config"];
@@ -181,7 +183,8 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
       : undefined;
   // Gateway turns run in a generation planned from the committed config; it owns the answer.
   const generationRegistry = getPluginRuntimeGenerationRegistry();
-  if (generationRegistry) {
+  const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
+  if (generationRegistry && !current) {
     return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });
   }
   // Hosts without a generation (CLI, Doctor, secrets preparation) load the candidates.
@@ -207,7 +210,84 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         : {}),
     },
   );
+  // Doctor inspects a partial tool generation; providers it did not select load beside it.
+  const inspectedManifests = manifestRecords ?? current?.loadContext.manifestRegistry?.plugins;
+  if (current && inspectedManifests) {
+    const candidates = candidatePluginIds && new Set(candidatePluginIds);
+    const retainedPluginIds = new Set(
+      inspectedManifests
+        .filter(
+          (manifest) =>
+            (!candidates || candidates.has(manifest.id)) &&
+            samePluginToolSource(current.inspection.manifests.get(manifest.id), manifest),
+        )
+        .map((manifest) => manifest.id),
+    );
+    // Undefined candidates retain discovery of undeclared external providers.
+    const missingPluginIds = (
+      candidatePluginIds ?? inspectedManifests.map((manifest) => manifest.id)
+    ).filter((id) => !retainedPluginIds.has(id));
+    const supplementalOptions: PluginLoadOptions = {
+      ...loadOptions,
+      onlyPluginIds: missingPluginIds,
+      manifestRegistry: {
+        plugins: [...inspectedManifests],
+        diagnostics: current.loadContext.manifestRegistry?.diagnostics ?? [],
+      },
+      installRecords: current.loadContext.installRecords ?? params.installRecords,
+      preferBuiltPluginArtifacts: current.loadContext.preferBuiltPluginArtifacts,
+      expectedSourceDigests: current.loadContext.expectedSourceDigests,
+    };
+    const selectInspected = (supplemental?: PluginRegistry) => {
+      current.inspection.assertCurrent();
+      // Registration order, not inspection selection order, decides duplicate provider ids.
+      const registry: PluginRegistry = {
+        ...current.registry,
+        plugins: [
+          ...current.registry.plugins.filter((plugin) => retainedPluginIds.has(plugin.id)),
+          ...(supplemental?.plugins ?? []),
+        ],
+        webSearchProviders: mergeInspectedProviderEntries(
+          inspectedManifests,
+          retainedPluginIds,
+          current.registry.webSearchProviders,
+          supplemental?.webSearchProviders ?? [],
+        ),
+        webFetchProviders: mergeInspectedProviderEntries(
+          inspectedManifests,
+          retainedPluginIds,
+          current.registry.webFetchProviders,
+          supplemental?.webFetchProviders ?? [],
+        ),
+      };
+      return deps.mapRegistryProviders({ registry, onlyPluginIds });
+    };
+    return missingPluginIds.length
+      ? selectLoaded(
+          current.inspection.withSupplementalCache(() => loadRegistry(supplementalOptions)),
+          selectInspected,
+        )
+      : selectInspected();
+  }
   return selectLoaded(loadRegistry(loadOptions), (registry) =>
     deps.mapRegistryProviders({ registry, onlyPluginIds }),
   );
+}
+
+function mergeInspectedProviderEntries<T extends { pluginId: string; provider: { id: string } }>(
+  manifests: readonly PluginManifestRecord[],
+  retainedPluginIds: ReadonlySet<string>,
+  inspected: readonly T[],
+  supplemental: readonly T[],
+): T[] {
+  const order = new Map(manifests.map((manifest, index) => [manifest.id, index]));
+  const providers = [
+    ...inspected.filter((entry) => retainedPluginIds.has(entry.pluginId)),
+    ...supplemental,
+  ].toSorted(
+    (left, right) =>
+      (order.get(left.pluginId) ?? Number.MAX_SAFE_INTEGER) -
+      (order.get(right.pluginId) ?? Number.MAX_SAFE_INTEGER),
+  );
+  return dedupeByKey(providers, ({ provider }) => provider.id.trim());
 }
