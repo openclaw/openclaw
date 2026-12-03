@@ -25,9 +25,13 @@ it.runIf(process.platform === "win32")(
     fs.mkdirSync(lockDir);
     const { configPath, configLockPath } = resolveGatewayLockPaths(env, lockDir);
     await using listener = createServer();
-    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => {
+      listener.listen(0, "127.0.0.1", resolve);
+    });
     const address = listener.address();
-    if (!address || typeof address === "string") throw new Error("TCP listener missing");
+    if (!address || typeof address === "string") {
+      throw new Error("TCP listener missing");
+    }
     const service = { pid: process.pid, port: address.port, executable: process.execPath };
     const writeLock = (createdAt: string) =>
       fs.writeFileSync(configLockPath, JSON.stringify({ pid: service.pid, configPath, createdAt }));
