@@ -439,6 +439,7 @@ vi.mock("../../format.js", () => ({
 // mock-isolation: Fixed limits keep split and rotation scenarios independent of runtime config.
 vi.mock("../../limits.js", () => ({ SLACK_TEXT_LIMIT: 4000, SLACK_EDIT_TEXT_MAX_BYTES: 4000 }));
 
+// mock-isolation: Thread participation and failure-notice state must stay per-test; no real cache or persistence.
 vi.mock("../../sent-thread-cache.js", () => ({
   clearSlackThreadFailureNotice: () => {},
   hasSlackThreadParticipation: () => false,
