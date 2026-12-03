@@ -703,7 +703,7 @@ async function completeEmbeddedRun(
                   ? { lastTurnCompactions: input.contextRecoveryState.autoCompactionCount }
                   : undefined,
             }),
-        toolSummary: input.prepared.attemptToolSummary,
+        toolSummary: input.prepared.runToolSummary,
         ...(input.prepared.failureSignal ? { failureSignal: input.prepared.failureSignal } : {}),
         ...(input.prepared.terminalToolFailure
           ? { terminalToolFailure: input.prepared.terminalToolFailure }

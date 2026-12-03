@@ -122,7 +122,14 @@ it("keeps failures visible and links ended one-shots from History", async () => 
         updatedAtMs: 0,
         lastRunStatus: "ok",
       },
-      { id: "error", name: "Broken", enabled: true, updatedAtMs: 0, lastRunStatus: "error" },
+      {
+        id: "error",
+        name: "Broken",
+        enabled: true,
+        updatedAtMs: 0,
+        lastRunStatus: "error",
+        runningAtMs: 1,
+      },
       { id: "stopped", name: "Stopped", enabled: false, updatedAtMs: 0, autoDisabled: true },
       { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0 },
       {
@@ -156,6 +163,9 @@ it("keeps failures visible and links ended one-shots from History", async () => 
       group(label)?.querySelector<HTMLAnchorElement>("a.sidebar-session-group-status");
     await waitForSolid(() => expect(group("Needs attention")).toBeNull());
     expect(groupNames("Active")).toEqual(["Broken", "Healthy"]);
+    const running = group("Active")?.querySelector(".sidebar-automations__row");
+    expect(running?.querySelector(".sidebar-automations__byline")?.textContent).toBe("Running");
+    expect(running?.querySelector(".session-run-spinner")).not.toBeNull();
     expect(groupFailureIndicator("Active")).not.toBeNull();
     const activeToggle = sidebar.querySelector<HTMLButtonElement>(
       "[role='group'][aria-label='Active'] button",

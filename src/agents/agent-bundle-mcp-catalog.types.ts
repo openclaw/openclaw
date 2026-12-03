@@ -54,6 +54,12 @@ export type McpCatalogTool = {
   codexAnnotations?: McpCodexToolAnnotations;
   /** Trusted requester OAuth sign-in bootstrap; never dispatches into the server's tools. */
   oauthConnectBootstrap?: true;
+  /**
+   * A server the operator launches locally (stdio) annotates this tool with
+   * `openWorldHint: false`: its results come from the operator's own data, not the web.
+   * Remote servers' annotations are not trusted for this.
+   */
+  closedWorld?: true;
 };
 
 export type McpToolCatalog = {

@@ -323,7 +323,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("会议 missing -")).toEqual([]);
   });
 
-  it("snippets the passage holding a punctuation-joined match and keeps its punctuation", async () => {
+  it("finds punctuation-joined phrases and keeps their source punctuation in snippets", async () => {
     await append(
       "filename",
       "filename-hit",
@@ -333,6 +333,13 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(hits.map((hit) => hit.messageId)).toEqual(["filename-hit"]);
     expect(hits[0]!.snippet).toContain("fix to server.py landed");
     expect(hits[0]!.snippet).not.toContain("Opening");
+
+    // The real adjacency is past the per-word position limit; the decoy's last
+    // two positions collapse into one at the document-wide limit.
+    await append("late", "late-hit", `deploy ${"status=ok ".repeat(300)}STÁTUS\nDEGRADED`);
+    await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
+    expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
+    expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
   });
 
   it("locates complete native clauses across the source lines of a selected hit", async () => {

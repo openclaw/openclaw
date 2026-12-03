@@ -147,12 +147,31 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       resumeCheckpointId: "run-4",
       forkNextResume: true as const,
     };
-    expect(
-      await preserved({
-        forkRequesterUserEntryId: requester.messageId,
-        cliSessionBinding: forkBinding,
-      }),
-    ).toContain(JSON.stringify([{ role: "user", content: "Delegate the ORCHID-123 lookup" }]));
+    const child = await load({
+      forkRequesterUserEntryId: requester.messageId,
+      cliSessionBinding: forkBinding,
+    });
+    const rootInput = { role: "user", content: "Delegate the ORCHID-123 lookup" };
+    expect(child.resumeContext).toContain(JSON.stringify([rootInput]));
+    const task = await append(32.125, makeUserMessage("Inspect the notebook", 32_125));
+    for (const sessionId of [forkBinding.sessionId, "native-child"]) {
+      const leaf = await preserved({
+        nativeSessionId: sessionId,
+        forkRequesterUserEntryId: task.messageId,
+        cliSessionBinding: { ...forkBinding, sessionId },
+        liveForkRequester: {
+          runId: "child-run",
+          opening: child.forkReplay && {
+            ...child.forkReplay,
+            sourceSessionId: forkBinding.sessionId,
+            successorSessionId: "native-child",
+          },
+        },
+      });
+      expect(leaf).toContain(
+        JSON.stringify([rootInput, { role: "user", content: "Inspect the notebook" }]),
+      );
+    }
     await append(32.25, {
       ...makeUserMessage("Stopped question", 32_250),
       idempotencyKey: "stopped-32.5:user",
@@ -164,11 +183,11 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     });
     const steer = (tick: number, text: string, steerTargetRunId: string) =>
       append(tick, { ...makeUserMessage(text, tick * 1000), __openclaw: { steerTargetRunId } });
-    const forkContext = (liveForkRequesterRunId?: string, userEntryId = opening.messageId) =>
+    const forkContext = (runId?: string, userEntryId = opening.messageId) =>
       preserved({
         forkRequesterUserEntryId: userEntryId,
         cliSessionBinding: forkBinding,
-        liveForkRequesterRunId,
+        liveForkRequester: runId ? { runId } : undefined,
       });
     for (let i = 1; i <= 6; i++) {
       await steer(33 + i, `Use notebook ${i}`, "spawning-run");
