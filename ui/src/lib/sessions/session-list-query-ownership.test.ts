@@ -4,7 +4,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListSnapshot } from "./session-capability.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
-import { canApplySessionListSnapshot } from "./session-list-query.ts";
+import { canApplySessionListSnapshot, sessionListEventMatcher } from "./session-list-query.ts";
 import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const row = (key: string, extra: Partial<GatewaySessionRow> = {}) =>
@@ -217,4 +217,121 @@ it("does not wake an unmounted query or reuse a retired primary deadline after a
   expect(sessions.state.error).toContain("New roster unavailable");
   await vi.advanceTimersByTimeAsync(60_000);
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  ["main", "done", "running", undefined, "start"],
+  ["main", "queued", "running", "run-capacity", undefined],
+  ["main", "running", "queued", "run-capacity", undefined],
+  ["main", "running", "done", "agent.input.settled", undefined],
+  ["main", "running", "done", undefined, "end"],
+  ["main", "running", "failed", undefined, "error"],
+  ["research", "done", "running", "agent.run.started", undefined],
+  ["research", "running", "done", "subagent-status", undefined],
+] as const)(
+  "revalidates the owner running total on %s child %s → %s (reason=%s, phase=%s)",
+  (agentId, before, after, reason, phase) => {
+    const parent = row("parent", {
+      label: "Work",
+      hasActiveRun: false,
+      hasActiveSubagentRun: true,
+      status: "done",
+      updatedAt: 20,
+    });
+    const previous = row("subagent:worker", {
+      key: `agent:${agentId}:subagent:worker`,
+      agentId,
+      label: "Worker",
+      hasActiveRun: before === "running",
+      subagentRunState: before === "done" ? "paused" : "active",
+      status: before,
+      parentSessionKey: parent.key,
+      childOwnerSessionKeys: [parent.key],
+      updatedAt: 20,
+    });
+    const next: GatewaySessionRow = {
+      ...previous,
+      hasActiveRun: after === "running",
+      activeRunIds: after === "running" ? ["running"] : [],
+      status: after,
+      subagentRunState: after === "done" ? "paused" : after === "failed" ? undefined : "active",
+      updatedAt: 21,
+    };
+    const query = {
+      agentId: "main",
+      includeOwnerSessionCounts: true,
+      limit: 1,
+      includeDerivedTitles: false,
+      includeLastMessage: false,
+      includeGlobal: false,
+      includeUnknown: false,
+      excludeSubagents: true,
+      excludeCron: true,
+      excludeSystem: true,
+      excludeDock: true,
+    };
+    const result = {
+      ...sessionsResult([parent]),
+      ownerSessionCounts: [{ profileId: "owner", open: 1, running: before === "running" ? 1 : 0 }],
+    };
+    const event = {
+      sessionKey: previous.key,
+      agentId,
+      reason,
+      phase,
+      session: next,
+      ancestorSessions: [{ ...parent, updatedAt: 21 }],
+    };
+    expect(sessionListEventMatcher(event)(query, result)).toBe(true);
+    expect(sessionListEventMatcher({ ...event, ancestorSessions: [] })(query, result)).toBe(
+      agentId === "main",
+    );
+    expect(canApplySessionListSnapshot(result, event, query)).toBe(false);
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === previous.key ? previous : undefined,
+      ),
+    ).toBe(false);
+    // A separate descriptor may have observed the running worker before the badge refresh.
+    expect(
+      canApplySessionListSnapshot(result, event, query, "updatedAt", (key) =>
+        key === next.key ? next : undefined,
+      ),
+    ).toBe(false);
+    expect(
+      canApplySessionListSnapshot(
+        result,
+        { ...event, reason: "patch", phase: undefined },
+        query,
+        "updatedAt",
+        (key) => (key === next.key ? next : undefined),
+      ),
+    ).toBe(true);
+  },
+);
+
+it("refreshes the owner count when only the child's registration changes from active to paused", () => {
+  const parent = row("parent", { label: "Work", updatedAt: 20 });
+  const worker = row("subagent:worker", {
+    label: "Worker",
+    parentSessionKey: parent.key,
+    childOwnerSessionKeys: [parent.key],
+    status: "done",
+    subagentRunState: "active",
+    updatedAt: 20,
+  });
+  const event = {
+    session: { ...worker, subagentRunState: "paused", updatedAt: 21 },
+    ancestorSessions: [parent],
+    reason: "patch",
+  };
+  expect(
+    canApplySessionListSnapshot(
+      sessionsResult([parent]),
+      event,
+      { includeOwnerSessionCounts: true, excludeSubagents: true },
+      "updatedAt",
+      (key) => (key === worker.key ? worker : undefined),
+    ),
+  ).toBe(false);
 });

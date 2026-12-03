@@ -17,10 +17,15 @@ import {
   getAgentRunLifecycleGeneration,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import {
+  createReplyOperation,
+  markReplyOperationExecutionStarted,
+} from "../../sessions/session-controller.js";
 import { mergeProfiles } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { listProjectedSessions } from "../session-utils-list.js";
 import {
   identifiedClient,
   listSessions as readList,
@@ -246,6 +251,193 @@ it("counts caller-visible conversations once through direct and delegated work b
     }
   }));
 
+it("counts visible delegated execution, excludes paused work, and expires retained runs", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = ensureProfileForEmail("count-owner@example.test").id;
+    const other = ensureProfileForEmail("private-worker@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const parent = mainScope("dashboard:parent").sessionKey;
+    const coordinator = mainScope("subagent:coordinator");
+    const worker = mainScope("subagent:private");
+    const now = Date.now();
+    replaceSessionEntrySync(coordinator, {
+      ...profileEntry("coordinator", now, owner),
+      spawnedBy: parent,
+    });
+    replaceSessionEntrySync(worker, {
+      ...profileEntry("worker", now, other),
+      spawnedBy: coordinator.sessionKey,
+      visibility: "draft",
+    });
+    const run = createSubagentRunRecord({
+      runId: "private-count-run",
+      childSessionKey: worker.sessionKey,
+      requesterSessionKey: coordinator.sessionKey,
+      startedAt: now,
+    });
+    try {
+      const read = (viewer: string) =>
+        listSessions({
+          context,
+          client: identifiedClient(viewer),
+          request: { spawnedBy: parent, includeOwnerSessionCounts: true },
+        });
+      await read(owner);
+      const projection = getSessionRowProjection(context)!;
+      const scans = vi.spyOn(projection, "readLinkedWorkParents");
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect(scans).not.toHaveBeenCalled();
+      const unrelated = mainScope("dashboard:ordinary");
+      replaceSessionEntrySync(unrelated, profileEntry("ordinary", now, owner));
+      const topLevel = createReplyOperation({
+        ...unrelated,
+        sessionId: "ordinary",
+        resetTriggered: false,
+      });
+      try {
+        markReplyOperationExecutionStarted(topLevel);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect(scans).not.toHaveBeenCalled();
+      } finally {
+        topLevel.complete();
+        scans.mockRestore();
+      }
+      retainRun(run);
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+      const grace = now + 2 * 60 * 60 * 1_000;
+      expect((await read(other)).activityExpiresAt).toBe(grace);
+      expect((await read(owner)).activityExpiresAt).toBeUndefined();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(grace + 1);
+      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      clock.mockRestore();
+      subagentRuns.delete(run.runId);
+      const visible = mainScope("subagent:visible");
+      replaceSessionEntrySync(visible, {
+        ...profileEntry("visible", now, owner),
+        spawnedBy: coordinator.sessionKey,
+      });
+      const pause = createSubagentRunRecord({
+        runId: "paused-sibling",
+        childSessionKey: visible.sessionKey,
+        requesterSessionKey: coordinator.sessionKey,
+        pauseReason: "sessions_yield",
+        execution: { status: "terminal", endedAt: now },
+      });
+      try {
+        retainRun(pause);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        retainRun(run);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        subagentRuns.delete(run.runId);
+        subagentRuns.delete(pause.runId);
+        startRun("visible-followup", visible.sessionKey);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        const admin = identifiedClient(owner);
+        admin.connect.scopes = ["operator.admin"];
+        const result = await listSessions({
+          context,
+          client: admin,
+          request: { spawnedBy: parent, includeOwnerSessionCounts: true },
+        });
+        expect(result.ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        clearAgentRunContext("visible-followup");
+
+        // A native reply can execute without either a projected agent run or a spawn registration.
+        const reply = createReplyOperation({
+          agentId: "main",
+          sessionKey: visible.sessionKey,
+          sessionId: "visible",
+          resetTriggered: false,
+        });
+        try {
+          markReplyOperationExecutionStarted(reply);
+          expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        } finally {
+          reply.complete();
+        }
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      } finally {
+        clearAgentRunContext("visible-followup");
+        subagentRuns.delete(pause.runId);
+      }
+    } finally {
+      subagentRuns.delete(run.runId);
+    }
+  }));
+
+it("counts only executing, readable work in the affected family across caller scopes", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = ensureProfileForEmail("follow-up-owner@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const reader = identifiedClient(owner);
+    const admin = identifiedClient(owner);
+    admin.connect.scopes = ["operator.admin"];
+    const now = Date.now();
+    const root = mainScope("dashboard:roster").sessionKey;
+    const parent = mainScope("dashboard:family-31").sessionKey;
+    for (let n = 0; n < 32; n++) {
+      const family = mainScope(`dashboard:family-${n}`);
+      replaceSessionEntrySync(family, { ...profileEntry(`p${n}`, now, owner), spawnedBy: root });
+      replaceSessionEntrySync(mainScope(`subagent:history-${n}`), {
+        ...profileEntry(`h${n}`, now, owner),
+        spawnedBy: family.sessionKey,
+        status: "done",
+      });
+    }
+    const child = mainScope("dashboard:follow-up");
+    replaceSessionEntrySync(child, {
+      ...profileEntry("follow-up", now, owner),
+      spawnedBy: parent,
+      spawnDepth: 1,
+    });
+    const registered = createSubagentRunRecord({
+      runId: "original-spawn",
+      requesterSessionKey: parent,
+      childSessionKey: child.sessionKey,
+      startedAt: now,
+    });
+    const request = { spawnedBy: root, includeOwnerSessionCounts: true, limit: 1, offset: 32 };
+    const check = async (running: number) => {
+      for (const client of [reader, admin]) {
+        const result = await readList({ client, context, request });
+        expect(result.ownerSessionCounts).toEqual([count(owner, 32, running)]);
+      }
+    };
+    let releaseWait: (() => void) | undefined;
+    try {
+      finishRun(registered);
+      await check(0);
+      const idle = await readList({ client: reader, context, request });
+      idle.ownerSessionCounts![0]!.running = 42;
+      await check(0);
+      const projection = getSessionRowProjection(context)!;
+      const parents = vi.spyOn(projection, "readLinkedWorkParents");
+      startRun("dashboard-follow-up", child.sessionKey);
+      await check(1);
+      const embedded = await listProjectedSessions({ projection, opts: request, client: reader });
+      expect(embedded.ownerSessionCounts).toEqual([count(owner, 32, 1)]);
+      releaseWait = registerAgentRunCapacityWait(
+        "dashboard-follow-up",
+        getAgentRunLifecycleGeneration(),
+      );
+      await check(0);
+      retainRun(registered);
+      await check(0);
+      releaseWait?.();
+      await check(1);
+      expect(new Set(parents.mock.calls.map(([row]) => row.key))).toEqual(
+        new Set([child.sessionKey, parent]),
+      );
+    } finally {
+      releaseWait?.();
+      clearAgentRunContext("dashboard-follow-up");
+      subagentRuns.delete(registered.runId);
+    }
+  }));
+
 it("keeps owner-count goldens through deep descendant termination and re-parenting", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const context = requestContext({ agents: { entries: { main: {} } } });
@@ -289,10 +481,20 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
         );
       }
     };
+    const publishLink = (run: (typeof chain)[number]) => {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: run.childSessionKey },
+        { ...profileEntry(run.runId, now, ada), spawnedBy: run.requesterSessionKey },
+      );
+      retainRun(run);
+    };
     try {
       chain.forEach(retainRun);
+      // Registrations alone do not make the child chain readable by this viewer.
+      await read(0, 0);
+      chain.forEach(publishLink);
       await read(1, 0);
-      retainRun({ ...chain[50]!, requesterSessionKey: mainScope("deep-bob").sessionKey });
+      publishLink({ ...chain[50]!, requesterSessionKey: mainScope("deep-bob").sessionKey });
       await read(0, 1);
       // Running descendant facts survive archival; only open conversations enter the facet.
       await patchSessionEntryCore(mainScope("deep-bob"), () => ({ archivedAt: now }));
@@ -310,7 +512,7 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
       await read(0, 0);
       retainRun(chain[99]!);
       await read(0, 1);
-      retainRun(chain[50]!);
+      publishLink(chain[50]!);
       await read(1, 0);
     } finally {
       for (const run of chain) {

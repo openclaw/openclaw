@@ -83,7 +83,7 @@ export function canApplySessionListSnapshot(
   ) {
     return false;
   }
-  const [, event] = parsed;
+  const [change, event] = parsed;
   if (
     !asOptionalRecord(event.session) ||
     event.catalogChanged === true ||
@@ -94,6 +94,15 @@ export function canApplySessionListSnapshot(
   }
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
+  const ownerExecutionChanged =
+    countsOnly &&
+    (event.phase === "start" ||
+      event.phase === "end" ||
+      event.phase === "error" ||
+      change.reason === "run-capacity" ||
+      change.reason === "subagent-status" ||
+      change.reason === "agent.run.started" ||
+      change.reason === "agent.input.settled");
   let covered = false;
   for (const snapshot of snapshots) {
     const parsedSnapshot = parseSessionChangedEvent(snapshot);
@@ -108,6 +117,11 @@ export function canApplySessionListSnapshot(
       normalizeAgentId(options.agentId) !== normalizeAgentId(agentId)
     ) {
       continue;
+    }
+    // A worker or a readable ancestor is in scope. Another descriptor can already
+    // hold the new execution state while the count still reflects the old one.
+    if (ownerExecutionChanged) {
+      return false;
     }
     // The owner-count adapter consumes the aggregate, not the single sampled row.
     let existing =
@@ -160,7 +174,7 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded) {
+    if (subagentExcluded && !countsOnly) {
       covered = true;
       continue;
     }
@@ -267,6 +281,7 @@ export function canApplySessionListSnapshot(
         (existing.hasActiveRun !== next.hasActiveRun ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
+          existing.subagentRunState !== next.subagentRunState ||
           existing.visibility !== next.visibility ||
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||
