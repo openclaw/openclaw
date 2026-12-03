@@ -114,7 +114,7 @@ it.each(["recorded failure", "shutdown"] as const)(
             { runId: "captured", status: "done", result: "saved result" },
             ...entries.slice(1).map((entry) => ({
               runId: entry.runId,
-              status: restart === "crash" ? "interrupted" : "failed",
+              status: "failed",
               error: expect.stringMatching(/restart|Gateway stopped|child execution failed/),
             })),
           ],
