@@ -5,7 +5,6 @@ import {
 import type { Context } from "../../llm/types.js";
 import { renderDocumentTruncationNotice } from "../../media/document-extraction-metadata.js";
 import type { PdfExtractedContent } from "../../media/pdf-extract.js";
-import { wrapExternalContent } from "../../security/external-content.js";
 
 export function resolvePdfInputs(record: Record<string, unknown>): string[] {
   const pdfInputs = normalizeUniqueTrimmedStringList([
@@ -90,9 +89,7 @@ export function buildPdfExtractionContext(
     }
     if (extraction.text.trim() || notice) {
       const label = extractions.length > 1 ? `[PDF ${i + 1} text]\n` : "[PDF text]\n";
-      const text = extraction.text.trim()
-        ? wrapExternalContent(extraction.text, { source: "unknown", includeWarning: false })
-        : undefined;
+      const text = extraction.text.trim() ? extraction.text : undefined;
       content.push({
         type: "text",
         text: label + [notice, text].filter(Boolean).join("\n"),
