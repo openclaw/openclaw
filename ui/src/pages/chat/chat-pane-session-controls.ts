@@ -1,10 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
-=======
-import { hasOperatorReadAccess } from "../../app/operator-access.ts";
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
+import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";

@@ -5,10 +5,8 @@ import { en } from "./en.ts";
 // Analysis copy loads with Usage; shared labels and Settings search stay eager.
 const enUsage = {
   usage: {
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
     lowerBound:
       "≥ marks a lower bound: some responses ended before their final usage arrived, so their tokens and cost are partly counted.",
-=======
     common: {
       unknown: "unknown",
     },
@@ -29,7 +27,6 @@ const enUsage = {
       tokensByType: "Tokens by type",
       costByType: "Cost by type",
     },
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     moreActions: "More actions",
     partialShort: "Partial results",
     presets: {

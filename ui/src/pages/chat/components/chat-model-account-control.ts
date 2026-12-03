@@ -33,37 +33,8 @@ type AccountInventory = {
 
 const inventories = new WeakMap<object, AccountInventory>();
 
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-export type ChatModelAccountSection = NonNullable<ReturnType<typeof renderChatModelAccountControl>>;
-
-export function renderChatModelAccountControl(params: {
-  modelAuthStatusResult?: ModelAuthStatusResult | null;
-  owner: object;
-  client: GatewayBrowserClient | null | undefined;
-  selection: ChatAccountSelection | null | undefined;
-  model: string;
-  disabled: boolean;
-  ownsSelection: () => boolean;
-  onSelect: (account: UserModelAccount) => Promise<boolean>;
-  /**
-   * Lists the Gateway's shared auth profiles for the model's provider next to the
-   * caller's personal accounts. Only administrators should see these rows; the
-   * Gateway still authorizes the resulting `model@profile` pin.
-   */
-  showSharedProfiles?: boolean;
-  onSelectShared?: (authProfileId: string) => Promise<boolean>;
-  onAutomatic?: () => void;
-  onManage?: () => void;
-}) {
-  const { owner, selection, client } = params;
-  if (!selection) {
-    return undefined;
-  }
-  let inventory = inventories.get(owner);
-=======
 function accountInventory(scope: AccountInventoryScope, selection?: ChatAccountSelection) {
   let inventory = inventories.get(scope.owner);
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   if (
     !inventory?.isCurrent() ||
     (selection && inventory.selection && inventory.selection !== selection)
@@ -146,6 +117,13 @@ export function renderChatModelAccountControl(
     disabled: boolean;
     ownsSelection?: () => boolean;
     onSelect: (account: UserModelAccount) => Promise<boolean>;
+    /**
+     * Lists the Gateway's shared auth profiles for the model's provider next to the
+     * caller's personal accounts. Only administrators should see these rows; the
+     * Gateway still authorizes the resulting `model@profile` pin.
+     */
+    showSharedProfiles?: boolean;
+    onSelectShared?: (authProfileId: string) => Promise<boolean>;
     onAutomatic?: () => void;
     onManage?: () => void;
   },
@@ -248,16 +226,12 @@ export function renderChatModelAccountControl(
       params.onAutomatic?.();
     } else if (value === "retry") {
       event.preventDefault();
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-      void loadAccounts(currentInventory.nextCursor);
+      void loadAccounts(currentInventory, client, currentInventory.nextCursor);
     } else if (value.startsWith("shared:")) {
       const shared = sharedProfiles.find((profile) => `shared:${profile.profileId}` === value);
       if (shared) {
         void params.onSelectShared?.(shared.profileId);
       }
-=======
-      void loadAccounts(currentInventory, client, currentInventory.nextCursor);
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     } else {
       const account = currentInventory.accounts.find(
         (candidate) =>
