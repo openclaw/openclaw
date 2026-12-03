@@ -328,12 +328,13 @@ it.each(["transaction", "iterator"] as const)(
       expect(diagnostics).toEqual([
         expect.objectContaining({
           completed: false,
-          checkpointCalls: 2,
           checkpointIncomplete: 1,
           walBytesBefore: before.databaseWalBytes,
           walBytesAfter: before.databaseWalBytes,
         }),
       ]);
+      // The pass retried the checkpoint before deferring on the held reader.
+      expect(diagnostics[0]?.checkpointCalls).toBeGreaterThan(2);
       assert(blocked?.checkpoint);
       // A delayed worker fact remains older even when its wall clock was ahead.
       publishSqliteWalCheckpointObservation(database.path, {
@@ -515,4 +516,52 @@ it("reclaims newly freed pages after rewriting a protected current transcript", 
       .prepare("SELECT current_session_id FROM session_nodes WHERE session_key = ?")
       .get(scope.sessionKey),
   ).toEqual({ current_session_id: scope.sessionId });
+});
+
+it("keeps pruning while a busy reader briefly pins each cleanup commit", async () => {
+  const { options, database, sessions, storePath } = await fixture("minimal", "wal-budget-busy-");
+  const files = Array.from({ length: 12 }, (_, index) => {
+    const name = `busy-${index}.jsonl.deleted.2020-01-01T00-00-00.000Z`;
+    insertArchive(database, index, name);
+    fs.writeFileSync(path.join(sessions, name), Buffer.alloc(256 * 1024, 65 + index));
+    return name;
+  });
+  expect(database.walMaintenance.checkpoint()).toBe(true);
+  const initial = await measureSessionPhysicalDiskUsage(storePath);
+  const maintenance = limit(initial.totalBytes - 1, initial.totalBytes - files.length * 256 * 1024);
+  const { enforce } = budget(storePath, maintenance, options);
+  // A busy Gateway keeps short reads in flight: each read snapshot lives a few
+  // milliseconds, then the next read takes a fresh one.
+  const reader = openNodeSqliteDatabase(database.path, { readOnly: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let snapshots = 0;
+  const read = () => {
+    if (reader.isTransaction) {
+      reader.exec("ROLLBACK");
+    }
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM session_transcript_archives").get();
+    snapshots++;
+    timer = setTimeout(read, 5);
+  };
+  read();
+  warn.mockClear();
+  try {
+    const result = await enforce();
+    expect(result).toMatchObject({ removedFiles: files.length, overBudget: true });
+    expect(result?.deferredReason).toBeUndefined();
+    expect(result?.totalBytesAfter).toBeLessThanOrEqual(maintenance.highWaterBytes!);
+    expect(files.some((name) => fs.existsSync(path.join(sessions, name)))).toBe(false);
+    expect(snapshots).toBeGreaterThan(1);
+    expect(warn).not.toHaveBeenCalledWith(
+      "session history disk budget deferred until a completed WAL checkpoint is observed",
+      expect.anything(),
+    );
+  } finally {
+    clearTimeout(timer);
+    if (reader.isTransaction) {
+      reader.exec("ROLLBACK");
+    }
+    reader.close();
+  }
 });
