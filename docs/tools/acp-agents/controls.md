@@ -82,6 +82,7 @@ Gateway client abort. When the session has no OpenClaw turn, it still sends
 cancel to the ACP backend in case a persistent backend is still working. A
 turn that is already finishing reports that instead of being cancelled.
 Channel `/stop` stops OpenClaw turns only; it does not cancel an idle backend.
+A typed `/acp cancel` runs at once, even while that turn is running.
 
 `/acp steer` queues a follow-up; it cannot add input to the running ACP turn.
 The instruction waits for that turn to finish, then runs in the same session

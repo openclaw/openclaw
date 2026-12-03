@@ -203,6 +203,37 @@ describe("commands registry", () => {
     },
   );
 
+  it.each(["native", "text"] as const)(
+    "lets only authorized ACP cancel run beside an active run (%s)",
+    (source) => {
+      setActivePluginRegistry(createNativeCommandsRegistry("discord"));
+      for (const [body, expected] of [
+        ["/acp cancel", true],
+        ["/acp CANCEL agent:main:acp:other", true],
+        ["/acp sessions", false],
+        ["/acp", false],
+        ["/acp help", false],
+        ["/acp steer go on", false],
+        ["/acp close", false],
+        ["/acp spawn codex", false],
+        ["/acp status", false],
+        ["/acp doctor", false],
+        ["/acp set-mode plan", false],
+      ] as const) {
+        for (const authorized of [true, false]) {
+          const commandTurn = createCommandTurnContext(source, {
+            authorized,
+            commandName: "acp",
+            body,
+          });
+          expect(isActiveRunSafeCommandTurn({ commandTurn, cfg: {}, provider: "discord" })).toBe(
+            authorized && expected,
+          );
+        }
+      }
+    },
+  );
+
   it("filters commands based on config flags", () => {
     const disabled = listChatCommandsForConfig(restrictedConfig(false));
     expectSetMembers(commandKeySet(disabled), ["config", "plugins", "debug"], false);

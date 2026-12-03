@@ -24,6 +24,7 @@ import type {
   CommandArgs,
   NativeCommandSpec,
 } from "./commands-registry.types.js";
+import { parseSlashCommandOrNull } from "./reply/commands-slash-parse.js";
 
 export { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 
@@ -225,6 +226,8 @@ export function isActiveRunSafeCommandTurn(params: {
         )?.command;
   return (
     command?.activeRunSafe === true ||
+    (command?.key === "acp" &&
+      parseSlashCommandOrNull(commandTurn.body ?? "", "/acp")?.action === "cancel") ||
     (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
   );
 }
