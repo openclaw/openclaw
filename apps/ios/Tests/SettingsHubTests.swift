@@ -650,6 +650,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
         let gateway = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
         defer { gateway.stop() }
         gateway.acceptedOperatorScopes = ["operator.read", "operator.admin"]
+        gateway.requestHandler = { _, method, _ in method == "health" ? ["ok": true] : nil }
         let bodyMarker = "Clawsweeper ingress settings fixture"
         let html = """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
