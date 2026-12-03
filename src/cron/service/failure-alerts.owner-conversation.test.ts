@@ -299,13 +299,32 @@ it.each([
   },
 );
 
-it.each(["captured", "legacy current"] as const)(
-  "keeps a %s source in its recorded transcript after its main alias changes",
+it.each(["captured", "legacy current", "owner thread", "routable parent"] as const)(
+  "keeps the %s alert with its recorded conversation after its main alias changes",
   async (binding) => {
     await withOwnerConversation(async ({ cfg }) => {
       const config: OpenClawConfig = { session: { ...cfg.session, scope: "global" } };
       const store = { agentId: "main", storePath: cfg.session.store };
-      const captured = { sessionKey: "agent:main:main", sessionId: "captured-session" };
+      const parentKey = "agent:main:main";
+      const thread = binding === "owner thread" || binding === "routable parent";
+      const captured = {
+        sessionKey: thread ? `${parentKey}:thread:9999` : parentKey,
+        sessionId: "captured-session",
+      };
+      if (thread) {
+        await replaceSessionEntry(
+          { ...store, sessionKey: parentKey },
+          {
+            sessionId: "parent-session",
+            updatedAt: 1,
+            ...(binding === "routable parent" && {
+              delivery: normalizeSessionDeliveryState({
+                context: { channel: "telegram", to: "67890" },
+              }),
+            }),
+          },
+        );
+      }
       await replaceSessionEntry(
         { ...store, sessionKey: captured.sessionKey },
         { sessionId: captured.sessionId, updatedAt: 1 },
@@ -322,20 +341,31 @@ it.each(["captured", "legacy current"] as const)(
       );
       const registry = captureActivePluginRegistrySnapshot();
       try {
-        const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "unexpected" }));
+        const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
         installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
         const { sent, onDeliverySettled } = sendAlert(
           config,
           binding === "captured"
             ? { sessionTarget: "current", sourceConversation: captured }
-            : { sessionTarget: "current", sessionKey: captured.sessionKey },
+            : thread
+              ? {
+                  sessionTarget: "isolated",
+                  owner: { agentId: "main", sessionKey: captured.sessionKey },
+                }
+              : { sessionTarget: "current", sessionKey: captured.sessionKey },
         );
         await sent;
-        expect(sendText).not.toHaveBeenCalled();
         expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
-        expect(JSON.stringify(await loadTranscriptEvents({ ...store, ...captured }))).toContain(
-          "Automation failed",
-        );
+        if (binding === "routable parent") {
+          expect(sendText).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ to: "67890" }),
+          );
+        } else {
+          expect(sendText).not.toHaveBeenCalled();
+          expect(JSON.stringify(await loadTranscriptEvents({ ...store, ...captured }))).toContain(
+            "Automation failed",
+          );
+        }
         expect(
           JSON.stringify(
             await loadTranscriptEvents({
