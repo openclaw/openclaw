@@ -138,7 +138,7 @@ describe("local owner matching-number dialog", () => {
       );
       const link = document.querySelector<HTMLAnchorElement>("a.btn.primary")!;
       expect(link.getAttribute("href")).toBe(
-        `${basePath}/plugin?plugin=openclaw-id-access&id=access&p.member=member%2Bexample&p.device=iroh%3Aexample`,
+        `${basePath}/access?member=member%2Bexample&device=iroh%3Aexample`,
       );
       expect(link.textContent).toBe("Member devices in Access");
       link.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));

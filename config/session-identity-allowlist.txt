@@ -181,7 +181,6 @@ extensions/onepassword/src/broker.ts	1
 extensions/openai/realtime-quicksilver-delegation-controller.ts	2
 extensions/openai/realtime-quicksilver-peer.runtime.ts	1
 extensions/openai/realtime-voice-bridge.ts	1
-extensions/openclaw-id-access/browser/people-refresh.ts	1
 extensions/qa-lab/src/gateway-process-boundary.ts	13
 extensions/qa-lab/src/live-transports/discord/discord-transcripts-authorization.runtime.ts	2
 extensions/qa-lab/src/live-transports/matrix/scenarios/scenario-runtime-e2ee-destructive-recovery.ts	1
