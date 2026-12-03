@@ -139,7 +139,8 @@ it.each([
             date: 1_700_000_000,
             chat,
             from: { id: Number(senderId), is_bot: false, first_name: "Pat" },
-            ...(topic === undefined ? {} : { message_thread_id: topic, is_topic_message: true }),
+            message_thread_id: topic,
+            is_topic_message: topic === undefined ? undefined : true,
             text: "hello",
           }) as Message,
       );

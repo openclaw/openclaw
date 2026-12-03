@@ -32,6 +32,7 @@ import { createDiagnosticMessageLifecycle } from "../../logging/message-lifecycl
 import { stripLegacyMediaContextFields } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
+import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
@@ -40,6 +41,7 @@ import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-ad
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { normalizeTtsAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "../../tts/tts-preferences.js";
+import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
@@ -165,18 +167,6 @@ export async function gatherDispatchRequest(
   };
   const { cfg, dispatcher } = normalizedParams;
   bindReplyDispatcherConversationContext(dispatcher, ctx.agentText);
-  const operatorRefusal = readChannelOperatorRefusal(ctx);
-  if (operatorRefusal) {
-    const queuedFinal =
-      operatorRefusal.text !== undefined &&
-      dispatcher.sendFinalReply({ text: operatorRefusal.text, isError: true });
-    noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
-    messageAuditTerminal?.note("error", { reason: "operator-refused" });
-    return {
-      status: "complete" as const,
-      result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
-    };
-  }
   const targetSessionKey = resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey;
   const targetAgentId = resolveSessionAgentId({
     sessionKey: targetSessionKey,
@@ -228,6 +218,27 @@ export async function gatherDispatchRequest(
     initialSessionStoreEntry.sessionKey === sessionKey
       ? initialSessionStoreEntry.entry?.sessionId
       : undefined;
+  const operatorRefusal = readChannelOperatorRefusal(ctx);
+  if (operatorRefusal) {
+    const entry = initialSessionStoreEntry.entry;
+    const sendPolicy = resolveSendPolicy({
+      cfg,
+      entry,
+      sessionKey: initialSessionStoreEntry.sessionKey ?? sessionKey,
+      channel: sessionDeliveryChannel(entry) ?? ctx.Surface ?? ctx.Provider,
+      chatType: entry?.chatType,
+    });
+    const queuedFinal =
+      operatorRefusal.text !== undefined &&
+      sendPolicy === "allow" &&
+      dispatcher.sendFinalReply({ text: operatorRefusal.text, isError: true });
+    noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
+    messageAuditTerminal?.note("error", { reason: "operator-refused" });
+    return {
+      status: "complete" as const,
+      result: { queuedFinal, counts: dispatcher.getQueuedCounts() },
+    };
+  }
   const inboundText = ctx.Body ?? ctx.RawBody ?? "";
   const messageLifecycle = createDiagnosticMessageLifecycle({
     enabled: diagnosticsEnabled,
