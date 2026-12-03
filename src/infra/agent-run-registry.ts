@@ -39,14 +39,8 @@ export type { AgentRunDelegatedAuthority, ProjectedAgentRunIndex };
 export { listAgentRunsForSession } from "./agent-run-registry-state.js";
 export { getAgentRunContextOwnerStatus, getAgentRunLifecycleGeneration, readAgentRunIndexVersion };
 
-const delegatedAuthorityFailures = new WeakMap<AgentRunDelegatedAuthority, { cause: unknown }>();
-
-/** Diagnostic only: a retained failure never restores a released claim. */
-export function readAgentRunDelegatedAuthorityFailure(
-  authority: AgentRunDelegatedAuthority,
-): { cause: unknown } | undefined {
-  return delegatedAuthorityFailures.get(authority);
-}
+// Diagnostic retention lives in its own module; this file is at its line cap.
+export { readAgentRunDelegatedAuthorityFailure } from "./agent-run-delegated-authority-source-failure.js";
 
 export function rotateAgentRunRegistryLifecycleGeneration(): string {
   const state = getAgentRunRegistryState();
@@ -432,8 +426,9 @@ function readActiveAgentRunDelegatedAuthority(
     if (isOperatorAuthorityUnavailable(error)) {
       throw error;
     }
-    // Diagnostic only: retain (once) and log the source-throw cause. No behavior change.
-    recordDelegatedAuthoritySourceFailure(delegatedAuthorityFailures, authority, error);
+    // Diagnostic only: retain (once) and log the source-throw cause. No behavior change. The
+    // run+generation entry stays readable for ~ms until refuseOwner names the sub-reason.
+    recordDelegatedAuthoritySourceFailure(authority, error);
     // A copied approval cannot outlive its source; retire the exact owner at detection.
     releaseAgentRunContext(operationalRunInstance.runId, authority.claimId);
     return undefined;

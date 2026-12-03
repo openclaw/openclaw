@@ -415,6 +415,10 @@ it.each([
         expect(reset.sessionEntry.lifecycleRevision).not.toBe(entry.lifecycleRevision);
         expect(effect.isActive()).toBe(true);
         expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+        // Diagnostic only: the collapsed refusal now names the failing sub-check.
+        expect(() => authorization.assertCurrent()).toThrow(
+          /session changed before chat\.send; retry the request \[target mismatch\]/,
+        );
 
         if (change === "foreign-reset") {
           const foreign = await initialize("/new");
@@ -433,6 +437,10 @@ it.each([
             },
           });
           expect(() => authorization.assertAdmittedInputCurrent!()).toThrow("session changed");
+          // Diagnostic only: the collapsed refusal now names the failing sub-check.
+          expect(() => authorization.assertAdmittedInputCurrent!()).toThrow(
+            /session changed before chat\.send; retry the request \[adopting session effect is no longer active\]/,
+          );
         }
         const pending = stageSessionPendingInput(
           { ...scope, sessionId: entry.sessionId },

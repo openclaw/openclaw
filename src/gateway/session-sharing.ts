@@ -479,7 +479,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
           (!(bindsLifecycle || expected.created) ||
             current.entry.lifecycleRevision === expected.lifecycleRevision));
     if (!sameResolvedTarget) {
-      throw targetChanged(targetRef.sessionKey);
+      throw sessionMutationTargetChanged(params.method, targetRef.sessionKey, "target mismatch");
     }
     // Each boundary revalidates authority; unchanged facts retain the prepared policy.
     const policyConfig = params.context.getCommittedRuntimeConfig?.() ?? currentCfg;
