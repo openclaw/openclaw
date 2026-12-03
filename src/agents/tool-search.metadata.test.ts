@@ -2,6 +2,7 @@ import * as normalization from "@openclaw/normalization-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { mcpTool, pluginTool, resultText as modelText } from "./code-mode.test-support.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import {
   INCOMPLETE_INSTRUCTIONS_HINT,
   addClientToolsToToolCatalog,
@@ -199,10 +200,11 @@ it("keeps describe input schemas visible ahead of long MCP instructions", async 
     "Server instructions exceed the tool_describe response limit; only the visible excerpt can be returned.",
   );
   expect(searchText).not.toContain(INCOMPLETE_INSTRUCTIONS_HINT);
+  // The one tool-result bound cuts the framed describe text; its head keeps the schema.
   const result = await execute(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: entry.id });
-  const text = modelText(result);
+  const text = modelText(await boundToolResult(result, undefined, false));
   expect(text).toContain("requiredField");
-  expect(text).toContain("[truncated]");
+  expect(text).toContain("chars omitted. Incomplete result");
   expect(result.details).toMatchObject({ parameters: entry.parameters, mcp: { instructions } });
 });
 
