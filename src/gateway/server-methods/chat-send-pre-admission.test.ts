@@ -323,6 +323,34 @@ describe("chat send retry identity", () => {
     expectConflict(params.respond);
   });
 
+  it("does not publish an abort for a replaced reservation", () => {
+    const params = retryFixture("superseded-early-abort");
+    const pending = {
+      ts: 100,
+      ok: true,
+      requestIdentity: params.request.requestIdentity,
+      payload: {
+        runId: params.session.clientRunId,
+        status: "accepted",
+        sessionKey: params.session.sessionKey,
+        attemptId: "successor",
+      },
+    };
+    params.context.dedupe.set(params.session.pendingChatSendKey, pending);
+    expect(
+      writePreRegisteredChatAbort({
+        context: params.context,
+        runId: params.session.clientRunId,
+        stopReason: "rpc",
+        attemptId: "predecessor",
+        endedAt: 200,
+      }),
+    ).toBe(false);
+    expect(params.context.chatRunState.hasAbortMarker(params.session.clientRunId)).toBe(false);
+    expect(params.context.dedupe.get(params.session.pendingChatSendKey)).toBe(pending);
+    expect(params.context.dedupe.has("chat:" + params.session.clientRunId)).toBe(false);
+  });
+
   it("transfers the pending input identity when an abort precedes active registration", async () => {
     const params = retryFixture("early-abort-retry");
     params.context.dedupe.set(params.session.pendingChatSendKey, {
