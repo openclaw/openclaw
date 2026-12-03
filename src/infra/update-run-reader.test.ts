@@ -79,7 +79,6 @@ describe("update run history reads", () => {
     for (const run of pending) {
       recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" }, options);
       if (run === pending[0]) {
-        recordUpdateRunVerification(run.runId, { noticeDelivered: false }, options);
         recordUpdateRunStep(run.runId, { step: "notice:activating", status: "skipped" }, options);
       }
       finishUpdateRun(run.runId, { status: "failed", reason: "interrupted" }, options);
@@ -95,6 +94,16 @@ describe("update run history reads", () => {
         recordUpdateRunStep(run.runId, { step: "notice:finished", status: "skipped" }, options);
       }
       finishUpdateRun(run.runId, { status: "succeeded" }, options);
+    }
+    // Older writers did not distinguish final from intermediate non-delivery.
+    for (const intermediate of [false, true]) {
+      const legacy = createUpdateRun({ trigger: "cli" }, options);
+      recordUpdateRunStep(legacy.runId, { step: "notice:ack", status: "completed" }, options);
+      recordUpdateRunVerification(legacy.runId, { noticeDelivered: false }, options);
+      if (intermediate) {
+        recordUpdateRunStep(legacy.runId, { step: "notice:verifying", status: "skipped" }, options);
+      }
+      finishUpdateRun(legacy.runId, { status: "succeeded" }, options);
     }
     const unacknowledged = createUpdateRun({ trigger: "cli" }, options);
     finishUpdateRun(unacknowledged.runId, { status: "succeeded" }, options);

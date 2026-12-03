@@ -198,6 +198,7 @@ it.each(["ready", "stopped"])("defers history until plugin attachment (%s)", asy
   recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
   finishUpdateRun(previous.runId, { status: "succeeded" });
   const active = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunPhase(active.runId, "activating");
   const attached = createDeferredCore();
   const broadcast = vi.fn();
   vi.mocked(notifyUpdateRunPhase).mockReset().mockResolvedValue(undefined);
@@ -219,10 +220,12 @@ it.each(["ready", "stopped"])("defers history until plugin attachment (%s)", asy
     expect(notifyUpdateRunPhase).not.toHaveBeenCalled();
   } else {
     attached.resolve();
-    await vi.waitFor(() =>
-      expect(notifyUpdateRunPhase).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ runId: previous.runId }),
-      ),
+    await vi.waitFor(() => expect(notifyUpdateRunPhase).toHaveBeenCalledTimes(2));
+    expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: previous.runId }),
+    );
+    expect(notifyUpdateRunPhase).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: active.runId, phase: "activating" }),
     );
   }
 });

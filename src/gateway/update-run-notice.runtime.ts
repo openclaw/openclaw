@@ -97,7 +97,7 @@ export async function createUpdateRunNotifier(
       const noticeStep = run.steps.find((step) => step.step === `notice:${milestone}`);
       const recorded =
         kind === "finished"
-          ? run.verification.noticeDelivered === true || noticeStep?.status === "completed"
+          ? run.verification.noticeDelivered !== undefined || noticeStep?.status === "completed"
           : noticeStep?.status === "completed";
       if (recorded || noticeStep?.status === "skipped") {
         return { delivered: false, owned: recorded || kind === "finished" };
@@ -180,7 +180,10 @@ export async function createUpdateRunNotifier(
         );
       }
       if (currentTarget.kind === "none") {
-        await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
+        // The final disposition must not inherit an intermediate milestone's skip.
+        if (kind === "finished") {
+          await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
+        }
         await recordNoticeStep("skipped", currentTarget.reason);
         // A recorded final skip settles the obligation without claiming a send.
         return { delivered: false, owned: kind === "finished" };

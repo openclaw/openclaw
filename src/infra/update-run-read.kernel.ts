@@ -125,17 +125,7 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
     query = query
       .where("status", "!=", "running")
       .where((eb) =>
-        eb.or([
-          eb(jsonExtractText(db, eb.ref("verification_json"), "noticeDelivered"), "is", null),
-          eb(
-            eb.cast<string>(
-              jsonExtractText(db, eb.ref("verification_json"), "noticeDelivered"),
-              "text",
-            ),
-            "not in",
-            ["true", "1"],
-          ),
-        ]),
+        eb(jsonExtractText(db, eb.ref("verification_json"), "noticeDelivered"), "is", null),
       )
       .where((eb) =>
         eb.not(

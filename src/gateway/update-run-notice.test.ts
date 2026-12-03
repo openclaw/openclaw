@@ -195,10 +195,27 @@ describe("host-owned update notices", () => {
     expect(skipped.steps).toContainEqual(
       expect.objectContaining({ step: "notice:verifying", status: "skipped" }),
     );
-    expect(skipped.verification.noticeDelivered).toBe(false);
+    expect(skipped.verification.noticeDelivered).toBeUndefined();
     const recovered = await createUpdateRunNotifier(skipped, () => ({}), {});
     expect(await recovered(skipped, "verifying")).toEqual({ delivered: false, owned: false });
     expect(getUpdateRun(run.runId)).toEqual(skipped);
+  });
+
+  it("preserves an explicit legacy non-delivery receipt", async () => {
+    await seedSession();
+    const initial = createUpdateRun({
+      trigger: "chat",
+      origin: { sessionKey: target().sessionKey },
+    });
+    recordUpdateRunVerification(initial.runId, { noticeDelivered: false });
+    const finished = expectDefined(
+      finishUpdateRun(initial.runId, { status: "succeeded" }),
+      "finished run",
+    );
+    const notify = await createUpdateRunNotifier(finished, () => ({}), {});
+    expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
+    expect(await messages()).toEqual([]);
+    expect(getUpdateRun(initial.runId)).toEqual(finished);
   });
 
   it.each(["succeeded", "failed", "skipped", "rolled-back"] as const)(

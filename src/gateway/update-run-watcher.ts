@@ -52,6 +52,11 @@ export function startUpdateRunWatcher(params: {
   let reconcileAllRequested = false;
   let historyRequested = false;
   let history: Promise<void> | undefined;
+  const waitForNoticeRecovery = async () => {
+    if (params.waitForNoticeRecovery) {
+      await waitForAbortSignal(work.signal, params.waitForNoticeRecovery());
+    }
+  };
   const recoverPendingNotices = () => {
     historyRequested = true;
     if (history || work.isClosing) {
@@ -62,9 +67,7 @@ export function startUpdateRunWatcher(params: {
     history = work
       .track(async () => {
         // Deferred plugins must attach before an absent route can become a final skip.
-        if (params.waitForNoticeRecovery) {
-          await waitForAbortSignal(work.signal, params.waitForNoticeRecovery());
-        }
+        await waitForNoticeRecovery();
         while (historyRequested && !work.isClosing) {
           historyRequested = false;
           let before: { createdAtMs: number; runId: string } | undefined;
@@ -233,6 +236,7 @@ export function startUpdateRunWatcher(params: {
           const noticeWork = work.track(() =>
             previousNotices
               .then(async () => {
+                await waitForNoticeRecovery();
                 if (work.isClosing) {
                   return;
                 }
