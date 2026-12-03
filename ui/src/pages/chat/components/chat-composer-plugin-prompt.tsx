@@ -65,7 +65,8 @@ export function ComposerPluginPrompt(props: { pluginId: string; text: string }) 
       <Loading on={[client(), epoch()]} fallback={undefined}>
         <Show
           when={catalog()?.plugins.find(
-            (plugin) => plugin.installed && plugin.id === props.pluginId,
+            (plugin) =>
+              plugin.installed && plugin.id === props.pluginId && plugin.state !== "disabled",
           )}
           keyed
         >

@@ -663,6 +663,22 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await gateway.resolveDeferred("sessions.create");
       await expectUnsent(page, gateway, prompts[2]);
       await proof(page, "multiline-composer");
+      const draft = await composer(page).inputValue();
+      await gateway.setMethodResponse("plugins.uiDescriptors", {
+        generation: 1,
+        methods,
+        controlUiTabs: [],
+        controlUiWidgetKinds: [],
+        controlUiLinkReaders: [],
+        pluginSurfaceUrls: {},
+      });
+      await gateway.setMethodResponse(
+        "plugins.list",
+        inventory([{ ...installed, enabled: false, state: "disabled" }], 1),
+      );
+      await gateway.emitGatewayEvent("plugins.changed", { generation: 1 });
+      await page.locator(".agent-chat__plugin-draft-overlay").waitFor({ state: "hidden" });
+      expect(await composer(page).inputValue()).toBe(draft);
       // Meaningful negative control: this profile can open the real human picker,
       // but prefill/ordinary edits above did not. Never dismiss UI for proof captures.
       await page.setViewportSize({ width: 1440, height: 1000 });
