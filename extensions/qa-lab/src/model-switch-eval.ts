@@ -1,50 +1,30 @@
-import {
-  isRecord,
-  normalizeLowercaseStringOrEmpty,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
-import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readQaBootstrapScenarioCatalog } from "./scenario-catalog.js";
-import { readQaSessionTranscriptEvents } from "./suite-runtime-agent-session.js";
-import { projectQaToolActivity } from "./tool-activity.js";
+import type { runAgentPrompt } from "./suite-runtime-agent-process.js";
 
-export async function hasModelSwitchRead(
-  env: Parameters<typeof readQaSessionTranscriptEvents>[0],
-  sessionKey: string,
-  receipt: Record<string, unknown>,
+export async function seedModelSwitchMission(workspaceDir: string) {
+  const code = randomUUID();
+  await writeFile(
+    path.join(workspaceDir, "QA_MODEL_SWITCH.md"),
+    `Read code: ${code}\n${readQaBootstrapScenarioCatalog().kickoffTask}\n`,
+  );
+  return code;
+}
+
+export function hasModelSwitchRead(
+  waited: Awaited<ReturnType<typeof runAgentPrompt>>["waited"],
+  code: string,
 ) {
-  const names = receipt.successfulToolNames;
-  if (!Array.isArray(names)) {
-    return false;
-  }
-  if (names.includes("read")) {
-    return true;
-  }
-  if (!names.includes("bash") || typeof receipt.runId !== "string") {
-    return false;
-  }
-  const { sessionId, events } = await readQaSessionTranscriptEvents(env, sessionKey);
-  if (sessionId !== receipt.sessionId) {
-    return false;
-  }
-  const turn = events.filter((event) => {
-    const message = isRecord(event) && isRecord(event.message) ? event.message : undefined;
-    const meta = message?.__openclaw;
-    return (
-      isRecord(meta) && meta.mirrorOrigin === "codex-app-server" && meta.runId === receipt.runId
-    );
-  });
-  const missionLines = readQaBootstrapScenarioCatalog().kickoffTask.split("\n").filter(Boolean);
-  return projectQaToolActivity(turn).some(({ toolName, successful, input, result }) => {
-    if (toolName !== "bash" || !successful || !isRecord(input) || !result) {
-      return false;
-    }
-    const output = extractGatewayMessageText(result);
-    return (
-      typeof input.command === "string" &&
-      input.command.includes("qa/scenarios/index.yaml") &&
-      missionLines.some((line) => output.includes(line))
-    );
-  });
+  const names = waited.terminalReceipt?.successfulToolNames;
+  return (
+    Array.isArray(names) &&
+    (names.includes("read") || names.includes("bash")) &&
+    waited.terminalReply?.disposition === "visible" &&
+    waited.terminalReply.text.includes(code)
+  );
 }
 
 export function hasModelSwitchContinuitySignal(text: string) {

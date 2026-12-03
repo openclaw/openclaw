@@ -19,7 +19,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { nestedToolActivityFixture } from "../test/nested-tool-activity-fixture.js";
 import { createQaBusState } from "./bus-state.js";
 import { splitQaModelRef } from "./model-selection.js";
-import { hasModelSwitchRead } from "./model-switch-eval.js";
 import { createQaChannelTransport } from "./qa-channel-transport.js";
 import { readQaScenarioById } from "./scenario-catalog.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
@@ -100,33 +99,6 @@ describe("qa suite runtime agent session helpers", () => {
       read: (options?: Parameters<typeof readSummary>[2]) => readSummary(env, sessionKey, options),
     };
   }
-
-  it("does not credit the first Codex file read to a later model's unrelated shell call", async () => {
-    const { sessionKey, append } = await makeTranscript();
-    const read = async (runId: string, command: string, text: string) => {
-      const __openclaw = { runId, mirrorOrigin: "codex-app-server" };
-      await append({
-        role: "assistant",
-        __openclaw,
-        content: [{ type: "toolCall", id: runId, name: "bash", arguments: { command } }],
-      });
-      await append({
-        role: "toolResult",
-        __openclaw,
-        toolCallId: runId,
-        toolName: "bash",
-        isError: false,
-        content: [{ type: "text", text }],
-      });
-      return hasModelSwitchRead(env, sessionKey, {
-        sessionId: "session",
-        runId,
-        successfulToolNames: ["bash"],
-      });
-    };
-    expect(await read("primary", "cat repo/qa/scenarios/index.yaml", "QA mission:")).toBe(true);
-    expect(await read("alternate", "pwd", "/workspace")).toBe(false);
-  });
 
   it("credits the active handoff turn across metadata, but not a side append", async () => {
     const { sessionKey, append } = await makeTranscript();
