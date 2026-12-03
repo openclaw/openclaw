@@ -159,7 +159,7 @@ export async function handoffSessionTool(
               }
               const original = options.expectedTarget;
               if (!original) {
-                throw new Error("The conversation changed before it could resume.");
+                throw new Error("The moved conversation has no resume target.");
               }
               // Only the requester's source follows the move; the initiating turn's tool,
               // settings and delivery ceilings stay those captured before the handoff.
@@ -171,9 +171,6 @@ export async function handoffSessionTool(
                   producerPolicy: { toolsAllow: original.toolsAllow, settings: original.settings },
                 },
               );
-              if (expectedTarget.sessionId !== params.sessionId) {
-                throw new Error("The conversation changed before it could resume.");
-              }
               expectedTarget.deliver = original.deliver;
               expectedTarget.deliveryContext = original.deliveryContext;
               return runOutsidePluginRuntimeRegistryScope(() =>
