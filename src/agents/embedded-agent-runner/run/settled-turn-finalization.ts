@@ -393,6 +393,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
         }
       : {}),
     attemptToolSummary: prepared.attemptToolSummary,
+    runToolSummary: prepared.runToolSummary,
     failureSignal: prepared.failureSignal,
     terminalToolFailure: prepared.terminalToolFailure,
   };

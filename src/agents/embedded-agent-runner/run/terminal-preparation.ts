@@ -43,7 +43,7 @@ import type {
   EmbeddedAgentRunResult,
   EmbeddedRunFailureSignal,
 } from "../types.js";
-import type { UsageAccumulator } from "../usage-accumulator.js";
+import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import {
@@ -438,6 +438,7 @@ export function prepareEmbeddedRunTerminal(input: {
     hasSuccessfulFinalAssistantAfterPromptTimeout,
     hasPartialAssistantTextAfterPromptTimeout,
     attemptToolSummary,
+    runToolSummary: buildRunToolSummary(input.usageAccumulator, attemptToolSummary),
     failureSignal,
     terminalToolFailure,
   };
