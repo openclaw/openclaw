@@ -333,7 +333,7 @@ describe.each(["text", "structured"])("memory embedding batch retry boundary (%s
     expect(manager.markEmbeddingProviderFailure).not.toHaveBeenCalled();
   });
 
-  // #183556: Mistral rejects the whole batch by aggregate tokens, not by item count.
+  // Mistral rejects the whole batch by aggregate tokens, not by item count.
   it("splits an aggregate-token rejection recursively until every batch fits", async () => {
     const items = Array.from({ length: 33 }, (_, index) => `item-${index}`);
     const embedBatch = vi.fn<MemoryEmbeddingProvider["embedBatch"]>(async (inputs) => {

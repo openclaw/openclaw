@@ -116,7 +116,7 @@ export async function extractFileContext(params: {
     const mimeType = sanitizeMimeType(classification.mime);
     const binaryMime = sanitizeMimeType(normalizeMimeType(attachment.mime)) ?? mimeType;
     // Preserve only the cache's root-approved local read. Rendering still waits
-    // for the reply runtime's final filesystem capability (#122411).
+    // for the reply runtime's final filesystem capability.
     const selfServeLocalPath = bufferResult.localPath;
     if (
       classification.class !== "text" &&

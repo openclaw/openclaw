@@ -141,7 +141,7 @@ const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([
   ],
   ["test/vitest/vitest.infra.config.ts", DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS],
   // Largest extension shard: silent transform/import startup was measured at
-  // ~210s on a loaded macOS host, so the 120s default kills healthy runs (#123025).
+  // ~210s on a loaded macOS host, so the 120s default kills healthy runs.
   [
     "test/vitest/vitest.extension-discord.config.ts",
     DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
@@ -149,7 +149,7 @@ const VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS = new Map([
   // Codex extension shard: 168 serial files run ~6min total with silent
   // stretches beyond 300s under the default reporter (measured 61s import +
   // 293s testing while the worker burned ~95% CPU); the 300s CI window kills
-  // healthy runs and flips with incidental flake output (#125825).
+  // healthy runs and flips with incidental flake output.
   [
     "test/vitest/vitest.extension-codex.config.ts",
     DEFAULT_EXTRA_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
@@ -211,8 +211,8 @@ export function resolveRunVitestSpawnEnv(
   // Per-config entries in VITEST_CONFIG_NO_OUTPUT_TIMEOUT_MS are measured
   // silence floors for healthy lanes; a global env value (CI sets one for
   // every shard) may widen a mapped lane's window but must not shrink it
-  // below its floor, or the watchdog kills legitimately quiet runs
-  // (#125825). Unmapped configs keep the env value verbatim.
+  // below its floor, or the watchdog kills legitimately quiet runs.
+  // Unmapped configs keep the env value verbatim.
   const configArg = resolveVitestConfigArg(argv);
   const configFloorMs = configArg === null ? null : resolveVitestConfigNoOutputTimeoutMs(configArg);
   // An explicitly disabled or unparsable env value (e.g. "0") stays verbatim.

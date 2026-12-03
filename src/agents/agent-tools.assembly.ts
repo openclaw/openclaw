@@ -83,7 +83,7 @@ import {
   expandToolGroups,
   normalizeToolPolicyName,
 } from "./tool-policy.js";
-import { listsFixedToolSet } from "./tool-search-config.js";
+import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
@@ -134,7 +134,9 @@ export function* assembleOpenClawCodingTools(
   const executionSessionKey = options?.runSessionKey ?? options?.sessionKey;
   const attachmentReadRoot = subagentAttachmentRootForRun(executionAgentId, executionSessionKey);
 
-  const toolSearchConfig = resolveToolSearchConfig(options?.config);
+  const toolSearchConfig = options?.toolSearchConfig
+    ? boundPreparedToolSearchConfig(options.toolSearchConfig)
+    : resolveToolSearchConfig(options?.config);
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;
   const toolSearchControlAllowlist = toolSearchControlsEnabled
@@ -436,6 +438,7 @@ export function* assembleOpenClawCodingTools(
       ? createToolSearchTools({
           ...options,
           runtimeConfig: options?.config,
+          toolSearchConfig,
           agentId,
           catalogRef: options?.toolSearchCatalogRef,
           executeTool: options?.toolSearchCatalogExecutor,

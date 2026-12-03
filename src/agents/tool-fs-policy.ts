@@ -86,7 +86,7 @@ export function resolveEffectiveToolFsRootExpansionAllowed(params: {
   const globalTools = cfg.tools;
   const profile = agentTools?.profile ?? globalTools?.profile;
   const profileAlsoAllow = new Set(agentTools?.alsoAllow ?? globalTools?.alsoAllow ?? []);
-  // tools.fs presence does not grant access; require profile or alsoAllow (#47487).
+  // tools.fs presence does not grant access; require profile or alsoAllow.
   const profilePolicy = mergeAlsoAllowPolicy(
     resolveToolProfilePolicy(profile),
     profileAlsoAllow.size > 0 ? Array.from(profileAlsoAllow) : undefined,

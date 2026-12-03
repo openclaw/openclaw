@@ -269,7 +269,7 @@ async function capturePageScreenshot(
   }
   // Background tabs never produce a frame, so the native capture would never settle
   // and keep this page's transition queue busy. Headless Chrome activates the tab, as
-  // the raw CDP path does; headed Chrome keeps the user's tab (#134400), see below.
+  // the raw CDP path does; headed Chrome uses renderHiddenTab below without changing focus.
   if (opts.headless !== false) {
     await page.bringToFront().catch(() => {});
   }

@@ -6,9 +6,7 @@ description: Audit or refresh OpenClaw maturity scorecard docs from root taxonom
 # claw-score
 
 Use this skill when working on the OpenClaw maturity scorecard in this repo.
-This is the openclaw-local version of the maintainer `claw-score` workflow:
-it keeps the taxonomy and scorecard concepts, but excludes discrawl and the old
-committed `inventory/` report tree.
+Use the taxonomy and QA evidence below. Do not use discrawl data or commit an `inventory/` report tree.
 
 ## Authority
 

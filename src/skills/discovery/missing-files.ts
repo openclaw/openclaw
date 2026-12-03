@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isPathInside } from "@openclaw/fs-safe/path";
+import { isPathInside, safeRealpathSync } from "@openclaw/fs-safe/path";
 import { findMarkdownFileReferences } from "../../../packages/markdown-core/src/file-references.js";
 import { describeRootFileOpenFailure, openRootFileSync } from "../../infra/boundary-file-read.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -80,8 +80,13 @@ function isMissingReference(
 export function findMissingSkillFiles(
   skills: readonly Skill[],
   projectDirs: readonly string[],
+  mode: "lint" | "status" = "lint",
 ): MissingSkillFile[] {
-  const catalog = skills.map((skill) => ({ skill, dir: fs.realpathSync(skill.baseDir) }));
+  const catalog = skills.flatMap((skill) => {
+    const dir =
+      mode === "status" ? safeRealpathSync(skill.baseDir) : fs.realpathSync(skill.baseDir);
+    return dir ? [{ skill, dir }] : [];
+  });
   const skillDirs = new Map(catalog.map(({ skill, dir }) => [skill.name, dir]));
   const projectRoots = new Set([
     ...projectDirs.map((dir) => resolvePathViaExistingAncestorSync(path.resolve(dir))),
@@ -92,7 +97,7 @@ export function findMissingSkillFiles(
     }).map(resolvePathViaExistingAncestorSync),
   ]);
   const findings: MissingSkillFile[] = [];
-  for (const { skill, dir } of catalog) {
+  function scanSkill(skill: Skill, dir: string) {
     const file = skill.filePath;
     const opened = openRootFileSync({
       absolutePath: file,
@@ -134,7 +139,20 @@ export function findMissingSkillFiles(
     for (const ref of findMarkdownFileReferences(content)) {
       if (isMissingReference(ref, skill.baseDir, dir, collection, roots, skillDirs)) {
         findings.push({ skill: skill.name, file, line: ref.line, target: ref.target });
+        if (mode === "status") {
+          break;
+        }
       }
+    }
+  }
+  for (const { skill, dir } of catalog) {
+    try {
+      scanSkill(skill, dir);
+    } catch (error) {
+      if (mode === "lint") {
+        throw error;
+      }
+      // Status can still report other skills if this skill changed after discovery.
     }
   }
   return findings;

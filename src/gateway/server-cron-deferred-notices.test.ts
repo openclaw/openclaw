@@ -1,0 +1,131 @@
+import { randomUUID } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
+import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import {
+  cronTestDeps,
+  cronTestInput,
+  cronTestJob,
+} from "../cron/service.fixture-builders.test-support.js";
+import { CronService } from "../cron/service.js";
+import { createCronServiceState } from "../cron/service/state.js";
+import { executeJobCore } from "../cron/service/timer-execution.js";
+import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import { resetSystemEventsForTest } from "../infra/system-events.js";
+import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
+import {
+  installRequesterCronAuthorityTestHooks,
+  SESSION,
+} from "./server-methods/requester-cron-authority.test-support.js";
+
+installRequesterCronAuthorityTestHooks();
+
+const receiver = { agentId: "main", sessionTarget: `session:${SESSION}` } as const;
+const gateway = () => createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
+
+async function occurrenceNotices(
+  job: ReturnType<typeof cronTestJob>,
+  runAtMs: number,
+  starts = true,
+  adapter = gateway(),
+) {
+  const texts: string[] = [];
+  const state = createCronServiceState(
+    cronTestDeps({
+      storePath: "unused",
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      runSessionEvent: async ({ sessionPreparation }) => {
+        const notices = sessionPreparation!.notices;
+        texts.push(...notices.events.map((event) => event.text));
+        if (starts) {
+          notices.start();
+        }
+        return { status: "ok" };
+      },
+    }),
+  );
+  const outcome = await executeJobCore(
+    state,
+    { ...job, state: { ...job.state, runningAtMs: runAtMs } },
+    undefined,
+    {
+      migrationPending: false,
+    },
+  );
+  expect(outcome.status).toBe("ok");
+  job.state.lastRunAtMs = runAtMs;
+  return texts;
+}
+
+it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {
+  const job = cronTestJob({ ...receiver, id: "all-day-reminder" });
+  const slot = Date.now() + 60_000;
+  await gateway().deferSessionEvent("Bring the umbrella", job, undefined, () => {}, slot);
+  const target = await captureSessionEventTargetForHost("main", SESSION, { env: process.env });
+  const successorId = randomUUID();
+  const successor = await acceptCompactionSuccessor({
+    currentTarget: {
+      agentId: "main",
+      sessionKey: SESSION,
+      sessionId: target.sessionId,
+      storePath: target.storePath!,
+    },
+    expectedEntry: {
+      sessionId: target.sessionId,
+      lifecycleRevision: target.lifecycleRevision,
+      activeWriterRunId: undefined,
+    },
+    assertActive: () => {},
+    result: {
+      ok: true,
+      compacted: true,
+      result: { tokensBefore: 1, sessionTarget: { sessionId: successorId } },
+    },
+  });
+  expect(successor.entry.sessionId).toBe(successorId);
+  // Each restart loses the live queue and creates a new Gateway adapter.
+  for (const [offset, start, expected] of [
+    [-1, false, []],
+    [0, false, ["Bring the umbrella"]],
+    [1, true, ["Bring the umbrella"]],
+    [2, false, []],
+  ] as const) {
+    resetSystemEventsForTest();
+    const runningAtMs = slot + offset;
+    expect(await occurrenceNotices(job, runningAtMs, start)).toEqual(expected);
+  }
+});
+
+it.each(["disable", "remove", "replace conversation"] as const)(
+  "does not deliver a retired notice: %s",
+  async (action) => {
+    const adapter = gateway();
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: resolveDefaultCronStorePath(process.env),
+        cronEnabled: false,
+        defaultAgentId: "main",
+        ...adapter,
+      }),
+    );
+    const job = await cron.add(cronTestInput(receiver));
+    const slot = Date.now() + 60_000;
+    await adapter.deferSessionEvent("Cancelled", job, undefined, () => {}, slot);
+    if (action === "disable") {
+      await cron.update(job.id, { enabled: false });
+      await cron.update(job.id, { enabled: true });
+    } else if (action === "remove") {
+      await cron.remove(job.id);
+    } else {
+      replaceSessionEntrySync(
+        { sessionKey: SESSION },
+        { sessionId: "replacement", updatedAt: 2, lifecycleRevision: "new-chat" },
+      );
+    }
+    expect(await occurrenceNotices(job, slot, true, adapter)).toEqual([]);
+    resetSystemEventsForTest();
+    expect(await occurrenceNotices(job, slot + 1)).toEqual([]);
+  },
+);

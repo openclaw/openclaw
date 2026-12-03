@@ -23,7 +23,7 @@ export type FloorSide = {
 export type FloorInput = {
   base: Record<SchemaFamily, FloorSide>;
   head: Record<SchemaFamily, FloorSide>;
-  /** Classifier or check files that exist on the base and differ on the head. */
+  /** Changed classifier or check inputs not verified as comment-only. */
   changedGuardFiles: readonly string[];
 };
 
@@ -176,7 +176,7 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
   const messages: string[] = [];
   if (input.changedGuardFiles.length > 0) {
     messages.push(
-      `schema-reader-floor: this PR edits the schema classifier or this check (\`${input.changedGuardFiles.join("`, `")}\`). These files decide whether a schema change keeps the old floor of every store, and whether an edit only makes them stricter cannot be decided cheaply, so every edit counts as a possible floor raise. ${LANDING}`,
+      `schema-reader-floor: this PR edits the schema classifier or this check (\`${input.changedGuardFiles.join("`, `")}\`). These files decide whether a schema change keeps the old floor of every store, and whether an edit only makes them stricter cannot be decided cheaply, so these edits count as a possible floor raise. ${LANDING}`,
     );
   }
   for (const family of FAMILIES) {
