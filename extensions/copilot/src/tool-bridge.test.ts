@@ -130,6 +130,25 @@ describe("createCopilotToolBridge", () => {
     ]);
   });
 
+  it("forwards the prepared Tool Search mode and selected limits to host tool construction", async () => {
+    const settings = {
+      enabled: true,
+      mode: "directory",
+      searchDefaultLimit: 3,
+      maxSearchLimit: 4,
+    } as const;
+    const config = { tools: { codeMode: false, toolSearch: settings } } as const;
+    const options = await captureOptions({ attemptParams: { ...searchAttempt, config } });
+
+    expect(options.includeToolSearchControls).toBe(true);
+    expect(options.toolSearchConfig).toEqual({
+      ...settings,
+      // Only registered declarations have Copilot SDK handlers.
+      mode: "tools",
+    });
+    expect(config.tools.toolSearch.mode).toBe("directory");
+  });
+
   it("binds retained code-mode source and SDK controls exactly once", async () => {
     let active = true;
     const cwd = "/tmp/copilot-code-mode-cwd";

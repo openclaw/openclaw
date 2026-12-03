@@ -251,7 +251,7 @@ describe("abort handling", () => {
     operations.clear();
     for (const key of trackedAbortMemoryKeys) {
       setAbortMemory(key, false);
-      clearSessionQueues([key]);
+      clearSessionQueues([key], "reset");
     }
     trackedAbortMemoryKeys.clear();
     vi.restoreAllMocks();

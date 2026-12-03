@@ -9,7 +9,7 @@ import WebKit
 import XCTest
 @testable import OpenClaw
 
-/// The waits below have no deadline of their own; this limit bounds a lost signal (#161616).
+/// The waits below have no deadline of their own; this limit bounds a lost signal.
 @Suite(.timeLimit(.minutes(10)))
 @MainActor
 struct SettingsHubTests {
@@ -612,7 +612,7 @@ private final class AccessCookieInstallFixture {
 
 /// Re-reads signal-less WebKit and fixture state until it holds. No per-wait deadline: a cold
 /// WebContent launch on a loaded simulator took 47.8 s, so a fixed 10 s deadline failed working
-/// loads. Swift Testing suites bound a lost signal with their time limit (#161616). The CI step does
+/// loads. Swift Testing suites bound a lost signal with their time limit. The CI step does
 /// not enable XCTest time limits, so XCTest callers pass their test's one shared `deadline`.
 @MainActor
 private func waitForDashboardCondition(

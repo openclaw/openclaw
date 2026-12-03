@@ -36,7 +36,7 @@ it.each(["safe", "effectful", "opaque", "prior-effect", "refresh"] as const)(
     input.runInput.runParams.pluginRuntimeRefreshContinuation =
       kind === "refresh" ? true : undefined;
     const controller = new AbortController();
-    const reason = createAgentRunDirectAbortError();
+    const reason = createAgentRunDirectAbortError("rpc");
     input.runInput.laneController.throwIfAborted = () => controller.signal.throwIfAborted();
     controller.abort(reason);
     const failure = await normalizeEmbeddedRunAttempt(input).catch((error: unknown) => error);

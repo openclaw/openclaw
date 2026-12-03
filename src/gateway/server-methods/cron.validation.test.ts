@@ -1601,10 +1601,10 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "outside caller scope" },
+    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
-      messageIncludes: "outside caller scope",
+      messageIncludes: "invalid cron.add params: session target outside caller scope",
     },
     {
       params: { payload: { kind: "agentTurn", message: "hello" } },
@@ -1819,7 +1819,7 @@ describe("cron method validation", () => {
     {
       name: "agentId null",
       patch: { agentId: null },
-      messageIncludes: "agentId cannot be changed",
+      messageIncludes: "can assign an automation to another agent",
     },
     {
       name: "a foreign sessionTarget",
@@ -1934,6 +1934,17 @@ describe("cron method validation", () => {
     messageIncludes: "failureAlert.channel",
   } as const;
 
+  it("rejects a malformed failure-alert URL when an edit keeps the stored webhook mode", async () => {
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { failureAlert: { to: "https//alerts.example.invalid/cron" } } },
+      createCronJob({
+        failureAlert: { mode: "webhook", to: "https://alerts.example.invalid/cron" },
+      }),
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "failureAlert.to" });
+    expect(context.cron.update).not.toHaveBeenCalled();
+  });
+
   function globalFailureAlertConfig(
     config: OpenClawConfig,
     failureAlert: NonNullable<OpenClawConfig["cron"]>["failureAlert"],
@@ -1989,6 +2000,13 @@ describe("cron method validation", () => {
       expectResponseError(respond, failureAlertChannelError);
     });
   }
+
+  const legacyWebhook = { mode: "webhook", to: "https//alerts.example.invalid/cron" } as const;
+  failureAlertUpdateAccepted(
+    "allows an editor to resend an unchanged legacy webhook when editing the description",
+    { description: "New description", failureAlert: legacyWebhook },
+    createCronJob({ failureAlert: legacyWebhook }),
+  );
 
   // An explicit job channel selects announce routing ahead of the global
   // webhook destination, so the canonical resolver must validate it.
@@ -2586,4 +2604,3 @@ describe("cron method validation", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

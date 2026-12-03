@@ -8,7 +8,10 @@ import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-a
 import { createManagedHandoffBuildConfigs } from "./managed-handoff-build-config.mts";
 import { vitestWorkerRuntimeAssets } from "./package-root-modules.mts";
 import { createPublicSessionCardAssetsPlugin } from "./public-session-card-assets.mts";
-import { createPublicSessionLocalesPlugin } from "./public-session-locales.mts";
+import {
+  createPublicSessionLocalesLoader,
+  createPublicSessionLocalesPlugin,
+} from "./public-session-locales.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
   getStandaloneRuntimeProcessOutputOptions,
@@ -20,6 +23,7 @@ import {
 import { createSqliteSchemaAssetsPlugin } from "./sqlite-schema-assets.mts";
 import { createStateSchemaInlinePlugin } from "./state-schema-inline-plugin.mts";
 import { isCiLikeEnv } from "./vitest-local-scheduling.mts";
+import { batchVitestWork, sendVitestWork } from "./vitest-work-progress.mts";
 import {
   hashVitestWorkerArtifact,
   verifyVitestWorkerArtifacts,
@@ -44,6 +48,7 @@ const require = createRequire(import.meta.url);
 async function compileVitestWorkerArtifacts(
   directory: string,
   preset: VitestWorkerPreset,
+  onProgress?: () => void,
 ): Promise<void> {
   const started = performance.now();
   const reportPhase = (phase: string) => {
@@ -54,7 +59,7 @@ async function compileVitestWorkerArtifacts(
   const cache = useVitestWorkerCache(process.env, process.execArgv)
     ? await (
         await import("./vitest-worker-cache.mts")
-      ).createVitestWorkerCache(root, directory, preset)
+      ).createVitestWorkerCache(root, directory, preset, onProgress)
     : undefined;
   const restored = await cache?.restore();
   if (cache) {
@@ -113,7 +118,8 @@ async function compileVitestWorkerArtifacts(
       return;
     }
     if (fs.statSync(filename).isFile()) {
-      inputs[filename] ??= hashVitestWorkerArtifact(fs.readFileSync(filename));
+      inputs[filename] = hashVitestWorkerArtifact(fs.readFileSync(filename));
+      onProgress?.();
     }
   };
   for (const name of [
@@ -162,11 +168,12 @@ async function compileVitestWorkerArtifacts(
     !id.startsWith("@openclaw/fs-safe/") &&
     id !== "@openclaw/proc-safe" &&
     !id.startsWith("@openclaw/proc-safe/");
+  const loadLocales = createPublicSessionLocalesLoader(root);
   const createInputPlugins = (outputPrefix: string) => {
     const schemaPlugin = createStateSchemaInlinePlugin(root);
     return [
       createPublicSessionCardAssetsPlugin(root, recordInput),
-      createPublicSessionLocalesPlugin(root, recordInput),
+      createPublicSessionLocalesPlugin(root, recordInput, loadLocales),
       createSqliteSchemaAssetsPlugin(root, recordInput),
       {
         ...schemaPlugin,
@@ -205,6 +212,7 @@ async function compileVitestWorkerArtifacts(
             outputs[outputPrefix + name] = hashVitestWorkerArtifact(
               output.type === "chunk" ? output.code : Buffer.from(output.source),
             );
+            onProgress?.();
           }
         },
       },
@@ -523,7 +531,9 @@ async function compileVitestWorkerArtifacts(
     // Output paths stay relative to dist, including package-root runtime assets.
     outputs[path.relative(outDir, destination).replaceAll("\\", "/")] = hash;
   }
-  const manifest = await prepareVitestWorkerManifest(directory, inputs, outputs, started);
+  const manifest = await prepareVitestWorkerManifest(directory, inputs, outputs, started, {
+    onProgress,
+  });
   reportPhase("compiler outputs verified");
   if (cache) {
     manifest.cacheSignature = await cache.seal(manifest);
@@ -540,7 +550,11 @@ async function prepareVitestWorkerManifest(
   inputs: Record<string, string>,
   outputs: Record<string, string>,
   started: number,
-  { restored = false, cacheSignature }: { restored?: boolean; cacheSignature?: string } = {},
+  {
+    restored = false,
+    cacheSignature,
+    onProgress,
+  }: { restored?: boolean; cacheSignature?: string; onProgress?: () => void } = {},
 ): Promise<VitestWorkerManifest> {
   const outDir = path.join(directory, "dist");
   const buildInfo = `${JSON.stringify(resolveVitestWorkerBuildInfo(root), null, 2)}\n`;
@@ -562,13 +576,14 @@ async function prepareVitestWorkerManifest(
   // Restoration verified these bytes before transferring exclusive ownership.
   // The borrower boundary still verifies the refreshed manifest before lending.
   if (!restored) {
-    await verifyVitestWorkerArtifacts(directory, manifest);
+    await verifyVitestWorkerArtifacts(directory, manifest, { onVerified: onProgress });
   }
   manifest.durationMs = performance.now() - started;
   return manifest;
 }
 
 if (import.meta.main) {
+  const progress = process.connected ? batchVitestWork(sendVitestWork) : undefined;
   try {
     const preset =
       process.argv[3] === "--preset=tooling"
@@ -586,9 +601,11 @@ if (import.meta.main) {
     ) {
       throw new Error("Compiled subprocess compiler requires a fresh invocation directory");
     }
-    await compileVitestWorkerArtifacts(directory, preset);
+    await compileVitestWorkerArtifacts(directory, preset, progress?.record);
   } catch (error) {
     console.error(error);
     process.exitCode = 1;
+  } finally {
+    progress?.stop();
   }
 }

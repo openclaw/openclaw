@@ -209,6 +209,7 @@ providers.*
 role.agents
 role.sandbox
 role.scopes.*
+role.sessions.invitations
 role.sessions.invitedPermission
 role.sessions.invitedTools
 role.sessions.maxInvitedAccess

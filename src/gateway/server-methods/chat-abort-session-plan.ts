@@ -365,6 +365,7 @@ export function prepareChatSessionAbort(
         cancel,
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
+        diagnosticReason: params.diagnosticReason,
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
     };
@@ -378,8 +379,10 @@ export function prepareChatSessionAbort(
         ) {
           cancelWorker();
         }
+        // Newly stopped commands name the runs that started them, so the reply is never
+        // aborted with an empty run list; a repeat Stop finds them already cancelled.
         if (commands.cancel()) {
-          result.aborted = true;
+          commands.requestRunIds.forEach(recordRun);
         }
       }
     };
@@ -399,7 +402,7 @@ export function prepareChatSessionAbort(
     const stopRequest = {
       capture: stopCapture,
       assertCurrent: params.assertCurrent,
-      reason: createChatAbortSignalReason(params.stopReason, params.userInitiated),
+      reason: createChatAbortSignalReason(params.stopReason, params.diagnosticReason),
       hookContext: params.hookContext,
       onCancelled,
       onEffectCancelled: (effect) => {
@@ -428,6 +431,7 @@ export function prepareChatSessionAbort(
             ...stopRequest,
             source: params.stopSource,
             mutation: { cancelQueued: true, stopChildren: false },
+            cause: params.diagnosticReason,
           })
         : stopSession({ ...stopRequest, source: params.stopSource });
     return result;

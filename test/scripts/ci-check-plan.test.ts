@@ -169,6 +169,8 @@ it.each([
   }
   if (runnerProfile === "github" && mode === "full") {
     expect(plan.lint_core_matrix.include).toHaveLength(5);
+    const lastCore = plan.lint_core_matrix.include.find((row) => row.stripe === 5)!;
+    expect(JSON.parse(lastCore.lint_selection_json!).fullExtensionStripes).toEqual([5]);
     expect(central.fullExtensionStripes).toBeUndefined();
     expect(
       payloads.flatMap((payload) => payload.fullExtensionStripes ?? []).toSorted((a, b) => a - b),

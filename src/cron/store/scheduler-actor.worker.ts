@@ -12,6 +12,7 @@ import {
   hasActiveCronRun,
   hasScheduledNextRunAtMs,
   isJobEnabled,
+  isRecurringTimeSchedule,
   isTimeScheduledJob,
   needsCronTimerMaintenance,
   recomputeJobNextRunAtMs,
@@ -337,7 +338,7 @@ function boundedCatchup(
         }
         if (
           config.cronConfig?.skipMissedJobs &&
-          (job.schedule.kind === "cron" || job.schedule.kind === "every") &&
+          isRecurringTimeSchedule(job.schedule) &&
           // A wake that is only late, with no restart or clock jump, still runs the slot
           // that came due while this Gateway was up.
           !(lateWake && job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs <= nowMs)

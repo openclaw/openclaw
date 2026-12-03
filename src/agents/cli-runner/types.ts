@@ -102,6 +102,8 @@ export type RunCliAgentParams = Pick<
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   /** Internal backend control command: reuse the native session without recording a conversation turn. */
   controlOperation?: "compact";
+  /** A loopback returned classified content to this turn, even if no CLI call id matches. */
+  onToolResultTaint?: () => void;
   /** Persist the successful CLI assistant reply into the OpenClaw session transcript. */
   persistAssistantTranscript?: boolean;
   /** Session store path used when assistant transcript persistence is enabled. */
@@ -237,6 +239,10 @@ export type PreparedCliRunContext = {
   cwd?: string;
   backendResolved: ResolvedCliBackend;
   hostOwnedTools?: readonly string[];
+  mcpSkillReadContext?: Pick<
+    import("../agent-tools.before-tool-call.types.js").HookContext,
+    "skillsSnapshot" | "skillUsagePaths"
+  >;
   /** Host-minted memory audience for this turn's hooks; its leases release with run cleanup. */
   memoryAudience?: MemoryAudience;
   preparedBackend: CliPreparedBackend;

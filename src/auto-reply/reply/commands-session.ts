@@ -457,7 +457,7 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
       scheduleGatewayRestart({
         reason: "/restart",
         // The routed restart acknowledgement and scheduler must own the same
-        // pending session key to avoid cross-session overwrite (#86742).
+        // pending session key to avoid cross-session overwrite.
         sessionKey: sentinelPayload?.sessionKey,
         emitHooks: {
           beforeEmit: prepareSentinel,

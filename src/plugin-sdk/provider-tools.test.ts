@@ -408,7 +408,6 @@ it("leaves non-openai providers untouched by OpenAI strict compat", () => {
 });
 
 it("preserves string-const unions as a flat enum for the deepseek family", () => {
-  // Regression for https://github.com/openclaw/openclaw/issues/86468.
   const normalized = normalizeDeepSeek(
     objectSchema(
       {
@@ -444,7 +443,6 @@ it("preserves string-const unions as a flat enum for the deepseek family", () =>
 });
 
 it("keeps every object variant of a union expressible for the deepseek family", () => {
-  // Regression for https://github.com/openclaw/openclaw/issues/143790.
   const normalized = normalizeDeepSeek(
     objectSchema(
       {
@@ -483,7 +481,7 @@ it("keeps every object variant of a union expressible for the deepseek family", 
 });
 
 it("does not narrow a key a variant accepts through patternProperties", () => {
-  // #143819: patternProperties may accept a key another variant constrains.
+  // patternProperties may accept a key another variant constrains.
   const normalized = normalizeDeepSeek(
     objectSchema({
       parent: {

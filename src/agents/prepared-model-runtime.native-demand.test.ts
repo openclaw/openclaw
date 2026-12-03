@@ -32,6 +32,7 @@ import { loadPreparedModelCatalogSnapshot as loadCatalog } from "./prepared-mode
 import { withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquirePreparedModelRuntimeSnapshot,
+  loadPublishedGatewayReplyDispatchRuntime,
   publishPreparedModelRuntimeSnapshot,
   getPreparedModelRuntimeSnapshot as readSnapshot,
   markPreparedModelRuntimeSnapshotsStale as invalidate,
@@ -220,6 +221,12 @@ it("keeps headless picker discovery scoped and cached before full demand", async
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
 
   await owner.loadNativeModelCatalog!();
+  await using leases = new AsyncDisposableStack();
+  const reply = await loadPublishedGatewayReplyDispatchRuntime({
+    agentId: "pro",
+    onRuntimeLease: (lease) => leases.use(lease),
+  });
+  expect(reply?.modelCatalog.entries).toContainEqual(expect.objectContaining(native));
   expect(owner.readFullModelCatalog!()?.entries).toContainEqual(expect.objectContaining(native));
   await createPicker(config, { preparedOnly: true })();
   expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
