@@ -111,7 +111,7 @@ inbound media through their reply model; see the full provider list in
 <Note>
 **Realtime voice** here means provider-native bidirectional realtime (Talk
 `realtime` mode, e.g. Gemini Live or the OpenAI Realtime API) — only Google
-and OpenAI register it today. Deepgram, ElevenLabs, Mistral, OpenAI, and xAI
+and OpenAI register it today. Deepgram, ElevenLabs, Google, Mistral, OpenAI, and xAI
 separately register Voice Call streaming STT (one-way audio-to-text); see
 [Speech-to-text and Voice Call](#speech-to-text-and-voice-call) below.
 xAI Realtime voice is an upstream capability but is not registered in
@@ -157,7 +157,7 @@ attachment on the inbound context, so the shared media-understanding pass
 reuses that transcript instead of making a second STT call for the same
 audio.
 
-Deepgram, ElevenLabs, Mistral, OpenAI, and xAI also register Voice Call
+Deepgram, ElevenLabs, Google, Mistral, OpenAI, and xAI also register Voice Call
 streaming STT providers, so live phone audio can be forwarded to the selected
 vendor without waiting for a completed recording.
 
@@ -170,8 +170,8 @@ catalogs returned by the Gateway.
 
 <AccordionGroup>
   <Accordion title="Google">
-    Image, video, music, batch TTS, batch STT, backend realtime voice, and
-    media-understanding surfaces.
+    Image, video, music, batch TTS, batch STT, Voice Call streaming STT,
+    backend realtime voice, and media-understanding surfaces.
   </Accordion>
   <Accordion title="OpenAI">
     Image, video, batch TTS, batch STT, Voice Call streaming STT, backend

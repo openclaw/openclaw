@@ -44,7 +44,7 @@ it("registers independent media metadata and defers audio/video handlers until u
   const expectedMetadata = {
     id: "google",
     capabilities: ["image", "audio", "video"],
-    defaultModels: { image: MODEL, audio: MODEL, video: MODEL },
+    defaultModels: { image: MODEL, audio: "gemini-3.5-transcribe", video: MODEL },
     autoPriority: { image: 30, audio: 40, video: 10 },
     nativeDocumentInputs: ["pdf"],
     describeImage: undefined,

@@ -425,7 +425,7 @@ authenticated `realtime.enabled` path instead.
 Runtime behavior:
 
 - `streaming.provider` is optional. If unset, Voice Call selects the first configured realtime transcription provider in provider priority order. Providers named in `streaming.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
-- Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
+- Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Google (`google`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
 - Provider-owned raw config lives under `streaming.providers.<providerId>`.
 - After Twilio sends an accepted stream `start` message, Voice Call registers the stream immediately, queues inbound media through the transcription provider while the provider connects, and starts the initial greeting only after realtime transcription is ready.
 - Frames with non-string audio payloads, playback-mark names, or start identifiers and tokens are discarded before dispatch. Valid base64 and base64url audio continue normally on the same stream.
@@ -434,6 +434,37 @@ Runtime behavior:
 ### Streaming provider examples
 
 <Tabs>
+  <Tab title="Google">
+    Defaults: API key `streaming.providers.google.apiKey`,
+    `models.providers.google.apiKey`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY`;
+    model `gemini-3.5-transcribe-live`. Gemini's voice activity detection ends
+    each utterance; there is no endpointing setting.
+
+    ```json5
+    {
+      plugins: {
+        entries: {
+          "voice-call": {
+            config: {
+              streaming: {
+                enabled: true,
+                provider: "google",
+                streamPath: "/voice/stream",
+                providers: {
+                  google: {
+                    apiKey: "${GEMINI_API_KEY}", // optional if GEMINI_API_KEY is set
+                    model: "gemini-3.5-transcribe-live",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+  </Tab>
   <Tab title="OpenAI">
     Defaults: API key `streaming.providers.openai.apiKey` or
     `OPENAI_API_KEY`; model `gpt-4o-transcribe`; `silenceDurationMs: 800`;

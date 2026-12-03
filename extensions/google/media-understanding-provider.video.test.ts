@@ -62,7 +62,9 @@ it.each([
     ...("language" in row ? { language: row.language, prompt: row.prompt } : {}),
     headers: { "X-Other": "1", ...(apiKey ? { "X-Goog-Api-Key": apiKey } : {}) },
   });
-  const expectedModel = model ? "gemini-3.1-pro-preview" : "gemini-3-flash-preview";
+  const defaultModel =
+    method === "transcribeAudio" ? "gemini-3.5-transcribe" : "gemini-3-flash-preview";
+  const expectedModel = model ? "gemini-3.1-pro-preview" : defaultModel;
   const { url, init } = getRequest();
   expect(result).toMatchObject({ model: expectedModel, text: "first\nsecond" });
   expect(url).toBe(`${origin}/models/${expectedModel}:generateContent`);
@@ -87,6 +89,17 @@ it.each([
   expect(parts?.[1]).toMatchObject({
     inline_data: { mime_type: mime, data: mediaRequest.buffer.toString("base64") },
   });
+});
+
+it("reads the transcript Gemini transcription models return", async () => {
+  const { fetchFn } = createRequestCaptureJsonFetch({
+    candidates: [
+      { content: { parts: [{ audioTranscription: { text: " Allume la lumière du salon. " } }] } },
+    ],
+  });
+  await expect(
+    transcribeGeminiAudio({ ...mediaRequest, fileName: "note.ogg", mime: "audio/ogg", fetchFn }),
+  ).resolves.toEqual({ text: "Allume la lumière du salon.", model: "gemini-3.5-transcribe" });
 });
 
 it("bounds oversized video JSON responses and closes the stream early", async () => {
