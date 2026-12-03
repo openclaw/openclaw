@@ -7,11 +7,12 @@ import type {
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
 import { assertCronStreamExecPolicyWithoutApproval } from "./cron-tool-write.js";
+import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./gateway-caller-context.js";
-import { callGatewayTool, shouldUseInProcessGatewayTool } from "./gateway.js";
+import { callGatewayTool } from "./gateway.js";
 
 /** Each cron request carries its current creator or management grants. */
 export function createCronToolGatewayCaller({
@@ -62,7 +63,7 @@ export function createCronToolGatewayCaller({
     request[2] = attachPluginCommandCreation(
       request[0],
       request[2],
-      shouldUseInProcessGatewayTool(request[1]),
+      hasInProcessGatewayToolCaller(),
     );
     const result =
       (grant || requesterGrant) && identity

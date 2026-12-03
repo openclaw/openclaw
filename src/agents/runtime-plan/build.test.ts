@@ -105,7 +105,7 @@ describe("AgentRuntimePlan", () => {
     }
   });
 
-  it("preserves an explicitly deferred native profile without selecting a substitute", () => {
+  it("defers the native prompt profile while preparing original transport defaults once", () => {
     const resolve = vi.spyOn(modelProfiles, "resolveBuiltInModelProfile");
     try {
       const plan = buildPlan({ harnessRuntime: "codex", modelProfile: undefined });
@@ -117,7 +117,21 @@ describe("AgentRuntimePlan", () => {
           promptMode: "full",
         }),
       ).toBeUndefined();
-      expect(resolve).not.toHaveBeenCalled();
+      expect(plan.transport.extraParams).toMatchObject({
+        parallel_tool_calls: true,
+        text_verbosity: "low",
+      });
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(
+        {
+          providerId: "openai",
+          canonicalModelId: "gpt-5.4",
+          wireModelId: gpt54Model.id,
+          runtime: "codex",
+          task: "chat",
+        },
+        undefined,
+        expect.any(Object),
+      );
     } finally {
       resolve.mockRestore();
     }

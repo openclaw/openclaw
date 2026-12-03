@@ -5,8 +5,10 @@ import type { OpenClawConfig } from "../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { deriveSessionMetaPatch } from "../config/sessions/metadata.js";
 import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { updateSessionLastRoute } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveChatSendCallerContext } from "../gateway/server-methods/gateway-client-identity.js";
 import { createSessionMutationTestClient } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
+import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
@@ -21,7 +23,15 @@ import {
   createCodeModeTools,
 } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import {
+  clearEmbeddedSessionPromptStates,
+  persistSessionSystemPrompt,
+  prepareSessionSystemPrompt,
+  prepareSessionToolSurface,
+  retainEmbeddedSessionPromptState,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -110,7 +120,7 @@ async function webchatSession(clientKind: "browser" | "cli" | "acp" = "browser")
       sourceTool: "subagent_announce",
     },
   };
-  return { sessionKey, operator, wake, update, callerContext };
+  return { sessionKey, store, sessionConfig, operator, wake, update, callerContext };
 }
 
 it.each(["browser", "cli", "acp"] as const)(
@@ -194,6 +204,48 @@ it("retains WebChat prompt reactions independently of an external delivery route
   await update({ Provider: "webchat", InputProvenance: wake.inputProvenance });
   expect(render({ ...wake, sourceReplyDeliveryMode: "message_tool_only" })).toBe(normal);
   expect(render(operator)).toBe(normal);
+});
+
+it("keeps the message definition when a channel turn or outbound send follows WebChat", async () => {
+  const { sessionKey, sessionConfig, operator, update, callerContext } = await webchatSession();
+  const external = {
+    Provider: "telegram",
+    Surface: "telegram",
+    OriginatingChannel: "telegram",
+    To: "telegram:owner",
+    ChatType: "direct",
+  } as const;
+  await update(external);
+  await update({ ...callerContext, OriginatingChannel: "telegram" });
+  const channelTurn: ToolOptions = {
+    ...operator,
+    messageProvider: "telegram",
+    messageChannel: "telegram",
+    messageTo: "telegram:owner",
+    clientCaps: undefined,
+  };
+  const render = (options: ToolOptions) =>
+    surface(createOpenClawCodingTools(options).filter((tool) => tool.name === "message"));
+  const expected = render(operator);
+  expect(expected).toHaveLength(1);
+  // Telegram delivers the next prompt on the same session.
+  await update(external);
+  expect(render(channelTurn)).toEqual(expected);
+  // The agent's own Telegram send records the route through outbound bookkeeping.
+  await ensureOutboundSessionEntry({
+    cfg: sessionConfig,
+    channel: "telegram",
+    route: {
+      sessionKey,
+      baseSessionKey: sessionKey,
+      peer: { kind: "direct", id: "owner" },
+      chatType: "direct",
+      from: "telegram:owner",
+      to: "telegram:owner",
+    },
+  });
+  expect(render(channelTurn)).toEqual(expected);
+  expect(render(operator)).toEqual(expected);
 });
 
 it.each([true, false])(
@@ -444,4 +496,112 @@ it("offers the session's tool definitions and refuses tools outside the replayed
   expect(JSON.stringify(refused.content)).toContain(
     "write is not available during a child-completion turn",
   );
+});
+
+it("sends one tool surface and one system prompt to every source and client of a filtering session", async () => {
+  const { sessionKey, store, operator, wake, update, callerContext } = await webchatSession();
+  // Code Mode, Tool Search off and include/exclude lists filter per turn (no fixed listing).
+  const sessionId = "prefix-class-session";
+  const lease = retainEmbeddedSessionPromptState(sessionId);
+  onTestFinished(() => {
+    lease[Symbol.dispose]();
+    clearEmbeddedSessionPromptStates([sessionId]);
+  });
+  const entries: SessionEntry[] = [];
+  const append = (customType: string, data: unknown) => {
+    entries.push({
+      type: "custom",
+      customType,
+      data: structuredClone(data),
+      id: `checkpoint-${entries.length}`,
+      parentId: null,
+      timestamp: "2026-12-03T00:00:00Z",
+    });
+  };
+  const routeKey = "anthropic/claude-test/anthropic-messages";
+  const sent = { tools: new Set<string>(), system: new Set<string>(), built: new Set<string>() };
+  const turn = async (options: ToolOptions, systemPrompt: string) => {
+    const system = prepareSessionSystemPrompt({
+      state: lease.state,
+      routeKey,
+      systemPrompt,
+      entries,
+    });
+    system.commit();
+    const built = createOpenClawCodingTools(options);
+    sent.built.add(JSON.stringify(surface(built)));
+    const tools = prepareSessionToolSurface({
+      state: lease.state,
+      routeKey,
+      toolPolicy: "session-policy",
+      entries,
+      tools: built,
+      admitNewTools: true,
+      sessionId,
+    });
+    await persistSessionSystemPrompt(lease.state, append);
+    sent.tools.add(JSON.stringify(surface(tools)));
+    sent.system.add(system.systemPrompt);
+  };
+  const telegram = {
+    Provider: "telegram",
+    Surface: "telegram",
+    OriginatingChannel: "telegram",
+    To: "telegram:owner",
+    ChatType: "direct",
+  } as const;
+  const channelTurn: ToolOptions = {
+    ...operator,
+    messageProvider: "telegram",
+    messageChannel: "telegram",
+    messageTo: "telegram:owner",
+    clientCaps: undefined,
+  };
+  const cliClient = createSessionMutationTestClient();
+  cliClient.connect.client = { ...cliClient.connect.client, id: "cli", mode: "cli" };
+  const cliContext = resolveChatSendCallerContext(cliClient, undefined, "webchat");
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "prefix-operator",
+    scopes: ["operator.write"],
+  });
+
+  // Control UI starts the series.
+  await withGatewayToolCallerIdentity({ agentId: "main", sessionKey, operatorAuthority }, () =>
+    turn(operator, "Base.\nReasoning: on"),
+  );
+  // A channel turn records no client capabilities.
+  await update(telegram);
+  await turn(channelTurn, "Base.\nReasoning: off");
+  // A second client with different capabilities.
+  await update(cliContext);
+  await turn({ ...operator, clientCaps: cliClient.connect.caps }, "Base.\nReasoning: on");
+  // Outbound delivery bookkeeping records the external route.
+  await updateSessionLastRoute({
+    storePath: store,
+    sessionKey,
+    channel: "telegram",
+    to: "telegram:owner",
+    ctx: telegram,
+  });
+  await turn(
+    {
+      ...channelTurn,
+      inputProvenance: {
+        kind: "inter_session",
+        sourceChannel: "internal",
+        sourceTool: "sessions_send",
+      },
+    },
+    "Base.\nReasoning: off",
+  );
+  await turn({ ...wake, trigger: "cron", jobId: "prefix-class-wake" }, "Base.\nReasoning: off");
+  await turn(wake, "Base.\nReasoning: off");
+  // Control UI again, after every other source rewrote the session's recorded facts.
+  await update(callerContext);
+  await turn(operator, "Base.\nReasoning: on");
+
+  // The sources really do build different definitions; the session still sends one surface.
+  expect(sent.built.size).toBeGreaterThan(1);
+  expect(sent.tools.size).toBe(1);
+  expect(sent.system.size).toBe(1);
 });

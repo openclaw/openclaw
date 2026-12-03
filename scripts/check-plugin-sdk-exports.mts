@@ -92,6 +92,11 @@ import type {
   EmbeddingProviderBatchRuntime,
 } from "openclaw/plugin-sdk/embedding-provider-runtime-contract";
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
+import type {
+  ProviderPlugin,
+  ProviderModelProfileClassesContext,
+  ProviderModelProfileExtraParamsContext,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { identityEntryAuthenticationClassifier, meetsIdentifierAuthentication } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type {
   ChannelIngressIdentitySubjectInput,
@@ -110,6 +115,16 @@ import type { ClientOptions as PublishedClientOptions, WebSocket as PublishedWeb
 import { WebSocket, type ClientOptions } from "openclaw/plugin-sdk/websocket-runtime";
 import { z } from "zod";
 ${privateRuntimeConsumers}
+
+// Installed declarations must expose both optional hooks with their public contexts.
+type ProfilePolicy = Pick<ProviderPlugin, "resolveModelProfileClasses" | "prepareModelProfileExtraParams">;
+const noProfilePolicy: ProfilePolicy = {};
+const profilePolicy: ProfilePolicy = {
+  resolveModelProfileClasses: (ctx: ProviderModelProfileClassesContext) => ctx.classes,
+  prepareModelProfileExtraParams: (ctx: ProviderModelProfileExtraParamsContext) => ({ ...ctx.extraParams }),
+};
+void noProfilePolicy;
+void profilePolicy;
 
 type RequireNever<T extends never> = T;
 type RequireTrue<T extends true> = T;

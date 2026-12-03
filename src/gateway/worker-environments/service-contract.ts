@@ -106,6 +106,7 @@ export type WorkerEnvironmentServiceContract = {
     assertCurrent: () => void,
     signal?: AbortSignal,
   ): Promise<
+    | import("../../worker/worker-process-observation.js").WorkerProcessRequestersResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesListResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesStopResult
   >;
