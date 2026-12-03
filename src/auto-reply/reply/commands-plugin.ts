@@ -9,7 +9,10 @@ import { readChannelContextGatewayContextResolver } from "../../channels/message
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { sessionEntryViewPrecondition } from "../../config/sessions/session-entry-view.js";
-import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import {
+  preparePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../../config/sessions/session-store-path.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { dispatchGatewayMethodInProcess } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -126,6 +129,10 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                       },
                       signal: AbortSignal,
                     ) => {
+                      const expectedSessionMutationTarget = {
+                        ...sessionTarget,
+                        storePath: await preparePhysicalSessionStorePath(sessionTarget, cfg),
+                      };
                       await withGatewayToolCallerIdentity(
                         {
                           agentId: targetAgentId,
@@ -147,6 +154,7 @@ export const handlePluginCommand: CommandHandler = async (params, allowTextComma
                             },
                             {
                               forceSyntheticClient: true,
+                              expectedSessionMutationTarget,
                               syntheticScopes: [...operatorAuthority.scopes],
                               syntheticScopeMode: "exact",
                               resolveGatewayContext,
