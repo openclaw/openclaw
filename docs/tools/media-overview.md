@@ -92,6 +92,7 @@ with `image`, `video`, `audio`, or `tts`.
 | fal               |   ✓   |   ✓   |   ✓   |     |     |                |                     |
 | Google            |   ✓   |   ✓   |   ✓   |  ✓  |  ✓  |       ✓        |          ✓          |
 | Gradium           |       |       |       |  ✓  |     |                |                     |
+| Groq              |       |       |       |     |  ✓  |                |                     |
 | Inworld           |       |       |       |  ✓  |     |                |                     |
 | LiteLLM           |   ✓   |       |       |     |     |                |                     |
 | Local CLI         |       |       |       |  ✓  |     |                |                     |
@@ -153,9 +154,10 @@ not guaranteed. The local history notice does not resend media to the channel.
 ## Speech-to-text and Voice Call
 
 Every configured provider whose plugin supports audio transcription can
-transcribe inbound audio through the batch `tools.media.audio` path. The STT
-column above lists the bundled ones; `openclaw capability audio providers`
-lists the ones on a host. Channel plugins that preflight a
+transcribe inbound audio through the batch `tools.media.audio` path. The
+[media-understanding provider matrix](/nodes/media-understanding#provider-support-matrix)
+lists the bundled ones; `openclaw capability audio providers` lists the ones
+on a host. Channel plugins that preflight a
 voice note for mention gating or command parsing mark the transcribed
 attachment on the inbound context, so the shared media-understanding pass
 reuses that transcript instead of making a second STT call for the same
