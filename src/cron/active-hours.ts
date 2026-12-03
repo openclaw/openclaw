@@ -1,3 +1,4 @@
+/// <reference lib="esnext.temporal" />
 import { CronPattern } from "croner";
 import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveCronTimezone } from "./expression.js";
@@ -32,6 +33,19 @@ function activeHoursTimezone(active: CronActiveHours, userTimezone?: string) {
       : zone;
 }
 
+function sameTimeZone(left: string, right: string): boolean {
+  if (left === right) {
+    return true;
+  }
+  // Temporal compares IANA aliases by identity. Older Node uses ICU's canonical names.
+  if (typeof Temporal !== "undefined") {
+    return new Temporal.ZonedDateTime(0n, left).equals(new Temporal.ZonedDateTime(0n, right));
+  }
+  const canonical = (timeZone: string) =>
+    new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions().timeZone;
+  return canonical(left) === canonical(right);
+}
+
 function containsMinute({ start, end }: CronActiveHours, minute: string) {
   return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
@@ -54,10 +68,7 @@ export function canCronScheduleReachActiveHours(
   if (isCronWithinActiveHours(active, runAtMs, userTimezone)) {
     return true;
   }
-  const canonicalZone = (zone: string) =>
-    new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
-  const windowZone = activeHoursTimezone(active, userTimezone);
-  if (timezone !== windowZone && canonicalZone(timezone) !== canonicalZone(windowZone)) {
+  if (!sameTimeZone(timezone, activeHoursTimezone(active, userTimezone))) {
     return true;
   }
   // Cron also accepts one-time ISO dates, which have no repeating clock pattern.
