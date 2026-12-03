@@ -334,3 +334,218 @@ describe("durable cron inference authorization", () => {
     });
   });
 });
+
+describe("claude-cli same-chat automation auth continuity", () => {
+  const manualTokenId = "anthropic:manual";
+  const secondaryTokenId = "anthropic:secondary";
+
+  const claudeModelRef = "anthropic/claude-haiku-5-5";
+
+  function claudeCliConfig(agentDir: string, profileIds: string[]): OpenClawConfig {
+    return {
+      agents: {
+        entries: { main: { agentDir } },
+        defaults: {
+          model: claudeModelRef,
+          models: { [claudeModelRef]: { agentRuntime: { id: "claude-cli" } } },
+          cliBackends: { "claude-cli": { command: "claude" } },
+        },
+      },
+      auth: {
+        profiles: Object.fromEntries(
+          profileIds.map((id) => [id, { provider: "anthropic", mode: "token" as const }]),
+        ),
+        order: { anthropic: profileIds },
+      },
+    };
+  }
+
+  async function claudeFixture(
+    run: (root: { stateDir: string; agentDir: string }, cfg: OpenClawConfig) => Promise<void>,
+    profileIds = [manualTokenId],
+  ) {
+    const seeded = await seedRoot("synthetic-unrelated-root-key");
+    const root = { ...seeded, agentDir: path.join(seeded.stateDir, "agents", "main", "agent") };
+    await withEnvAsync(
+      {
+        ...root.env,
+        OPENCLAW_CONFIG_PATH: path.join(root.stateDir, "absent-config.json"),
+        ANTHROPIC_API_KEY: undefined,
+        ANTHROPIC_OAUTH_TOKEN: undefined,
+      },
+      async () => {
+        await persistAuthProfileBatch({
+          profiles: profileIds.map((profileId) => ({
+            profileId,
+            credential: {
+              type: "token",
+              provider: "anthropic",
+              token: `synthetic-token-${profileId}`,
+            },
+          })),
+        });
+        await run(root, claudeCliConfig(root.agentDir, profileIds));
+      },
+    );
+  }
+
+  it("keeps native login when targeting an older claude-cli chat bound without an auth profile", async () => {
+    await claudeFixture(async (_root, cfg) => {
+      const nativeChat: SessionEntry = {
+        sessionId: "older-native-chat",
+        updatedAt: 1,
+        modelProvider: "anthropic",
+        model: "claude-haiku-5-5",
+        cliSessionBindings: {
+          "claude-cli": { sessionId: "native-cli-session-1" },
+        },
+      };
+      expect(
+        await captureCronInferenceBinding({
+          cfg,
+          agentId: "main",
+          sessionEntry: nativeChat,
+          executionSessionEntry: nativeChat,
+        }),
+      ).toBeUndefined();
+
+      // Legacy chats that only persisted cliSessionIds also stay on native login.
+      const legacyNativeChat: SessionEntry = {
+        sessionId: "older-legacy-native-chat",
+        updatedAt: 1,
+        modelProvider: "anthropic",
+        model: "claude-haiku-5-5",
+        cliSessionIds: { "claude-cli": "legacy-native-cli-session-1" },
+      };
+      expect(
+        await captureCronInferenceBinding({
+          cfg,
+          agentId: "main",
+          sessionEntry: legacyNativeChat,
+          executionSessionEntry: legacyNativeChat,
+        }),
+      ).toBeUndefined();
+
+      // An auto-selected override on the chat must still yield to the native CLI binding.
+      const nativeChatWithAutoOverride: SessionEntry = {
+        ...nativeChat,
+        authProfileOverride: manualTokenId,
+        authProfileOverrideSource: "auto",
+      };
+      expect(
+        await captureCronInferenceBinding({
+          cfg,
+          agentId: "main",
+          sessionEntry: nativeChatWithAutoOverride,
+          executionSessionEntry: nativeChatWithAutoOverride,
+        }),
+      ).toBeUndefined();
+    });
+  });
+
+  it("still honors explicit model@profile and user-pinned chat overrides on a native-bound chat", async () => {
+    await claudeFixture(async (_root, cfg) => {
+      const nativeChat: SessionEntry = {
+        sessionId: "older-native-chat",
+        updatedAt: 1,
+        modelProvider: "anthropic",
+        model: "claude-haiku-5-5",
+        cliSessionBindings: {
+          "claude-cli": { sessionId: "native-cli-session-1" },
+        },
+      };
+      const explicitModelBinding = await captureCronInferenceBinding({
+        cfg,
+        agentId: "main",
+        model: `${claudeModelRef}@${manualTokenId}`,
+        sessionEntry: nativeChat,
+        executionSessionEntry: nativeChat,
+      });
+      expect(explicitModelBinding).toMatchObject({
+        provider: "anthropic",
+        profileId: manualTokenId,
+        source: "user",
+      });
+
+      const userPinnedChat: SessionEntry = {
+        ...nativeChat,
+        authProfileOverride: manualTokenId,
+        authProfileOverrideSource: "user",
+      };
+      const userPinnedBinding = await captureCronInferenceBinding({
+        cfg,
+        agentId: "main",
+        sessionEntry: userPinnedChat,
+        executionSessionEntry: userPinnedChat,
+      });
+      expect(userPinnedBinding).toMatchObject({
+        provider: "anthropic",
+        profileId: manualTokenId,
+        source: "user",
+      });
+    });
+  });
+
+  it("preserves stored CLI session bindings and isolated-job defaults after saving a token", async () => {
+    await claudeFixture(
+      async (_root, cfg) => {
+        const tokenChat: SessionEntry = {
+          sessionId: "newer-token-chat",
+          updatedAt: 1,
+          modelProvider: "anthropic",
+          model: "claude-haiku-5-5",
+          cliSessionBindings: {
+            "claude-cli": { sessionId: "token-cli-session-1", authProfileId: manualTokenId },
+          },
+        };
+        expect(
+          await captureCronInferenceBinding({
+            cfg,
+            agentId: "main",
+            sessionEntry: tokenChat,
+            executionSessionEntry: tokenChat,
+          }),
+        ).toMatchObject({
+          provider: "anthropic",
+          profileId: manualTokenId,
+          source: "auto",
+        });
+
+        const secondaryChat: SessionEntry = {
+          sessionId: "secondary-token-chat",
+          updatedAt: 1,
+          modelProvider: "anthropic",
+          model: "claude-haiku-5-5",
+          cliSessionBindings: {
+            "claude-cli": { sessionId: "secondary-cli-session-1", authProfileId: secondaryTokenId },
+          },
+        };
+        expect(
+          await captureCronInferenceBinding({
+            cfg,
+            agentId: "main",
+            sessionEntry: secondaryChat,
+            executionSessionEntry: secondaryChat,
+          }),
+        ).toMatchObject({
+          provider: "anthropic",
+          profileId: secondaryTokenId,
+          source: "auto",
+        });
+
+        // Isolated jobs have no executionSessionEntry and continue using the auth order.
+        expect(
+          await captureCronInferenceBinding({
+            cfg,
+            agentId: "main",
+          }),
+        ).toMatchObject({
+          provider: "anthropic",
+          profileId: manualTokenId,
+          source: "auto",
+        });
+      },
+      [manualTokenId, secondaryTokenId],
+    );
+  });
+});

@@ -18,6 +18,7 @@ import { isConfiguredKeyAuthSource } from "../agents/provider-model-auth-source-
 import { prepareAgentRuntimeAuth } from "../agents/runtime-plan/prepare-auth.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
+import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { workerInferencePlacement } from "../gateway/worker-environments/inference-placement.js";
@@ -35,7 +36,10 @@ export async function captureCronInferenceBinding(params: {
   model?: string;
   isGmailHook?: boolean;
   sessionEntry?: SessionEntry;
-  executionSessionEntry?: Pick<SessionEntry, "modelOverride" | "providerOverride">;
+  executionSessionEntry?: Pick<
+    SessionEntry,
+    "modelOverride" | "providerOverride" | "cliSessionBindings" | "cliSessionIds"
+  >;
   /**
    * The entry the cron session takes its runtime override from: the target row of a
    * `session:` job, or what a `current` job carries from its creating conversation.
@@ -112,6 +116,10 @@ export async function captureCronInferenceBinding(params: {
   if (cliExecutionProvider) {
     // Record the account the CLI backend forwards, not a separate inferred owner.
     const selectedProfileId = model.configuredProfileId ?? creatorSession?.authProfileOverride;
+    const cliSessionBinding = getCliSessionBinding(
+      params.executionSessionEntry,
+      cliExecutionProvider,
+    );
     const selected = await resolveCliExecutionAuthSelection({
       cliExecutionProvider,
       authProfileProvider: model.provider,
@@ -128,6 +136,7 @@ export async function captureCronInferenceBinding(params: {
                 : "auto",
           }
         : undefined,
+      sessionBinding: cliSessionBinding,
     });
     if (selected?.kind === "native" && model.configuredProfileId) {
       // Clearing the binding also releases its runtime pin. Validate the session the next
