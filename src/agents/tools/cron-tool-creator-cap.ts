@@ -65,7 +65,7 @@ export function assertNativeCronCreatorCapabilities(names: readonly string[]): v
 }
 
 export const CRON_CREATOR_AUTHORITY_RECOVERY_MESSAGE =
-  "Retry from a fresh authenticated direct-local operator turn, or create/edit via the CLI or Gateway with an explicit finite toolsAllow list containing only currently visible tools; no automation changes were saved.";
+  'No automation changes were saved. Retry this call with an explicit finite toolsAllow listing only the tools the job needs (no "*", group: entries or configured MCP server tools, which this turn cannot grant). If the job needs a configured MCP tool, or that retry is refused too, retry from a fresh authenticated direct-local operator turn, or create/edit via the CLI or Gateway.';
 export const INCOMPLETE_CRON_CREATOR_AUTHORITY_MESSAGE = `Configured MCP authority is unavailable because this turn did not capture the complete model-callable tool surface. ${CRON_CREATOR_AUTHORITY_RECOVERY_MESSAGE}`;
 
 /** No capture marker means this runtime has no deferred configured-MCP surface. */

@@ -276,8 +276,25 @@ it("exposes add but refuses incomplete capture and retired requester authority",
           payload: { kind: "agentTurn", message: "Read status" },
         },
       }),
-    ).rejects.toThrow("did not capture the complete model-callable tool surface");
+    ).rejects.toThrow(
+      "did not capture the complete model-callable tool surface. No automation changes were saved. Retry this call with an explicit finite toolsAllow",
+    );
     expect(callGatewayTool).not.toHaveBeenCalled();
+    // The retry the refusal names first succeeds in the same turn.
+    await tool.execute("finite-retry", {
+      action: "add",
+      job: {
+        schedule: { kind: "every", everyMs: 60_000 },
+        payload: { kind: "agentTurn", message: "Read status", toolsAllow: ["read"] },
+      },
+    });
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "cron.add",
+      expect.anything(),
+      expect.objectContaining({
+        payload: expect.objectContaining({ toolsAllow: ["read"] }),
+      }),
+    );
     const requester = bindCronRequesterGrant(runId)!;
     const grant = requester();
     releaseAgentRunDelegatedAuthority(authority);
