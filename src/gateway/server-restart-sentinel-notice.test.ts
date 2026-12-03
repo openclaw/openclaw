@@ -178,14 +178,18 @@ describe("restart sentinel notice recovery", () => {
     });
   }
 
-  it.each(["owner", "non-owner", "no-owners", "control-ui"] as const)(
+  it.each(["owner", "owner-crash", "suppressed", "non-owner", "no-owners", "control-ui"] as const)(
     "sends the four update milestones only to a configured owner (%s)",
     async (destination) => {
       const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      const permitted = ["owner", "owner-crash", "suppressed"].includes(destination);
       useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
       sendBatch.mockImplementation(async (request) => {
         await markAttempt(request);
-        return { status: "sent", results: [{ channel: "matrix", messageId: "notice" }] };
+        return {
+          status: destination === "suppressed" ? "suppressed" : "sent",
+          results: [{ channel: "matrix", messageId: "notice" }],
+        };
       });
       const ownerAllowFrom = destination === "no-owners" ? [] : ["matrix:@owner:example.org"];
       const cfg = { commands: { ownerAllowFrom } };
@@ -199,7 +203,7 @@ describe("restart sentinel notice recovery", () => {
           delivery: normalizeSessionDeliveryState({
             context: {
               channel: "matrix",
-              to: destination === "owner" ? "@owner:example.org" : "@contact:example.org",
+              to: permitted ? "@owner:example.org" : "@contact:example.org",
             },
           }),
         },
@@ -230,7 +234,7 @@ describe("restart sentinel notice recovery", () => {
         status: "succeeded",
         after: { version: "2026.9.2" },
       });
-      if (destination === "owner") {
+      if (destination === "owner-crash") {
         const writes = await import("../infra/update-run-write.async.js");
         const receipt = vi
           .spyOn(writes, "recordUpdateRunVerificationAsync")
@@ -255,13 +259,22 @@ describe("restart sentinel notice recovery", () => {
       await notify(run, "finished");
       // Wording belongs to infra/update-run-notice.test.ts; this boundary proves that
       // each milestone reaches only the configured recipient and is durable once.
-      expect(sendBatch).toHaveBeenCalledTimes(destination === "owner" ? 4 : 0);
+      expect(sendBatch).toHaveBeenCalledTimes(permitted ? 4 : 0);
       expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
-        destination === "owner",
+        destination === "owner" ? true : permitted ? undefined : false,
       );
+      if (permitted && destination !== "owner") {
+        expect(runs.getUpdateRun(run.runId)?.steps).toContainEqual(
+          expect.objectContaining({
+            step: "notice:finished",
+            status: "completed",
+            detail: "delivery intent settled without a confirmed send",
+          }),
+        );
+      }
       for (const kind of ["ack", "activating", "verifying", "finished"]) {
         const intent = await queue.findDeliveryIntentOwner(`update-run-${kind}:${run.runId}`);
-        if (destination === "owner") {
+        if (permitted) {
           expect(intent).toMatchObject({ status: "completed" });
         } else {
           expect(intent).toBeNull();

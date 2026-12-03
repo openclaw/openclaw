@@ -97,11 +97,23 @@ export async function createUpdateRunNotifier(
       const noticeStep = run.steps.find((step) => step.step === `notice:${milestone}`);
       const recorded =
         kind === "finished"
-          ? run.verification.noticeDelivered === true
+          ? run.verification.noticeDelivered === true || noticeStep?.status === "completed"
           : noticeStep?.status === "completed";
       if (recorded || noticeStep?.status === "skipped") {
         return { delivered: false, owned: recorded };
       }
+      const recordNoticeStep = (status: "completed" | "skipped", detail?: string) =>
+        recordUpdateRunStep(
+          run.runId,
+          {
+            step: `notice:${milestone}`,
+            status,
+            endedAtMs: Date.now(),
+            ...(detail ? { detail } : {}),
+          },
+          { env },
+        );
+      const unconfirmedDelivery = "delivery intent settled without a confirmed send";
       const message = renderUpdateRunNotice(run, kind);
       if (!message) {
         return { delivered: false, owned: false };
@@ -112,7 +124,8 @@ export async function createUpdateRunNotifier(
       if (kind === "finished") {
         const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);
         if (custody?.status === "completed") {
-          await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
+          // Queue completion includes suppression; it does not prove a platform send.
+          await recordNoticeStep("completed", unconfirmedDelivery);
           return { delivered: false, owned: true };
         }
         if (custody?.status === "pending") {
@@ -153,17 +166,6 @@ export async function createUpdateRunNotifier(
           { env },
         );
       }
-      const recordNoticeStep = (status: "completed" | "skipped", detail?: string) =>
-        recordUpdateRunStep(
-          run.runId,
-          {
-            step: `notice:${milestone}`,
-            status,
-            endedAtMs: Date.now(),
-            ...(detail ? { detail } : {}),
-          },
-          { env },
-        );
       if (currentTarget.kind === "none") {
         await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
         await recordNoticeStep("skipped", currentTarget.reason);
@@ -209,8 +211,13 @@ export async function createUpdateRunNotifier(
           ? await findDeliveryIntentOwner(deliveryIntentId, undefined, context)
           : null;
       const owned = delivered || custody?.status === "pending" || custody?.status === "completed";
-      if (kind === "finished" && (delivered || custody?.status === "completed")) {
-        await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
+      if (kind === "finished") {
+        if (delivered) {
+          await recordUpdateRunVerification(run.runId, { noticeDelivered: true }, { env });
+        }
+        if (custody?.status === "completed") {
+          await recordNoticeStep("completed", delivered ? undefined : unconfirmedDelivery);
+        }
       }
       if (owned && kind !== "finished") {
         await recordNoticeStep("completed");

@@ -220,6 +220,8 @@ export async function resolveUpdateRunNoticeTarget(params: {
       ? { kind: "internal", session: { ...session, entry: session.entry } }
       : { kind: "none", reason: "no delivery target" };
   }
+  // Completed acknowledgement receipts no longer contain routing. A session's
+  // present destination cannot prove where that older acknowledgement went.
   if (params.capturedDestinationOnly && !hasDeliveryTargetFields(params.explicitDeliveryContext)) {
     return { kind: "none", reason: "the acknowledged update destination was not recorded" };
   }
