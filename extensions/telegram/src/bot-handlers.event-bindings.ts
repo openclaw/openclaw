@@ -112,6 +112,8 @@ export function createTelegramEventBindings({
       const isGroup = membership.chat.type === "group" || membership.chat.type === "supergroup";
       if (
         !isGroup ||
+        // Channel direct-messages chats have no room destination: every send needs a topic.
+        membership.chat.is_direct_messages === true ||
         botUserId === undefined ||
         membership.new_chat_member.user.id !== botUserId ||
         isCurrentTelegramChatMember(membership.old_chat_member) ||

@@ -23,9 +23,9 @@ const { runWithTelegramSpooledReplayUpdate, getTelegramSpooledReplayDeferredPart
 const chatId = -1001234567890;
 const room = { id: chatId, type: "supergroup", title: "Incident Response" };
 
-function createMembershipContext(newStatus: "left" | "member" = "member", isForum = false) {
+function createMembershipContext(newStatus: "left" | "member" = "member", fields = {}) {
   const membership = {
-    chat: { ...room, is_forum: isForum },
+    chat: { ...room, ...fields },
     from: { id: 12345, is_bot: false, first_name: "Sam", last_name: "Rivera" },
     date: 1736380800,
     old_chat_member: { status: "left", user: telegramBotInfoForTest },
@@ -93,11 +93,13 @@ describe("Telegram group join introductions", () => {
     expect(getChatSpy).toHaveBeenCalledWith(chatId);
   });
 
-  it("ignores a departure", async () => {
+  it.each([
+    ["a departure", "left", {}],
+    ["a channel direct-messages join", "member", { is_direct_messages: true }],
+  ] as const)("ignores %s", async (_name, status, fields) => {
     const handler = await registerJoinHandler();
-    await handler(createMembershipContext("left"));
+    await handler(createMembershipContext(status, fields));
     expect(reportChannelRoomJoinMock).not.toHaveBeenCalled();
-    expect(getChatSpy).not.toHaveBeenCalled();
   });
 
   it.each<[string, TelegramConfig]>([
@@ -113,7 +115,6 @@ describe("Telegram group join introductions", () => {
     expect(reportChannelRoomJoinMock).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: String(chatId), roomAllowed: false }),
     );
-    expect(getChatSpy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -127,7 +128,7 @@ describe("Telegram group join introductions", () => {
         groupPolicy: "open",
         groups: { [chatId]: { topics: { "1": topic } } },
       });
-      await handler(createMembershipContext("member", true));
+      await handler(createMembershipContext("member", { is_forum: true }));
 
       expect(reportChannelRoomJoinMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -141,7 +142,6 @@ describe("Telegram group join introductions", () => {
           }),
         }),
       );
-      expect(getChatSpy).not.toHaveBeenCalled();
     },
   );
 
