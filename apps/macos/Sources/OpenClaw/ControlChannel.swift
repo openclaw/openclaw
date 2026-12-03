@@ -437,7 +437,7 @@ final class ControlChannel {
     }
 
     static let storedGatewayTokenMessage = String(localized:
-        "OpenClaw can’t read your Gateway token.\nCheck that the Mac app uses the same token as your Gateway.")
+        "OpenClaw can't connect because this app can't read its saved sign-in details. Choose Learn more for steps to reconnect.")
 
     static let tokenHelpURL =
         URL(string: "https://docs.openclaw.ai/platforms/mac/bundled-gateway#local-authentication")!

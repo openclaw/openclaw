@@ -1224,7 +1224,7 @@
     {"path":"apps/macos/Sources/OpenClaw/ControlChannel.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.4aa0a356f580cb09","source":"unknown gateway error"},
     {"path":"apps/macos/Sources/OpenClaw/ControlChannel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.8d4b5cc22cd6aab6","source":"Learn more"},
     {"path":"apps/macos/Sources/OpenClaw/ControlChannel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2f4ecf908494f83c","source":"OK"},
-    {"path":"apps/macos/Sources/OpenClaw/ControlChannel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.03f33e70974b6a54","source":"OpenClaw can’t read your Gateway token.\nCheck that the Mac app uses the same token as your Gateway."},
+    {"path":"apps/macos/Sources/OpenClaw/ControlChannel.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.466c09956753c008","source":"OpenClaw can't connect because this app can't read its saved sign-in details. Choose Learn more for steps to reconnect."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.a48fb711d72be78c","source":"Message…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift","kind":"ui-call","surface":"apple","id":"native.apple.b1e4cdcc3580f828","source":"Commands unavailable"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift","kind":"ui-call","surface":"apple","id":"native.apple.89bf1b99ec41d533","source":"Loading commands"},
