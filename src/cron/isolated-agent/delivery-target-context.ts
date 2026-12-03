@@ -10,7 +10,11 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { resolveCronAgentSessionKey } from "./session-key.js";
 
-export type CronDeliveryContextRequest = { agentId: string; sessionKey?: string };
+export type CronDeliveryContextRequest = {
+  agentId: string;
+  sessionKey?: string;
+  boundConversationKey?: string;
+};
 
 export type CronDeliveryTargetContext = {
   mainSessionKey: string;
@@ -31,11 +35,12 @@ export async function readCronDeliveryTargetContexts(
   requests: readonly CronDeliveryContextRequest[],
 ): Promise<Array<Result<CronDeliveryTargetContext, unknown>>> {
   const readPlans = new Map<string, CronDeliveryReadPlan>();
-  const planned = requests.map(({ agentId, sessionKey }): Result<CronDeliveryReadPlan, unknown> => {
+  const planned = requests.map((request): Result<CronDeliveryReadPlan, unknown> => {
     try {
+      const { agentId, sessionKey, boundConversationKey } = request;
       const rawSessionKey = sessionKey?.trim();
       // Identical targets share preparation only within this request, never across route changes.
-      const key = JSON.stringify([agentId, rawSessionKey]);
+      const key = JSON.stringify([agentId, rawSessionKey, boundConversationKey]);
       let plan = readPlans.get(key);
       if (!plan) {
         plan = {
@@ -43,14 +48,16 @@ export async function readCronDeliveryTargetContexts(
           rawSessionKey,
           mainSessionKey: resolveAgentMainSessionKey({ cfg, agentId }),
           storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-          threadSessionKey: rawSessionKey
-            ? resolveCronAgentSessionKey({
-                sessionKey: rawSessionKey,
-                agentId,
-                mainKey: cfg.session?.mainKey,
-                cfg,
-              })
-            : undefined,
+          threadSessionKey:
+            boundConversationKey ??
+            (rawSessionKey
+              ? resolveCronAgentSessionKey({
+                  sessionKey: rawSessionKey,
+                  agentId,
+                  mainKey: cfg.session?.mainKey,
+                  cfg,
+                })
+              : undefined),
         };
         readPlans.set(key, plan);
       }

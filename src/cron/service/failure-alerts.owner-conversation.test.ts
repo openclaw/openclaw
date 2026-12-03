@@ -277,20 +277,23 @@ it("inherits the named recipient for an explicit channel even if the source conv
   });
 });
 
-it("commits an explicitly named main session to its configured global transcript", async () => {
-  await withOwnerConversation(async ({ cfg }) => {
-    const scope = { agentId: "main", sessionKey: "global", storePath: cfg.session.store };
-    await replaceSessionEntry(scope, { sessionId: "global-session", updatedAt: 1 });
-    const { sent } = sendAlert(
-      { session: { ...cfg.session, scope: "global" } },
-      { sessionTarget: "session:main", owner: { agentId: "main", sessionKey } },
-    );
-    await sent;
-    expect(
-      JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId: "global-session" })),
-    ).toContain("Automation failed");
-  });
-});
+it.each(["session:global", "session:main"] as const)(
+  "commits %s to its configured global transcript",
+  async (sessionTarget) => {
+    await withOwnerConversation(async ({ cfg }) => {
+      const scope = { agentId: "main", sessionKey: "global", storePath: cfg.session.store };
+      await replaceSessionEntry(scope, { sessionId: "global-session", updatedAt: 1 });
+      const { sent } = sendAlert(
+        { session: { ...cfg.session, scope: "global" } },
+        { sessionTarget, owner: { agentId: "main", sessionKey } },
+      );
+      await sent;
+      expect(
+        JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId: "global-session" })),
+      ).toContain("Automation failed");
+    });
+  },
+);
 
 it("keeps an explicit failure recipient owed when no channel can be selected", async () => {
   await withOwnerConversation(async ({ cfg, transcript }) => {

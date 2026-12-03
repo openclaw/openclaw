@@ -253,11 +253,16 @@ describe("CronService failure alerts", () => {
         status: "not-delivered",
         error: "recipient unavailable",
       });
+      expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+        "not-delivered",
+      );
       expect(enqueueSessionEvent).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({
           agentId: "work",
           sessionKey,
+          deliver: false,
+          deliveryContext: { channel: "webchat" },
           contextKey: `cron:${job.id}:failure-alert`,
         }),
       );

@@ -222,8 +222,7 @@ async function transportFailureAlert(
             routing,
             {
               failureAlertRoute: params.route,
-              privateFallback:
-                params.route.target === "owner" || params.route.directPolicy === "block",
+              failedTransport: true,
             },
           );
         }

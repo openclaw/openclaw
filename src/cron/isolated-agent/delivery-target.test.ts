@@ -251,7 +251,9 @@ describe("resolveDeliveryTarget", () => {
       setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
       const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
       expect(
-        await resolveTarget({ channel: "last", sessionKey }, cfg, { boundConversation: true }),
+        await resolveTarget({ channel: "last", sessionKey }, cfg, {
+          boundConversationKey: sessionKey,
+        }),
       ).toMatchObject({
         ok: false,
         channel: "alpha",
@@ -263,10 +265,20 @@ describe("resolveDeliveryTarget", () => {
     vi.mocked(resolveMessageChannelSelection).mockClear();
     const sessionKey = `agent:${AGENT_ID}:conversation`;
     const resolved = await resolveTarget({ channel: "last", sessionKey }, makeCfg(), {
-      boundConversation: true,
+      boundConversationKey: sessionKey,
     });
     expect(resolved).toMatchObject({ ok: false, channel: undefined });
     expect(resolveMessageChannelSelection).not.toHaveBeenCalled();
+  });
+
+  it("reads the remembered recipient from a job's named global conversation", async () => {
+    setSessionEntry("global", { channel: "alpha", to: "room-global" });
+    const resolved = await resolveTarget(
+      { channel: "last", sessionKey: "global" },
+      makeCfg({ session: { store: "/tmp/test-store.json", scope: "global" } }),
+      { boundConversationKey: "global" },
+    );
+    expect(resolved).toMatchObject({ ok: true, channel: "alpha", to: "room-global" });
   });
 
   const accountCases = [

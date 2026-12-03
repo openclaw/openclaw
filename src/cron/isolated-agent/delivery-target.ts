@@ -168,7 +168,7 @@ export async function resolveDeliveryTarget(
   options?: {
     dryRun?: boolean;
     /** Keep an implicit notice in its bound conversation when it has no native route. */
-    boundConversation?: boolean;
+    boundConversationKey?: string;
     inheritSessionThread?: boolean;
     sessionContext?: CronDeliveryTargetContext;
     sourceGeneration?: CronDeliverySourceGeneration;
@@ -217,7 +217,13 @@ export async function resolveDeliveryTarget(
     options?.sessionContext ??
     (await (async () => {
       const result = (
-        await readCronDeliveryTargetContexts(cfg, [{ agentId, sessionKey: jobPayload.sessionKey }])
+        await readCronDeliveryTargetContexts(cfg, [
+          {
+            agentId,
+            sessionKey: jobPayload.sessionKey,
+            boundConversationKey: options?.boundConversationKey,
+          },
+        ])
       )[0]!;
       if (!result.ok) {
         throw result.error;
@@ -226,7 +232,7 @@ export async function resolveDeliveryTarget(
     })());
   const { rawSessionKey, threadSessionKey, usedSharedMainFallback } = sessionContext;
   const hasConversationCompletion =
-    options?.boundConversation ||
+    options?.boundConversationKey ||
     jobPayload.sessionTarget === "current" ||
     jobPayload.sourceConversation !== undefined;
   // A missing creating conversation cannot inherit another conversation's shared route.
@@ -368,7 +374,7 @@ export async function resolveDeliveryTarget(
     const allowFromOverride = uniqueStrings(configuredAllowFrom);
     effectiveAllowFrom = allowFromOverride;
 
-    if (!options?.boundConversation && toCandidate && allowFromOverride.length > 0) {
+    if (!options?.boundConversationKey && toCandidate && allowFromOverride.length > 0) {
       // Implicit delivery must stay within channel allow-from policy; if the
       // remembered target is outside that set, fall back to the first allowed peer.
       const currentTargetResolution = await resolveOutboundTargetWithRuntime({
@@ -416,7 +422,7 @@ export async function resolveDeliveryTarget(
     mode,
     allowFrom: effectiveAllowFrom,
   });
-  if (options?.boundConversation && mode === "implicit") {
+  if (options?.boundConversationKey && mode === "implicit") {
     // An allowed alternate peer cannot acknowledge delivery to this conversation.
     if (!docked.ok) {
       return failTarget(docked.error);

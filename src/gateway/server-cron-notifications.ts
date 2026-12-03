@@ -18,12 +18,11 @@ import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
 } from "../cron/isolated-agent/delivery-target.js";
-import { resolveCronAgentSessionKey } from "../cron/isolated-agent/session-key.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
-import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
+import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -46,6 +45,7 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
+import { resolveSessionStoreKey } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const CRON_WEBHOOK_TIMEOUT_MS = 10_000;
@@ -514,15 +514,11 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         const session = resolveCronFailureAlertSessionRoute(params.job, agentId, route);
         const conversationKey =
           session.conversationKey &&
-          !session.sourceConversation &&
-          resolveCronSessionTargetSessionKey(params.job.sessionTarget)
-            ? resolveCronAgentSessionKey({
-                sessionKey: session.conversationKey,
-                agentId,
-                mainKey: runtimeConfig.session?.mainKey,
-                cfg: runtimeConfig,
-              })
-            : session.conversationKey;
+          resolveSessionStoreKey({
+            cfg: runtimeConfig,
+            sessionKey: session.conversationKey,
+            storeAgentId: agentId,
+          });
         const resolved = await resolveDeliveryTarget(
           runtimeConfig,
           agentId,
@@ -534,7 +530,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           },
           {
             inheritSessionThread: params.inheritSessionThread,
-            boundConversation: Boolean(conversationKey),
+            boundConversationKey: conversationKey,
           },
         );
         if (!resolved.ok) {
