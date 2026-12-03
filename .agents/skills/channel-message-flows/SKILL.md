@@ -39,5 +39,7 @@ OPENCLAW_BUILD_PRIVATE_QA=1 node scripts/run-node.mjs qa suite \
 - `extensions/qa-lab/src/crabline-transport.ts`
 - `extensions/telegram/src/draft-stream.ts`
 
+A passing run observes at least one preview followed by the settled final marker. Record which driver passed: QA Channel alone does not prove Telegram plugin delivery.
+
 The scenario covers `channels.streaming` as primary evidence and
 `runtime.delivery` as secondary evidence.

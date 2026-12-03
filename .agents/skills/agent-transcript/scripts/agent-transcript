@@ -404,7 +404,7 @@ function renderSession(file, options = {}) {
   }
   const renderedItems = coalesceEntries(items);
   recountEntries(stats, renderedItems);
-  const maxChars = Number(options.maxChars || DEFAULT_MAX_CHARS);
+  const maxChars = Number(options.maxChars || options["max-chars"] || DEFAULT_MAX_CHARS);
   let joined = renderedItems.join("\n\n");
   if (joined.length > maxChars) joined = `${joined.slice(0, maxChars).trimEnd()}\n\n...[transcript truncated to ${maxChars} chars]`;
   const headerBits = [options.title, options.url].filter(Boolean).join(" | ");

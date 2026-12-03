@@ -62,7 +62,7 @@ Worker prompt must include:
 - `SOURCE_REPO`, `PUSH_REPO`, `BASE_BRANCH`, `PUSH_REMOTE`, fork mode.
 - target branch `fix/issue-<n>`.
 - required proof and PR body.
-- notification route.
+- how to return results to the parent workflow.
 
 Worker instructions:
 
@@ -76,7 +76,7 @@ Push to PUSH_REMOTE.
 Open PR against SOURCE_REPO BASE_BRANCH.
 PR body: What Problem This Solves + Why This Change Was Made + User Impact + Evidence + visible Fixes SOURCE_REPO#<n>.
 Report PR URL or failure reason.
-Send completion/failure with openclaw message send if route provided.
+Return that result to the parent for its final summary.
 ```
 
 ## Phase 6: collect

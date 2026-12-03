@@ -1,6 +1,6 @@
 # Address PR review feedback
 
-Discover open PRs:
+For explicitly named PR numbers, fetch those PRs directly. Otherwise discover open workflow PRs:
 
 ```bash
 gh pr list --repo "$SOURCE_REPO" --state open --json number,title,url,headRefName,reviewDecision \
