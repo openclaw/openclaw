@@ -96,6 +96,18 @@ run on the internal channel, yet their system prompt still describes the
 session's own conversation, and the turn's routing arrives in its runtime context.
 Scheduled turns inside an existing conversation retain its full automations
 definition; job-scoped execution still rejects actions outside the current job.
+The automations definition depends only on config and session facts:
+`tools.gatewayPolicy.automations.scope`, `allowCommandJobs`, `cron.triggers.enabled`
+and whether the session is a job-scoped automation session. Every turn of a
+conversation lists the same full shape, including agent reassignment, command
+payloads and on-exit schedules, whatever authority the turn holds, so a Gateway
+restart, a relay, a provider-review continuation or a goal resume keeps the same
+tool definitions. Each call is then checked against the turn's own authority:
+a turn without automation management cannot use those fields, and a
+management-only turn can only list, get, update, run, remove or bind
+automations. Caller-only configurations (`scope: "caller"`) keep the narrower
+schema for every turn. Delegated setup lists both approval routes; the
+requesting turn still decides where the approval goes.
 
 Restart and scheduled-turn orphan recovery use the same bounded model-history
 selection as session startup. Transcript-only metadata does not replace that

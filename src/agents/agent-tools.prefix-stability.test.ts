@@ -25,6 +25,7 @@ import { prepareConversationCapabilityProfile } from "./conversation-capability-
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import { withCronManagementCaller } from "./tools/cron-tool.management.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 vi.mock("./openclaw-plugin-tools.js", async (importOriginal) => ({
@@ -293,6 +294,23 @@ it("refuses a wake-turn screen call without a requesting UI through the executio
     );
   }
 });
+
+it.each(["channel-owner", "unknown"] as const)(
+  "offers one automations definition with and without a %s cron management grant",
+  async (origin) => {
+    const turn = { ...userTurn, sessionKey: "agent:main:control-ui" };
+    const runId = `run-cron-manager-${origin}`;
+    const granted = await withCronManagementCaller(
+      runId,
+      async () => surface(createOpenClawCodingTools({ ...turn, runId, sessionId: "granted" })),
+      origin,
+    );
+    expect(granted.some((tool) => tool.includes('"name":"automations"'))).toBe(true);
+    // Another session id leaves nothing in process memory to carry the granted listing.
+    const ungranted = { ...turn, runId: "run-no-grant", sessionId: "fresh" };
+    expect(surface(createOpenClawCodingTools(ungranted))).toEqual(granted);
+  },
+);
 
 beforeEach(() => {
   setRuntimeConfigSnapshot(config);

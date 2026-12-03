@@ -2,6 +2,10 @@ import { expect, it } from "vitest";
 import { type OperatorRefusalCause, operatorRefusalText } from "./operator-refusal.js";
 
 const SENTENCES = {
+  "automation-command-admin-only":
+    "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
+  "automation-agent-admin-only":
+    "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-owner-catalog-unavailable":
