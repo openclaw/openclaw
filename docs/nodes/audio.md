@@ -37,7 +37,7 @@ If you have not configured models and `tools.media.audio.enabled` is not `false`
 
 1. **Active reply model**, when its provider supports audio understanding.
 2. **Configured provider auth** — any provider with auth available (a `models.providers.*` entry, an auth profile, or an environment key) whose plugin supports audio transcription. Bundled and installed plugins both count. This is checked before local CLIs, so a configured API key always wins over a local binary on `PATH`.
-   The examples on this page cover only some providers. Every provider whose plugin supports audio transcription works here, including [OpenRouter](/providers/openrouter#speech-to-text-inbound-audio) and [DeepInfra](/providers/deepinfra). The [provider support matrix](/nodes/media-understanding#provider-support-matrix) lists the bundled ones, and `openclaw capability audio providers` lists the audio providers on this host and which ones are configured.
+   The [provider support matrix](/nodes/media-understanding#provider-support-matrix) lists repository plugins, and `openclaw infer audio providers` lists the audio providers configured on this host.
    Order: providers listed under `models.providers` come first, in config order. Other audio providers with auth available follow when their plugin declares an audio auto-detection priority, lowest priority first; ties break alphabetically by provider id. A provider without one, such as ClawRouter, runs only when it is listed under `models.providers` or in `tools.media.models`. To pick a provider yourself, add an audio entry to `tools.media.models`.
 3. **Local CLIs** (only if no provider auth resolved). OpenClaw builds an ordered fallback list:
    - `whisper-cli`, before CPU defaults only when an earlier model invocation in the current process observed Metal or CUDA
@@ -57,6 +57,31 @@ To disable auto-detection, set `tools.media.audio.enabled: false`. To customize,
 <Note>
 Binary detection is best-effort across macOS/Linux/Windows. Make sure the CLI is on `PATH` (`~` is expanded), or set an explicit CLI model with a full command path.
 </Note>
+
+### Audio transcription providers
+
+<!-- openclaw-plugin-inventory:audio-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve audio transcription, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer audio providers` to see providers on this host.
+
+| Provider id         | Plugin                                                    | Availability                                                            | Manifest default model          |
+| ------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------- |
+| `clawrouter`        | [clawrouter](/plugins/reference/clawrouter)               | Included in OpenClaw                                                    | `gpt-4o-transcribe`             |
+| `deepgram`          | [deepgram](/plugins/reference/deepgram)                   | Included in OpenClaw                                                    | `nova-3`                        |
+| `deepinfra`         | [deepinfra](/plugins/reference/deepinfra)                 | [Install separately](/plugins/reference/deepinfra#distribution)         | `openai/whisper-large-v3-turbo` |
+| `elevenlabs`        | [elevenlabs](/plugins/reference/elevenlabs)               | Included in OpenClaw                                                    | `scribe_v2`                     |
+| `google`            | [google](/plugins/reference/google)                       | Included in OpenClaw                                                    | `gemini-3-flash-preview`        |
+| `groq`              | [groq](/plugins/reference/groq)                           | [Install separately](/plugins/reference/groq#distribution)              | `whisper-large-v3-turbo`        |
+| `mistral`           | [mistral](/plugins/reference/mistral)                     | [Install separately](/plugins/reference/mistral#distribution)           | `voxtral-mini-latest`           |
+| `openai`            | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                                    | `gpt-transcribe`                |
+| `openrouter`        | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                                    | `openai/whisper-large-v3-turbo` |
+| `vercel-ai-gateway` | [vercel-ai-gateway](/plugins/reference/vercel-ai-gateway) | [Install separately](/plugins/reference/vercel-ai-gateway#distribution) | `openai/gpt-transcribe`         |
+| `xai`               | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                                    | Not declared                    |
+
+<!-- openclaw-plugin-inventory:audio-end -->
 
 Inspect the local selection without transcribing audio:
 

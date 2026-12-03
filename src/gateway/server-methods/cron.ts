@@ -40,7 +40,6 @@ import {
   assertCronModelJobAllowed,
   cronCreateMatchesCallerScope,
   cronJobMatchesCallerScope,
-  cronPatchSessionRefsMatchCaller,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
   resolveCronStreamExecPolicy,
@@ -76,6 +75,7 @@ import {
   respondInvalidCronParams,
   respondMissingCronJobId,
   respondCronJobNotFound,
+  respondCronPatchOutsideCallerScope,
   respondRefusedCronAgent,
   resolveCronScopedToolEditRefusal,
   scopedCronJobHandler,
@@ -207,12 +207,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     let creatorSessionId: string | undefined;
-    if (callerScope && !callerScope.manageAll && "agentId" in patch) {
-      respondInvalidCronParams(respond, "cron.update", "agentId cannot be changed by caller scope");
-      return;
-    }
-    if (!cronPatchSessionRefsMatchCaller(patch, callerScope)) {
-      respondInvalidCronParams(respond, "cron.update", "session target outside caller scope");
+    if (respondCronPatchOutsideCallerScope(patch, callerScope, respond)) {
       return;
     }
     if (

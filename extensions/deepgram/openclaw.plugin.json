@@ -1,6 +1,9 @@
 {
   "id": "deepgram",
   "categories": ["voice"],
+  "providerNames": {
+    "deepgram": "Deepgram"
+  },
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false

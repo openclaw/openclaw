@@ -364,6 +364,7 @@ src/agents/requester-origin.ts
 src/agents/plugin-model-catalog-repair.ts
 src/agents/plugin-model-catalog.kernel.ts
 src/agents/provider-auth-aliases.ts
+src/agents/provider-display-name.ts
 src/agents/provider-model-auth-source-plan.ts
 src/agents/provider-model-normalization.runtime.ts
 src/agents/provider-model-route-auth.ts
@@ -1791,6 +1792,10 @@ src/plugins/manifest-model-provider-normalizers.ts
 src/plugins/manifest-owner-policy.ts
 src/plugins/manifest-platforms.ts
 src/plugins/manifest-record.ts
+src/plugins/provider-manifest-defaults.ts
+src/plugins/provider-manifest-defaults-values.ts
+src/plugins/provider-manifest-defaults.types.ts
+src/plugins/provider-manifest-defaults.generated.ts
 src/plugins/manifest-registry-build.ts
 src/plugins/manifest-registry-installed.ts
 src/plugins/manifest-registry.ts
@@ -2954,6 +2959,7 @@ src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
 src/shared/markdown-code.ts
 src/shared/provider-login-command.ts
+src/shared/provider-names.generated.ts
 src/shared/provider-rejection-text.ts
 src/shared/session-list-visibility.ts
 src/shared/text/assistant-internal-scaffolding.ts

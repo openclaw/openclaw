@@ -595,7 +595,14 @@ export async function maybeSpawnVisibleSession(
       // Unsupervised: no run registration or completion route, and a failed
       // opening run leaves the created session available for inspection.
       const runStarted = response.runStarted === true;
-      return { status: "created", childSessionKey, sessionId, runStarted, runId, runError };
+      return {
+        status: "created",
+        childSessionKey,
+        sessionId,
+        runStarted,
+        runId,
+        ...(!runStarted && (response.runError || taskMessage) ? { runError } : {}),
+      };
     }
     const cleanupCreatedSession = () =>
       cleanupVisibleSpawnSession({

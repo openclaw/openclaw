@@ -21,7 +21,7 @@ import {
   normalizeProviderToolSchemas,
 } from "../embedded-agent-runner/tool-schema-runtime.js";
 import { resolveModelCyberAccessProgramDefault } from "../model-catalog-access-programs.js";
-import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
@@ -122,25 +122,26 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
-  const profilePolicy = resolveProviderModelProfilePolicy({
-    provider: params.provider,
-    runtimeHandle: providerRuntimeHandleForPlugins,
-  });
+  // The profile and its lowering policy share one captured owner; absent policy is final too.
+  const profilePolicy = params.preparedModelProfile
+    ? params.preparedModelProfile.policy
+    : resolveProviderModelProfilePolicy({
+        provider: params.provider,
+        runtimeHandle: providerRuntimeHandleForPlugins,
+      });
   // Native startup may defer its prompt profile; the original selected transport
   // still needs its own defaults before native prompt selection can change owners.
   const transportProfile =
+    params.preparedModelProfile?.modelProfile ??
     params.modelProfile ??
-    resolveBuiltInModelProfile(
-      {
-        providerId: params.provider,
-        canonicalModelId: params.modelId,
-        wireModelId: params.model?.id,
-        runtime: harness === "openclaw" ? "embedded" : harness,
-        task: "chat",
-      },
-      undefined,
-      profilePolicy,
-    );
+    prepareCandidateModelProfile({
+      provider: params.provider,
+      modelId: params.modelId,
+      wireModelId: params.model?.id,
+      modelParams: params.model?.params,
+      runtime: harness,
+      policy: profilePolicy,
+    }).modelProfile;
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
     : transportProfile;
