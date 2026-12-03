@@ -371,7 +371,7 @@ export function formatUserFacingAssistantError(
   }
   const malformedToolCallCopy = renderMalformedToolCallFailureCopy(msg);
   if (malformedToolCallCopy) {
-    return malformedToolCallCopy;
+    return { text: malformedToolCallCopy };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
