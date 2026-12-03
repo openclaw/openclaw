@@ -1509,8 +1509,14 @@ span.new-session-page__select {
   }
 
   .new-session-page__catalog-unavailable,
-  .new-session-page__runtime {
+  .new-session-page__runtime,
+  .new-session-page__triggers > .new-session-page__menu-field {
     flex: 1 0 100%;
+  }
+
+  .new-session-page__triggers > .new-session-page__menu-field {
+    min-width: 0;
+    flex-wrap: wrap;
   }
 
   .new-session-page__trigger-label {

@@ -130,7 +130,7 @@ scripts/pr merge-run <pr> --admin-evidence <evidence.json> --confirmed-operator-
 ## Recovery and closeout
 
 - Accepted/uncertain intent, head replacement, lost response, locks, pending completion, cleanup: read [recovery and closeout](landing-recovery.md#recovery-and-closeout) before acting.
-- Never blindly retry merge, erase receipt, clear locks, or remove live-cwd worktree. Verify remote merge + main ancestry. Preserve native cleanup refusals and unknown ownership; report retained path/blocker.
+- Never blindly retry merge, erase receipt, clear locks, or remove live-cwd worktree. Verify the remote merge and that the merge commit is on the PR’s target branch. Preserve native cleanup refusals and unknown ownership; report retained path/blocker.
 
 ### Receipt for an auto-merged pushed head
 

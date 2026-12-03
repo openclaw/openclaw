@@ -330,13 +330,8 @@ keep these invariants. Implementation details and rationale are
   intentional schema, durability, retention, or permission changes, as required
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
-- **Keep the updater small.** Non-test TypeScript under `src/update/` has a
-  line budget in `config/update-lines-baseline.txt`, enforced by
-  `pnpm check:update-lines-ratchet` and allowed only to fall.
-  Count literal LF lines, including blanks and comments, but exclude tests and
-  test-support files.
-  A change adding lines must name what it removes; lower the baseline whenever
-  the total shrinks.
+- **Keep the updater small.** Prefer fixing the existing update path to adding
+  a parallel branch that handles the same step.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.

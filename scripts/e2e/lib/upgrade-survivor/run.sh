@@ -1676,27 +1676,7 @@ activate_pending_update() {
   fi
   resident_install=1
   start_gateway || return "$?"
-  # The release-update lane grants this same twelve-minute settlement budget.
-  node --input-type=module - "$receipt" "$OPENCLAW_STATE_DIR" <<'NODE' || return "$?"
-import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { readDatabase } from "./scripts/e2e/lib/upgrade-survivor/observations.mjs";
-import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
-const { runId } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const database = path.join(process.argv[3], "state/openclaw.sqlite");
-const deadline = Date.now() + 12 * 60_000;
-let terminal;
-while (Date.now() < deadline) {
-  terminal = readDatabase(database, (db) =>
-    db.prepare("SELECT run_id, phase, status FROM update_runs WHERE run_id = ?").get(runId));
-  if (terminal && terminal.status !== "running") break;
-  await delay(250);
-}
-assert(terminal && terminal.status !== "running", "release update did not finish");
-assertTerminalUpdateReceipt({ ...terminal, runId: terminal.run_id }, "succeeded");
-NODE
+  node "$fixture" wait "$receipt" "$OPENCLAW_STATE_DIR" || return "$?"
   local cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs")
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
     >"$status_json" || return "$?"

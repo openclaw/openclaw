@@ -33,6 +33,7 @@ import type {
   UpdateRunStep,
 } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -181,13 +182,14 @@ export async function prepareUpdate(params: {
           },
         });
       }
-      const handedOverRunId = serving.handedOverRunId;
+      // Settle the recorded outcome before another update can replace its only receipt.
+      await settleTrialHistory(trial, undefined, env);
       for (;;) {
         const unfinished = await listUpdateRunsAsync(
           {
             active: true,
             limit: 100,
-            excludeRunIds: handedOverRunId ? [params.runId, handedOverRunId] : [params.runId],
+            excludeRunIds: [params.runId],
           },
           { env },
           { current: true },

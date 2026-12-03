@@ -7,6 +7,7 @@ import type { ComposerLibraryProps } from "./composer-library-session.ts";
 export type ChatComposerPlusMenuView =
   | "root"
   | "skills"
+  | "resources"
   | "connectors"
   | "libraries"
   | `library:${string}`

@@ -902,4 +902,3 @@ export async function runDevicesTokenCommand(
   const result = await callGatewayCli(`device.token.${operation}`, opts, params, { scopes });
   defaultRuntime.writeJson(result);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
