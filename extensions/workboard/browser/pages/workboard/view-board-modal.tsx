@@ -42,6 +42,7 @@ export type BoardDraft = {
   color: string;
   kind: "cards" | "sessions";
   create?: boolean;
+  unlinkAutomation?: boolean;
   sessions?: WorkboardSessionsBoardSpec;
   /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
   scope?: SessionsBoardScope;
@@ -81,6 +82,7 @@ export function createBoardDraft(board: WorkboardBoardSummary, openScope = false
     id: board.id,
     ...fields,
     kind: board.kind ?? "cards",
+    ...(board.automationJobId ? { unlinkAutomation: false } : {}),
     ...(board.sessions
       ? {
           sessions: structuredClone(board.sessions),
@@ -200,6 +202,9 @@ export function BoardModal(props: {
         ? normalizeWorkboardSessionsBoardSpec(initialDraft.sessions)
         : undefined;
       const input: Record<string, unknown> = { id: initialDraft.id };
+      if (initialDraft.unlinkAutomation) {
+        input.automationJobId = null;
+      }
       const scope =
         initialDraft.kind === "sessions" && initialDraft.scope
           ? sessionsScopeForSave(initialDraft.scope)
@@ -422,6 +427,20 @@ export function BoardModal(props: {
                 <span class="settings-row__chevron">{icons.chevronRight}</span>
               </button>
             </div>
+            {draft().unlinkAutomation !== undefined && (
+              <label class="workboard-sessions-scope__option">
+                <input
+                  type="checkbox"
+                  checked={draft().unlinkAutomation}
+                  disabled={saving() || !props.canWrite}
+                  onChange={(event) => {
+                    draft().unlinkAutomation = event.currentTarget.checked;
+                    props.onChange();
+                  }}
+                />
+                {t("workboard.unlinkAutomation")}
+              </label>
+            )}
             {draft().sessions && (
               <section
                 aria-label={t("workboard.sessionsBoard.columns")}

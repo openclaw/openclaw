@@ -223,6 +223,7 @@ export default {
     boardName: "Name",
     boardAppearance: "Board appearance",
     boardAutomation: "Board automation",
+    unlinkAutomation: "Unlink automation from this board",
     openBoardAutomation: "Open",
     automationLoading: "Loading linked automation…",
     automationUnavailable: "Automation unavailable",
