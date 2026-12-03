@@ -504,16 +504,11 @@ export async function setConversationPreference(
     return CODEX_FULL_PERMISSIONS_AUTH_ERROR;
   }
   return await setCodexConversationPermissions({
+    patchSessionPermissions: ctx.runtimeContext?.setPermissionModeV1,
     mode: parsed,
     config: ctx.config,
     storePath: authority.storePath,
     assertCurrent: parsed ? authority.assertHostMutationCurrent : authority.assertHostCurrent,
-    sourceAuthority: parsed
-      ? composeSessionEntryCommitGuards([
-          authority.mutationSource,
-          authority.assertHostMutationCurrent,
-        ])
-      : undefined,
     session: {
       agentId: target.agentId,
       sessionId: ctx.sessionId,

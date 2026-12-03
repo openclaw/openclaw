@@ -131,6 +131,10 @@ function validatePluginCommandDefinition(
   command: OpenClawPluginCommandDefinition,
   opts?: { allowReservedCommandNames?: boolean },
 ): string | null {
+  const activeRunSafe: unknown = command.activeRunSafe;
+  if (activeRunSafe !== undefined && activeRunSafe !== true) {
+    return "Command activeRunSafe must be true when specified";
+  }
   if (typeof command.handler !== "function") {
     return "Command handler must be a function";
   }
