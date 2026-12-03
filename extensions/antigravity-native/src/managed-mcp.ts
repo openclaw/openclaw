@@ -207,6 +207,20 @@ export async function openManagedMcp(params: {
       url: "http://127.0.0.1:" + address.port + "/mcp",
       authorization,
       redactGrant,
+      createGrantDeltaRedactor() {
+        let heldPrefix = "";
+        return (delta: string) => {
+          const text = redactGrant(heldPrefix + delta);
+          // Never publish a suffix that a subsequent frame could complete into the grant.
+          let held = Math.min(text.length, grant.length - 1);
+          while (held > 0 && !text.endsWith(grant.slice(0, held))) {
+            held--;
+          }
+          const end = text.length - held;
+          heldPrefix = text.slice(end);
+          return text.slice(0, end);
+        };
+      },
       async [Symbol.asyncDispose]() {
         abort[Symbol.dispose]();
         await denyFurtherCalls();

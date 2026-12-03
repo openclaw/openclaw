@@ -145,6 +145,8 @@ function findPreviousTurnStart(
 }
 
 export interface CompactionRetentionConstraints {
+  /** A single checkpoint request keeps the most recent complete turn verbatim. */
+  wholeTurnsOnly?: true;
   /** Identifies the active request and whether its unprocessed entry must remain verbatim. */
   requestBoundary?: {
     entryId: string;
@@ -280,6 +282,7 @@ export function findCutPointFromFacts(
   constraints:
     | {
         requestBoundary?: CompactionRetentionConstraints["requestBoundary"];
+        wholeTurnsOnly?: true;
         budget?: Pick<
           NonNullable<CompactionRetentionConstraints["budget"]>,
           "maxTokens" | "reserveTokens"
@@ -289,6 +292,8 @@ export function findCutPointFromFacts(
   estimateEntryTokens: (index: number) => number,
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
+  const canCutAt = (entry: CompactionCutEntryFact | undefined) =>
+    entry?.isCutPoint && (!constraints?.wholeTurnsOnly || entry.isTurnStart);
   let cutIndex: number | undefined;
   let lastAllowedCut = endIndex - 1;
   const toolMessages: ToolPairingMessageFact[] = [];
@@ -302,7 +307,7 @@ export function findCutPointFromFacts(
     ) {
       lastAllowedCut = i;
     }
-    if (entry?.isCutPoint) {
+    if (canCutAt(entry)) {
       cutIndex = i;
     }
     const pairing = entry?.pairing;
@@ -329,7 +334,7 @@ export function findCutPointFromFacts(
     if (!entry?.hasMessage) {
       continue;
     }
-    if (entry.isCutPoint) {
+    if (canCutAt(entry)) {
       cutIndex = resolveCutPoint(i);
     }
     accumulatedTokens += estimateEntryTokens(i);
@@ -348,7 +353,7 @@ export function findCutPointFromFacts(
       if (retainedTokens > tailLimit) {
         break;
       }
-      if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {
+      if (i <= lastAllowedCut && canCutAt(entry) && resolveCutPoint(i) === i) {
         if (fittingCut === endIndex) {
           // The summary maximum is a reservation, not a minimum: small windows
           // retain one complete atom and give the summary the remaining room.

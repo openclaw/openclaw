@@ -8,7 +8,7 @@ import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-
 describe("Antigravity tool placement", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  async function prepare(permissionMode: "guarded" | "full" = "guarded") {
+  async function prepare(permissionMode: "guarded" | "read-only" | "full" = "guarded") {
     const workspaceDir = process.cwd();
     const config = { tools: { profile: "full" as const } };
     const host = await createAdmittedHostCapabilityTestFixture(
@@ -41,7 +41,7 @@ describe("Antigravity tool placement", () => {
     };
   }
 
-  it("exposes only isolated foreground exec even when Gateway tools are permitted", async () => {
+  it("exposes workspace tools and only foreground exec when Gateway tools are permitted", async () => {
     // Inspect the host-built schema without requiring a tool socket or executable on the test host.
     const installed = vi.spyOn(localRunner, "prepareIsolatedLocalToolRunner").mockResolvedValue({
       executable: "/usr/bin/false",
@@ -51,8 +51,18 @@ describe("Antigravity tool placement", () => {
     expect(installed).toHaveBeenCalledExactlyOnceWith(
       "/usr/local/libexec/openclaw-antigravity-tools/tool-runner.py",
     );
-    expect(tools.map((tool) => tool.name)).toEqual(["exec"]);
-    const schema = expectDefined(tools[0]?.parameters, "isolated exec schema");
+    expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+      "apply_patch",
+      "edit",
+      "exec",
+      "ls",
+      "read",
+      "write",
+    ]);
+    const schema = expectDefined(
+      tools.find((tool) => tool.name === "exec")?.parameters,
+      "isolated exec schema",
+    );
     expect(schema).toMatchObject({ required: ["command"] });
     if (!("properties" in schema) || !schema.properties || typeof schema.properties !== "object") {
       throw new Error("Expected an object schema for isolated exec");
@@ -64,12 +74,21 @@ describe("Antigravity tool placement", () => {
     ]);
   });
 
+  it("binds Read only to workspace reads without exposing shell or mutation tools", async () => {
+    vi.spyOn(localRunner, "prepareIsolatedLocalToolRunner").mockResolvedValue({
+      executable: "/usr/bin/false",
+    });
+    using host = await prepare("read-only");
+    const tools = await host.getTools();
+    expect(tools.map((tool) => tool.name).toSorted()).toEqual(["ls", "read"]);
+  });
+
   it("refuses an unavailable runner and rejects Full instead of substituting ordinary tools", async () => {
     vi.spyOn(localRunner, "prepareIsolatedLocalToolRunner").mockResolvedValue(undefined);
     using guarded = await prepare();
     await expect(guarded.getTools()).rejects.toThrow("isolated local tool runner");
     using full = await prepare("full");
-    await expect(full.getTools()).rejects.toThrow("require a local Gateway and a Guarded session");
+    await expect(full.getTools()).rejects.toThrow("explicit Antigravity Full Access session");
   });
 
   it.each([

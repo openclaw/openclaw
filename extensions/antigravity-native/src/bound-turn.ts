@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import type { AgyCatalog } from "./catalog.js";
 import { isAgyConversationId, runAgyTurn, type AgyTurnResult } from "./turn.js";
 
@@ -19,12 +20,43 @@ export type AgySessionBinding = {
   conversationId: string;
   /** Existing rows without this value cannot prove they belong to the active branch. */
   transcriptGeneration?: string;
+  /** Atomically updated with host checkpoints; absent on bindings written before compaction. */
+  compactionCount?: number;
 };
+
+type BindingStore = Pick<
+  PluginStateKeyedStore<AgySessionBinding, 2>,
+  "lookup" | "registerIfAbsent" | "delete"
+>;
 
 /** Opens the binding store under the caller's current authority. */
 export type OpenAgyBindingStore = (
   assertCurrent?: () => void,
-) => Pick<PluginStateKeyedStore<AgySessionBinding, 2>, "lookup" | "registerIfAbsent" | "delete">;
+) => BindingStore & { readCompactionCount?: (sessionId: string) => Promise<number> };
+
+export function scopeAgyTurnBindingStore(
+  openStore: OpenAgyBindingStore,
+  target: { sessionKey?: string; storePath?: string; agentId?: string } | undefined,
+): OpenAgyBindingStore {
+  return (assertCurrent) => ({
+    ...openStore(assertCurrent),
+    async readCompactionCount(sessionId) {
+      if (!target?.sessionKey || !target.storePath) {
+        throw new Error("Antigravity needs the exact OpenClaw transcript to resume this chat.");
+      }
+      const entry = await getSessionEntryAsync({
+        ...target,
+        sessionKey: target.sessionKey,
+        readConsistency: "latest",
+      });
+      assertCurrent?.();
+      if (entry?.sessionId !== sessionId) {
+        throw new Error("This chat changed before Antigravity could resume it.");
+      }
+      return entry.compactionCount ?? 0;
+    },
+  });
+}
 
 type WireOptions = Parameters<typeof runAgyTurn>[0];
 type OwnedPlacement = AsyncDisposable & { readonly open: WireOptions["open"] };
@@ -36,10 +68,7 @@ type BoundAgyTurnOptions = Pick<WireOptions, "prompt" | "signal" | "assertCurren
   workspace: string;
   route: AgyRoute;
   catalog: Readonly<Pick<AgyRoute, "backend" | "agentId" | "profile"> & { models: AgyCatalog }>;
-  store: Pick<
-    PluginStateKeyedStore<AgySessionBinding, 2>,
-    "lookup" | "registerIfAbsent" | "delete"
-  >;
+  store: ReturnType<OpenAgyBindingStore>;
   onPromptReady?: () => void;
   /** Context a fresh native conversation must carry; throws when it cannot be restored. */
   restoreContext: () => Promise<string>;
@@ -50,6 +79,22 @@ type BoundAgyTurnOptions = Pick<WireOptions, "prompt" | "signal" | "assertCurren
     conversationId: string | undefined,
   ) => OwnedPlacement | Promise<OwnedPlacement>;
 };
+
+export function matchesAgySessionRoute(
+  binding: AgySessionBinding,
+  workspace: string,
+  route: AgyRoute,
+) {
+  return (
+    binding.version === 2 &&
+    isAgyConversationId(binding.conversationId) &&
+    binding.workspace === workspace &&
+    binding.route?.backend === route.backend &&
+    binding.route.agentId === route.agentId &&
+    binding.route.profile === route.profile &&
+    binding.route.model === route.model
+  );
+}
 
 export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<AgyTurnResult> {
   const { route, store, sessionId } = options;
@@ -69,23 +114,20 @@ export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<Agy
   }
   let previous = await store.lookup(sessionId);
   assertCurrent();
-  if (
-    previous &&
-    (previous.version !== 2 ||
-      !isAgyConversationId(previous.conversationId) ||
-      previous.workspace !== workspace ||
-      previous.route?.backend !== route.backend ||
-      previous.route.agentId !== route.agentId ||
-      previous.route.profile !== route.profile ||
-      previous.route.model !== route.model)
-  ) {
+  if (previous && !matchesAgySessionRoute(previous, workspace, route)) {
     throw new Error(
       "The Antigravity session no longer matches its agent, workspace, profile, or model. Start a new session explicitly.",
     );
   }
-  if (previous && previous.transcriptGeneration !== options.transcriptGeneration) {
-    // A committed Rewind or branch switch rotates this generation even when a
-    // post-commit lifecycle callback did not retire the native binding.
+  const compactionCount = await store.readCompactionCount?.(sessionId);
+  assertCurrent();
+  if (
+    previous &&
+    (previous.transcriptGeneration !== options.transcriptGeneration ||
+      (compactionCount !== undefined && (previous.compactionCount ?? 0) !== compactionCount))
+  ) {
+    // The committed host window changed. Check durable facts, so a restart after
+    // the checkpoint cannot accidentally resume the pre-compact conversation.
     await store.delete(sessionId);
     assertCurrent();
     previous = undefined;
@@ -112,6 +154,7 @@ export async function runBoundAgyTurn(options: BoundAgyTurnOptions): Promise<Agy
           workspace,
           conversationId,
           transcriptGeneration: options.transcriptGeneration,
+          ...(compactionCount === undefined ? {} : { compactionCount }),
         });
         if (!created) {
           throw new Error(

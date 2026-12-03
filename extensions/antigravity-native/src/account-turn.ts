@@ -5,6 +5,7 @@ import {
   AgentHarnessPreflightError,
   applyEmbeddedAttemptToolsAllow,
   buildAgentHookContextChannelFields,
+  createStreamingDirectiveAccumulator,
   emitAgentEvent,
   getPluginToolMeta,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -212,6 +213,21 @@ export async function runAccountAttempt(
       );
     },
   );
+  const directives = createStreamingDirectiveAccumulator();
+  const redactDelta = tools.createGrantDeltaRedactor();
+  let preview = "";
+  const emitAssistant = (data: {
+    text?: string;
+    delta: string;
+    replace?: boolean;
+    replaceable?: boolean;
+  }) =>
+    emitAgentEvent({
+      runId: params.runId,
+      sessionKey: params.sessionKey,
+      stream: "assistant",
+      data: { itemId: "assistant", ...data },
+    });
   const result = await runBoundAgyTurn({
     sessionId: params.sessionId,
     transcriptGeneration: admission.generation,
@@ -236,6 +252,15 @@ export async function runAccountAttempt(
     signal,
     assertCurrent,
     onPromptReady: tools.allowDispatch,
+    onDelta(raw) {
+      // Project assistant text first: removing reply directives may join grant fragments.
+      const delta = redactDelta(directives.consume(raw)?.text ?? "");
+      if (delta) {
+        preview += delta;
+        // Only the successful result is authoritative; append-only clients hold provisional text.
+        emitAssistant({ delta, replaceable: true });
+      }
+    },
     preparePlacement: (conversationId) =>
       prepareManagedAgyPlacement({
         account,
@@ -248,17 +273,19 @@ export async function runAccountAttempt(
         assertCurrent,
       }),
   });
-  // Do not stream raw native deltas: a grant split across frames would evade redaction.
   const text = tools.redactGrant(result.text);
   await tools[Symbol.asyncDispose]();
   assertCurrent();
-  if (text) {
-    emitAgentEvent({
-      runId: params.runId,
-      sessionKey: params.sessionKey,
-      stream: "assistant",
-      data: { text, delta: text },
-    });
+  const finalText = tools.redactGrant(
+    createStreamingDirectiveAccumulator().consume(text, { final: true })?.text ?? "",
+  );
+  if (finalText !== preview) {
+    // Drop held preview bytes and reconcile the same item from the terminal response.
+    emitAssistant(
+      preview
+        ? { text: finalText, delta: "", replace: true }
+        : { text: finalText, delta: finalText },
+    );
   }
   return {
     terminal: { kind: "ok" },

@@ -3,6 +3,7 @@
 
 import ctypes
 from contextlib import contextmanager
+import importlib.util
 import os
 import select
 import socket
@@ -36,6 +37,7 @@ FULL_FS_OPTIONS = {
     "remove": 0, "list": 1, "search": 3,
 }
 FULL_FS_MUTATIONS = {"create", "write"}  # Only these accept stdin bytes.
+WORKSPACE_FS_PREFIX = {"--workspace-files": "rw", "--workspace-read-only": "ro"}
 FIXED_ERRORS = {
     b"invalid invocation",
     b"workspace unavailable",
@@ -137,6 +139,17 @@ def send_frame(peer, kind, payload):
     peer.sendall(FRAME.pack(kind, len(payload)) + payload)
 
 
+def receive_fs_body(peer, remaining, deadline):
+    if remaining <= LENGTH.size:
+        raise RunnerError("invalid invocation")
+    header_size, = LENGTH.unpack(receive_exact(peer, LENGTH.size, deadline))
+    data_size = remaining - LENGTH.size - header_size
+    if not 0 < header_size <= FULL_FS_HEADER or not 0 <= data_size <= FULL_FS_BYTES:
+        raise RunnerError("invalid invocation")
+    header = receive_exact(peer, header_size, deadline).decode("utf-8", "strict").split("\0")
+    return header, data_size
+
+
 @contextmanager
 def connect_client(socket_path, verify_peer):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
@@ -145,6 +158,96 @@ def connect_client(socket_path, verify_peer):
         if verify_peer is not None:
             verify_peer(peer)
         yield peer
+
+
+def run_fs_client(fields, kind, options, *, socket_path, verify_peer):
+    header = "\0".join(fields).encode("utf-8", "strict")
+    data = sys.stdin.buffer.read(FULL_FS_BYTES + 1) if kind in FULL_FS_MUTATIONS else b""
+    if len(data) > FULL_FS_BYTES:
+        raise RunnerError("invocation exceeds the request limit")
+    if len(header) > FULL_FS_HEADER:
+        raise RunnerError("invalid invocation")
+    body = FULL_FS_TAG + LENGTH.pack(len(header)) + header + data
+    with connect_client(socket_path, verify_peer) as peer:
+        peer.sendall(LENGTH.pack(len(body)) + body)
+        deadline = time.monotonic() + CLIENT_TIMEOUT
+        tag, size = FRAME.unpack(receive_exact(peer, FRAME.size, deadline))
+        if tag == b"f" and 0 < size <= 64:
+            detail = receive_exact(peer, size, deadline)
+            if detail in FIXED_ERRORS:
+                raise RunnerError(detail.decode("ascii"))
+        allowed, limit = full_fs_response(kind, options)
+        if tag != b"r" or not 1 <= size <= limit + 1:
+            raise RunnerError("invalid service response")
+        result = receive_exact(peer, size, deadline)
+        code, payload = result[0], result[1:]
+        if code not in allowed or (code != 0 and payload):
+            raise RunnerError("invalid service response")
+        if payload:
+            sys.stdout.buffer.write(payload)
+            sys.stdout.buffer.flush()
+        return code
+
+
+def workspace_fs_args(fields):
+    if len(fields) < 4 or fields[0] not in WORKSPACE_FS_PREFIX.values():
+        raise RunnerError("invalid invocation")
+    mode, workspace, *args = fields
+    root = workspace.encode("utf-8", "strict")
+    if len(root) > FULL_FS_PATH or not canonical_suffix(root, b""):
+        raise RunnerError("workspace unavailable")
+    kind, suffix, options = full_fs_args(args, root)
+    if mode == "ro" and kind in (*FULL_FS_MUTATIONS, "remove"):
+        raise RunnerError("invalid invocation")
+    return workspace, kind, suffix, options
+
+
+def run_workspace_fs_client(flag, args):
+    fields = [WORKSPACE_FS_PREFIX[flag], *args]
+    _, kind, _, options = workspace_fs_args(fields)
+    # The Gateway pins the client and its ancestors, including /. Refuse a
+    # writable or redirected runtime directory before checking the peer.
+    info = os.stat("/run", follow_symlinks=False)
+    if info.st_uid != 0 or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+        raise RunnerError("isolated service unavailable")
+    info = os.stat(SOCKET_PATH, follow_symlinks=False)
+    if info.st_uid != 0 or not stat.S_ISSOCK(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o660:
+        raise RunnerError("isolated service unavailable")
+
+    def verify_server(peer):
+        if unix_peer_uid(peer) != 0:  # systemd listens as root; the worker is unprivileged.
+            raise RunnerError("isolated service unavailable")
+
+    return run_fs_client(fields, kind, options, socket_path=SOCKET_PATH, verify_peer=verify_server)
+
+
+def serve_workspace_fs(peer, remaining, deadline):
+    fields, data_size = receive_fs_body(peer, remaining, deadline)
+    workspace, kind, suffix, options = workspace_fs_args(fields)
+    if data_size and kind not in FULL_FS_MUTATIONS:
+        raise RunnerError("invalid invocation")
+    data = receive_exact(peer, data_size, deadline)
+    if select.select([peer], [], [], 0)[0]:
+        return  # Do not dispatch a disconnected client or an additional request.
+
+    # Fixed assets beside the installed runner; neither argv nor the wire controls code.
+    libexec = os.path.dirname(__file__)
+    spec = importlib.util.spec_from_file_location("agy_workspace_fs", os.path.join(libexec, "full_fs.py"))
+    fs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fs)
+    guest = fs.read_guest(os.path.join(libexec, "fs-safe-guest.py"))
+    allowed, limit = full_fs_response(kind, options)
+    # Anchor the workspace and every ancestor before resolving any requested path.
+    # The guest inherits only this pinned workspace descriptor, never the socket.
+    with fs.pinned_dir("/", workspace[1:].split("/")) as root:
+        code, payload = fs.run(
+            kind, suffix, options, data, projects=root, guest=guest, output_limit=limit,
+            valid_segment=full_fs_segment, timeout=IO_TIMEOUT,
+        )
+    if code not in allowed or len(payload) > limit or (code != 0 and payload):
+        raise RunnerError("isolated service unavailable")
+    if not select.select([peer], [], [], 0)[0]:
+        send_frame(peer, b"r", bytes([code]) + payload)
 
 
 def run_client(cwd, command, *, socket_path, verify_peer=None):
@@ -249,16 +352,22 @@ def serve(peer):
         assert_unprivileged()
         deadline = time.monotonic() + IO_TIMEOUT
         size, = LENGTH.unpack(receive_exact(peer, LENGTH.size, deadline))
-        if not LENGTH.size < size <= MAX_REQUEST:
+        if not LENGTH.size < size <= FULL_FS_MAX_BODY:
             raise RunnerError("invalid invocation")
-        data = receive_exact(peer, size, deadline)
-        cwd_size, = LENGTH.unpack_from(data)
-        cwd, command = data[LENGTH.size:LENGTH.size + cwd_size], data[LENGTH.size + cwd_size:]
-        if not cwd.startswith(b"/") or not command or b"\0" in data[LENGTH.size:]:
+        head = receive_exact(peer, LENGTH.size, deadline)
+        remaining = size - LENGTH.size
+        if head == FULL_FS_TAG:
+            return serve_workspace_fs(peer, remaining, deadline)
+        cwd_size, = LENGTH.unpack(head)
+        if not 0 < cwd_size < remaining or size > MAX_REQUEST:
+            raise RunnerError("invalid invocation")
+        data = receive_exact(peer, remaining, deadline)
+        cwd, command = data[:cwd_size], data[cwd_size:]
+        if not cwd.startswith(b"/") or b"\0" in data:
             raise RunnerError("invalid invocation")
         if not select.select([peer], [], [], 0)[0]:
             run_command(peer, cwd, command)
-    except (RunnerError, OSError) as exc:
+    except (RunnerError, OSError, ImportError, ValueError, subprocess.TimeoutExpired) as exc:
         # Never return operating-system errors or log requested commands or paths.
         detail = str(exc).encode("ascii") if isinstance(exc, RunnerError) else b"isolated service unavailable"
         try:
@@ -279,10 +388,12 @@ def main(args):
             serve(peer)
         return 0
     try:
+        if args and args[0] in WORKSPACE_FS_PREFIX:
+            return run_workspace_fs_client(args[0], args[1:])
         if len(args) != 3 or args[0] != "--":
             raise RunnerError("expected -- followed by the approved cwd and command")
         return run_client(args[1], args[2], socket_path=SOCKET_PATH)
-    except (RunnerError, OSError, EOFError) as exc:
+    except (RunnerError, OSError, EOFError, ValueError) as exc:
         detail = str(exc) if isinstance(exc, RunnerError) else "isolated service unavailable or disconnected"
         print(f"Antigravity tool runner: {detail}", file=sys.stderr)
         return 125

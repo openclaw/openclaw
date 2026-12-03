@@ -1,6 +1,7 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
+import type { AgentHarnessCompactParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionCommitFinalizer } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-import type { OpenAgyBindingStore } from "./bound-turn.js";
+import { scopeAgyTurnBindingStore, type OpenAgyBindingStore } from "./bound-turn.js";
 import type { AgyEnrollmentOwner } from "./managed-enrollment.js";
 
 const runtime = "antigravity-native";
@@ -103,7 +104,28 @@ export function createAntigravityAccountHarness(
     },
     async runAttempt(params) {
       const { runAccountAttempt } = await import("./account-turn.js");
-      return runAccountAttempt(params, openStore, enrollment);
+      return runAccountAttempt(
+        params,
+        scopeAgyTurnBindingStore(openStore, params.sessionTarget),
+        enrollment,
+      );
+    },
+    async compact(
+      params: AgentHarnessCompactParams &
+        Partial<Pick<AgentHarnessCompactParams<2>, "hostCapabilities">>,
+    ) {
+      const capabilities = params.hostCapabilities;
+      if (!capabilities?.compactTranscript) {
+        return {
+          ok: false,
+          compacted: false,
+          reason: "Antigravity needs the admitted host checkpoint operation to compact this chat.",
+        };
+      }
+      const { summarizeAgyCheckpoint } = await import("./account-compaction.js");
+      return capabilities.compactTranscript((request) =>
+        summarizeAgyCheckpoint(params, request, capabilities.assertActive, openStore, enrollment),
+      );
     },
     withSessionContextReset: (params, run) => retireBindingAfterCommit(openStore, params, run),
     withSessionDeletion: (params, run) => retireBindingAfterCommit(openStore, params, run),

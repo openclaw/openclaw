@@ -345,7 +345,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 preparedSession,
                 // Aliases can share a transcript but own different accounting rows.
                 withCompactionPersistenceAsync:
-                  preparedSession?.sessionTarget.sessionKey === compactPrimaryKey
+                  !preparedSession || preparedSession.sessionTarget.sessionKey === compactPrimaryKey
                     ? async (prepared) => {
                         const committed = await persistCompactionBoundaryWithSessionEntryAsync(
                           prepared.scope,

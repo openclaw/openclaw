@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
+import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { ANTIGRAVITY_FULL_PROJECTS } from "../../infra/antigravity-full-layout.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
+import { prepareHostFileMutation } from "../host-file-write.js";
 import {
   ISOLATED_LOCAL_EXEC_ENV,
   type IsolatedLocalToolRunner,
@@ -33,24 +35,29 @@ function contains(root: string, candidate: string) {
 }
 
 function missing() {
-  return Object.assign(new Error("File not found in the Antigravity Full projects export."), {
+  return Object.assign(new Error("File not found in the Antigravity tool workspace."), {
     code: "ENOENT",
   });
 }
 
-/** One bounded typed request through the admitted root-owned client; never use the host filesystem. */
-export function createAntigravityFullFileBridge(
+/** One bounded typed request through the admitted client; never use the Gateway filesystem. */
+export function createAntigravityIsolatedFileBridge(
   runner: IsolatedLocalToolRunner,
   workspace: string,
-  assertActive: () => void,
+  assertActive: SessionSourceAssertion,
   turnSignal?: AbortSignal,
+  readOnly = false,
 ): SandboxFsBridge {
-  const exported = ANTIGRAVITY_FULL_PROJECTS;
-  if (runner.profile !== "full" || !contains(exported, workspace)) {
-    throw new Error("Antigravity Full filesystem placement is unavailable.");
+  const full = runner.profile === "full";
+  const exported = full ? ANTIGRAVITY_FULL_PROJECTS : workspace;
+  if ((full && !contains(exported, workspace)) || exported === "/") {
+    throw new Error("Antigravity filesystem placement is unavailable.");
   }
+  const outside = full
+    ? "Path outside the Antigravity Full projects export."
+    : "Path outside the Antigravity session workspace.";
   const toHostPath = (candidate: string): string =>
-    contains(workerProjects, candidate)
+    full && contains(workerProjects, candidate)
       ? exported + candidate.slice(workerProjects.length)
       : candidate;
   function resolvePath(input: FileInput) {
@@ -62,7 +69,7 @@ export function createAntigravityFullFileBridge(
       /[\\\0]/u.test(requested) ||
       requested.split("/").includes("..")
     ) {
-      throw new Error("Path outside the Antigravity Full projects export.");
+      throw new Error(outside);
     }
     const destination = path.posix.resolve(cwd, requested);
     const relativePath = path.posix.relative(exported, destination);
@@ -71,7 +78,7 @@ export function createAntigravityFullFileBridge(
       Buffer.byteLength(destination) > 4096 ||
       (relativePath && !relativePath.split("/").every(safeSegment))
     ) {
-      throw new Error("Path outside the Antigravity Full projects export.");
+      throw new Error(outside);
     }
     return { containerPath: destination, relativePath };
   }
@@ -79,7 +86,7 @@ export function createAntigravityFullFileBridge(
   function checkedPath(input: FileInput, bound?: string) {
     const target = resolvePath(input).containerPath;
     if (bound !== undefined && bound !== target) {
-      throw new Error("Antigravity Full file target differs from its authorized path.");
+      throw new Error("Antigravity file target differs from its authorized path.");
     }
     return target;
   }
@@ -91,6 +98,10 @@ export function createAntigravityFullFileBridge(
     requestSignal?: AbortSignal,
     input?: Buffer,
   ) {
+    const mutation = kind === "create" || kind === "write" || kind === "remove";
+    if (readOnly && mutation) {
+      throw new Error("Antigravity session workspace is read only.");
+    }
     const signal =
       requestSignal && turnSignal
         ? AbortSignal.any([requestSignal, turnSignal])
@@ -101,13 +112,26 @@ export function createAntigravityFullFileBridge(
       tails: clientTails,
       key: runner.executable,
       signal,
-      task: () =>
-        new Promise<{ code: number; stdout: Buffer }>((resolve, reject) => {
-          // A queued read variant must reacquire its live turn boundary before spawn.
-          assertActive();
+      task: async () => {
+        // Keep the source owner through workspace mutations, just as for host file effects.
+        await using effect =
+          !full && mutation
+            ? await prepareHostFileMutation(assertActive.prepareSessionSourceStorageEffect, signal)
+            : undefined;
+        assertActive();
+        effect?.assertCurrent();
+        return await new Promise<{ code: number; stdout: Buffer }>((resolve, reject) => {
           const child = execFile(
             runner.executable,
-            ["--filesystem", kind, target, ...options],
+            full
+              ? ["--filesystem", kind, target, ...options]
+              : [
+                  readOnly ? "--workspace-read-only" : "--workspace-files",
+                  workspace,
+                  kind,
+                  target,
+                  ...options,
+                ],
             {
               encoding: "buffer",
               cwd: "/",
@@ -129,7 +153,7 @@ export function createAntigravityFullFileBridge(
               } else {
                 reject(
                   new Error(
-                    "Antigravity Full filesystem operation refused or unconfirmed; no fallback ran.",
+                    "Antigravity filesystem operation refused or unconfirmed; no fallback ran.",
                   ),
                 );
               }
@@ -138,7 +162,8 @@ export function createAntigravityFullFileBridge(
           // A rejected peer may close before accepting bytes. The child result owns settlement.
           child.stdin?.on("error", () => {});
           child.stdin?.end(input);
-        }),
+        });
+      },
     });
     assertActive();
     signal?.throwIfAborted();
@@ -150,7 +175,7 @@ export function createAntigravityFullFileBridge(
     const parent = target === exported ? target : path.posix.dirname(target);
     const result = await run("canonical-parent", parent, [], input.signal);
     if (result.code !== 0 || result.stdout.length !== 0) {
-      throw new Error("Antigravity Full could not verify the file parent.");
+      throw new Error("Antigravity could not verify the file parent.");
     }
     return target;
   }
@@ -167,7 +192,7 @@ export function createAntigravityFullFileBridge(
       throw missing();
     }
     if (result.code !== 0 || result.stdout.length > limit) {
-      throw new Error("Antigravity Full read refused or exceeded its byte limit.");
+      throw new Error("Antigravity read refused or exceeded its byte limit.");
     }
     return {
       data: result.stdout,
@@ -184,13 +209,13 @@ export function createAntigravityFullFileBridge(
       typeof input.data === "string" &&
       Buffer.byteLength(input.data, input.encoding ?? "utf8") > bytesLimit
     ) {
-      throw new Error("Antigravity Full write exceeds its byte limit.");
+      throw new Error("Antigravity write exceeds its byte limit.");
     }
     const bytes = Buffer.isBuffer(input.data)
       ? input.data
       : Buffer.from(input.data, input.encoding ?? "utf8");
     if (bytes.length > bytesLimit) {
-      throw new Error("Antigravity Full write exceeds its byte limit.");
+      throw new Error("Antigravity write exceeds its byte limit.");
     }
     const result = await run(
       kind,
@@ -203,7 +228,7 @@ export function createAntigravityFullFileBridge(
       return "exists" as const;
     }
     if (result.code !== 0 || result.stdout.length !== 0) {
-      throw new Error("Antigravity Full mutation refused or unconfirmed.");
+      throw new Error("Antigravity mutation refused or unconfirmed.");
     }
     return "created" as const;
   }
@@ -217,8 +242,8 @@ export function createAntigravityFullFileBridge(
     [SANDBOX_FILE_IDENTITY]: resolveIdentity,
     resolveReadPolicyPath: resolveIdentity,
     async resolvePinnedMutationTarget(input) {
-      if (input.action === "mkdir" || input.action === "copy-destination") {
-        throw new Error("Antigravity Full does not offer this file operation.");
+      if (readOnly || input.action === "mkdir" || input.action === "copy-destination") {
+        throw new Error("Antigravity does not offer this file operation.");
       }
       const target = await resolveIdentity(input);
       return { policyPath: target, pinnedPath: target };
@@ -236,11 +261,11 @@ export function createAntigravityFullFileBridge(
         return null;
       }
       if (result.code !== 0 || result.stdout.length > 128) {
-        throw new Error("Invalid Antigravity Full stat result.");
+        throw new Error("Invalid Antigravity stat result.");
       }
       const value: unknown = JSON.parse(result.stdout.toString("utf8"));
       if (!Array.isArray(value) || value.length !== 3) {
-        throw new Error("Invalid Antigravity Full stat result.");
+        throw new Error("Invalid Antigravity stat result.");
       }
       const [type, size, mtimeMs]: unknown[] = value;
       if (
@@ -251,7 +276,7 @@ export function createAntigravityFullFileBridge(
         typeof mtimeMs !== "number" ||
         !Number.isFinite(mtimeMs)
       ) {
-        throw new Error("Invalid Antigravity Full stat result.");
+        throw new Error("Invalid Antigravity stat result.");
       }
       return { type, size, mtimeMs };
     },
@@ -261,15 +286,15 @@ export function createAntigravityFullFileBridge(
         throw missing();
       }
       if (result.code !== 0 || result.stdout.length > 65_536) {
-        throw new Error("Invalid or oversized Antigravity Full listing.");
+        throw new Error("Invalid or oversized Antigravity listing.");
       }
       const value: unknown = JSON.parse(result.stdout.toString("utf8"));
       if (!Array.isArray(value) || value.length > directoryLimit) {
-        throw new Error("Invalid Antigravity Full listing.");
+        throw new Error("Invalid Antigravity listing.");
       }
       return value.map((entry: unknown) => {
         if (!Array.isArray(entry) || entry.length !== 2) {
-          throw new Error("Invalid Antigravity Full directory entry.");
+          throw new Error("Invalid Antigravity directory entry.");
         }
         const [name, kind]: unknown[] = entry;
         if (
@@ -277,7 +302,7 @@ export function createAntigravityFullFileBridge(
           !safeSegment(name) ||
           (kind !== "file" && kind !== "directory")
         ) {
-          throw new Error("Invalid Antigravity Full directory entry.");
+          throw new Error("Invalid Antigravity directory entry.");
         }
         return { name, isDirectory: kind === "directory", isFile: kind === "file" };
       });
@@ -288,21 +313,21 @@ export function createAntigravityFullFileBridge(
     createFileExclusive: (input) => mutate(input, "create"),
     async remove(input) {
       if (input.recursive) {
-        throw new Error("Antigravity Full does not offer recursive removal.");
+        throw new Error("Antigravity does not offer recursive removal.");
       }
       const result = await run("remove", checkedPath(input, input.pinnedPath), [], input.signal);
       if (result.code === 2 && input.force !== false) {
         return;
       }
       if (result.code !== 0 || result.stdout.length !== 0) {
-        throw new Error("Antigravity Full removal refused or unconfirmed.");
+        throw new Error("Antigravity removal refused or unconfirmed.");
       }
     },
     async mkdirp() {
-      throw new Error("Antigravity Full does not offer standalone mkdir.");
+      throw new Error("Antigravity does not offer standalone mkdir.");
     },
     async rename() {
-      throw new Error("Antigravity Full does not offer standalone rename.");
+      throw new Error("Antigravity does not offer standalone rename.");
     },
   };
   return bridge;

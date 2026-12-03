@@ -112,9 +112,10 @@ export function resolveEmbeddedCompactionTarget(params: {
   const model = params.modelId?.trim() || params.defaultModel;
   // A locked session's creating model owns every transcript read, including
   // summaries. Compaction-specific model overrides would cross that boundary.
-  const override = params.modelSelectionLocked
-    ? undefined
-    : params.config?.agents?.defaults?.compaction?.model?.trim();
+  const override =
+    params.modelSelectionLocked || provider === "antigravity-native"
+      ? undefined
+      : params.config?.agents?.defaults?.compaction?.model?.trim();
   const assembleTarget = (targetProvider: string | undefined, targetModel: string | undefined) => {
     // A provider switch cannot inherit credentials selected for the session's
     // original provider; all target paths share that boundary.

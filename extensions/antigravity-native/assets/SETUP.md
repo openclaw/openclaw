@@ -31,11 +31,14 @@ namespace. Do not install the extension in an ordinary or shared Chrome
 profile. A login refuses to start if the pinned guard cannot respond in the
 private browser. No debugging interface or remote extension installer is used.
 
-## Guarded exec on the same Gateway
+## Ask me and Read only on the same Gateway
 
 Install the bundled tool client as a root-owned executable at
 `/usr/local/libexec/openclaw-antigravity-tools/tool-runner.py`. The Gateway and
 service use this fixed path. Install the packaged socket and per-connection service units.
+Install the bundled `full_fs.py` as a root-owned, non-writable sibling of the runner,
+and stage the pinned guest described below as `fs-safe-guest.py` in that same
+directory. Update these files and the unit together before using file tools.
 Use a separate non-login `openclaw-agy-tool` account with no supplementary
 administrative groups. Only the Gateway account belongs to the tool socket's
 `openclaw-agy-tool-connect` group. Keep the runner and vendor connector groups
@@ -50,15 +53,24 @@ profiles, executables, and runtime sockets outside those shared roots. Do not
 broaden the service's network, process, or privilege restrictions to fix a
 workspace permission error.
 
-Antigravity's initial Guarded tool surface supports foreground exec with
-Gateway approval for each command. Alternate cwd/environment, PTY, durable
-or detached exec, and other Gateway-user tools are not offered. This is not a
-separate Gateway or a change to the permissions of other runtimes.
+**Ask me** offers workspace file reads, listings, and edits through the isolated
+tool worker. File writes need the worker account's usual permissions on that
+root. Foreground commands still require one-time Gateway approval. **Read only**
+offers file reads and listings, not edits or command execution. Neither mode
+falls back to Gateway filesystem or shell access when the runner refuses an
+operation. Alternate cwd/environment, PTY, durable or detached exec, and other
+Gateway-user tools are not offered. This does not change other runtimes.
 
 Rewind and branch switching start a fresh Antigravity conversation on the next
 turn. OpenClaw supplies only the retained context on the active branch, leaving
 the discarded branch out of the new conversation. Ordinary turns on the same
 branch keep the existing native conversation.
+
+**Compact** uses the chat's enrolled Antigravity account and selected model
+once, without tools, to summarize older context. It keeps the saved messages
+and the OpenClaw chat ID. The next message starts a fresh native conversation
+using the checkpoint and recent messages. If the summary fails, neither the
+saved history nor the current native conversation changes.
 
 For a personal account, Models opens Google sign-in in your browser. Enter
 Google’s one-time code in the masked field in Models. The service gives that
@@ -86,9 +98,10 @@ A startup error names the install boundary only. Operation errors are fixed cate
 The separate Full worker is offline. The Gateway binds it only
 for an explicit, saved Antigravity Full Access opt-in on the exact chat route,
 with the workspace inside the operator export. It supplies scoped foreground
-exec and uses the same typed transport for OpenClaw’s file tools. Guarded
-continues to use its separate runner. Never fall back to a Gateway shell or
-Gateway filesystem tools on failure. No unit is automatically installed,
+exec and uses OpenClaw's typed file tools inside that export. Ask me and Read
+only use their separate runner and only their admitted workspace, not the Full
+export. Never fall back to a Gateway shell or Gateway filesystem tools on
+failure. No unit is automatically installed,
 provisioned, or activated. Do not activate it before validating the packaged
 boundary on the target Linux system.
 
@@ -159,7 +172,7 @@ refuses a readable target, nested mounts, or additional runtime entries.
 
 ### Private typed filesystem contract
 
-The worker uses the exact `GUEST_FILESYSTEM_PYTHON` export from the lockfile's
+Both workers use the exact `GUEST_FILESYSTEM_PYTHON` export from the lockfile's
 `@openclaw/fs-safe@0.28.2` for bounded reads, atomic replacement, exclusive
 create, and nonrecursive removal. For private lab provisioning, extract the
 verbatim export from a reviewed checkout's installed dependencies into a
@@ -171,8 +184,11 @@ node --input-type=module -e 'import {GUEST_FILESYSTEM_PYTHON} from "@openclaw/fs
 
 The expected SHA-256 is
 `9146f0728d2bf6e241ff60a615b5f49dd3e4b39f9bb764878f15a069290d3306`.
-Stage this file at `/usr/libexec/openclaw-agy-full/full-fs-safe-guest.py` within
-the vetted read-only image, root-owned and not writable by group or others.
+For Ask me and Read only, stage these bytes at
+`/usr/local/libexec/openclaw-antigravity-tools/fs-safe-guest.py`. For Full,
+stage them at `/usr/libexec/openclaw-agy-full/full-fs-safe-guest.py` within the
+vetted read-only image. In both placements the file must be root-owned and not
+writable by group or others.
 The worker rejects missing, mutable, substituted, or mismatched guest source;
 typed calls do not fall back to shell. The guest is not vendored in the extension
 or copied from the Gateway at runtime. Staging and upgrading this root-image

@@ -6,7 +6,6 @@ import importlib.util
 import os
 import stat
 import sys
-import time
 
 SOCKET_PATH = "/run/openclaw-agy-full/gateway.sock"
 HOST_PROJECTS = b"/srv/openclaw-agy-full/projects"
@@ -53,31 +52,9 @@ def verify_server(peer):
 def run_filesystem(args):
     kind, suffix, options = CORE.full_fs_args(args, HOST_PROJECTS)
     path = (CORE.FULL_PROJECTS + suffix).decode("utf-8")
-    header = "\0".join([kind, path, *args[2:]]).encode("utf-8")
-    data = sys.stdin.buffer.read(CORE.FULL_FS_BYTES + 1) if kind in CORE.FULL_FS_MUTATIONS else b""
-    if len(data) > CORE.FULL_FS_BYTES:
-        raise CORE.RunnerError("invocation exceeds the request limit")
-    body = CORE.FULL_FS_TAG + CORE.LENGTH.pack(len(header)) + header + data
     assert_socket()
-    with CORE.connect_client(SOCKET_PATH, verify_server) as peer:
-        peer.sendall(CORE.LENGTH.pack(len(body)) + body)
-        deadline = time.monotonic() + CORE.CLIENT_TIMEOUT
-        tag, size = CORE.FRAME.unpack(CORE.receive_exact(peer, CORE.FRAME.size, deadline))
-        if tag == b"f" and 0 < size <= 64:
-            detail = CORE.receive_exact(peer, size, deadline)
-            if detail in CORE.FIXED_ERRORS:
-                raise CORE.RunnerError(detail.decode("ascii"))
-        allowed, limit = CORE.full_fs_response(kind, options)
-        if tag != b"r" or not 1 <= size <= limit + 1:
-            raise CORE.RunnerError("invalid service response")
-        result = CORE.receive_exact(peer, size, deadline)
-        code, payload = result[0], result[1:]
-        if code not in allowed or (code != 0 and payload):
-            raise CORE.RunnerError("invalid service response")
-        if payload:
-            sys.stdout.buffer.write(payload)
-            sys.stdout.buffer.flush()
-        return code
+    return CORE.run_fs_client([kind, path, *args[2:]], kind, options,
+                              socket_path=SOCKET_PATH, verify_peer=verify_server)
 
 
 def main(args):

@@ -263,7 +263,10 @@ it("registers a fresh binding before stdin and resumes without rewriting it", as
   });
 });
 
-it("does not send a new branch to the prior generation's native cursor", async () => {
+it.for([
+  { cause: "rewind", generation: "after-rewind", compactionCount: 0 },
+  { cause: "compaction", generation: "original", compactionCount: 1 },
+])("seeds a new native cursor after $cause", async ({ generation, compactionCount }) => {
   await withFixture("context", async (wire, cwd) => {
     const route = { backend: "account", agentId: "main", profile: "profile-a", model } as const;
     let saved: (AgySessionBinding & { transcriptGeneration: string }) | undefined = {
@@ -271,7 +274,7 @@ it("does not send a new branch to the prior generation's native cursor", async (
       route,
       workspace: cwd,
       conversationId: expectedId,
-      transcriptGeneration: "before-rewind",
+      transcriptGeneration: "original",
     };
     const restoreContext = vi.fn(async () => "Retained context");
     const preparePlacement = vi.fn(async () => ({
@@ -281,12 +284,13 @@ it("does not send a new branch to the prior generation's native cursor", async (
     const options = {
       ...wire,
       sessionId: "host-session",
-      transcriptGeneration: "after-rewind",
+      transcriptGeneration: generation,
       workspace: cwd,
       route,
       catalog: { ...route, models: [{ id: model, label: "Flash Low" }] },
       store: {
         lookup: async () => saved,
+        readCompactionCount: async () => compactionCount,
         delete: async () => {
           saved = undefined;
           return true;
@@ -301,7 +305,7 @@ it("does not send a new branch to the prior generation's native cursor", async (
     expect(restoreContext).toHaveBeenCalledOnce();
     expect(options.store.registerIfAbsent).toHaveBeenCalledWith(
       "host-session",
-      expect.objectContaining({ transcriptGeneration: "after-rewind" }),
+      expect.objectContaining({ transcriptGeneration: generation, compactionCount }),
     );
   });
 });

@@ -1,10 +1,11 @@
 import { realpath } from "node:fs/promises";
 import { hasAntigravitySessionFullAccess } from "../../config/sessions/session-antigravity-full-access.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { ANTIGRAVITY_FULL_PROJECTS } from "../../infra/antigravity-full-layout.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { prepareIsolatedLocalToolRunner } from "../isolated-local-tool-runner.js";
-import { createAntigravityFullFileBridge } from "./antigravity-full-files.js";
+import { createAntigravityIsolatedFileBridge } from "./antigravity-isolated-files.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import type { AgentHarnessHostCapabilityParams } from "./host-capability-internal.types.js";
 import type {
@@ -61,20 +62,21 @@ export async function prepareIsolatedHostToolPlacement(
   options: HostToolSurfaceOptions,
   bindingOptions: ToolBindingOptions,
   localGatewayAllowed: boolean,
-  assertActive: () => void,
+  assertActive: SessionSourceAssertion,
   turnSignal?: AbortSignal,
 ) {
   assertActive();
   const { workspace, sessionRoot, permissionMode, fullAccess } = placement;
+  const readOnly = permissionMode === "read-only";
   if (
     !localGatewayAllowed ||
     !workspace ||
-    (permissionMode !== "guarded" && !fullAccess) ||
+    (!readOnly && permissionMode !== "guarded" && !fullAccess) ||
     options.sandbox?.enabled ||
     bindingOptions?.nativeLocalExecution
   ) {
     throw new AgentHarnessPreflightError(
-      "Antigravity tools require a local Gateway and a Guarded session or an explicit Antigravity Full Access selection, without sandbox or project placement.",
+      "Antigravity tools require a local Gateway and an Ask me, Read only, or explicit Antigravity Full Access session, without sandbox or project placement.",
     );
   }
   const [root, permissionRoot, runner] = await Promise.all([
@@ -85,7 +87,7 @@ export async function prepareIsolatedHostToolPlacement(
       : prepareIsolatedLocalToolRunner(guardedRunner),
   ]);
   assertActive();
-  if (!runner || (permissionRoot !== undefined && permissionRoot !== root)) {
+  if (!runner || root === "/" || (permissionRoot !== undefined && permissionRoot !== root)) {
     throw new AgentHarnessPreflightError(
       "Antigravity's isolated local tool runner or session workspace is unavailable. Ask the Gateway operator to check tool placement.",
     );
@@ -103,19 +105,22 @@ export async function prepareIsolatedHostToolPlacement(
     ...options,
     workspaceDir: root,
     cwd: root,
-    sessionPermissionPolicy: { mode: fullAccess ? "full" : "guarded", root },
+    sessionPermissionPolicy: {
+      mode: fullAccess ? "full" : readOnly ? "read-only" : "guarded",
+      root,
+    },
     toolConstructionPlan: {
-      includeShellTools: options.toolConstructionPlan?.includeShellTools ?? true,
-      includeBaseCodingTools:
-        fullAccess && options.toolConstructionPlan?.includeBaseCodingTools !== false,
+      includeShellTools: !readOnly && options.toolConstructionPlan?.includeShellTools !== false,
+      includeBaseCodingTools: options.toolConstructionPlan?.includeBaseCodingTools !== false,
       includeChannelTools: false,
       includeOpenClawTools: false,
       includePluginTools: false,
     },
   };
   const preparedBinding: NonNullable<ToolBindingOptions> = { cwd: root };
-  const fileWorkspace = fullAccess
-    ? { root, bridge: createAntigravityFullFileBridge(runner, root, assertActive, turnSignal) }
-    : undefined;
+  const fileWorkspace = {
+    root,
+    bridge: createAntigravityIsolatedFileBridge(runner, root, assertActive, turnSignal, readOnly),
+  };
   return { options: preparedOptions, bindingOptions: preparedBinding, runner, fileWorkspace };
 }

@@ -172,14 +172,8 @@ def receive_request(peer):
     head = CORE.receive_exact(peer, CORE.LENGTH.size, deadline)
     remaining = size - CORE.LENGTH.size
     if head == CORE.FULL_FS_TAG:
-        if remaining <= CORE.LENGTH.size:
-            raise CORE.RunnerError("invalid invocation")
-        header_size, = CORE.LENGTH.unpack(CORE.receive_exact(peer, CORE.LENGTH.size, deadline))
-        data_size = remaining - CORE.LENGTH.size - header_size
-        if not 0 < header_size <= CORE.FULL_FS_HEADER or not 0 <= data_size <= CORE.FULL_FS_BYTES:
-            raise CORE.RunnerError("invalid invocation")
-        header = CORE.receive_exact(peer, header_size, deadline)
-        kind, suffix, options = CORE.full_fs_args(header.decode("utf-8", "strict").split("\0"), PROJECTS)
+        fields, data_size = CORE.receive_fs_body(peer, remaining, deadline)
+        kind, suffix, options = CORE.full_fs_args(fields, PROJECTS)
         if data_size and kind not in CORE.FULL_FS_MUTATIONS:
             raise CORE.RunnerError("invalid invocation")
         return kind, suffix, options, CORE.receive_exact(peer, data_size, deadline)

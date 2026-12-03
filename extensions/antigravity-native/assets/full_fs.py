@@ -1,4 +1,4 @@
-"""Full worker adapter, never imported by the host client."""
+"""Isolated filesystem worker adapter, never imported by a host client."""
 
 import contextlib
 import errno
@@ -33,8 +33,8 @@ except OSError as error:
 """
 
 
-def read_guest():
-    fd = os.open(GUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+def read_guest(path=GUEST):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
@@ -46,7 +46,7 @@ def read_guest():
 def pinned_dir(root, segments, *, allow_missing=False):
     # Metadata and bounded enumeration do not use the guest's unbounded
     # readdir. Use the same no-follow descriptor walk as the stock guest.
-    fd = os.open(root, DIR_FLAGS)
+    fd = os.dup(root) if isinstance(root, int) else os.open(root, DIR_FLAGS)
     try:
         for name in segments:
             try:
@@ -105,13 +105,16 @@ def run(kind, suffix, options, data, *, projects, guest, output_limit, valid_seg
 
     # These are the same positional arguments as buildPinnedMutationArgs.
     operation = "read" if kind == "search" else kind
-    args = [operation, os.fsdecode(projects), "/".join(parts[:-1]), parts[-1]]
+    inherited = isinstance(projects, int)
+    root = f"/proc/self/fd/{projects}/." if inherited else os.fsdecode(projects)
+    args = [operation, root, "/".join(parts[:-1]), parts[-1]]
     args.extend(["0", "0"] if kind == "remove" else [str(options[0])])
     stdin = {"input": data} if kind in ("create", "write") else {"stdin": subprocess.DEVNULL}
     result = subprocess.run(
         ["/usr/bin/python3", "-I", "-S", "-B", "-c", GUEST_ENTRY, source, *args],
         **stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", close_fds=True,
-        timeout=timeout, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+        pass_fds=(projects,) if inherited else (), timeout=timeout,
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
     )
     if result.returncode:
         return result.returncode, b""  # In particular, discard any partial read.

@@ -56,6 +56,8 @@ export type SessionPreparedCompactionInput = Omit<
     | {
         kind: "finalize";
         reportingBudget?: PreparedCompactionPlan["requestBudget"];
+        /** A native text transport's retained-context byte limit, before its next prompt. */
+        maxRetainedContextBytes?: number;
         version: SessionTranscriptContextVersion;
         retainedSequences: number[];
         summary: CompactionResult;

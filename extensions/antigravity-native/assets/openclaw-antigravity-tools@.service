@@ -9,7 +9,7 @@ Group=openclaw-agy-tool
 # setpriv bootstrap can clear the list; it drops both capabilities before Python.
 AmbientCapabilities=CAP_SETGID CAP_SETPCAP
 CapabilityBoundingSet=CAP_SETGID CAP_SETPCAP
-ExecStart=/usr/bin/setpriv --clear-groups --ambient-caps=-all --inh-caps=-all --bounding-set=-all /usr/bin/env -i /usr/bin/python3 -I /usr/local/libexec/openclaw-antigravity-tools/tool-runner.py --serve
+ExecStart=/usr/bin/setpriv --clear-groups --ambient-caps=-all --inh-caps=-all --bounding-set=-all /usr/bin/env -i /usr/bin/python3 -ISB /usr/local/libexec/openclaw-antigravity-tools/tool-runner.py --serve
 WorkingDirectory=/
 StandardInput=socket
 StandardOutput=null

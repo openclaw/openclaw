@@ -368,7 +368,12 @@ export type AgentHarnessCompactParams<Version extends 1 | 2 = 1> = Version exten
   ? LegacyAgentHarnessCompactParams & {
       hostCapabilities: Readonly<
         Pick<AgentHarnessHostCapabilities, "kind" | "version" | "assertActive"> &
-          Required<Pick<AgentHarnessHostCapabilities, "retainSourceAuthority">>
+          Required<Pick<AgentHarnessHostCapabilities, "retainSourceAuthority">> & {
+            /** Summarize an exact host-selected chat window without owning transcript writes. */
+            compactTranscript?: (
+              summarize: import("./transcript-checkpoint.js").SummarizeHarnessCheckpoint,
+            ) => Promise<AgentHarnessCompactResult>;
+          }
       >;
     }
   : LegacyAgentHarnessCompactParams;

@@ -1,8 +1,9 @@
 #!/usr/bin/python3 -I
 """Exercise the exact runner with synthetic peers, without installing the units.
 
-Run with /usr/bin/python3 -I tool-runner.test.py on Linux with subordinate IDs,
-rootless Podman (namespace bootstrap only), libseccomp, and a delegated cgroup v2.
+Run with /usr/bin/python3 -I tool-runner.test.py [fs-safe-guest.py] on Linux with
+subordinate IDs, rootless Podman, libseccomp, and a delegated cgroup v2. Supply
+the exact locked guest asset to exercise the workspace file transport too.
 """
 
 import ctypes
@@ -50,16 +51,20 @@ def load_filter():
     assert seccomp.seccomp_load(ctx) == 0
 
 
-def invoke(listener, workspace, command, *, cancel=False):
+def invoke(listener, arguments, *, payload=None, cancel=False):
     unit = cgroup() / ("agy-synthetic-" + uuid.uuid4().hex)
     unit.mkdir()
     client = worker = None
     try:
-        client = subprocess.Popen(
-            [RUNNER, "--", workspace, command],
-            cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env={**ENV, "SYNTHETIC_GATEWAY_ENV": "not-for-tool"},
-        )
+        with tempfile.TemporaryFile() as request:
+            if payload is not None:
+                request.write(payload)
+                request.seek(0)
+            client = subprocess.Popen(
+                [RUNNER, *arguments], cwd="/", stdin=request,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={**ENV, "SYNTHETIC_GATEWAY_ENV": "not-for-tool"},
+            )
         with listener.accept()[0] as peer:
             def enter_unit():
                 (unit / "cgroup.procs").write_text(str(os.getpid()))
@@ -70,7 +75,7 @@ def invoke(listener, workspace, command, *, cancel=False):
                  "--inh-caps", "+setgid,+setpcap", "--ambient-caps", "+setgid,+setpcap",
                  "--no-new-privs",
                  SETPRIV, "--clear-groups", "--ambient-caps=-all", "--inh-caps=-all",
-                 "--bounding-set=-all", "/usr/bin/env", "-i", PYTHON, "-I", RUNNER, "--serve"],
+                 "--bounding-set=-all", "/usr/bin/env", "-i", PYTHON, "-ISB", RUNNER, "--serve"],
                 stdin=peer, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 cwd="/", env={**ENV, "SYNTHETIC_SERVICE_ENV": "not-for-tool"}, preexec_fn=enter_unit,
             )
@@ -108,13 +113,16 @@ def invoke(listener, workspace, command, *, cancel=False):
         unit.rmdir()
 
 
-def fixture():
+def fixture(guest=None):
     assert os.getuid() == 0
-    for mountpoint in ("/run", "/tmp"):
-        subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "mode=1777", "tmpfs", mountpoint],
+    for mountpoint, mode in (("/run", "755"), ("/tmp", "1777")):
+        subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", f"mode={mode}", "tmpfs", mountpoint],
                        check=True)
     shutil.copyfile(HERE / "tool-runner.py", RUNNER)
     RUNNER.chmod(0o755)
+    if guest:
+        shutil.copyfile(HERE / "full_fs.py", RUNNER.with_name("full_fs.py"))
+        shutil.copyfile(guest, RUNNER.with_name("fs-safe-guest.py"))
     workspace = Path("/run/approved workspace")
     workspace.mkdir(mode=0o700)
     os.chown(workspace, TOOL, TOOL)
@@ -170,28 +178,55 @@ for family in (socket.AF_UNIX, socket.AF_INET):
             printf written > output
             exit 23
         '''
-        success = invoke(listener, workspace, command)
+        success = invoke(listener, ("--", workspace, command))
         assert success == (23, b"literal ; $(false)" + bytes([10]), bytes([255])), success
         assert (workspace / "output").read_text() == "written"
         assert (workspace / "output").stat().st_uid == TOOL
-        rejected = invoke(listener, Path("/run/workspace-link"), "exit 0")
+        rejected = invoke(listener, ("--", Path("/run/workspace-link"), "exit 0"))
         assert rejected[0] == 125 and b"workspace unavailable" in rejected[2], rejected
-        overflow = invoke(listener, workspace, "/usr/bin/head -c 1048577 /dev/zero")
+        overflow = invoke(listener, ("--", workspace, "/usr/bin/head -c 1048577 /dev/zero"))
         assert overflow[0] == 125 and len(overflow[1]) <= 1048576
         assert b"output limit exceeded" in overflow[2], overflow[2]
-        cancel = invoke(listener, workspace,
-                        "/usr/bin/setsid /bin/sh -c 'echo ready; exec /usr/bin/sleep 99' & wait",
+        cancel = invoke(listener, ("--", workspace,
+                        "/usr/bin/setsid /bin/sh -c 'echo ready; exec /usr/bin/sleep 99' & wait"),
                         cancel=True)
         assert cancel[0] == -9, cancel
+        if guest:
+            rw = ("--workspace-files", workspace)
+            ro = ("--workspace-read-only", workspace)
+            evidence = workspace / "notes.txt"
+            assert invoke(listener, (*rw, "write", evidence, "0"), payload=b"line1\nneedle\n") == (0, b"", b"")
+            assert evidence.stat().st_uid == TOOL
+            assert invoke(listener, (*ro, "read", evidence, "256")) == (0, b"line1\nneedle\n", b"")
+            assert invoke(listener, (*ro, "search", evidence, "256", "4", "needle")) == (0, b"[2]", b"")
+            listing = invoke(listener, (*ro, "list", workspace, "64"))
+            assert listing == (0, b'[["notes.txt","file"],["output","file"]]', b""), listing
+            outside = Path("/run/outside.txt")
+            outside.write_text("must not be read")
+            alias = workspace / "alias"
+            alias.symlink_to(outside)
+            refused = invoke(listener, (*ro, "read", alias, "256"))
+            assert refused[0] == 125 and refused[1] == b"", refused
+            hardlink = workspace / "hardlink"
+            os.link(outside, hardlink)
+            refused = invoke(listener, (*ro, "read", hardlink, "256"))
+            assert refused[0] == 125 and refused[1] == b"", refused
+            refused = invoke(listener, ("--workspace-read-only", "/run/workspace-link", "list",
+                                        "/run/workspace-link", "64"))
+            assert refused[0] == 125 and refused[1] == b"", refused
+            refused = subprocess.run([RUNNER, *ro, "write", evidence, "0"], input=b"tampered",
+                                     capture_output=True, timeout=5, env=ENV)
+            assert refused.returncode == 125 and evidence.read_bytes() == b"line1\nneedle\n", refused
     uid_map = [list(map(int, line.split())) for line in Path("/proc/self/uid_map").read_text().splitlines()]
     print(json.dumps({"forwarded_exit": 23, "tool_namespace_uid": TOOL, "stdout_stderr_exact": True,
                       "cwd_and_workspace_write": True, "noncanonical_cwd_refused": True,
                       "no_host_env_or_broker_sockets": True, "connector_dac_denied_other_roles": True,
                       "uid_map": uid_map, "output_limit": 1048576,
-                      "client_sigkill_ends_worker_and_fixture_cgroup": True}))
+                      "client_sigkill_ends_worker_and_fixture_cgroup": True,
+                      "typed_workspace_fixture": guest is not None}))
 
 
-def rootless():
+def rootless(guest=None):
     gateway_uid = os.getuid()
     assert gateway_uid != 0
     owner = pwd.getpwuid(gateway_uid).pw_name
@@ -211,7 +246,8 @@ def rootless():
         try:
             result = subprocess.check_output(
                 [*podman, "unshare", "/usr/bin/unshare", "--mount", "--net", "--fork", PYTHON, "-I",
-                 __file__, "fixture"], env=env, timeout=60, text=True,
+                 __file__, "fixture", *([str(Path(guest).resolve())] if guest else [])],
+                env=env, timeout=60, text=True,
             )
             receipt = json.loads(result)
             assert receipt["uid_map"][0] == [0, gateway_uid, 1]
@@ -224,4 +260,7 @@ def rootless():
 
 
 if __name__ == "__main__":
-    fixture() if sys.argv[1:] == ["fixture"] else rootless()
+    if sys.argv[1:2] == ["fixture"]:
+        fixture(*sys.argv[2:])
+    else:
+        rootless(*sys.argv[1:])

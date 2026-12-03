@@ -13,6 +13,7 @@ import {
   readSessionMessageIdentity,
   sameAssistantPersistenceReceipt,
   type SessionMessageIdentity,
+  type SessionProjectionEntry,
 } from "./session-projection-message-identity.js";
 
 const contentIdentityEncoder = new TextEncoder();
@@ -185,6 +186,38 @@ export function hasSessionProjectionAcceptedFinal(
     (run.acceptedFinalMessageIdentities?.includes(identity) ||
       readSessionProjectionFinalMessageIdentity(run.message) === identity),
   );
+}
+
+/** Promote one unkeyed lifecycle preview to its equal, same-run Gateway delivery. */
+export function findGatewayDeliveryPreview(
+  incoming: SessionProjectionEntry,
+  entries: readonly SessionProjectionEntry[],
+  runId: string,
+  run: TerminalProjectionRun | undefined,
+): SessionProjectionEntry | undefined {
+  const message = readRecord(incoming.message);
+  if (
+    incoming.identity?.role !== "assistant" ||
+    incoming.identity.isImported ||
+    incoming.identity.idempotencyKey !== runId ||
+    message?.provider !== "openclaw" ||
+    message.model !== "gateway-injected" ||
+    message.stopReason !== "stop"
+  ) {
+    return undefined;
+  }
+  const content = readFinalContentIdentity(incoming.message);
+  if (!content || !run || readFinalContentIdentity(run.message) !== content) {
+    return undefined;
+  }
+  const previews = entries.filter(
+    (entry) =>
+      entry.identity?.runId === runId &&
+      !entry.identity.isImported &&
+      entry.identity.idempotencyKey === null &&
+      isUnsequencedLiveTerminal(entry, run),
+  );
+  return previews.length === 1 ? previews[0] : undefined;
 }
 
 /** Match an unsequenced live terminal to exactly one durable same-run terminal row. */

@@ -4,6 +4,7 @@ import { asNullableRecord as readRecord } from "@openclaw/normalization-core/rec
 import { normalizeNullableString as readNonemptyString } from "@openclaw/normalization-core/string-coerce";
 import {
   canRecoverSessionProjectionFinal,
+  findGatewayDeliveryPreview,
   hasSessionProjectionAcceptedFinal,
   findUniqueSnapshotTerminalMatch,
   isUnsequencedLiveTerminal,
@@ -351,9 +352,18 @@ export function projectLiveSessionMessage(
     return state;
   }
   const matches = state.entries.filter((entry) => entryMatches(entry, incoming));
+  const deliveryRunId = normalizeSessionProjectionRunId(envelope?.runId);
   const existing =
     matches.find((entry) => sameTranscriptIdentity(entry.identity, incoming.identity)) ??
-    (matches.length === 1 ? matches[0] : undefined);
+    (matches.length === 1 ? matches[0] : undefined) ??
+    (matches.length === 0 && deliveryRunId
+      ? findGatewayDeliveryPreview(
+          incoming,
+          state.entries,
+          deliveryRunId,
+          state.runs[deliveryRunId],
+        )
+      : undefined);
   if (
     existing &&
     !sameTranscriptIdentity(existing.identity, incoming.identity) &&
