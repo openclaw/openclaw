@@ -245,6 +245,31 @@ it("carries the update ID when an update coalesces into a scheduled restart", as
   );
 });
 
+it.each([500, 1500])(
+  "does not guess the update ID when two runs coalesce at %i ms",
+  async (delayMs) => {
+    vi.useFakeTimers();
+    const emitRestart = vi.fn(() => ({ status: "failed" as const }));
+    const first = scheduleGatewayRestart({
+      delayMs: 1000,
+      reason: "update.run",
+      updateRunId: "f26dc4be-a0cb-43f9-a051-c33cab975ac4",
+      emitHooks: { emitRestart },
+    });
+    const second = scheduleGatewayRestart({
+      delayMs,
+      reason: "update.auto",
+      updateRunId: "a9458928-40de-4a4b-beca-da9949de1cf8",
+      emitHooks: { emitRestart },
+    });
+    await vi.advanceTimersByTimeAsync(Math.min(first.delayMs, second.delayMs));
+    expect(emitRestart).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.not.objectContaining({ updateRunId: expect.any(String) }),
+    );
+  },
+);
+
 it("retires live recovery after a scheduled custom emission fails", async () => {
   vi.useFakeTimers();
   const afterEmitFailed = vi.fn();

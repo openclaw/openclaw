@@ -105,8 +105,8 @@ export class PendingGatewayRestart {
   readonly #requests: GatewayRestartRequest[] = [];
   emitHooks: GatewayRestartRequest | undefined;
   sessionKey: string | undefined;
-  // Correlates the restart with the accepted update run; one cycle keeps the latest.
-  updateRunId: string | undefined;
+  // Correlates the restart with its update run; null when distinct runs coalesced.
+  updateRunId: GatewayRestartIntent["updateRunId"];
 
   admit(hooks: RestartEmitHooks | undefined): GatewayRestartRequest {
     const request = new GatewayRestartRequest(hooks);

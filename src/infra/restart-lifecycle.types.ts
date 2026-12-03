@@ -1,7 +1,7 @@
 export type GatewayRestartIntent = {
   reason?: string;
-  // Process-local correlation for an accepted update restart.
-  updateRunId?: string;
+  // Process-local correlation. Null means distinct update runs coalesced.
+  updateRunId?: string | null;
   force?: boolean;
   waitMs?: number;
   // Process-local only: a native worker wedge cannot recover in the same process.
