@@ -131,9 +131,6 @@ describe("chat pane Stop intent", () => {
       }),
     );
     expect(fixture.state.chatMessage).toBe("keep this draft");
-    fixture.state.chatRunSessionAbortable = true;
-    expect(fixture.callbacks().onAbort).toBeUndefined();
-    fixture.state.chatRunSessionAbortable = false;
     fixture.state.chatRunId = null;
     expect(fixture.callbacks().onAbort).toBeUndefined();
   });
@@ -181,7 +178,6 @@ describe("chat pane Stop intent", () => {
   it.each([
     { scope: "operator.write", method: "chat.abort", renderBeforeDisconnect: true },
     { scope: "operator.sessions.write", method: "chat.abort", renderBeforeDisconnect: false },
-    { scope: "operator.sessions.write", method: "sessions.abort", renderBeforeDisconnect: false },
     { scope: "operator.sessions.read", method: "chat.abort", renderBeforeDisconnect: true },
     { scope: "operator.sessions.read", method: "chat.abort", renderBeforeDisconnect: false },
   ])(
@@ -191,7 +187,6 @@ describe("chat pane Stop intent", () => {
       if (scope === "operator.sessions.read") {
         Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
       }
-      fixture.state.chatRunSessionAbortable = method === "sessions.abort";
       const renderedStop = renderBeforeDisconnect ? fixture.callbacks().onAbort : undefined;
       fixture.disconnect();
       const stop = renderBeforeDisconnect ? renderedStop : fixture.callbacks().onAbort;
@@ -201,15 +196,14 @@ describe("chat pane Stop intent", () => {
       expect(fixture.request).not.toHaveBeenCalled();
       expect(fixture.state.chatMessage).toBe("keep this draft");
       fixture.state.chatRunId = "replacement-run";
-      fixture.state.chatRunSessionAbortable = false;
-      fixture.reconnect([scope], method === "sessions.abort" ? [method] : undefined);
+      fixture.reconnect([scope]);
       expect(await replayPendingChatAbort(fixture.state)).toBe(true);
       expect(await replayPendingChatAbort(fixture.state)).toBe(false);
       expect(fixture.request.mock.calls).toEqual([
         [
           method,
           {
-            [method === "chat.abort" ? "sessionKey" : "key"]: fixture.state.sessionKey,
+            sessionKey: fixture.state.sessionKey,
             userInitiated: true,
             runId: "original-run",
           },

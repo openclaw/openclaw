@@ -340,8 +340,7 @@ allowing unchanged metadata writes to drift. Explicit Doctor shared-state
 repair rebuilds all derived totals
 atomically, preserving event JSON text, identifiers, timestamps, and sequence.
 Repair does not prune history. The next ordinary session write applies the
-existing caps and eviction order, so corrected Unicode history may trim sooner
-and use transcript fallback when loaded.
+existing caps and eviction order, so corrected Unicode history may trim sooner.
 
 Normal runtime opens and automatic startup schema preparation leave existing
 accounting columns unchanged, including after the application version changes. If

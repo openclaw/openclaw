@@ -13,13 +13,18 @@ import type {
   ProviderAuthMethod,
   ProviderAuthResult,
 } from "openclaw/plugin-sdk/plugin-entry";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { createPluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-store-runtime";
 import {
   buildOauthProviderAuthResult,
   generatePkceVerifierChallenge,
   ProviderAuthFailure,
   type OAuthCredential,
 } from "openclaw/plugin-sdk/provider-auth";
-import { startProviderOAuthLoopbackCallbackServer } from "openclaw/plugin-sdk/provider-auth-runtime";
+import {
+  startProviderOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
+} from "openclaw/plugin-sdk/provider-auth-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   createOAuthRefreshError,
@@ -29,7 +34,7 @@ import {
   readOAuthRefreshErrorReason,
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
-import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
@@ -54,6 +59,9 @@ const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
 const GOOGLE_PLAN_CONNECTIONS_URL = "https://myaccount.google.com/connections";
 const SIGN_IN_NOTE =
   'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
+// Google shows this page, and never redirects, for an account the plan sign-in does not serve.
+const ACCESS_BLOCKED_NOTE =
+  'If Google shows an "Access blocked" page for this app, this Google account is not enabled for the Google AI Ultra plan sign-in yet: close that page and choose "Gemini API key" instead.';
 const PASTE_NOTE =
   "After you select Continue, the browser opens a 127.0.0.1 page that can't load. That is expected: copy that page's full address and paste it here.";
 const PASTE_PROMPT = "Paste the address of the page that can't load";
@@ -260,18 +268,21 @@ async function exchangeCode(
     },
     ctx.signal,
   );
-  if (!hasPlanScope(token.scope)) {
-    throw new ProviderAuthFailure("scope_missing", {
-      providerDetail:
-        'Google sign-in finished without the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
-    });
-  }
-  if (!token.refresh) {
-    throw new ProviderAuthFailure("grant_rejected", {
-      providerDetail: "Google returned no refresh token for this sign-in.",
-    });
+  if (!hasPlanScope(token.scope) || !token.refresh) {
+    // Google remembers a partial grant and can skip its consent screen next time, so the
+    // next sign-in asks for consent again (Google: omit prompt unless the grant came back short).
+    await withReconsentStore(ctx, "save", (store) => store.register(RECONSENT_KEY, {}));
+    throw hasPlanScope(token.scope)
+      ? new ProviderAuthFailure("grant_rejected", {
+          providerDetail: "Google returned no refresh token for this sign-in.",
+        })
+      : new ProviderAuthFailure("scope_missing", {
+          providerDetail:
+            'Google sign-in finished without the Gemini permission. When you sign in again, keep "Use your Google Account to access generative AI capabilities" checked.',
+        });
   }
   const { sub, email } = readIdentity(token.idToken, attempt.nonce);
+  await withReconsentStore(ctx, "clear", (store) => store.delete(RECONSENT_KEY));
   // Signing in again keeps the account's existing profile (multi-account by Google `sub`).
   const existing = ctx.existingProfiles?.find(
     ({ credential }) =>
@@ -306,11 +317,38 @@ async function exchangeCode(
   });
 }
 
+// One machine-local fact: the last sign-in came back short, so the next one asks for consent.
+// No account hint: an install can hold several Google accounts.
+const RECONSENT_KEY = "next-sign-in";
+const reconsentLog = createSubsystemLogger("google/plan-sign-in");
+// Best effort: sign-in never fails on this flag; without it the next sign-in skips forced consent.
+async function withReconsentStore<T>(
+  ctx: Pick<ProviderAuthContext, "env">,
+  action: string,
+  use: (store: PluginStateKeyedStore<Record<string, never>>) => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await use(
+      createPluginStateKeyedStore<Record<string, never>>("google", {
+        namespace: "plan-reconsent",
+        maxEntries: 1,
+        env: ctx.env,
+      }),
+    );
+  } catch (error) {
+    reconsentLog.warn(
+      `Could not ${action} the Google plan re-consent flag: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return undefined;
+  }
+}
+
 function buildAuthorizeUrl(params: {
   challenge: string;
   state: string;
   nonce: string;
   redirectUri: string;
+  reconsent: boolean;
 }) {
   return `${AUTH_URL}?${new URLSearchParams({
     client_id: CLIENT_ID,
@@ -321,6 +359,7 @@ function buildAuthorizeUrl(params: {
     code_challenge_method: "S256",
     state: params.state,
     nonce: params.nonce,
+    ...(params.reconsent ? { prompt: "consent" } : {}),
   })}`;
 }
 
@@ -342,8 +381,10 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   const { verifier, challenge } = generatePkceVerifierChallenge();
   const state = generateOAuthState();
   const nonce = generateOAuthState();
+  const reconsent =
+    (await withReconsentStore(ctx, "read", (store) => store.lookup(RECONSENT_KEY))) !== undefined;
   const authorizeUrl = (redirectUri: string) =>
-    buildAuthorizeUrl({ challenge, state, nonce, redirectUri });
+    buildAuthorizeUrl({ challenge, state, nonce, redirectUri, reconsent });
   const chatLogin =
     ctx.isRemote && ctx.oauth.authorize !== undefined && ctx.prompter.openUrl === undefined;
 
@@ -374,16 +415,13 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
   }
 
   // Google needs a loopback redirect. Locally a busy 8787 falls back to a free port; a remote
-  // host keeps 8787 so the SSH hint stays stable, and the paste step covers a busy port.
+  // host keeps 8787 so the SSH hint stays stable. The paste step covers a port that stays busy.
   let server: Awaited<ReturnType<typeof startLoopback>> | undefined;
   try {
     server = await startLoopback(LOOPBACK_PORT, state, ctx);
-  } catch (error) {
+  } catch {
     ctx.signal?.throwIfAborted();
     server = ctx.isRemote ? undefined : await startLoopback(0, state, ctx).catch(() => undefined);
-    if (!server && !ctx.isRemote) {
-      throw error;
-    }
   }
   const redirectUri = server?.redirectUrl ?? `http://127.0.0.1:${LOOPBACK_PORT}/oauth2callback`;
   const port = new URL(redirectUri).port;
@@ -392,18 +430,19 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
       chatLogin
         ? 'Keep "Use your Google Account to access generative AI capabilities" checked. After you allow access, the browser shows a page that can\'t load. That is expected.'
         : SIGN_IN_NOTE,
+      chatLogin
+        ? "Send that page's full address (it starts with http://127.0.0.1:8787) here."
+        : PASTE_NOTE,
       ...(ctx.isRemote
         ? [
-            chatLogin
-              ? "Send that page's full address (it starts with http://127.0.0.1:8787) here."
-              : PASTE_NOTE,
             `Or finish without pasting: on the computer with the browser, run ssh -L ${port}:127.0.0.1:${port} <this host> before you open the link.`,
           ]
         : []),
+      ACCESS_BLOCKED_NOTE,
     ].join("\n"),
     "Sign in with Google (AI Ultra)",
   );
-  const progress = ctx.prompter.progress("Starting Google sign-in…");
+  let progress = ctx.prompter.progress("Starting Google sign-in…");
   const pasteAbort = new AbortController();
   const url = authorizeUrl(redirectUri);
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, pasteAbort.signal]) : pasteAbort.signal;
@@ -425,17 +464,8 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     spin: progress,
     openUrl: ctx.openUrl,
     localBrowserMessage: "Complete sign-in in your browser…",
-    manualPromptMessage: PASTE_PROMPT,
-    manualPromptSignal: ctx.signal
-      ? AbortSignal.any([ctx.signal, pasteAbort.signal])
-      : pasteAbort.signal,
+    manualPromptSignal: signal,
   });
-  const pasted = async () =>
-    chatPaste ??
-    parseOAuthAuthorizationInput(await handlers.onPrompt({ message: PASTE_PROMPT }), {
-      state,
-      signInUrl: url,
-    }).code;
   try {
     const relay =
       ctx.isRemote && ctx.nodes
@@ -459,48 +489,65 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     } else {
       await withOAuthLoginAbort(handlers.onAuth({ url }), signal);
     }
-    const listened = server?.waitForCallback().then((callback) => {
-      if (callback.type === "oauth_error") {
-        return parseOAuthAuthorizationInput(`?error=${encodeURIComponent(callback.error)}`, {
-          state,
-        }).code;
-      }
-      return callback.code;
-    });
-    let code: string;
-    if (ctx.isRemote) {
-      // A browser on this host, an SSH tunnel or a paste: the first valid answer wins. The
-      // person's cancel at the prompt ends every wait at once; other paste failures leave the
-      // listener and the relay answering.
-      const paste = pasted().catch((error: unknown) => {
-        if (error instanceof WizardCancelledError) {
-          pasteAbort.abort(error);
-        }
-        throw error;
-      });
-      const answers = [paste, ...(listened ? [listened] : []), ...(relay ? [relay] : [])];
-      code = await withOAuthLoginAbort(
-        Promise.any(answers).catch((error: unknown) => {
-          throw error instanceof AggregateError ? error.errors[0] : error;
-        }),
-        signal,
-      ).catch((error: unknown) => {
-        throw pasteAbort.signal.reason instanceof WizardCancelledError
-          ? pasteAbort.signal.reason
-          : error;
-      });
-    } else if (listened) {
-      code = await listened.catch(() => {
-        ctx.signal?.throwIfAborted();
-        progress.update("The browser did not return to OpenClaw; paste the address after sign-in.");
-        return pasted();
-      });
-    } else {
-      code = await pasted();
-    }
+    // A browser on this host, an SSH tunnel, a paste or a paired computer: the first answer
+    // wins. The person's cancel at the prompt ends every wait; a failed relay leaves the others.
+    const redirect = waitForOAuthRedirect({
+      server,
+      paste: chatPaste
+        ? () => chatPaste
+        : async (pasteSignal) => {
+            // Google's "Access blocked" page never redirects. Its address has no code, so the
+            // prompt accepts it here and the sign-in ends with the API-key step instead.
+            const accessBlocked = (value: string) => {
+              const page = URL.parse(value.trim().replace(/^["'`]|["'`]$/g, ""));
+              return (
+                page?.hostname === "accounts.google.com" &&
+                page.pathname.startsWith("/signin/oauth/error")
+              );
+            };
+            const input = await ctx.prompter.text({
+              message: PASTE_PROMPT,
+              placeholder: `${redirectUri}?code=...&state=...`,
+              signal: pasteSignal,
+              validate: (value) => {
+                if (accessBlocked(value)) {
+                  return undefined;
+                }
+                try {
+                  parseOAuthAuthorizationInput(value, { state, signInUrl: url });
+                  return undefined;
+                } catch (error) {
+                  return error instanceof Error ? error.message : String(error);
+                }
+              },
+            });
+            if (accessBlocked(input)) {
+              // Restart recovery. The CLI's start-again command offers "Gemini API key"; in the
+              // Models dialog, restart reruns this sign-in and Close leads back to that choice.
+              throw new ProviderAuthFailure("grant_rejected", {
+                providerDetail: ACCESS_BLOCKED_NOTE,
+              });
+            }
+            return input;
+          },
+      expectedState: state,
+      signInUrl: url,
+      signal,
+    }).then((callback) =>
+      callback.type === "oauth_error"
+        ? parseOAuthAuthorizationInput(`?error=${encodeURIComponent(callback.error)}`, { state })
+            .code
+        : callback.code,
+    );
+    const code = await withOAuthLoginAbort(
+      relay ? Promise.race([redirect, relay.catch(() => new Promise<never>(() => {}))]) : redirect,
+      signal,
+    );
     pasteAbort.abort();
     await server?.close();
-    progress.update("Connecting your Google AI Ultra plan…");
+    // The link step ended the first progress line before the paste prompt opened.
+    progress.stop();
+    progress = ctx.prompter.progress("Connecting your Google AI Ultra plan…");
     const result = await exchangeCode(ctx, { code, verifier, redirectUri, nonce });
     const email = result.profiles[0]?.credential.email;
     progress.stop(connectedMessage(email));

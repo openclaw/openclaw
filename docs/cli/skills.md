@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/library/workshop)"
+summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/lint/library/workshop)"
 read_when:
   - You want to see which skills are available and ready to run
   - You want to search ClawHub or install skills from ClawHub, Git, or local directories
@@ -67,6 +67,7 @@ openclaw skills info <name> --agent <id>
 openclaw skills check
 openclaw skills check --agent <id>
 openclaw skills check --json
+openclaw skills lint
 openclaw skills workshop list
 openclaw skills workshop changes --limit 20
 openclaw skills workshop show <name>
@@ -216,6 +217,40 @@ substituted. Older servers may omit `security.scannerReports` entirely. `verify`
 reads the stored scan and does not start another scan. Verification responses
 can be up to 64 MiB; larger responses fail explicitly without printing partial
 reports. Other ClawHub JSON requests retain their 16 MiB limit.
+
+## Check an agent's skill references
+
+Run `openclaw skills lint --agent <id>` on the host that holds the agent's
+skills. With no `--agent`, the command uses the workspace agent or configured
+default. It inspects the local file-backed catalog, including Workshop,
+managed, bundled, plugin, personal, extra and workspace skills, using the
+agent's eligibility rules and source precedence. A directory argument adds that
+execution workspace's skills and source files. Discovery works outside Git.
+
+Each finding includes the skill file, its authored line number and the missing
+target. Use `--json` for the skill name and machine-readable report. Findings
+produce exit code 1. Lint reads local files without refreshing the Gateway,
+publishing plugin links or changing the skills.
+
+The Control UI runs the same check when it loads Skills: a skill that points to
+files that don't exist shows **Broken links** instead of **Ready**, the
+Installed shelf counts them, and Settings > Skills can filter for them. Run the
+command to list every missing file. The skill page shows the first missing file and
+line. If you can start a chat and send messages, **Fix in chat** opens a separate
+chat for the selected agent with an unsent repair request. Your other drafts stay intact.
+
+Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
+folder advertised by the loader. For a symlinked skill, `../review/SKILL.md`
+can name a sibling beside the installed link or beside its physical target.
+Markdown links ignore URL fragments; a `#` in a literal path is part of the filename.
+A named reference such as “`review`’s `scripts/check.sh`” uses that catalog skill's folder.
+Bare paths without `./`, such as `referencez/gone.md`, are not checked unless
+they name a known source tree or skill resource directory, or explicitly name the owning skill.
+Unanchored source paths such as
+`src/gateway/server.ts` can also refer to the skill's checkout, the selected project, or the
+OpenClaw installation. A path marked `(repo checkout)` uses those source roots too.
+Fenced examples, external URLs and anchor-only links
+are skipped.
 
 ## Release trust
 

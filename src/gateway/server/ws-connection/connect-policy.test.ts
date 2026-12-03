@@ -138,12 +138,11 @@ describe("ws connect policy", () => {
   });
 
   test("auth.mode=none skips pairing for operator control-ui only", () => {
-    // Control UI + operator + auth.mode=none: skip pairing (the fix for #42931)
+    // Control UI + operator + auth.mode=none: skip pairing
     expectSkipPairing({ isControlUi: true, role: "operator", authMode: "none" }, "auth-none");
     // Control UI + node role + auth.mode=none: still require pairing
     expectSkipPairing({ isControlUi: true, role: "node", authMode: "none" }, null);
     // Non-Control-UI + operator + auth.mode=none: still require pairing
-    // (prevents #43478 regression where ALL clients bypassed pairing)
     expectSkipPairing({ role: "operator", authMode: "none" }, null);
     // Control UI + operator + auth.mode=shared-key: no change
     expectSkipPairing({ isControlUi: true, role: "operator", authMode: "shared-key" }, null);
