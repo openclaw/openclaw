@@ -42,7 +42,7 @@ import "./app-sidebar.tsx";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
 
 const hint = "No active sessions match this filter";
-const pagination = ".sidebar-session-pagination--roster button";
+const pagination = ".sidebar-session-pagination__button";
 type Roster = Awaited<ReturnType<typeof mountRoster>>;
 
 async function expectHint(sidebar: Roster["sidebar"], visible = false) {
@@ -296,8 +296,14 @@ describe("sidebar session feedback", () => {
     sidebar.activeRouteId = "chat";
     sidebar.sessionKey = keys.at(-1)!;
     await settleLitElement(sidebar);
-    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
-    const button = () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
+    const button = await vi.waitFor(() => {
+      const more = sidebar.querySelector<HTMLButtonElement>(pagination);
+      expect(more?.textContent).toBe("Show more");
+      return () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
+    });
+    button().click();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
     const focusedButton = button();
     focusedButton.focus();
     sidebar.sessionKey = keys.at(-2)!;
@@ -307,45 +313,29 @@ describe("sidebar session feedback", () => {
     let pending = createDeferred<typeof first>();
     harness.list.mockClear();
     harness.list.mockImplementation(async () => await pending.promise);
-    expect(button().disabled).toBe(false);
     button().click();
-    button().click(); // The owner is already pending before the renderer applies disabled.
-    await settleLitElement(sidebar);
-    expect(button().disabled).toBe(true);
-    expect(button().getAttribute("aria-busy")).toBe("true");
-    button().click();
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await vi.waitFor(() => expect(button().textContent).toBe("Cancel"));
+    expect(button()).toBe(focusedButton);
+    expect(sidebar.textContent).toContain("Loading");
     expect(harness.list).toHaveBeenCalledTimes(1);
-    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(SIDEBAR_SESSION_PAGE_SIZE);
-    expect(button().textContent).toContain("Loading");
-    // Show more renders once its lazy module loads.
-    const localMore = await vi.waitFor(() => {
-      const more = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
-      expect(more).not.toBeNull();
-      return more!;
-    });
-    expect(localMore.disabled).toBe(false);
-    localMore.click();
-    await settleLitElement(sidebar);
-    expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(keys.length);
     pending.reject(new Error("Fixture page failed"));
-    await vi.waitFor(() => expect(button().disabled).toBe(false));
-    expect(button().textContent).toContain("Load more sessions");
-    expect(button().getAttribute("aria-busy")).toBe("false");
-    expect(sidebar.textContent).toContain("Fixture page failed");
+    await vi.waitFor(() => expect(button().textContent).toBe("Retry"));
+    expect(sidebar.textContent).toContain("Couldn’t load older sessions.");
+    expect(button()).toBe(focusedButton);
     pending = createDeferred<typeof first>();
     button().click();
-    await settleLitElement(sidebar);
-    expect(button().disabled).toBe(true);
+    await vi.waitFor(() => expect(button().textContent).toBe("Cancel"));
     expect(harness.list).toHaveBeenCalledTimes(2);
     pending.resolve({
       ...first,
       hasMore: false,
       nextOffset: keys.length + 1,
-      sessions: [{ key: "agent:main:last", kind: "direct", updatedAt: 1 }],
+      sessions: [...first.sessions, { key: "agent:main:last", kind: "direct", updatedAt: 1 }],
     });
-    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
-    expect(sidebar.querySelector('[data-session-key="agent:main:last"]')).not.toBeNull();
+    await vi.waitFor(() =>
+      expect(sidebar.querySelector('[data-session-key="agent:main:last"]')).not.toBeNull(),
+    );
+    expect(button().textContent).toBe("Collapse");
   });
 
   it("does not expand a new grouping when a previous grouping's roster page settles", async () => {
@@ -361,12 +351,17 @@ describe("sidebar session feedback", () => {
       harness.sessions,
     );
     await selectFilter(sidebar, "status:all");
-    // Flat view may auto-load the visible page before the click; either path
-    // must wait on this pending page.
     const pending = createDeferred<typeof harness.sessions.state.result>();
-    harness.list.mockImplementation(async () => (await pending.promise)!);
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
     await settleLitElement(sidebar);
+    const button = await vi.waitFor(() => {
+      const more = sidebar.querySelector<HTMLButtonElement>(pagination);
+      expect(more).not.toBeNull();
+      return more!;
+    });
+    button.click();
+    await settleLitElement(sidebar);
+    harness.list.mockImplementation(async () => (await pending.promise)!);
     sidebar.querySelector<HTMLButtonElement>(pagination)!.click();
     setSessionsGrouping(sidebar.sessionOrganizer, "category");
     await settleLitElement(sidebar);
@@ -376,7 +371,10 @@ describe("sidebar session feedback", () => {
       nextOffset: 41,
       sessions: [{ key: "agent:main:page-last", kind: "direct", updatedAt: 1 }],
     });
-    await vi.waitFor(() => expect(sidebar.querySelector(pagination)).toBeNull());
+    await vi.waitFor(() =>
+      expect(sidebar.sessionData.sessionsResult?.sessions.at(-1)?.key).toBe("agent:main:page-last"),
+    );
+    await settleLitElement(sidebar);
     expect(
       sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session"),
     ).toHaveLength(15);

@@ -247,6 +247,7 @@ export function setSessionsGrouping(
 ) {
   if (organizer.deps.sessionsGrouping !== grouping) {
     organizer.deps.releaseSidebarSnapshot();
+    organizer.deps.sessionData.sidebarPages.reset();
   }
   organizer.deps.sessionsGrouping = grouping;
   storeSidebarSessionsGrouping(grouping);
@@ -281,6 +282,7 @@ export function setSessionsStatusFilter(
   organizer.deps.sessionsStatusFilter = statusFilter;
   organizer.deps.clearSessionSelection();
   organizer.deps.sessionData.resetSessionList();
+  organizer.deps.sessionData.sidebarPages.reset();
   storeSidebarSessionStatusFilter(statusFilter);
   void organizer.deps.sessionData.refreshSidebarSessions();
   organizer.notify();

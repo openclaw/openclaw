@@ -31,7 +31,7 @@ export function subscribeSessionCatalogBrowserEvents(
   };
 }
 
-type SidebarSessionListOwner = {
+export type SidebarSessionListOwner = {
   readonly context: ApplicationContext | undefined;
   sessionResultsByAgent: Record<string, NonNullable<SessionListSnapshot["result"]>>;
   sessionsResult: SessionListSnapshot["result"];
@@ -44,6 +44,30 @@ type SidebarSessionListOwner = {
   sessionListQuery(agentId: string): SessionListOptions;
   requestSessionDataUpdate(): void;
 };
+
+/** Group pages beside the roster window. The lazy Show more control replaces
+ *  this idle state with the owner of those reads on first use. */
+export type SidebarPagesState = {
+  readonly status: ReadonlyMap<string, string>;
+  readonly held: ReadonlyMap<string, unknown>;
+  result(): SessionListSnapshot["result"];
+  presentation(): unknown[];
+  reset(): void;
+  retire(): void;
+};
+
+export function idleSidebarPages(
+  owner: Pick<SidebarSessionListOwner, "sessionsResult">,
+): SidebarPagesState {
+  return {
+    status: new Map(),
+    held: new Map(),
+    result: () => owner.sessionsResult,
+    presentation: () => [owner.sessionsResult?.hasMore],
+    reset: () => {},
+    retire: () => {},
+  };
+}
 
 export function clearSidebarSessionListError(owner: SidebarSessionListOwner): void {
   owner.sessionListError = null;

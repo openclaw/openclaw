@@ -15,6 +15,7 @@ export interface SessionOrganizerDependencies {
     | "resetSessionList"
     | "sessionMutationError"
     | "sessionDraftSignal"
+    | "sidebarPages"
   >;
   readonly sidebarEntries: readonly string[];
   readonly onUpdateSidebarEntries?: (entries: string[]) => void;

@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../../src/shared/session-list-limits.ts";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { readSidebarPage } from "../../components/app-sidebar-session-paging.ts";
+import { setSessionsGrouping } from "../../components/session-organizer-menu.runtime.ts";
+import "../../components/app-sidebar.tsx";
 import {
   createGateway,
   createGatewayHarness,
@@ -11,7 +14,6 @@ import {
   TWO_AGENTS,
 } from "../app-sidebar.ts";
 import { waitForFast } from "../wait-for.ts";
-import "../../components/app-sidebar.tsx";
 // Load the lazy Show more module up front so paging loops see its buttons.
 import "../../components/app-sidebar-session-pagination.tsx";
 
@@ -77,7 +79,7 @@ describe("AppSidebar gateway session pagination", () => {
       statusFilter;
     sidebar.sessionData.resetSessionList();
     await sidebar.sessionData.refreshSidebarSessions("main");
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await readSidebarPage(sidebar.sessionData);
     expect(sidebar.sessionData.sessionsResult?.sessions).toHaveLength(pageSize * 2);
     harness.list.mockClear();
 
@@ -238,7 +240,7 @@ describe("AppSidebar gateway session pagination", () => {
     const refreshing = sidebar.sessionData.refreshSidebarSessions("main");
 
     expect(sidebar.sessionData.sessionsLoading).toBe(true);
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await readSidebarPage(sidebar.sessionData);
     expect(harness.list).toHaveBeenCalledTimes(1);
     expect(harness.list).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "main", archivedFilter: statusFilter }),
@@ -288,6 +290,9 @@ describe("AppSidebar gateway session pagination", () => {
       createGateway({} as GatewayBrowserClient),
       harness.sessions,
     );
+    // Flat view pages the shared roster window; groups read their own pages.
+    setSessionsGrouping(sidebar.sessionOrganizer, "none");
+    await sidebar.updateComplete;
 
     for (let page = 0; page < 5; page += 1) {
       const button = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Show more"]');
@@ -297,12 +302,6 @@ describe("AppSidebar gateway session pagination", () => {
       button.click();
       await sidebar.updateComplete;
     }
-    const loadMore = sidebar.querySelector<HTMLButtonElement>(
-      'button[aria-label="Load more sessions"]',
-    );
-    expect(loadMore).not.toBeNull();
-    loadMore?.click();
-    await sidebar.updateComplete;
 
     await waitForFast(() => {
       expect(sidebar.querySelector('[data-session-key="agent:main:session-50"]')).not.toBeNull();
@@ -317,7 +316,7 @@ describe("AppSidebar gateway session pagination", () => {
         force: true,
       }),
     );
-    expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
+    expect(sidebar.querySelector('button[aria-label="Show more"]')).toBeNull();
   });
 
   it("derives the active page offset when the Gateway omits its optional cursor", async () => {
@@ -340,7 +339,7 @@ describe("AppSidebar gateway session pagination", () => {
       harness.sessions,
     );
 
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await readSidebarPage(sidebar.sessionData);
 
     expect(harness.refresh).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "main", archivedFilter: "active", offset: 50 }),
@@ -367,7 +366,7 @@ describe("AppSidebar gateway session pagination", () => {
     );
     harness.refresh.mockClear();
 
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await readSidebarPage(sidebar.sessionData);
 
     expect(harness.refresh).not.toHaveBeenCalled();
   });
@@ -410,7 +409,7 @@ describe("AppSidebar gateway session pagination", () => {
     await sidebar.sessionData.refreshSidebarSessions("main");
     harness.list.mockClear();
 
-    await sidebar.sessionData.loadMoreSidebarSessions();
+    await readSidebarPage(sidebar.sessionData);
 
     expect(harness.list).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "main", archivedFilter: statusFilter, offset: 60 }),
@@ -460,6 +459,7 @@ describe("AppSidebar gateway session pagination", () => {
       ).sessionsStatusFilter = statusFilter;
       sidebar.sessionData.resetSessionList();
       await sidebar.sessionData.refreshSidebarSessions("main");
+      setSessionsGrouping(sidebar.sessionOrganizer, "none");
       await sidebar.updateComplete;
 
       for (let page = 0; page < 6; page += 1) {
@@ -470,12 +470,6 @@ describe("AppSidebar gateway session pagination", () => {
         button.click();
         await sidebar.updateComplete;
       }
-      const loadMore = sidebar.querySelector<HTMLButtonElement>(
-        'button[aria-label="Load more sessions"]',
-      );
-      expect(loadMore).not.toBeNull();
-      loadMore?.click();
-      await sidebar.updateComplete;
 
       await waitForFast(() => {
         expect(sidebar.querySelector('[data-session-key="agent:main:session-60"]')).not.toBeNull();
@@ -490,7 +484,7 @@ describe("AppSidebar gateway session pagination", () => {
       );
       expect(harness.refresh).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 60 }));
       expect(harness.sessions.state.result?.sessions[0]?.key).toBe("agent:main:canonical-active");
-      expect(sidebar.querySelector('button[aria-label="Load more sessions"]')).toBeNull();
+      expect(sidebar.querySelector('button[aria-label="Show more"]')).toBeNull();
     },
   );
 });

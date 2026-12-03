@@ -45,6 +45,7 @@ function fixture(snapshot: Partial<ApplicationGatewaySnapshot> = {}) {
     },
     sessionData: {
       resetSessionList: vi.fn(),
+      sidebarPages: { reset: vi.fn() },
       synchronizeSessionScope: vi.fn(),
       refreshSessionCatalogs: vi.fn(() => Promise.resolve()),
       refreshSidebarSessions: vi.fn(() => Promise.resolve()),

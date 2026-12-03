@@ -98,6 +98,9 @@ suite.define(() => {
           const selectResearchAgent = () => ui.switchAgent(sidebar, "Research");
           let researchHistory: { url: string; connections: number } | null = null;
 
+          await page.addInitScript(() =>
+            localStorage.setItem("openclaw:sidebar:sessions:grouping", "project"),
+          );
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, original.key));
           await ui.visible(rowFor(original.key));
 
@@ -181,7 +184,7 @@ suite.define(() => {
             await selectResearchAgent();
           }
           await ui.visible(rowFor(researchRows[1]!.key));
-          const loadMore = ui.button(sidebar, "Load more sessions");
+          const loadMore = ui.button(sidebar, "Show more");
           await ui.visible(loadMore);
 
           const listsBefore = await countLists({
@@ -269,7 +272,7 @@ suite.define(() => {
             expect(refresh.params).not.toHaveProperty("offset");
             expect(refresh.params).toMatchObject({ limit: retainedLimit + 1 });
             await ui.expectCount(
-              sidebar.locator('.sidebar-session-pagination--roster > button[aria-busy="true"]'),
+              sidebar.locator('.sidebar-session-pagination__button[aria-busy="true"]'),
               0,
             );
           }

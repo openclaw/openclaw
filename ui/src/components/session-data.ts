@@ -47,17 +47,18 @@ import {
   updateSessionCatalogData,
 } from "./session-data-catalog.ts";
 import {
-  hasSidebarListFilter,
   clearSidebarSessionListError,
+  hasSidebarListFilter,
+  idleSidebarPages,
   publishScopedSessionError,
   publishSidebarSessionList,
   refreshSidebarSessionList,
   scheduleFilteredSidebarSessions,
   sidebarSessionListQuery,
   subscribeFilteredSidebarSessions,
-  subscribeSidebarAgentSessionCaches,
-  subscribeSessionDataGatewayEvents,
   subscribeSessionCatalogBrowserEvents,
+  subscribeSessionDataGatewayEvents,
+  subscribeSidebarAgentSessionCaches,
 } from "./session-data-events.ts";
 import { SessionLineageOwner } from "./session-lineage.ts";
 import { SessionMutationOwner } from "./session-mutation-scope.ts";
@@ -114,6 +115,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private observedCanonicalListError: string | null | undefined;
   private filteredSessionScope: string | null = null;
   private unsubscribeFilteredSessions: (() => void) | null = null;
+  sidebarPages = idleSidebarPages(this);
   childSessionScope = {};
   private childSessionCanonicalListRevision: number | null = null;
   private readonly childSessionQueries = new Map<string, SidebarChildSessionQuery>();
@@ -235,7 +237,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const selected = normalizeAgentId(agentId);
     // The current window, even while empty/loading, supersedes its cached result.
     return this.sessionsAgentId === null || selected === normalizeAgentId(this.sessionsAgentId)
-      ? this.sessionsResult
+      ? this.sidebarPages.result()
       : (this.sessionResultsByAgent[selected] ?? null);
   }
 
@@ -332,6 +334,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.ownerCounts.dispose();
     this.resetChildSessionState();
     this.retireFilteredSessions();
+    this.sidebarPages.retire();
     this.sessionsSource = null;
     this.inputs.dismissTransientMenus();
     this.invalidateSessionMutations();
@@ -391,13 +394,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
 
     const previousAgentId = this.sessionScopeAgentId;
-    const previousCatalogAgentId = this.sessionCatalogAgentId;
     const agentChanged =
       previousAgentId !== null &&
       previousAgentId !== nextAgentId &&
       this.sessionListQuery(this.inputs.expandedAgentId()).agentId !== undefined;
     const catalogAgentChanged =
-      previousCatalogAgentId !== null && previousCatalogAgentId !== nextCatalogAgentId;
+      this.sessionCatalogAgentId !== null && this.sessionCatalogAgentId !== nextCatalogAgentId;
     const ownsCurrentCanonicalList =
       !hasSidebarListFilter(this.inputs) &&
       this.sessionsAgentId !== null &&
@@ -412,7 +414,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionCatalogRefreshStatus = createPanelRefreshStatus();
 
     if (agentChanged || catalogAgentChanged || relationChanged) {
-      // Catalog cursors and rows belong to the selected agent, not just its host.
+      // Catalog cursors, rows and sidebar paging outcomes belong to the selected agent, not just its host.
+      this.sidebarPages.reset();
       this.sessionCatalogs =
         relationChanged && !agentChanged && !catalogAgentChanged
           ? this.sessionCatalogs.map((catalog) =>
@@ -642,10 +645,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   scheduleSidebarSessions(): Promise<void> {
     this.bindFilteredSessions();
     return scheduleFilteredSidebarSessions(this, () => this.unsubscribeFilteredSessions);
-  }
-
-  loadMoreSidebarSessions(): Promise<void> {
-    return refreshSidebarSessionList(this, { agentId: this.sessionsAgentId, append: true });
   }
 
   retireStaleChildSessions(revalidating: ReadonlySet<string>): void {

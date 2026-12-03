@@ -1835,8 +1835,9 @@ div.shell.shell--onboarding {
 
 .sidebar-session-pagination {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-start;
-  gap: 14px;
+  gap: 4px 14px;
   padding: 0 10px 10px calc(var(--sidebar-text-offset) + var(--sidebar-session-row-inset));
 }
 

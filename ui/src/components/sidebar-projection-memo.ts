@@ -210,7 +210,20 @@ export function memoizedSidebarSections(
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
-        emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        // A group with no loaded rows outside Pinned may still hold older sessions on the Gateway.
+        emptyGroupsMode:
+          host.sessionData.sessionsResult?.hasMore &&
+          grouping !== "category" &&
+          rows.every((row) => isListedInPinnedSection(row, pinnedKeys, pinTime))
+            ? "never"
+            : host.sessionsEmptyGroupsMode,
+        // Held rows wait behind the group's Show more; until its own read ends, a custom
+        // group may still hold older sessions on the Gateway.
+        keepsEmptySection: (sectionId) =>
+          host.sessionData.sidebarPages.held.has(sectionId) ||
+          (Boolean(host.sessionData.sessionsResult?.hasMore) &&
+            grouping === "category" &&
+            host.sessionData.sidebarPages.status.get(sectionId) !== "end"),
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
@@ -256,7 +269,7 @@ export function projectSidebarNavigation(
   const navigation = buildSidebarSessionNavigationState({
     context: host.sessionDataContext,
     routeSessionKey: admittedKey,
-    sessionsResult: roster?.result ?? host.sessionData.sessionsResult,
+    sessionsResult: roster?.result ?? host.sessionData.sidebarPages.result(),
     activeSession: findActiveSidebarLineageRow(host.sessionData, admittedKey),
     sessionsAgentId: host.sessionData.sessionsAgentId,
     showCron: host.sessionsShowCron,
@@ -317,7 +330,7 @@ export function sidebarRowsInputs(
   // Resolved selection and source facts matter here; a fresh navigation closure
   // after Gateway selection acknowledgement does not change the row projection.
   return [
-    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState),
+    ...sidebarNavigationInputs(host, data.sidebarPages.result(), navigationState),
     host.gatewayPinTime,
     host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null,
     host.expandedAgentId(),

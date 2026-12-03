@@ -110,6 +110,7 @@ export function createSessionOwnerFilterQuery(
     sidebarSessionOwnerFilter(): SidebarSessionOwnerFilter;
     sessionData: {
       resetSessionList(): void;
+      sidebarPages: { reset(): void };
       refreshSidebarSessions(): Promise<void>;
       scheduleSidebarSessions(): Promise<void>;
       synchronizeSessionScope(): void;
@@ -138,6 +139,7 @@ export function createSessionOwnerFilterQuery(
       if (prior !== current) {
         if (prior) {
           host.sessionData.resetSessionList();
+          host.sessionData.sidebarPages.reset();
           host.sessionData.synchronizeSessionScope();
           void host.sessionData.refreshSessionCatalogs();
         }
