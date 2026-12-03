@@ -77,7 +77,7 @@ function mergeStreamingFinalText(
 }
 
 /** Maximum age (ms) for a message to receive a typing indicator reaction.
- * Messages older than this are likely replays after context compaction (#30418). */
+ * Messages older than this are likely replays after context compaction. */
 const TYPING_INDICATOR_MAX_AGE_MS = 2 * 60_000;
 const MS_EPOCH_MIN = 1_000_000_000_000;
 const STREAMING_START_FAILURE_BACKOFF_MS = 60_000;
@@ -126,7 +126,7 @@ type CreateFeishuReplyDispatcherParams = {
   /** Mentions required on every mention-capable text/card reply, used for bot-authored ingress. */
   requiredMentionTargets?: MentionTarget[];
   /** Epoch ms when the inbound message was created. Used to suppress typing
-   *  indicators on old/replayed messages after context compaction (#30418). */
+   *  indicators on old/replayed messages after context compaction. */
   messageCreateTimeMs?: number;
   sessionKey?: string;
 };
@@ -184,7 +184,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             return;
           }
           // Skip typing indicator for old messages — likely replays after context
-          // compaction that would flood users with stale notifications (#30418).
+          // compaction that would flood users with stale notifications.
           const messageCreateTimeMs = normalizeEpochMs(params.messageCreateTimeMs);
           if (
             messageCreateTimeMs !== undefined &&
@@ -194,7 +194,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
           // Feishu reactions persist until explicitly removed, so skip keepalive
           // re-adds when a reaction already exists. Re-adding the same emoji
-          // triggers a new push notification for every call (#28660).
+          // triggers a new push notification for every call.
           if (typingState?.reactionId) {
             return;
           }

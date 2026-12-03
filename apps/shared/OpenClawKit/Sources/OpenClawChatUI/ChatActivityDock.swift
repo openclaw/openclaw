@@ -76,9 +76,8 @@ struct ChatActivityDock: View {
                 pills: pills,
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
-                onHide: { id in
-                    ChatPRVisibility.shared.setHidden(true, ids: [id], in: scope)
-                }, onOpen: { kind in
+                visibilityScope: scope,
+                onOpen: { kind in
                     switch kind {
                     case .subagents:
                         // A child can be pushed from this sheet. Don't restore the parent's keyboard
@@ -91,7 +90,10 @@ struct ChatActivityDock: View {
                         self.sheet = .subagents
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
-                    case let .pullRequest(id): self.sheet = .pullRequest(id)
+                    case let .pullRequest(id):
+                        self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
+                    case let .suggestion(id): self.sheet = .suggestion(id)
+                    case .approvalWaiting: break
                     }
                 })
                 .chatColumn(self.column)
@@ -118,6 +120,14 @@ struct ChatActivityDock: View {
                     .openClawSheetHeaderEdge()
             }
             .onChange(of: self.viewModel.sessionKey) { _, _ in self.sheet = nil }
+            .task(id: pills.first { !$0.isPassive && $0.kind.isSuggestion }?.kind) {
+                // Screenshots open the owner's first suggestion without a tap.
+                guard ProcessInfo.processInfo.arguments.contains("--openclaw-open-suggestion-sheet"),
+                      self.sheet == nil,
+                      case let .suggestion(id)? = pills.first(where: { !$0.isPassive && $0.kind.isSuggestion })?.kind
+                else { return }
+                self.sheet = .suggestion(id)
+            }
         #else
         self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
         #endif

@@ -10,7 +10,6 @@ import {
   PROXY_FIXTURE_KEY,
 } from "../../../src/test-helpers/proxy-tls-fixture.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
-import { VERSION } from "../../../src/version.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -230,16 +229,6 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
       const config: OpenClawConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
       await instance.state.writeConfig({
         ...config,
-        // A fresh install must not preserve a pre-migration implicit model.
-        ...(options.firstRun
-          ? {
-              meta: {
-                ...config.meta,
-                lastTouchedVersion: VERSION,
-                migrations: { ...config.meta?.migrations, utilityModelSeparation: true },
-              },
-            }
-          : {}),
         gateway: {
           ...config.gateway,
           tailscale: { mode: "serve" },

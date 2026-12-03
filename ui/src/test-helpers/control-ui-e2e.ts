@@ -268,7 +268,7 @@ export {
 // Pause an installed virtual clock slightly ahead of its current time so
 // elapsed time advances only through clock.runFor/fastForward. Without this,
 // page.clock.install() keeps ticking at real-time rate, and slow runners break
-// assertions that a virtual deadline has or has not elapsed yet (#115187). The
+// assertions that a virtual deadline has or has not elapsed yet. The
 // headroom keeps the pauseAt target ahead of the still-ticking clock between
 // the Date.now() read and the pause; jumping to it fires nothing relevant.
 export async function pauseVirtualClock(page: Page): Promise<void> {

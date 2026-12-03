@@ -652,6 +652,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
     }),
   ),
+  { commandPath: ["skills", "lint"], exact: true, policy: PASSIVE_STARTUP_POLICY },
   { commandPath: ["skills", "install"], exact: true },
   {
     commandPath: ["skills", "search"],

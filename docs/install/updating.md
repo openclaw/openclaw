@@ -38,6 +38,12 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+On Linux, if the loaded Gateway unit’s `ExecStart` points directly to an installed
+release instead of the resident launcher, the update refuses before it builds or
+stages anything. Restore the launcher path shown in the error in the unit or its
+`ExecStart` drop-in, reload the same systemd manager, then retry. OpenClaw leaves
+your unit and drop-ins unchanged.
+
 Outside an update trial, startup's ACP metadata scan skips agents whose stores
 are already refused. The affected agent remains unavailable, with its name and
 repair command in the agent list and `openclaw status --all`; healthy agents
@@ -54,6 +60,10 @@ for server-backed storage requirements.
 
 `--no-restart` prepares the release but leaves the running Gateway alone; its next
 start still receives the same automatic trial and rollback protection.
+Before another update can proceed, restart the Gateway service with
+`openclaw gateway restart`. If you run the Gateway yourself, start it with
+`openclaw gateway run` instead, after stopping it if it is running. Either path
+settles the prepared release; waiting alone does not start a Gateway.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
@@ -74,6 +84,15 @@ the old serving version and the prepared new version. Run
 trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
 not a current health check.
+
+If the CLI's update time limit ends while the Gateway is switching releases,
+the update continues without the CLI. Run `openclaw update status` to see the
+result; do not start another update just because the CLI stopped waiting.
+With `--json`, a pending activation still has `status: "running"` and
+`phase: "activating"`; this is not a completed update. `--no-restart` can return
+the same pending record by request, without waiting for activation. The CLI's
+time limit is not stored in the run record, and exit code 0 alone does not
+prove that the update finished.
 
 An older npm package does not silently downgrade a newer managed Gateway.
 Managed start/restart keeps the selected release. Use
@@ -533,6 +552,11 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 `openclaw node start`. The installed updater must contain this check. Older
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
+
+The Mac app's node worker releases its SQLite reader after each read. An older
+app can keep the reader open. If an in-place update names that worker during
+candidate admission, the Gateway is still serving its previous version. Quit
+OpenClaw.app, rerun `openclaw update`, and reopen the app.
 
 When the target Doctor contains the node-launcher repair, it also replaces a
 legacy direct `dist/index.js node run` service command with the node launcher
@@ -1187,11 +1211,10 @@ A Git checkout that runs from releases keeps each release at
 `<state dir>/git-install/releases/<release>/openclaw`, behind the link
 `<state dir>/git-install/openclaw` that the service's launcher starts. Each release is
 built and checked at that path, so the update proves the release loads from where it
-serves. Dev-channel installs on `main` builds from 2026-11-17 until this change (they report
-version 2026.11.5; no published release has the release layout) keep the link and releases under
-`git-install/lib/node_modules/openclaw`, where Node refuses to load a bundled plugin's
-TypeScript sources ([#201874](https://github.com/openclaw/openclaw/issues/201874)). When a
-web search provider is configured, their Gateway fails at startup.
+serves. Some dev-channel builds of `main` between 2026-11-17 and 2026-11-19 put the link and
+releases under `git-install/lib/node_modules/openclaw`. They report version 2026.11.5, but
+no published release used that layout. Node refuses to load a bundled plugin's TypeScript
+sources there. When a web search provider is configured, the affected Gateway fails at startup.
 
 The updater in a checkout built from `main` between 2026-11-17 and 2026-11-19 (it builds
 releases under `git-install/releases/<release>/build`) never rebuilds the checkout, so after a
@@ -1514,8 +1537,7 @@ match its installation` and cannot settle the change themselves; starting with
 2026.10.7, the message also names the changed bindings. From an earlier
 release, install 2026.10.5 or newer with the
 [manual npm procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
-then run `openclaw update repair --yes` from the new installation. See
-[#170031](https://github.com/openclaw/openclaw/issues/170031).
+then run `openclaw update repair --yes` from the new installation.
 
 If the installed updater cannot read the journal, a separately installed OpenClaw
 version containing this fix provides the same settlement-only path:
@@ -1535,7 +1557,7 @@ after `brew install` and `brew upgrade`) removes dangling symlinks and empty
 directories below its prefix. That deletes the relative launcher copies retained
 in `<anchor>/launchers` and `<anchor>/previous-launchers`, leaving an anchor that
 holds only `previous`. Older updaters and helpers refuse that layout with
-`ENOENT` on `<anchor>/launchers` ([#197910](https://github.com/openclaw/openclaw/issues/197910)).
+`ENOENT` on `<anchor>/launchers`.
 Repair now settles it: settlement never republishes those copies, so an absent
 launcher root is accepted, while a present one must still match its recorded
 identity. The live launchers and all other checks below are still required.

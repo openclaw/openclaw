@@ -594,14 +594,14 @@ describe("gateway agent handler", () => {
     expect(capturedEntry.claudeCliSessionId).toBe(existingClaudeCliSessionId);
   });
 
-  // #5369: sessions.patch can write modelOverride to the session store between
+  // sessions.patch can write modelOverride to the session store between
   // when the agent handler reads its cached entry and when updateSessionStore
   // runs. The handler's loadSessionEntry may return the stale pre-patch entry
   // (no modelOverride), while the store-load inside updateSessionStore has the
   // fresh value. If the patch built from the stale entry carries modelOverride:
   // undefined, the merge {...fresh, ...patch} clobbers the fresh value.
-  // Broader regression guard for the #5369 stale-writeback class: any field
-  // that the patch blindly carries from the cached entry will clobber a fresh
+  // A stale writeback can affect any field
+  // that the patch blindly carries from the cached entry, clobbering a fresh
   // concurrent write. The fix dropped all such fields from the patch; this
   // test ensures none get silently re-added. If a future change puts e.g.
   // `sendPolicy: entry?.sendPolicy` back into the patch, this test fails.
@@ -824,7 +824,7 @@ describe("gateway agent handler", () => {
   // because the field was added after the entry was first persisted. The
   // handler recovers it from the transcript JSONL header and writes it back,
   // but only when the fresh store still lacks the field — so a concurrent
-  // writer that sets it cannot be clobbered (the #5369 stale-writeback class).
+  // writer that sets it cannot be clobbered.
   it("self-heals missing sessionStartedAt from JSONL when fresh store also lacks it", async () => {
     // Use a value distinct from `now` but recent enough that
     // evaluateSessionFreshness — which also calls the mocked

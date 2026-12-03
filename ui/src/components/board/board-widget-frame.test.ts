@@ -5,7 +5,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { BoardWidget } from "../../lib/board/types.ts";
 import { recordBoardWidgetTicketReceipt } from "../../lib/board/widget-ticket-lifetime.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { WIDGET_PROMPT_EVENT } from "../mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "../mcp-app-pane-events.ts";
 import { boardWidget, gatewayContext } from "./board-view.test-support.ts";
 import {
   acknowledgeWidgetHostInit,

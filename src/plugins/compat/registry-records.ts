@@ -360,7 +360,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   }),
   sdkCompatRecord("removed-skill-proposal-hooks", {
     status: "removed",
-    // Removal landed 2026-10-08 (#161057); the prior day was the final compatibility day.
+    // Removal landed 2026-10-08; the prior day was the final compatibility day.
     removeAfter: "2026-10-07",
     docsPath: "/plugins/sdk-migration/removed-surfaces#skill-workshop-proposal-hooks",
     surfaces: [

@@ -71,9 +71,15 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         HStack(spacing: 8) {
-            // Until the first roster answer there is no agent to name; a placeholder word would swap.
             if let selectedAgent = self.selectedAgent {
                 RootSidebarAgentIdentity(selectedAgent: selectedAgent)
+            } else {
+                Image("OpenClawHorizontal")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 112)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .accessibilityLabel(Text(verbatim: "OpenClaw"))
             }
             Spacer(minLength: 0)
             self.headerIconButton(
@@ -531,19 +537,8 @@ struct RootSidebar: View {
         SessionFamilyRows.rows(nodes, collapsed: self.collapsedParents, shownChildren: self.shownChildren)
     }
 
-    /// Each level of children moves in by this much; the line under a parent sits under its title's first letter.
+    /// Each level of children moves in by this much.
     static let familyIndent: CGFloat = 18
-    static let familyGuideOffset: CGFloat = 13
-
-    private func familyGuides(depth: Int) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(0..<depth, id: \.self) { level in
-                SessionFamilyGuide(offset: Self.familyGuideOffset + CGFloat(level) * Self.familyIndent)
-            }
-        }
-        // Bridge the gap between drawer rows so the line reads as one.
-        .padding(.vertical, -2)
-    }
 
     @ViewBuilder
     private func sessionTreeRow(
@@ -559,8 +554,7 @@ struct RootSidebar: View {
                         parentID: node.id,
                         childCount: node.children.count,
                         isExpanded: !self.collapsedParents.contains(node.id),
-                        font: .system(size: 11, weight: .semibold),
-                        countFont: OpenClawType.caption2Medium)
+                        chevronFont: .system(size: 11, weight: .semibold))
                     {
                         withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
                             if !self.collapsedParents.insert(node.id).inserted {
@@ -568,22 +562,20 @@ struct RootSidebar: View {
                             }
                         }
                     }
+                    .font(OpenClawType.caption2Medium)
                 }
             }
             .padding(.leading, CGFloat(depth) * Self.familyIndent)
-            .background { self.familyGuides(depth: depth) }
             .modifier(RootSidebarAnchoredRow(id: node.id, anchor: self.scrollAnchor))
-        case let .showMore(parentID, depth, hiddenCount):
+        case let .showMore(parentID, depth, _, nextLimit):
             SessionFamilyShowMoreButton(
-                hiddenCount: hiddenCount,
-                leading: CGFloat(depth) * Self.familyIndent + 10,
-                font: OpenClawType.captionMedium)
+                leading: CGFloat(depth) * Self.familyIndent + 10)
             {
                 withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
-                    self.shownChildren[parentID] = SessionFamilyRows.nextLimit(after: self.shownChildren[parentID])
+                    self.shownChildren[parentID] = nextLimit
                 }
             }
-            .background { self.familyGuides(depth: depth) }
+            .font(OpenClawType.captionMedium)
             .accessibilityIdentifier("RootTabs.Sidebar.ShowMore.\(parentID)")
         }
     }
@@ -821,7 +813,7 @@ private struct RootSidebarAgentIdentity: View {
         HStack(spacing: 9) {
             self.agentAvatarBadge(agent, size: 36)
             Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                .font(OpenClawType.subheadSemiBold)
+                .font(OpenClawType.subheadSemiBold(growingBelowDefaultBy: 2))
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)
                 .lineLimit(1)
             if showsPicker {

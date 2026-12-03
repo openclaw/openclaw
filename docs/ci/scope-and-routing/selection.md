@@ -65,10 +65,7 @@ destinations as additions. Edits to existing files do not add this check;
 live and E2E tests retain their separate owners.
 
 Import-cycle checks are blocking correctness guards. Four cycles reached main after
-the architecture deferral ([#165174](https://github.com/openclaw/openclaw/pull/165174),
-[#165274](https://github.com/openclaw/openclaw/pull/165274),
-[#165304](https://github.com/openclaw/openclaw/pull/165304), and
-[#165346](https://github.com/openclaw/openclaw/pull/165346)).
+the architecture deferral.
 [Hourly job 111622440413](https://github.com/openclaw/openclaw/actions/runs/37265802634/job/111622440413)
 spent about 14 seconds on runtime cycles and 57 seconds on Madge. The runtime
 checker already ran in the PR guard; restoring Madge also restores type-cycle
@@ -81,10 +78,7 @@ retain their existing execution owners.
 
 Kysely guardrails run in the parallel source-check row when TypeScript under `src/`,
 `extensions/`, or `packages/` changes. Two raw-SQL boundary violations reached
-main after the deferral: `495c243be11a`
-([#165546](https://github.com/openclaw/openclaw/pull/165546), repaired by
-[#165637](https://github.com/openclaw/openclaw/pull/165637)) and `fe43e10f4952`
-([#165678](https://github.com/openclaw/openclaw/pull/165678)).
+main after the deferral.
 [Hourly job 111895593533](https://github.com/openclaw/openclaw/actions/runs/37349110851/job/111895593533)
 spent about 35 seconds on the guardrail. This restores `lint:kysely` only;
 generated database type verification (`db:kysely:check`), deprecated-API,
@@ -173,10 +167,12 @@ holds the disposable npm installation and retained runtime on one native
 filesystem, avoiding OverlayFS's forced full-runtime copies. The runner removes
 the volume after its container settles, including failed updates. It performs one
 managed update with two synthetic agents and isolated state, requiring a
-finished update, the running candidate version, HTTP 200 from `/readyz`, no
-canary/identity/lease warnings, and no candidate-startup or authority-check
-failure in the recorded run. This catches compatibility failures hidden by
-tests that use the same source for both driver and candidate. The selected job
+finished successful update, the running candidate version, HTTP 200 from
+`/readyz`, and durable session and configuration retention. It reads the
+published driver's own recovery format: `.pre-update` for the legacy bridge,
+or the selected target's `.restore` config preimage for 2026.12.1. This catches
+compatibility failures hidden by tests that use the same source for both driver
+and candidate. The selected job
 is required by `openclaw/ci-gate`, reserves one GitHub-hosted runner in the
 existing capacity accounting, and has a twenty-minute cell budget.
 
@@ -208,26 +204,15 @@ scoped-restore mode.
 `install-cli.sh`-shaped prefix (`tools/node-v<version>` beside a `tools/node`
 link), which OpenClaw owns. `OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP` then runs the
 candidate's own updater once more after the published driver's update:
-`switch` checks adoption of the plain directory and the release switch,
-and `rollback` gives the new release a Doctor that fails after activation and
-checks the link points back. `launcher` replaces the prefix's `bin/openclaw`
-with an absolute link, which the candidate's staged launcher does not match,
-checks that the update takes the swap and records why, then runs a second
-update that adopts the layout again. With the linked-root mode, `rebind`
-starts from published `2026.10.9`, whose service install binds the service to a
-release's real path, and checks that the candidate replaces that release in
-place, its restart rebinds the service to the package path, and the next update
-switches releases. `in-place` starts the same way, stops the Gateway, updates
-with `--no-restart`, and checks that the replaced release serves the new version
-after a service restart. The Gateway is stopped first because a running one can
-restart itself into the replaced package while update Doctor stops it, which
-fails any `--no-restart` package update; that race is not specific to releases. Run them with
-`pnpm test:docker:published-driver-release-adoption`,
-`pnpm test:docker:published-driver-release-rollback`,
-`pnpm test:docker:published-driver-release-launcher`,
-`pnpm test:docker:published-driver-release-rebind`, and
-`pnpm test:docker:published-driver-release-in-place`. No CI workflow selects
-these lanes.
+`switch` checks the candidate's release switch, and `rollback` crashes the new
+release before it listens and checks that the previous build serves again.
+Both inspect the candidate's public update status, preserve the previous
+runtime's bytes, and check durable session data. Run them with
+`pnpm test:docker:published-driver-release-adoption` and
+`pnpm test:docker:published-driver-release-rollback`. No CI workflow selects
+these lanes. The former `launcher`, `rebind`, and `in-place` modes checked the
+retained legacy installer's swap behavior, which the candidate's resident
+updater does not use; those modes are removed.
 
 After the Docker cell, the same job reuses its verified candidate tarball for the
 [native systemd survivor flow](/help/testing-updates-plugins#native-systemd-update-matrix),
