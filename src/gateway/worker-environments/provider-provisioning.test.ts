@@ -148,6 +148,7 @@ describe("worker environment service", () => {
           machineClass: "beast",
           os: "os-a",
           assertCurrent: expect.any(Function),
+          needsIdleProtection: expect.any(Function),
           reportStartStatus: expect.any(Function),
           recordResourceReceipt: expect.any(Function),
           signal: expect.any(AbortSignal),
@@ -254,6 +255,7 @@ describe("worker environment service", () => {
       {
         profileId: "development",
         assertCurrent: expect.any(Function),
+        needsIdleProtection: expect.any(Function),
         reportStartStatus: expect.any(Function),
         recordResourceReceipt: expect.any(Function),
         signal: expect.any(AbortSignal),

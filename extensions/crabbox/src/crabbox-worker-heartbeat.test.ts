@@ -83,9 +83,12 @@ it("obeys live idle demand after provisioning without waiting for inspection", a
   const heartbeat = vi.fn();
   const provider = createProvider({
     runCommand: async (argv) => {
-      if (argv[1] === "config")
+      if (argv[1] === "config") {
         return commandResult({ stdout: JSON.stringify({ aws: { instanceProfile: "" } }) });
-      if (argv[1] === "heartbeat") heartbeat();
+      }
+      if (argv[1] === "heartbeat") {
+        heartbeat();
+      }
       return commandResult({
         stdout:
           argv[1] === "inspect"
