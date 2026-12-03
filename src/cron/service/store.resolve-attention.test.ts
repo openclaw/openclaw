@@ -97,6 +97,7 @@ it("drops the resolved blocker from the next run's prompt", async () => {
         job: { ...current, payload: { kind: "agentTurn", message: "Check the stock API." } },
         cfg: {},
         message: "Check the stock API.",
+        baseSessionKey: "cron:stock-api",
         formattedTime: "2026-12-03T00:00:00Z",
         timeLine: "Current time: 2026-12-03T00:00:00Z",
       })
