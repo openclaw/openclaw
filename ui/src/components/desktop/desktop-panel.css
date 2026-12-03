@@ -895,7 +895,7 @@ openclaw-desktop-panel {
     flex: none;
     box-sizing: border-box;
     width: 100%;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: center;
     gap: 4px;
@@ -907,6 +907,7 @@ openclaw-desktop-panel {
   .desktop-touch-action {
     display: inline-flex;
     min-width: 48px;
+    flex: 0 1 auto;
     height: 44px;
     align-items: center;
     justify-content: center;
@@ -918,6 +919,7 @@ openclaw-desktop-panel {
     color: var(--text);
     font: inherit;
     font-size: 11px;
+    white-space: nowrap;
   }
   .desktop-touch-action[aria-pressed="true"] {
     color: var(--accent);
@@ -963,6 +965,31 @@ openclaw-desktop-panel {
     }
     .desktop-touch-action__label {
       display: none;
+    }
+    .desktop-touch-action--control .desktop-touch-action__label {
+      display: inline;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .desktop-touch-action--control {
+      flex-shrink: 0;
+      padding-inline: 1px;
+    }
+    .desktop-touch-action--control .desktop-touch-action__icon {
+      display: none;
+    }
+    .desktop-touch-action__icon {
+      flex-shrink: 0;
+    }
+    .desktop-touch-toolbar .desktop-audio-button:disabled,
+    .desktop-touch-toolbar .desktop-picture-in-picture-button:disabled {
+      display: none;
+    }
+    .desktop-document .desktop-touch-toolbar select.desktop-sizing {
+      min-width: 44px;
+      width: 88px;
+      flex-shrink: 1;
     }
     .desktop-touch-toolbar {
       gap: 2px;
