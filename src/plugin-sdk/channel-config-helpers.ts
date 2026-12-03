@@ -27,6 +27,10 @@ import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
 
 export { clearAccountFieldsFromConfigSection } from "../channels/plugins/config-helpers.js";
+export {
+  collectAccountCommandOwnerWarnings,
+  resolveCommandOwnerEntries,
+} from "../config/command-owner-selectors.js";
 
 export {
   ensureOpenDmPolicyAllowFromWildcard,

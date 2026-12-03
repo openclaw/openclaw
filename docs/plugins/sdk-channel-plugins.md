@@ -371,6 +371,7 @@ when initialization must finish before the child runs.
     ```
 
     For channels that accept both current top-level DM keys and legacy nested keys, use the helpers from `plugin-sdk/channel-config-helpers`: `resolveChannelDmAccess`, `resolveChannelDmPolicy`, `resolveChannelDmAllowFrom`, and `normalizeChannelDmPolicy` keep account-local values ahead of inherited root values. Pair the same resolver with doctor repair through `normalizeLegacyDmAliases` so runtime and migration read the same contract.
+    Native approval and owner-delivery adapters use `resolveCommandOwnerEntries({ cfg, channelId, accountId })` from the same subpath before their channel-specific ID normalization. It filters account-qualified `commands.ownerAllowFrom` selectors and preserves existing global selector syntax; it is a configuration projection, not a turn admission. Channels with server-local IDs can use `collectAccountCommandOwnerWarnings({ cfg, channelId, accountIds })` in Doctor to report ambiguous multi-account global grants without changing them.
 
     The scoped, top-level, and hybrid config adapter builders read allowlists and
     default targets from the account returned by `resolveAccount`. To use a

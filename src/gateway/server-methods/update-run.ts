@@ -84,7 +84,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     if (reason) {
       const message =
         reason === "owner_required"
-          ? `Only the OpenClaw owner can start an update from chat. ${formatCommandOwnerHint({ cfg: config, channel: requester.channel, id: requester.senderId })}`
+          ? `Only the OpenClaw owner can start an update from chat. ${formatCommandOwnerHint({ cfg: config, channel: requester.channel, accountId: requester.accountId, id: requester.senderId })}`
           : "Updates from chat are disabled (commands.restart=false). Use the OpenClaw app or ask the Gateway operator to update OpenClaw.";
       respond(true, {
         runId: null,

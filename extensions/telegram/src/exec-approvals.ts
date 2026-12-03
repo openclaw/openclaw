@@ -11,6 +11,7 @@ import type {
   PluginApprovalRequest,
   SystemAgentApprovalRequest,
 } from "openclaw/plugin-sdk/approval-runtime";
+import { resolveCommandOwnerEntries } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   OpenClawConfig,
   TelegramExecApprovalConfig,
@@ -43,9 +44,11 @@ export function getTelegramExecApprovalApprovers(params: {
 }): string[] {
   return resolveApprovalApprovers({
     explicit: resolveTelegramExecApprovalConfig(params)?.approvers,
-    allowFrom: Array.isArray(params.cfg.commands?.ownerAllowFrom)
-      ? params.cfg.commands.ownerAllowFrom
-      : [],
+    allowFrom: resolveCommandOwnerEntries({
+      ...params,
+      channelId: "telegram",
+      accountId: params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
+    }),
     normalizeApprover: normalizeTelegramDirectApproverId,
   });
 }

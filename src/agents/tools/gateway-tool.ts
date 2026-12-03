@@ -150,6 +150,7 @@ export function createGatewayTool(options?: {
         if (!ownerEligible && !(operatorSchedule && !operatorAuthority)) {
           const hint = formatCommandOwnerHint({
             channel: caller?.turnSourceChannel,
+            accountId: caller?.turnSourceAccountId,
             id: options?.requesterSenderId,
           });
           return jsonResult({
