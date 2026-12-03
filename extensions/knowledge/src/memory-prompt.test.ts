@@ -45,3 +45,9 @@ it("prompt shows each call shape only with its tool", () => {
   expect(prompt(["knowledge_lookup"])).toMatch(/knowledge_lookup\(\{ query \}\)/u);
   expect(prompt(["knowledge_lookup"])).not.toMatch(/knowledge_(grep|remember)\(/u);
 });
+
+it("asks for more evidence when event periods overlap and their order is unknown", () => {
+  const guidance = prompt(["knowledge_grep"]);
+  expect(guidance).toMatch(/overlap[^.]*knowledge_grep/i);
+  expect(guidance).toMatch(/order is unknown/i);
+});

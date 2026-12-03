@@ -257,7 +257,7 @@ export async function syncMemoryWikiBridgeSources(params: {
         workspaces,
       };
     },
-    // CLI imports can lack the memory capability; absence cannot authorize pruning. See #68373.
+    // CLI imports can lack the memory capability; absence cannot authorize pruning.
     canPrune: () => Boolean(getMemoryCapabilityRegistration()),
     logDetails: { workspaces },
   });

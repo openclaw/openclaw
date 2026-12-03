@@ -195,7 +195,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["length", "stop"] as const)(
     "labels a recovered summary only when the settled turn was cut off (%s)",
     async (stopReason) => {
-      // #178300: a tool-free summary of a cut-off turn must not read as a clean finish.
+      // A tool-free summary of a cut-off turn must not read as a clean finish.
       backendMocks.finalize.mockResolvedValueOnce(
         finalizationReply("answered", "All steps are complete."),
       );
@@ -231,7 +231,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["answered", "empty"] as const)(
     "carries only a real finalizer answer across message-tool-only suppression (%s)",
     async (outcome) => {
-      // #181226: the stranded-reply retry finalizes in message_tool_only mode with the
+      // The stranded-reply retry finalizes in message_tool_only mode with the
       // harness-captured context. A real answer must reach the source channel; a failed
       // recovery must leave no visible text for the retry's diagnostic to misread.
       const attempt = settledAttempt(false);

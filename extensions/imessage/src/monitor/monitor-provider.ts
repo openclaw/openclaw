@@ -293,7 +293,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     ? await resolveIMessageStartupRowidWatermark(watchSourceDbPath)
     : null;
   // Scope the cursor to the resolved database so a dbPath/remoteHost change
-  // starts from the new DB's watermark instead of a stale high-water (#99638).
+  // starts from the new DB's watermark instead of a stale high-water.
   const recoveryCursorDbIdentity = resolveIMessageRecoveryCursorDbIdentity({
     cliPath,
     dbPath,

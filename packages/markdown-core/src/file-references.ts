@@ -48,9 +48,7 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
       !(target.startsWith("./") && OUTPUT_OR_DEFAULT_PREFIX.test(precedingText)) &&
       (target.startsWith("{baseDir}/") || !OTHER_ROOT_QUALIFIER.test(precedingText))
     ) {
-      const owner =
-        precedingText.match(/(?:^|\s)\$?([\w-]+)(?:\s+skill)?['’]s\s*$/iu)?.[1] ??
-        followingText.match(/^\s+(?:from|in|under)\s+(?:the\s+)?[`$]?([\w-]+)/iu)?.[1];
+      const owner = precedingText.match(/(?:^|\s)\$?([\w-]+)(?:\s+skill)?['’]s\s*$/iu)?.[1];
       const checkout =
         target.startsWith("./") &&
         /^\s*\((?:repo(?:sitory)?|project) (?:checkout|root)\)/iu.test(followingText);

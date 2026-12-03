@@ -4,6 +4,21 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
 import { mcpAppMessageText } from "../lib/mcp-app-message-content.ts";
+import {
+  MCP_APP_MESSAGE_EVENT,
+  WIDGET_PROMPT_EVENT,
+  type McpAppMessageEventDetail,
+  type WidgetPromptEventDetail,
+} from "./mcp-app-pane-events.ts";
+
+export {
+  MCP_APP_CONTEXT_EVENT,
+  MCP_APP_FILE_OPEN_EVENT,
+  type McpAppContextEventDetail,
+  type McpAppContextState,
+  type McpAppFileOpenEventDetail,
+  type McpAppMessageEventDetail,
+} from "./mcp-app-pane-events.ts";
 
 type McpAppHostCapabilities = ConstructorParameters<typeof AppBridge>[2];
 registerMcpAppEnglish();
@@ -12,9 +27,6 @@ export type McpAppHostSandboxCsp = NonNullable<
   NonNullable<McpAppHostCapabilities["sandbox"]>["csp"]
 >;
 
-/** Bubbling event handled by the owning chat pane through its normal send path. */
-export const WIDGET_PROMPT_EVENT = "openclaw-widget-prompt";
-export type WidgetPromptEventDetail = { text: string };
 export const MCP_APP_VIEW_EXPIRED_EVENT = "openclaw-mcp-app-view-expired";
 
 const WIDGET_PROMPT_MAX_CHARS = 4_000;
@@ -133,35 +145,6 @@ export function buildMcpAppHostCapabilities(
     },
   };
 }
-
-/** The normal conversation/file owner must acknowledge custody; dispatch alone is not acceptance. */
-export const MCP_APP_MESSAGE_EVENT = "openclaw-mcp-app-message";
-export const MCP_APP_CONTEXT_EVENT = "openclaw-mcp-app-context";
-export const MCP_APP_FILE_OPEN_EVENT = "openclaw-mcp-app-file-open";
-export type McpAppMessageEventDetail = {
-  sessionKey: string;
-  viewId: string;
-  content: ContentBlock[];
-  target: "active" | "new";
-  respond: (accepted: boolean) => void;
-};
-export type McpAppContextState = {
-  updateId: string;
-  content?: ContentBlock[];
-  structuredContent?: Record<string, unknown>;
-} | null;
-export type McpAppContextEventDetail = {
-  sessionKey: string;
-  viewId: string;
-  state: McpAppContextState;
-};
-export type McpAppFileOpenEventDetail = {
-  sessionKey: string;
-  viewId: string;
-  path: string;
-  name: string;
-  respond: (accepted: boolean) => void;
-};
 
 function isSupportedMcpAppContent(block: ContentBlock): boolean {
   // AppBridge validates wire shapes; this filter selects the advertised modalities.
