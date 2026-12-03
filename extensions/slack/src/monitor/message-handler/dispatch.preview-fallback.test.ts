@@ -2386,11 +2386,20 @@ it.each(["update", "completion"])(
     });
 
     await dispatch();
-
-    expect(stopSlackStreamMock).not.toHaveBeenCalled();
-    expect(deliverRepliesMock).toHaveBeenCalledOnce();
-    expectDeliverReplyCall(0, FINAL_REPLY_TEXT);
-    expect(emitSlackMessageSentHooksMock).toHaveBeenCalledExactlyOnceWith(
+    if (phase === "update") {
+      // Slack ended the stream mid-turn: it is never stopped, and the card
+      // continues on a new stream that carries the final.
+      expect(startSlackStreamMock).toHaveBeenCalledTimes(2);
+      expect(stopSlackStreamMock).toHaveBeenCalledOnce();
+      expect(stopSlackStreamMock.mock.calls[0]?.[0]).not.toHaveProperty("session", session);
+      expect(deliverRepliesMock).not.toHaveBeenCalled();
+    } else {
+      expect(stopSlackStreamMock).not.toHaveBeenCalled();
+      expect(deliverRepliesMock).toHaveBeenCalledOnce();
+      expectDeliverReplyCall(0, FINAL_REPLY_TEXT);
+    }
+    expect(emitSlackMessageSentHooksMock).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         content: "acknowledged narration",
         success: true,

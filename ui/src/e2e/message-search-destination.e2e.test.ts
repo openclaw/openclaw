@@ -171,6 +171,36 @@ suite.define(() => {
     const title = page.getByRole("option").filter({ hasText: "Field trip planning" });
     await expect.poll(() => title.getAttribute("href")).toBe("/dashboard/main/field-planning");
   });
+  it("opens a message from before a clear without restoring it to the chat", async () => {
+    const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
+    const page = await context.newPage();
+    const original = earlier[1]!;
+    const matched = { ...hit(original), snippet: "Travel budget approved" };
+    const current = { messages: later, sessionId, hasMore: false };
+    await installMockGateway(page, {
+      ...scenario,
+      methodResponses: {
+        "sessions.search": { results: [matched] },
+        "chat.startup": current,
+        "chat.history": {
+          cases: [
+            {
+              match: { messageId: matched.messageId, sessionId },
+              response: { messages: [original], sessionId },
+            },
+            { response: current },
+          ],
+        },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    await (await results(page, "sessions")).filter({ hasText: matched.snippet }).click();
+    await page
+      .locator(".sidebar-markdown-reader")
+      .getByText(original.content, { exact: true })
+      .waitFor();
+    expect(await page.locator(".chat-thread").getByText(original.content).count()).toBe(0);
+  });
   it.each(["missing", "denied", "replaced"])(
     "does not reveal a substitute when the result is %s",
     async (kind) => {

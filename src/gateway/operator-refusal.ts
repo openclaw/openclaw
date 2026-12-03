@@ -45,6 +45,10 @@ const refusalCauses = {
     why: "Your role on this Gateway does not include this agent.",
     nextStep: "Choose an allowed agent, or ask a Gateway admin to add it to your role.",
   },
+  "sandbox-required": {
+    why: "Your role requires a sandboxed session.",
+    nextStep: "Create a new sandboxed session, then start the task there.",
+  },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
     nextStep: "Ask a Gateway admin to change the session's tool policy, or use another session.",
@@ -87,6 +91,14 @@ const refusalCauses = {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
     nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
   },
+  "automation-command-admin-only": {
+    why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-agent-admin-only": {
+    why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
     nextStep:
@@ -96,6 +108,11 @@ const refusalCauses = {
     why: "The automation's human owner is not recorded.",
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-edit-chat-unrecorded": {
+    why: "This automation isn’t linked to a chat for editing.",
+    nextStep:
+      "To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   },
   "automation-owner-catalog-unavailable": {
     why: "The automation's human owner could not be checked because the profile catalog is not ready.",

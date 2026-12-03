@@ -1,5 +1,6 @@
 // These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",
   "src/agents/tools/web-search.clawrouter.test.ts",
   "src/gateway/talk/client-agent-runtime-dispatch.test.ts",
   "src/gateway/talk/client-agent-runtime.scope.test.ts",
@@ -26,6 +27,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/subagents/registry/subagent-registry-restart-collector.test.ts",
   "src/agents/clawrouter-failover.integration.test.ts",
   "src/agents/clawrouter-hosted-search.integration.test.ts",
+  "src/auto-reply/reply/agent-runner-event-handler.socket-retry.integration.test.ts",
   "src/infra/backup-local-companion.test.ts",
   "src/commands/backup-verify-completeness.test.ts",
   "src/infra/approval-session-audience.sqlite.test.ts",
@@ -666,6 +668,8 @@ export const databaseWorkerCoreTestFiles = [
   "src/node-host/worker-runtime.test.ts",
   "src/channels/message-access/discord-native-owner.test.ts",
   "src/channels/message-access/telegram-native-owner.test.ts",
+  "src/channels/message-access/ingress-batch-authority.test.ts",
+  "src/channels/message-access/linked-operator-state.test.ts",
   "src/auto-reply/reply/commands-acp.owner.test.ts",
   "src/auto-reply/reply/commands-config.owner.test.ts",
   "src/auto-reply/reply/commands-plugin.owner.test.ts",
