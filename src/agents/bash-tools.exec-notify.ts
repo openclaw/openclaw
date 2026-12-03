@@ -303,6 +303,7 @@ export async function captureOwedRequesterTarget(
     sessionId: target.sessionId,
     profileId: admitted.authority.profileId,
     preserveRecordedSource: true,
+    participationCeiling: admitted.authority.participationCeiling,
     restored: admitted,
     context,
     assertCurrent,

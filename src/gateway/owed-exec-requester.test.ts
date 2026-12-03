@@ -6,6 +6,7 @@ import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
+import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
 import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
@@ -13,8 +14,13 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
   patchSessionEntryCore,
+  upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import {
+  addSessionMember,
+  setSessionMemberAccess,
+} from "../config/sessions/session-sharing-store.native.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -24,7 +30,10 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { decideChannelOwnerPrincipal, readCommandSenderAdmission } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
-import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
+import {
+  normalizeGatewayOperatorRecoverySnapshot,
+  type QueuedOperatorRecoverySource,
+} from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
   pairedOperator,
@@ -32,6 +41,7 @@ import {
   type RecoveryFixture,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { rolePolicyConfig } from "./session-sharing.test-utils.js";
 
 const owner = { channelId: "discord", accountId: "default", senderId: "111" };
 const ownerConfig = { commands: { ownerAllowFrom: ["discord:111"] } };
@@ -96,6 +106,115 @@ async function exitAfterRestart(
 }
 
 describe("restored process exit after a restart", () => {
+  it("keeps the original read-scoped invitation for adopted and queued child completions", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const config = rolePolicyConfig();
+      const role = config.gateway!.roles!.definitions.invited!;
+      role.scopes = ["operator.sessions.read"];
+      role.sessions.maxInvitedAccess = "send";
+      role.sessions.invitedTools = ["read", "exec"];
+      setRuntimeConfigSnapshot(config);
+      const requester = ensureProfileForEmail("invited-exec@example.test");
+      setUserProfileRole(requester.id, "invited");
+      const exec = await recoveryFixture(stateDir, requester.id, {
+        config,
+        device: pairedOperator(),
+        scopes: role.scopes,
+      });
+      const root = "/synthetic/invited-exec";
+      await patchSessionEntryCore(exec.target, () => ({
+        visibility: "read-only",
+        permissionMode: "full",
+        sessionRoot: root,
+        createdActor: { type: "human", source: "profile", id: "original-creator" },
+      }));
+      addSessionMember(exec.target, {
+        identityId: requester.id,
+        addedBy: "original-creator",
+        access: "send",
+      });
+      const ceiling: ParticipationCeiling = {
+        kind: "send",
+        profileId: requester.id,
+        sessionKey: exec.target.sessionKey,
+        tools: ["read", "exec"],
+        permission: "guarded",
+        source: {
+          agentId: "main",
+          sessionId: exec.target.sessionId,
+          lifecycleRevision: "original-lifecycle",
+          creatorProfileId: "original-creator",
+          root,
+        },
+      };
+      const snapshot = normalizeGatewayOperatorRecoverySnapshot({
+        ...exec.snapshot,
+        version: 2,
+        participationCeiling: ceiling,
+      });
+      if (!snapshot) {
+        throw new Error("Invalid participant fixture");
+      }
+      const source = { kind: "gateway", snapshot } as const;
+      expect(await exitAfterRestart(exec, source)).toEqual([
+        { profileId: requester.id, owner: false },
+      ]);
+      const child = {
+        ...exec.target,
+        sessionKey: "agent:main:subagent:invited-exec",
+        sessionId: "invited-exec-child",
+      };
+      await upsertSessionEntryCore(child, {
+        sessionId: child.sessionId,
+        updatedAt: 1,
+        spawnedBy: exec.target.sessionKey,
+        parentSessionKey: exec.target.sessionKey,
+        delegatedOperatorSource: source,
+        createdActor: { type: "human", source: "profile", id: requester.id },
+      });
+      await owe({
+        id: "exec:invited-child",
+        to: chatRef(child),
+        kind: "exec",
+        text: "Exec completed.",
+        originFacts: { operatorSource: source },
+      });
+      using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+      await continueSessionQueuedInputs(exec.context, child, {
+        signal: new AbortController().signal,
+        assertCurrent() {},
+      });
+      expect(wake).toHaveBeenCalledTimes(1);
+      const target = wake.mock.calls[0]?.[1]?.expectedTarget;
+      expect(
+        target && readSessionEventTargetOperatorAuthority(target)?.participationCeiling,
+      ).toEqual(ceiling);
+      const unrelated = {
+        ...child,
+        sessionKey: "agent:main:unrelated-exec",
+        sessionId: "unrelated-exec",
+      };
+      await upsertSessionEntryCore(unrelated, {
+        sessionId: unrelated.sessionId,
+        updatedAt: 1,
+        createdActor: { type: "human", source: "profile", id: requester.id },
+      });
+      await expect(
+        execNotify.captureOwedRequesterTarget(chatRef(unrelated), source, exec.context, () => {}),
+      ).rejects.toThrow();
+      setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
+      for (const destination of [exec.target, child]) {
+        await expect(
+          execNotify.captureOwedRequesterTarget(
+            chatRef(destination),
+            source,
+            exec.context,
+            () => {},
+          ),
+        ).rejects.toThrow();
+      }
+    }));
+
   it("admits recovered exec work only in a target allowed by the requester's sandbox policy", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const config: OpenClawConfig = {
