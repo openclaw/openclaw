@@ -44,6 +44,7 @@ export function createTranscriptEndSettlement(
 /** Geometric end anchoring; the pane still owns permission to follow. */
 export class TranscriptEndAnchor {
   private offset: number | null = null;
+  private capturedMax: number | null = null;
   private frame: number | null = null;
   private pendingReconcile: (() => void) | null = null;
   private lastObservedContentSize: number | null = null;
@@ -61,7 +62,9 @@ export class TranscriptEndAnchor {
       return false;
     }
     const max = maxTranscriptScrollOffset(element);
-    return max !== null && Math.abs(element.scrollTop - this.offset) <= 1 && this.offset !== max;
+    return (
+      max !== null && Math.abs(element.scrollTop - this.offset) <= 1 && this.capturedMax !== max
+    );
   }
 
   recordLayoutCorrection(before: number, after: number): void {
@@ -154,6 +157,7 @@ export class TranscriptEndAnchor {
       // A following structural commit must inherit this corrected edge, not
       // mistake the native editor displacement for reader movement.
       this.offset = element.scrollTop;
+      this.capturedMax = max;
     }
     this.maxOffset = max;
     this.lastOffset = element.scrollTop;
@@ -187,19 +191,16 @@ export class TranscriptEndAnchor {
     this.composerResizePending = null;
   }
 
-  isRecordedEnd(offset: number): boolean {
-    return (
-      this.maxOffset !== null &&
-      Math.abs(this.maxOffset - offset) <= CHAT_TRANSCRIPT_END_THRESHOLD_PX
-    );
+  isRecordedEnd(offset: number, tolerance = 1): boolean {
+    return this.maxOffset !== null && Math.abs(this.maxOffset - offset) <= tolerance;
   }
 
-  recordViewport(element: HTMLDivElement | null): boolean {
+  recordViewport(element: HTMLDivElement | null, tolerance = 1): boolean {
     // Native offsets must stay current even when no pane commit is needed.
     // Composer resize uses the prior offset to distinguish a return from a clamp.
     this.maxOffset = maxTranscriptScrollOffset(element);
     this.lastOffset = element?.scrollTop ?? null;
-    return this.lastOffset !== null && this.isRecordedEnd(this.lastOffset);
+    return this.lastOffset !== null && this.isRecordedEnd(this.lastOffset, tolerance);
   }
 
   clear(): void {
@@ -208,8 +209,14 @@ export class TranscriptEndAnchor {
   }
 
   capture(element: HTMLDivElement | null): boolean {
-    this.offset = this.recordViewport(element) ? this.lastOffset : null;
-    return this.offset !== null;
+    const atEnd = this.recordViewport(element);
+    this.captureRecordedOffset(atEnd);
+    return atEnd;
+  }
+
+  captureRecordedOffset(atEnd: boolean): void {
+    this.offset = atEnd ? this.lastOffset : null;
+    this.capturedMax = this.maxOffset;
   }
 
   reconcile(
@@ -231,6 +238,7 @@ export class TranscriptEndAnchor {
     }
     if (atEnd) {
       this.offset = this.lastOffset;
+      this.capturedMax = this.maxOffset;
       return;
     }
     if (Math.abs(element.scrollTop - this.offset) > 1) {
@@ -238,6 +246,8 @@ export class TranscriptEndAnchor {
       return;
     }
     // Row measurement moved the end while the reader still rests at its old edge.
-    follow();
+    if (this.maxOffset !== this.capturedMax) {
+      follow();
+    }
   }
 }
