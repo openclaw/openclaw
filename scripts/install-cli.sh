@@ -1351,8 +1351,12 @@ if (service?.loaded !== true) {
   }
   if (ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage()) {
     // Failed systemd units also report stopped; reinstall must still repair and start those.
-    const inactive = process.platform === "linux" && service.runtime?.state === "inactive";
-    console.log(inactive ? "inactive" : "owned", gateway?.portSource === "service args" ? gateway.port : "");
+    const state = service.runtime?.state;
+    let scope = "owned";
+    if (process.platform === "linux" && state !== "active" && state !== "failed") {
+      scope = state === "inactive" ? "inactive" : "runtime-unknown";
+    }
+    console.log(scope, gateway?.portSource === "service args" ? gateway.port : "");
   } else {
     console.log("unowned");
   }
@@ -1372,7 +1376,9 @@ refresh_gateway_service_if_loaded() {
     install_args+=(--stage-only)
   elif [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"
-    if [[ "$scope" != not-loaded ]]; then
+    if [[ "$scope" == runtime-unknown ]]; then
+      log "Leaving the Gateway unchanged: could not tell whether it was running."
+    elif [[ "$scope" != not-loaded ]]; then
       log "Leaving the gateway service unchanged: could not confirm it belongs to this prefix."
     fi
     return 0
