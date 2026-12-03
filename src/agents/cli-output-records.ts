@@ -365,12 +365,35 @@ export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean
   return parsed.parent_tool_use_id != null;
 }
 
-// User text can be replayed stdin; only the hook's rejection notification is a boundary.
-export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
+// A pause can reach the Stop hook without completing the turn. None of these
+// reasons is a rejection unless the hook supplies blocking feedback.
+export function isClaudeStopHookEligibleReason(reason: unknown): boolean {
+  return reason === "end_turn" || reason === "stop_sequence" || reason === "pause_turn";
+}
+
+// Claude sends this notification after a Stop hook warns or blocks; it ends the reply
+// segment but does not say the reply was refused.
+export function isClaudeStopHookNotification(parsed: Record<string, unknown>): boolean {
   return (
     parsed.type === "system" &&
     parsed.subtype === "notification" &&
-    parsed.key === "stop-hook-error"
+    parsed.key === "stop-hook-error" &&
+    !isClaudeSubagentRecord(parsed)
+  );
+}
+
+// Synthetic input also carries unrelated harness nudges; replayed stdin can quote feedback.
+export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
+  const content = isRecord(parsed.message) ? parsed.message.content : undefined;
+  const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
+  return (
+    parsed.type === "user" &&
+    parsed.isSynthetic === true &&
+    parsed.isReplay !== true &&
+    isRecord(block) &&
+    block.type === "text" &&
+    typeof block.text === "string" &&
+    block.text.startsWith("Stop hook feedback:\n")
   );
 }
 
@@ -382,6 +405,17 @@ export function isClaudeForegroundAgentToolName(name: string): boolean {
 
 export function isClaudeToolUseBlockType(type: unknown): type is CliToolUseStartDelta["kind"] {
   return type === "tool_use" || type === "server_tool_use" || type === "mcp_tool_use";
+}
+
+/** A snapshot's offset belongs to later visible text if present, not to the tool call. */
+export function claudeSnapshotEndsAtTool(content: unknown, callId: string): boolean {
+  return (
+    Array.isArray(content) &&
+    content.findLast(
+      (block: unknown) =>
+        isRecord(block) && (block.id === callId || (block.type === "text" && block.text)),
+    )?.id === callId
+  );
 }
 
 export function isClaudeToolResultBlockType(type: unknown): boolean {

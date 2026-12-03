@@ -36,7 +36,7 @@ import {
 } from "../chat-history-page-cursor.js";
 import { prepareChatHistoryResponsePage } from "../chat-history-response-page.js";
 import { resolveInFlightRunSnapshot } from "../chat-inflight-snapshot.runtime.js";
-import { resolveClaudeCliBindingSessionId } from "../cli-session-history.claude.js";
+import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { SerializedJsonArray } from "../serialized-json.js";
@@ -514,7 +514,7 @@ export async function handleChatHistoryRequest({
         }) ?? embeddedRecovery;
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliBindingSessionId(entry)) {
+          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliHistoryBinding(entry)) {
             respond(true, { kind: "reset" });
             return undefined;
           }

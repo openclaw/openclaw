@@ -1,6 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   createReasoningTagTextPartitioner,
   scanReasoningTags,
@@ -18,10 +19,12 @@ import type {
   CliUsage,
 } from "./cli-output-contracts.js";
 import {
+  isClaudeStreamJsonDialect,
   isClaudeSubagentRecord,
   isClaudeToolResultBlockType,
   isClaudeToolUseBlockType,
   isGeminiStreamJsonDialect,
+  pickCliResumeCheckpointId,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
 import {
@@ -36,7 +39,7 @@ type PendingToolUse = Pick<CliToolUseStartDelta, "toolCallId" | "name" | "kind">
    * Complete input carried on `content_block_start`. Some CLI backends send the
    * whole tool input there and never emit `input_json_delta` chunks, so without
    * this the start event reports empty args and the later complete copy is
-   * dropped by the `startedIds` dedup in `emitToolStartOnce`.
+   * dropped by the tool-start dedup in `emitToolStartOnce`.
    */
   blockInput?: Record<string, unknown>;
 };
@@ -47,8 +50,7 @@ export function createToolUseTracker() {
   return {
     pendingByIndex: new Map<number, PendingToolUse>(),
     inputProgressById: new Map<string, LiveEditDiffProgressState>(),
-    nameById: new Map<string, string>(),
-    startedIds: new Set<string>(),
+    startedTools: new Map<string, { name: string; nativeAssistantId?: string }>(),
     resultDeliveredIds: new Set<string>(),
   };
 }
@@ -60,14 +62,18 @@ function emitToolStartOnce(
   kind: CliToolUseStartDelta["kind"],
   args: Record<string, unknown>,
   onToolUseStart?: (delta: CliToolUseStartDelta) => void,
+  nativeAssistantId?: string,
 ): void {
   tracker.inputProgressById.delete(toolCallId);
-  // Streaming and final assistant records may both describe the same tool call.
-  if (tracker.startedIds.has(toolCallId)) {
+  // The streamed start can precede the assistant record that owns the call's UUID.
+  const started = tracker.startedTools.get(toolCallId);
+  if (started) {
+    if (nativeAssistantId) {
+      started.nativeAssistantId = nativeAssistantId;
+    }
     return;
   }
-  tracker.startedIds.add(toolCallId);
-  tracker.nameById.set(toolCallId, name);
+  tracker.startedTools.set(toolCallId, { name, nativeAssistantId });
   onToolUseStart?.({ toolCallId, name, kind, args });
 }
 
@@ -77,15 +83,25 @@ function emitToolResultOnce(
   isError: boolean,
   result: unknown,
   onToolResult?: (delta: CliToolResultDelta) => void,
+  resultRecord?: { name?: string; nativeResultId?: string },
 ): void {
   // Tool results can arrive as assistant result blocks or echoed user tool_result blocks.
   if (tracker.resultDeliveredIds.has(toolCallId)) {
     return;
   }
   tracker.resultDeliveredIds.add(toolCallId);
+  const started = tracker.startedTools.get(toolCallId);
   onToolResult?.({
     toolCallId,
-    name: tracker.nameById.get(toolCallId) ?? "",
+    name: resultRecord?.name || started?.name || "",
+    ...(resultRecord?.nativeResultId
+      ? {
+          nativeCheckpoint: {
+            resultId: resultRecord.nativeResultId,
+            assistantId: started?.nativeAssistantId,
+          },
+        }
+      : {}),
     isError,
     result,
   });
@@ -170,15 +186,13 @@ export function projectCliBackendEvent(params: {
     return;
   }
   if (event.kind === "toolResult") {
-    if (event.name) {
-      params.toolTracker.nameById.set(event.toolCallId, event.name);
-    }
     emitToolResultOnce(
       params.toolTracker,
       event.toolCallId,
       event.isError === true,
       event.result,
       params.onDisplayToolResult ?? params.onToolResult,
+      { name: event.name },
     );
     return;
   }
@@ -242,6 +256,7 @@ function emitClaudeToolResultBlock(
   tracker: ToolUseTracker,
   block: Record<string, unknown>,
   onToolResult: ((delta: CliToolResultDelta) => void) | undefined,
+  nativeResultId?: string,
 ): void {
   const toolCallId = typeof block.tool_use_id === "string" ? block.tool_use_id.trim() : "";
   if (toolCallId) {
@@ -252,6 +267,7 @@ function emitClaudeToolResultBlock(
         (block.type !== "tool_result" && isClaudeToolResultError(block.content)),
       block.content,
       onToolResult,
+      { nativeResultId },
     );
   }
 }
@@ -312,7 +328,7 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
         if (pending) {
           pending.inputJsonParts.push(event.delta.partial_json);
           pending.inputJsonLength += event.delta.partial_json.length;
-          if (params.onToolInputDelta && !tracker.startedIds.has(pending.toolCallId)) {
+          if (params.onToolInputDelta && !tracker.startedTools.has(pending.toolCallId)) {
             const progress = updateLiveEditDiffProgressFromInput(tracker.inputProgressById, {
               toolCallId: pending.toolCallId,
               name: pending.name,
@@ -365,12 +381,27 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
         const name = typeof block.name === "string" ? block.name.trim() : "";
         if (toolCallId && name) {
           const args = isRecord(block.input) ? block.input : {};
-          emitToolStartOnce(tracker, toolCallId, name, block.type, args, params.onToolUseStart);
+          emitToolStartOnce(
+            tracker,
+            toolCallId,
+            name,
+            block.type,
+            args,
+            params.onToolUseStart,
+            pickCliResumeCheckpointId(params),
+          );
         }
       } else if (
         assistant ? isClaudeAssistantToolResultBlockType(block.type) : block.type === "tool_result"
       ) {
-        emitClaudeToolResultBlock(tracker, block, params.onToolResult);
+        emitClaudeToolResultBlock(
+          tracker,
+          block,
+          params.onToolResult,
+          !assistant && isClaudeStreamJsonDialect(params)
+            ? normalizeOptionalString(params.parsed.uuid)
+            : undefined,
+        );
       }
     }
   }
@@ -644,6 +675,12 @@ export function partitionLeadingTaggedReasoning(
   return reasoningText
     ? { pending: false, reasoningText, visibleText: text.slice(end) }
     : { pending: false, reasoningText: "", visibleText: text };
+}
+
+/** Visible text after leading tagged reasoning; empty while that reasoning is unterminated. */
+export function claudeVisibleText(text: string): string {
+  const visible = partitionLeadingTaggedReasoning(text, true);
+  return visible.pending ? "" : visible.visibleText.trim();
 }
 
 export function createLeadingTaggedReasoningRouter() {

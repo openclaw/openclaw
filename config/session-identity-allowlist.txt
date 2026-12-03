@@ -310,7 +310,7 @@ src/agents/cli-runner.ts	1
 src/agents/cli-runner/cli-live-session-registry.ts	2
 src/agents/cli-runner/cli-run-recovery.ts	2
 src/agents/cli-runner/cli-run-settlement.ts	4
-src/agents/cli-runner/cli-run-transcript.ts	30
+src/agents/cli-runner/cli-run-transcript.ts	29
 src/agents/cli-runner/execute-plugin.ts	3
 src/agents/cli-runner/execute-process.ts	1
 src/agents/cli-runner/execute.ts	3

@@ -7,6 +7,7 @@ import {
 } from "../../auto-reply/reply/source-turn-id.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveClaudeCliHistoryBinding } from "../../gateway/cli-session-history.claude.js";
 import {
   injectTimestamp,
   timestampOptsFromConfig,
@@ -166,9 +167,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     params.isFallbackRetry &&
     isClaudeCliProvider(params.originalProvider) &&
     !isClaudeCliProvider(params.providerOverride)
-      ? await buildClaudeCliFallbackContextPrelude({
-          cliSessionId: getCliSessionBinding(params.sessionEntry, "claude-cli")?.sessionId,
-        })
+      ? await buildClaudeCliFallbackContextPrelude(
+          resolveClaudeCliHistoryBinding(params.sessionEntry) ?? { cliSessionId: undefined },
+        )
       : "";
   const resolvedPrompt = resolveFallbackRetryPrompt({
     body: params.body,

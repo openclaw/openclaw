@@ -345,12 +345,16 @@ function formatFallbackTurns(
 /** Prefer the harvested summary, then retain recent turns within the fallback prompt budget. */
 export async function buildClaudeCliFallbackContextPrelude(params: {
   cliSessionId: string | undefined;
+  throughCheckpointId?: string;
 }): Promise<string> {
   const sessionId = params.cliSessionId?.trim();
   if (!sessionId) {
     return "";
   }
-  const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId });
+  const seed = await readClaudeCliFallbackSeed({
+    cliSessionId: sessionId,
+    ...(params.throughCheckpointId ? { throughCheckpointId: params.throughCheckpointId } : {}),
+  });
   if (!seed) {
     return "";
   }
