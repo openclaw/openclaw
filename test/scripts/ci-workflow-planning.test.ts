@@ -2518,33 +2518,6 @@ describe("ci workflow guards", () => {
     );
   });
 
-  it("credits the max-lines baseline only through an emitted required ratchet guard", () => {
-    const manifest = runCiManifestFixture({
-      bundledPlanner: true,
-      eventName: "pull_request",
-      changedPaths: ["config/max-lines-baseline.txt"],
-      changedPlannerSource: `
-        export const hasBuildArtifactAffectingChange = () => false;
-        export const createChangedNodeTestShards = (_paths, options) => {
-          console.log("max-lines-guard:" + JSON.stringify(options.dedicatedMaxLinesRatchet));
-          return [];
-        };
-        export const createChangedExtensionFallbackShards = () => { throw new Error("Unexpected fallback"); };
-      `,
-    });
-    expect(manifest.status, manifest.output).toBe(0);
-    expect(manifest.output).toContain("max-lines-guard:true");
-    expect(manifest.outputs.run_baseline_ratchets).toBe("true");
-    const context = { preflightOutputs: manifest.outputs };
-    expect(runCiGateFixture(renderCiGateEnvironment(context)).status).toBe(0);
-    for (const result of ["failure", "skipped"]) {
-      expect(
-        runCiGateFixture(renderCiGateEnvironment(context, { "checks-baseline-ratchets": result }))
-          .status,
-      ).toBe(1);
-    }
-  });
-
   it("keeps activity unit proof without unrelated dedicated UI E2E on a PR", () => {
     const manifest = runCiManifestFixture({
       bundledPlanner: true,
@@ -5244,7 +5217,6 @@ describe("ci workflow guards", () => {
         selectedTestTargets: selectedTestTargets.filter(
           (file) => !CI_MANIFEST_FIXTURE_TARGETS.real.includes(file),
         ),
-        dedicatedMaxLinesRatchet: true,
         volumeContext: {
           revision: "a".repeat(40),
           runtimePolicy: "node",
@@ -8897,7 +8869,6 @@ describe("ci workflow guards", () => {
 
   it("runs all baseline ratchets against the exact tested tree", () => {
     const workflow = readCiWorkflow();
-    const maxLinesRatchet = readFileSync("scripts/check-max-lines-ratchet.mts", "utf8");
     const checksFastJob = workflow.jobs["checks-fast-core"];
     const checksFastSteps = checksFastJob.steps;
     const ratchetJob = workflow.jobs["checks-baseline-ratchets"];
@@ -8943,7 +8914,7 @@ describe("ci workflow guards", () => {
       'elif [[ "${{ needs.preflight.outputs.frozen_target }}" != "true" ]]; then',
     );
     expect(ratchetRun.run).toContain(
-      "for required_script in check:max-lines-ratchet check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
+      "for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
     );
     expect(ratchetRun.run).toContain('has_package_script "$required_script"');
     expect(ratchetRun.env.RATCHET_PR_HEAD_SHA).toBe(
@@ -9002,10 +8973,7 @@ describe("ci workflow guards", () => {
     expect(ratchetRun.run).not.toContain("resolve_manual_merge_base");
     expect(ratchetRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-ratchet-base");
     expect(ratchetRun.run).toContain('prepare_ratchet_base_args "$base_ref"');
-    expect(ratchetRun.run).toContain('pnpm check:max-lines-ratchet "${ratchet_base_args[@]}"');
-    expect(ratchetRun.run).toMatch(
-      /if \[\[ -n "\$\{RATCHET_PR_HEAD_SHA:-\}" \]\]; then\s+run_check line-cap pnpm check:line-cap-ratchet "\$\{ratchet_base_args\[@\]\}"\s+fi/u,
-    );
+    expect(ratchetRun.run).toContain('pnpm check:env-var-count "${ratchet_base_args[@]}"');
     expect(ratchetRun.run).toContain('pnpm check:assertion-safety "${ratchet_base_args[@]}"');
     expect(ratchetRun.run).toContain(
       'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
@@ -9024,10 +8992,6 @@ describe("ci workflow guards", () => {
     );
     expect(ratchetRun.run).toContain("pnpm config:docs:check");
     expect(ratchetRun.run).toContain("pnpm plugins:inventory:check");
-    expect(maxLinesRatchet).toContain('} from "./check-env-var-count.mts";');
-    expect(maxLinesRatchet).toContain(
-      "checkEnvVarCount(envVarCountArgs(argv), root, envVarNames);",
-    );
     expect(checksFastRun.run).toContain(
       '--only=core --split-core --core-stripe="${stripe}/5" --threads=1',
     );
@@ -14443,8 +14407,6 @@ describe("shared test-source check execution", () => {
   };
 
   it.each([
-    ["test/scripts/ci-check-plan.test.ts", "config/test-lines-allocations/example.txt"],
-    ["test/example.test.ts", "config/test-lines-allocations/example.txt"],
     [
       "extensions/codex/src/session-catalog-index.test.ts",
       "extensions/codex/src/session-catalog-rollouts.test.ts",
@@ -14453,31 +14415,9 @@ describe("shared test-source check execution", () => {
     ["src/shared.test-support.ts", "src/shared.test.ts"],
     ["src/test-helpers/shared.ts", "src/shared.test.ts"],
     ["src/shared.test-support.ts", "src/runtime.ts"],
-    [
-      "src/shared.test-support.ts",
-      "src/runtime.ts",
-      "docs/selection.md",
-      "config/test-lines-allocations/selection-proof.txt",
-    ],
+    ["src/shared.test-support.ts", "src/runtime.ts", "docs/selection.md"],
     ["packages/example/src/shared.test-support.ts"],
     ["ui/src/shared.test-support.ts"],
-    ["src/selection.test.ts", "config/test-lines-allocations/selection-proof.txt"],
-    [
-      "src/selection.ts",
-      "src/selection.test.ts",
-      "config/test-lines-allocations/selection-proof.txt",
-    ],
-    [
-      "ui/src/selection.ts",
-      "ui/src/selection.test.ts",
-      "config/test-lines-allocations/selection-proof.txt",
-    ],
-    [
-      "src/selection.ts",
-      "src/selection.test.ts",
-      "docs/selection.md",
-      "config/test-lines-allocations/selection-proof.txt",
-    ],
   ])("keeps full guards and selects compiler consumers for %j", (...changedPaths) => {
     const graphs = ["core", "extensions-test"];
     const manifest = runManifest(changedPaths, graphs);
@@ -14522,7 +14462,6 @@ describe("shared test-source check execution", () => {
     ["src/shared.test-support.ts", "tsconfig.json"],
     ["src/shared.test-support.ts", "src/config/settings.json"],
     ["unknown/shared.test-support.ts"],
-    ["config/test-lines-allocations/ci-example.txt"],
     ["src/shared.test.ts", "config/unknown.txt"],
   ])("retains full execution for %j", (...changedPaths) => {
     const manifest = runManifest(changedPaths);

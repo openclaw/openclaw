@@ -47,7 +47,7 @@ contract. Audit existing matches:
   owners.
 - Delete obsolete seams/dead paths; move retained regressions to owner;
   consolidate generic package/dependency contracts.
-- Prefer net-negative production LOC. Never add replacement implementation tests
+- Never add replacement implementation tests
   or turn uncertainty into cleanup.
 
 ## Validation and handoff

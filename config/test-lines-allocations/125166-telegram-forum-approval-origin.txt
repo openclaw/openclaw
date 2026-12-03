@@ -1,2 +1,0 @@
-# Exact net regression-test lines: stored Telegram forum topic routes match the live approval turn.
-41

@@ -1332,4 +1332,3 @@ describe("memory-core doctor dreaming migration", () => {
     expect(readMemoryIndexRevision(agentPath)).toBe(revision + 2);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

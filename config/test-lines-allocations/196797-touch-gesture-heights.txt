@@ -1,2 +1,0 @@
-# Preserve expanded touch Auto geometry through native drag/resize previews and cancellation; independently protect the Fixed resize bound.
-90
