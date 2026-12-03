@@ -502,12 +502,25 @@ export async function resolveDeliveryTarget(
       return null;
     }
   };
+  const boundThread = sessionContext.boundThreadRoute;
   const route = await resolveRoute({
     accountId,
     target: routeTargetCandidate,
     resolvedTarget,
-    threadId: explicitThreadId,
+    threadId: explicitThreadId ?? boundThread?.id,
   });
+  // A shared parent can remember a different peer. Only the channel can prove
+  // that this recipient and topic resolve back to the recorded child.
+  if (
+    boundThread?.fromParent &&
+    (route?.recipientSessionExact !== true ||
+      route.sessionKey !== threadSessionKey ||
+      !isNonEmptyThreadId(route.threadId))
+  ) {
+    return failTarget(
+      new Error("The parent delivery route does not identify the alert conversation."),
+    );
+  }
   const routeCanCanonicalizeTarget = deliveryTargetRuntime.channelCanResolveOutboundSessionRoute({
     cfg,
     channel,
@@ -548,7 +561,10 @@ export async function resolveDeliveryTarget(
   }
   // Thread precedence is explicit config, route canonicalization, then same-peer session history.
   const threadId =
-    explicitThreadId ?? route?.threadId ?? (canUseSessionThread ? resolved.threadId : undefined);
+    explicitThreadId ??
+    route?.threadId ??
+    boundThread?.id ??
+    (canUseSessionThread ? resolved.threadId : undefined);
   const sessionRoute =
     route && route.threadId === threadId
       ? route

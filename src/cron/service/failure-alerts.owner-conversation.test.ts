@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   loadTranscriptEvents,
@@ -12,6 +13,7 @@ import {
   restoreActivePluginRegistrySnapshot,
 } from "../../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -137,7 +139,7 @@ const otherKey = "agent:main:dashboard:another";
 function sendAlert(
   cfg: OpenClawConfig,
   job: Pick<FailureAlert["job"], "sessionTarget" | "sessionKey" | "owner" | "sourceConversation">,
-  route?: Pick<FailureAlert, "channel">,
+  route?: Pick<FailureAlert, "channel" | "inheritSessionThread">,
 ) {
   const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
   const sent = sendGatewayCronFailureAlert({
@@ -299,16 +301,23 @@ it.each([
   },
 );
 
-it.each(["captured", "legacy current", "owner thread", "routable parent"] as const)(
+it.each([
+  "captured",
+  "legacy current",
+  "owner thread",
+  "wrong parent peer",
+  "matching parent",
+  "own topic",
+] as const)(
   "keeps the %s alert with its recorded conversation after its main alias changes",
   async (binding) => {
     await withOwnerConversation(async ({ cfg }) => {
       const config: OpenClawConfig = { session: { ...cfg.session, scope: "global" } };
       const store = { agentId: "main", storePath: cfg.session.store };
       const parentKey = "agent:main:main";
-      const thread = binding === "owner thread" || binding === "routable parent";
+      const thread = binding !== "captured" && binding !== "legacy current";
       const captured = {
-        sessionKey: thread ? `${parentKey}:thread:9999` : parentKey,
+        sessionKey: thread ? `${parentKey}:thread:12345:99` : parentKey,
         sessionId: "captured-session",
       };
       if (thread) {
@@ -317,9 +326,12 @@ it.each(["captured", "legacy current", "owner thread", "routable parent"] as con
           {
             sessionId: "parent-session",
             updatedAt: 1,
-            ...(binding === "routable parent" && {
+            ...((binding === "wrong parent peer" || binding === "matching parent") && {
               delivery: normalizeSessionDeliveryState({
-                context: { channel: "telegram", to: "67890" },
+                context: {
+                  channel: "telegram",
+                  to: binding === "wrong parent peer" ? "67890" : "12345",
+                },
               }),
             }),
           },
@@ -327,7 +339,15 @@ it.each(["captured", "legacy current", "owner thread", "routable parent"] as con
       }
       await replaceSessionEntry(
         { ...store, sessionKey: captured.sessionKey },
-        { sessionId: captured.sessionId, updatedAt: 1 },
+        {
+          sessionId: captured.sessionId,
+          updatedAt: 1,
+          ...(binding === "own topic" && {
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "telegram", to: "12345" },
+            }),
+          }),
+        },
       );
       await replaceSessionEntry(
         { ...store, sessionKey: "global" },
@@ -342,7 +362,20 @@ it.each(["captured", "legacy current", "owner thread", "routable parent"] as con
       const registry = captureActivePluginRegistrySnapshot();
       try {
         const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
-        installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+        const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
+          {
+            pluginId: "telegram",
+            artifactBasename: "api.ts",
+          },
+        );
+        installCompletionChannel(
+          "telegram",
+          { deliveryMode: "direct", sendText },
+          {
+            resolveOutboundSessionRoute: telegramPlugin.messaging?.resolveOutboundSessionRoute,
+            inferTargetChatType: telegramPlugin.messaging?.inferTargetChatType,
+          },
+        );
         const { sent, onDeliverySettled } = sendAlert(
           config,
           binding === "captured"
@@ -353,12 +386,22 @@ it.each(["captured", "legacy current", "owner thread", "routable parent"] as con
                   owner: { agentId: "main", sessionKey: captured.sessionKey },
                 }
               : { sessionTarget: "current", sessionKey: captured.sessionKey },
+          // A channel:last failure alert with primary delivery disabled is an alternate route.
+          { channel: "last", inheritSessionThread: false },
         );
+        if (binding === "wrong parent peer") {
+          await expect(sent).rejects.toThrow("does not identify the alert conversation");
+          expect(sendText).not.toHaveBeenCalled();
+          expect(onDeliverySettled).toHaveBeenCalledWith(
+            expect.objectContaining({ status: "not-delivered" }),
+          );
+          return;
+        }
         await sent;
         expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
-        if (binding === "routable parent") {
+        if (binding === "matching parent" || binding === "own topic") {
           expect(sendText).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ to: "67890" }),
+            expect.objectContaining({ to: "12345:topic:99", threadId: 99 }),
           );
         } else {
           expect(sendText).not.toHaveBeenCalled();

@@ -27,9 +27,13 @@ export type CronDeliveryTargetContext = {
   threadSessionKey?: string;
   main?: SessionEntry;
   usedSharedMainFallback: boolean;
+  boundThreadRoute?: { id: string; fromParent: boolean };
 };
 
-type CronDeliveryReadPlan = Omit<CronDeliveryTargetContext, "main" | "usedSharedMainFallback"> & {
+type CronDeliveryReadPlan = Pick<
+  CronDeliveryTargetContext,
+  "mainSessionKey" | "rawSessionKey" | "threadSessionKey"
+> & {
   agentId: string;
   storePath: string;
   boundThread?: ReturnType<typeof resolveSessionThreadInfo>;
@@ -154,6 +158,7 @@ export async function readCronDeliveryTargetContexts(
     const mainEntry = boundThread ? undefined : result?.value.get(mainSessionKey);
     const selected = threadEntry ?? mainEntry;
     let context = recoveredInfo?.deliveryContext;
+    let fromParent = false;
     if (boundThread) {
       context = deliveryContextFromSession(threadEntry);
       if (
@@ -162,6 +167,7 @@ export async function readCronDeliveryTargetContexts(
         boundThread.baseSessionKey !== threadSessionKey
       ) {
         context = deliveryContextFromSession(result?.value.get(boundThread.baseSessionKey));
+        fromParent = hasDeliveryTargetFields(context);
       }
       if (!hasDeliveryTargetFields(context)) {
         context = undefined;
@@ -187,6 +193,10 @@ export async function readCronDeliveryTargetContexts(
                 : structuredClone(selected?.delivery),
             }
           : undefined,
+      ...(context &&
+        boundThread?.threadId && {
+          boundThreadRoute: { id: boundThread.threadId, fromParent },
+        }),
       usedSharedMainFallback: !context && !threadEntry && mainEntry !== undefined,
     });
   });
