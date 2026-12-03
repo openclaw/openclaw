@@ -292,8 +292,9 @@ describe("sidebar session feedback", () => {
     );
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
     await selectFilter(sidebar, "status:all");
-    const [firstVisible, secondVisible] = sessionKeys(sidebar);
     sidebar.activeRouteId = "chat";
+    await vi.waitFor(() => expect(sessionKeys(sidebar)).toHaveLength(initialLimit));
+    const [firstVisible, secondVisible] = sessionKeys(sidebar);
     sidebar.sessionKey = firstVisible!;
     await settleLitElement(sidebar);
     await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
