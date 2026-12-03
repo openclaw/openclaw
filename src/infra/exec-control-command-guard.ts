@@ -55,16 +55,16 @@ function isExecApprovalShellCommand(raw: string): boolean {
 }
 
 // A command whose syntax the explainer could not verify still names a guarded command in
-// its raw text. Fail closed on that name instead of answering "unknown". The work-limit
-// path keeps the broad keyword scan; the partial-parse path narrows it below.
-const RAW_APPROVE_INVOCATION_PATTERN =
-  /\/approve(?:@[^\s]+)?\s+[A-Za-z0-9][A-Za-z0-9._:-]*\s+(?:allow-once|allow-always|always|deny)\b/iu;
+// its raw text. Fail closed on that name instead of answering "unknown": the `/approve`
+// and channels-login markers fire on any occurrence in the raw text, and the sqlite3 rule
+// stays on the word, because broken quoting leaves the target file undecidable.
+const RAW_APPROVE_MARKER_PATTERN = /\/approve(?:@[^\s]+)?/iu;
 const RAW_CHANNEL_LOGIN_PATTERN = /\bopenclaw\s+(?:channels|channel)\s+login\b/iu;
 
 const RAW_CONTROL_COMMAND_PATTERNS: ReadonlyArray<
   readonly [UnsafeExecControlShellCommandKind, RegExp]
 > = [
-  ["approve", RAW_APPROVE_INVOCATION_PATTERN],
+  ["approve", RAW_APPROVE_MARKER_PATTERN],
   ["channel-login", RAW_CHANNEL_LOGIN_PATTERN],
   ["live-state-sqlite", /\bsqlite3(?:\.exe|\.cmd)?\b/iu],
 ];

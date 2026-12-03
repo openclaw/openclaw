@@ -270,6 +270,49 @@ describe("exec control command guard", () => {
           "live-state-sqlite",
         );
       });
+      it("keeps the broad fail-closed sqlite3 raw rule", async () => {
+        const { root, stateDir, databasePath } = databaseFixture();
+        const context = { stateDir, workdir: root };
+        const offline = path.join(root, "offline-copy.sqlite");
+
+        // Consciously accepted false alarms: with broken quoting the target file is
+        // undecidable, so the partial parse keeps matching the `sqlite3` word. Allowing a
+        // live-state access through is the more expensive error; the relaxation would be a
+        // one-liner later. Pin both so a narrowing cannot land unnoticed.
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" sqlite3 "unterminated`, context),
+        ).resolves.toBe("live-state-sqlite");
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(offline)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        // The intended target keeps the same verdict.
+        await expect(
+          detectUnsafeExecControlShellCommand(
+            `sqlite3 ${JSON.stringify(databasePath)} .tables "unterminated`,
+            context,
+          ),
+        ).resolves.toBe("live-state-sqlite");
+        // A broken command without the marker stays allowed.
+        await expect(
+          detectUnsafeExecControlShellCommand(`printf "%s" hello "unterminated`, context),
+        ).resolves.toBeNull();
+      });
     },
   );
+
+  it("treats a /approve or channels-login marker in an unparseable command as unsafe", async () => {
+    await expect(detectUnsafeExecControlShellCommand('/approve "unterminated')).resolves.toBe(
+      "approve",
+    );
+    // A bare marker occurrence is enough.
+    await expect(detectUnsafeExecControlShellCommand('echo /approve "unterminated')).resolves.toBe(
+      "approve",
+    );
+    await expect(
+      detectUnsafeExecControlShellCommand('openclaw channels login "unterminated'),
+    ).resolves.toBe("channel-login");
+  });
 });
