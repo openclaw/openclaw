@@ -46,7 +46,10 @@ function formatSlackGroupThreadReply(text: string, participant: { name: string }
 
 export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessage) {
   const setup = await createSlackDispatchSetup(prepared);
-  const beginSessionRun = () =>
+  const explicitlyAddressed =
+    prepared.ctxPayload.ChatType === "channel" &&
+    isSlackTurnExplicitlyAddressed(prepared.ctxPayload);
+  const beginSessionRun = (activeMention = explicitlyAddressed) =>
     registerSlackSessionRun(
       prepared.ctx,
       {
@@ -63,6 +66,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
         ...prepared.route,
         sessionKey: prepared.ctxPayload.SessionKey ?? prepared.route.sessionKey,
       },
+      activeMention,
     );
   const upstreamLifecycle = prepared.turnAdoptionLifecycle;
   let releaseDeferred: (() => void) | undefined;
@@ -71,7 +75,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
     onDeferred: () => {
       const accepted = upstreamLifecycle.onDeferred?.();
       if (accepted !== false) {
-        releaseDeferred ??= beginSessionRun();
+        releaseDeferred ??= beginSessionRun(false);
       }
       return accepted;
     },
@@ -118,19 +122,6 @@ async function dispatchSlackMessageWithSetup(
     suppressRoomEventTyping,
     useStreaming,
   } = setup;
-  // A plain reply in the thread must reach this run while it works, or a new
-  // run after it fails. Passive turns record only after a delivered reply, so
-  // their failures stay silent (failure-notice.ts).
-  if (
-    prepared.ctxPayload.ChatType === "channel" &&
-    setup.streamThreadHint &&
-    isSlackTurnExplicitlyAddressed(prepared.ctxPayload)
-  ) {
-    recordSlackThreadParticipation(account.accountId, message.channel, setup.streamThreadHint, {
-      agentId: route.agentId,
-      teamId: prepared.eventScope?.teamId,
-    });
-  }
   let dispatchError: unknown;
   const delivery = createSlackStreamingDeliveryRuntime(setup);
   const progress = createSlackProgressRuntime({ setup, delivery });
