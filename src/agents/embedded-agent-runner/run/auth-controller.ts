@@ -32,7 +32,7 @@ import { isSetupCredentialAccessible } from "../../auth-profiles/setup-access.js
 import { FailoverError, resolveFailoverStatus } from "../../failover-error.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
-import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
+import { readErrorRetrySignal } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
 import { resolveProviderModelAuthPolicy } from "../../model-auth-policy.js";
@@ -338,8 +338,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         agentDir: params.agentDir,
         runId: params.runId,
         modelId: params.modelId,
-        failureMessage: errorText,
-        retryAfterMs: resolveRetryAfterMs(errorText, Date.now(), error),
+        ...readErrorRetrySignal(errorText, error),
       });
     } catch (markError) {
       params.log.warn(

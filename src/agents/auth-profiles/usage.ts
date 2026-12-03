@@ -22,7 +22,9 @@ import {
 } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { fingerprintResolvedProviderAuth } from "../execution-auth-binding.js";
 import { hasSharedRateLimitEvidence } from "../failover/retry-evidence.js";
+import type { FailoverSignal } from "../failover/signal.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
@@ -123,16 +125,34 @@ export function prepareAuthProfileModelProbe(params: {
   profileId: string;
   modelId: string;
   agentDir?: string;
-}): { authStore: AuthProfileStore; settle?: () => Promise<void> } {
+}) {
   const { store, profileId, modelId, agentDir } = params;
   const stats = store.usageStats?.[profileId];
   const recovered = projectVerifiedModelCooldownRecovery(stats, modelId);
   const profile = store.profiles[profileId];
-  if (!recovered || !stats || !profile) {
-    return { authStore: store };
+  const fingerprint = (apiKey?: string) =>
+    fingerprintResolvedProviderAuth({ mode: "token", source: profileId, apiKey });
+  const saved = fingerprint(
+    profile?.type === "oauth"
+      ? profile.access
+      : profile?.type === "token"
+        ? profile.token
+        : undefined,
+  );
+  const binding = {
+    matchesBearer: (sent: string) => saved !== undefined && fingerprint(sent) === saved,
+    async recordSharedLimit({ message, retryAfterMs }: FailoverSignal) {
+      if (retryAfterMs && hasSharedRateLimitEvidence(message)) {
+        await markAuthProfileFailure({ ...params, reason: "rate_limit", message, retryAfterMs });
+      }
+    },
+  };
+  if (!recovered || !profile) {
+    return { ...binding, authStore: store };
   }
   const credential = serializeAuthProfileCredential(profile);
   return {
+    ...binding,
     authStore: { ...store, usageStats: { ...store.usageStats, [profileId]: recovered } },
     async settle() {
       const updated = await updateOwnedAuthProfileUsage(store, profileId, {
@@ -538,7 +558,7 @@ export async function markAuthProfileFailure(params: {
   agentDir?: string;
   runId?: string;
   modelId?: string;
-  failureMessage?: string;
+  message?: string;
   retryAfterMs?: number;
 }): Promise<void> {
   const { store, profileId, reason, agentDir, modelId } = params;
@@ -578,7 +598,7 @@ export async function markAuthProfileFailure(params: {
         modelId,
         sharedRateLimit:
           reason === "rate_limit" && profile.provider === "anthropic"
-            ? hasSharedRateLimitEvidence(params.failureMessage)
+            ? hasSharedRateLimitEvidence(params.message)
             : undefined,
         retryAfterMs: params.retryAfterMs,
         whamResult,

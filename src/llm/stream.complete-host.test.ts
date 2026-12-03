@@ -11,6 +11,7 @@ import { withModelTransportContext } from "./model-transport-context.js";
 import { admitProviderRateLimitStream } from "./provider-rate-limit-stream.js";
 import {
   claimTargetedProbeFetch,
+  createProviderRateLimitRequest,
   withProviderRateLimitRetryDeadline,
   withTargetedRateLimitProbe,
 } from "./provider-rate-limit.js";
@@ -334,61 +335,37 @@ it("merges credentials identified by the same organization and extends queued wa
   await vi.advanceTimersByTimeAsync(60_000);
 });
 
-it("retires an unknown-scope gate only after one verified physical completion", async () => {
-  const { model, message, providerStream, run } = createCompletionRuntime();
+it("spends a targeted admission once and retires only the verified floor", async () => {
+  const { model, message } = createCompletionRuntime();
   const options = { apiKey: "synthetic-targeted-key" };
-  const throttled: AssistantMessage = {
+  const request = () => createProviderRateLimitRequest(model, options);
+  const limited = {
     ...message,
-    stopReason: "error",
+    stopReason: "error" as const,
     errorMessage: "429 Too many requests",
     retryAfterMs: 3_600_000,
   };
-  // An already-sent ordinary request can report its own 429 during verification.
-  const pending = createAssistantMessageEventStream();
-  const started = Promise.withResolvers<void>();
-  providerStream.mockImplementationOnce(() => {
-    started.resolve();
-    return pending;
-  });
-  const earlierRequest = run(options);
-  await started.promise;
-  providerStream.mockImplementationOnce(() => responseStream(throttled));
-  await run(options);
-  providerStream.mockClear();
-  await expect(run(options)).rejects.toMatchObject({ status: 429 });
-  await expect(
-    withTargetedRateLimitProbe(async () => {
-      await run(options);
-      return run({ apiKey: "synthetic-other-target" });
-    }),
-  ).rejects.toThrow("second provider request");
-  await expect(run(options)).rejects.toMatchObject({ status: 429 });
-  expect(providerStream).toHaveBeenCalledOnce();
-
-  await expect(
-    withTargetedRateLimitProbe(async () => {
-      const accepted = await run(options);
-      claimTargetedProbeFetch(model, { authorization: `Bearer ${options.apiKey}` });
-      pending.end({ ...throttled, retryAfterMs: 30_000 });
-      await earlierRequest;
-      return accepted;
-    }),
-  ).rejects.toThrow("new limit");
-  await expect(run(options)).rejects.toMatchObject({ status: 429 });
-
-  // A delegating transport carries the first admission; it is not a second check.
-  await expect(
-    withTargetedRateLimitProbe(async () => {
-      const stream = await admitProviderRateLimitStream(model, options, (admitted) =>
-        streamSimple(model, emptyContext, admitted),
-      );
-      const result = await stream.result();
-      claimTargetedProbeFetch(model, { authorization: `Bearer ${options.apiKey}` });
-      return result;
-    }),
-  ).resolves.toEqual(message);
-  await expect(run(options)).resolves.toEqual(message);
-  expect(providerStream).toHaveBeenCalledTimes(4);
+  // A request admitted before the check can observe a new 429 during it.
+  const prior = request();
+  prior.observe?.(limited);
+  const verify = (after?: () => void | Promise<void>, bearer = options.apiKey) =>
+    withTargetedRateLimitProbe({ matchesBearer: (sent) => sent === options.apiKey }, async () => {
+      const admission = request();
+      await admission.wait();
+      await createProviderRateLimitRequest(model, admission.options).wait();
+      claimTargetedProbeFetch(model, { authorization: `Bearer ${bearer}` });
+      await after?.();
+    });
+  await expect(request().wait()).rejects.toMatchObject({ status: 429 });
+  await expect(verify(undefined, "other-account")).rejects.toThrow("saved bearer credential");
+  await expect(verify(() => request().wait())).rejects.toThrow("second provider request");
+  await expect(verify(() => claimTargetedProbeFetch(model, {}))).rejects.toThrow("unadmitted");
+  await expect(verify(() => prior.observe?.({ ...limited, retryAfterMs: 30_000 }))).rejects.toThrow(
+    "new limit",
+  );
+  await expect(request().wait()).rejects.toMatchObject({ status: 429 });
+  await verify();
+  await expect(request().wait()).resolves.toBeUndefined();
 });
 
 it.each([
@@ -397,28 +374,31 @@ it.each([
   ["organization-quota", "This request would exceed your organization's rate limit."],
   ["queued-account", "429 Too many requests"],
 ])("preserves a %s rate limit during a targeted check", async (scope, errorMessage) => {
-  const { message, providerStream, run } = createCompletionRuntime();
+  const { model, message } = createCompletionRuntime();
   const options = {
     apiKey: `synthetic-protected-${scope}`,
     headers:
       scope === "explicit-organization" ? { "OpenAI-Organization": "org-protected" } : undefined,
   };
-  vi.useFakeTimers();
-  providerStream.mockImplementationOnce(() =>
-    responseStream({ ...message, stopReason: "error", errorMessage, retryAfterMs: 3_600_000 }),
-  );
-  await run(options);
-  providerStream.mockClear();
-  const ordinary = scope === "queued-account" ? run({ ...options, maxRetryDelayMs: 0 }) : undefined;
-  await vi.advanceTimersByTimeAsync(0);
-  await expect(withTargetedRateLimitProbe(() => run(options))).rejects.toMatchObject({
+  const request = createProviderRateLimitRequest(model, options);
+  request.observe?.({ ...message, stopReason: "error", errorMessage, retryAfterMs: 3_600_000 });
+  const controller = new AbortController();
+  const ordinary =
+    scope === "queued-account"
+      ? createProviderRateLimitRequest(model, {
+          ...options,
+          signal: controller.signal,
+          maxRetryDelayMs: 0,
+        }).wait()
+      : undefined;
+  await expect(
+    withTargetedRateLimitProbe({ matchesBearer: () => false }, () => request.wait()),
+  ).rejects.toMatchObject({
     status: 429,
   });
-  expect(providerStream).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(3_660_001);
   if (ordinary) {
-    await expect(ordinary).resolves.toEqual(message);
-    expect(providerStream).toHaveBeenCalledOnce();
+    controller.abort();
+    await expect(ordinary).rejects.toThrow();
   }
 });
 

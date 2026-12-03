@@ -39,13 +39,14 @@ type Gate = {
   queue: Waiter[];
   timer?: ReturnType<typeof setTimeout>;
   // Unknown scope permits one check in flight; known shared scope never does.
-  probe?: TargetedProbe | "shared";
+  probe?: "checking" | "superseded" | "shared";
 };
 
 type TargetedProbe = {
-  admission?: "waiting" | { scope: string } | "closed";
+  matchesBearer: (sent: string) => boolean;
+  // One reservation per check, including nested transports and redirects.
+  admission?: "waiting" | { scope: string } | "sent" | "closed";
   observed?: { key: string; gate: Gate };
-  superseded?: boolean;
 };
 
 // Source and built SDK consumers can coexist in one process.
@@ -55,11 +56,8 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.providerRateLimit"), (
 }));
 const { gates } = state;
 const admittedAccount = Symbol.for("openclaw.providerRateLimit.admittedAccount");
-const retryDeadlineContext = new AsyncContext<{ pendingUntil?: number }>(
+const admissionContext = new AsyncContext<{ pendingUntil?: number; probe?: TargetedProbe }>(
   Symbol.for("openclaw.providerRateLimit.retryDeadline"),
-);
-const targetedProbeContext = new AsyncContext<TargetedProbe>(
-  Symbol.for("openclaw.providerRateLimit.targetedProbe"),
 );
 
 function hasActiveQueue(gate: Gate): boolean {
@@ -68,34 +66,34 @@ function hasActiveQueue(gate: Gate): boolean {
 
 /** Run one pinned completion. The caller resolves only after verifying its target and visible text. */
 export async function withTargetedRateLimitProbe<T>(
+  target: Pick<TargetedProbe, "matchesBearer"> & { settle?: () => Promise<void> },
   run: () => Promise<T>,
-  settle?: () => Promise<void>,
 ): Promise<T> {
-  const probe: TargetedProbe = {};
-  let verified = false;
+  const probe: TargetedProbe = { matchesBearer: target.matchesBearer };
   try {
-    const result = await targetedProbeContext.run(probe, run);
-    if (probe.admission !== "closed") {
-      throw new Error("The account check did not reach the provider.");
-    }
-    if (probe.superseded || (probe.observed && probe.observed.gate.probe !== probe)) {
+    const result = await admissionContext.run({ ...admissionContext.getStore(), probe }, run);
+    const held = probe.observed;
+    if (held && held.gate.probe !== "checking") {
       throw new Error("The provider reported a new limit during the account check.");
     }
-    await settle?.();
-    verified = true;
+    if (probe.admission !== "sent") {
+      throw new Error("The account check did not reach the provider.");
+    }
+    await target.settle?.();
+    if (
+      held &&
+      held.gate.probe === "checking" &&
+      gates.get(held.key) === held.gate &&
+      !hasActiveQueue(held.gate)
+    ) {
+      clearTimeout(held.gate.timer);
+      gates.delete(held.key);
+    }
     return result;
   } finally {
     probe.admission = "closed";
-    const observed = probe.observed;
-    if (observed && observed.gate.probe === probe) {
-      const { gate, key } = observed;
-      gate.probe = undefined;
-      if (verified && !probe.superseded && gates.get(key) === gate && !hasActiveQueue(gate)) {
-        clearTimeout(gate.timer);
-        gates.delete(key);
-      }
-    }
-    probe.observed = undefined;
+    const held = probe.observed?.gate;
+    if (held && held.probe !== "shared") held.probe = undefined;
   }
 }
 
@@ -104,8 +102,8 @@ export function withProviderRateLimitRetryDeadline<T>(
   deadline: number | undefined,
   run: () => T,
 ): T {
-  return retryDeadlineContext.run(
-    deadline === undefined ? undefined : { pendingUntil: deadline },
+  return admissionContext.run(
+    { probe: admissionContext.getStore()?.probe, pendingUntil: deadline },
     run,
   );
 }
@@ -253,20 +251,22 @@ export function claimTargetedProbeFetch(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   headers: HeadersInit | undefined,
 ): void {
-  const probe = targetedProbeContext.getStore();
+  const probe = admissionContext.getStore()?.probe;
   if (probe) {
     if (typeof probe.admission !== "object" || probe.admission.scope !== requestScope(model)) {
       throw new Error("A targeted account check cannot send an unadmitted provider request.");
     }
     const physical = new Headers(headers);
+    const bearer = physical.get("authorization")?.match(/^Bearer (\S+)$/iu)?.[1];
     if (
-      !physical.get("authorization")?.startsWith("Bearer ") ||
+      !bearer ||
+      !probe.matchesBearer(bearer) ||
       physical.has("x-api-key") ||
       physical.has("api-key")
     ) {
       throw new Error("The account check did not select the saved bearer credential.");
     }
-    probe.admission = "closed";
+    probe.admission = "sent";
   }
 }
 
@@ -320,7 +320,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
   const { scope, key, organization } = requestIdentity(model, options);
   const signal = options?.signal;
   const inherited = key !== undefined && options?.[admittedAccount] === key;
-  const retryDeadline = retryDeadlineContext.getStore();
+  const retryDeadline = admissionContext.getStore();
 
   return {
     // Delegating transports carry one admission to the physical request. A different
@@ -332,7 +332,7 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
     ): Promise<void> {
       signal?.throwIfAborted();
       const gate = key && !inherited ? gates.get(key) : undefined;
-      const probe = !inherited ? targetedProbeContext.getStore() : undefined;
+      const probe = !inherited ? retryDeadline?.probe : undefined;
       if (probe) {
         if (probe.admission !== undefined) {
           throw new Error("A targeted account check cannot send a second provider request.");
@@ -346,17 +346,13 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
           !gate.probe &&
           !hasActiveQueue(gate)
         ) {
-          gate.probe = probe;
+          gate.probe = "checking";
           probe.observed = { key, gate };
         }
       }
-      if (!gate || (probe && gate.probe === probe)) {
-        if (probe) {
-          probe.admission = { scope };
-        }
-        if (retryDeadline && !inherited) {
-          retryDeadline.pendingUntil = undefined;
-        }
+      if (!gate || probe?.observed?.gate === gate) {
+        if (probe) probe.admission = { scope };
+        if (retryDeadline && !inherited) retryDeadline.pendingUntil = undefined;
         return;
       }
       await new Promise<void>((resolve, reject) => {
@@ -414,8 +410,8 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   // Even a new 429 below the ordinary gate threshold contradicts an in-flight check.
   if (existing && sharedScope) {
     existing.probe = "shared";
-  } else if (existing?.probe && existing.probe !== "shared") {
-    existing.probe.superseded = true;
+  } else if (existing?.probe === "checking") {
+    existing.probe = "superseded";
   }
   const delay =
     message.retryAfterMs ??

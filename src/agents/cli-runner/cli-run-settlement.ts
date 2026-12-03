@@ -27,7 +27,7 @@ import {
 import { resolveAuthProfileFailureReason } from "../embedded-agent-runner/run/auth-profile-failure-policy.js";
 import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
 import { isFailoverError } from "../failover-error.js";
-import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { readErrorRetrySignal } from "../failover/retry-evidence.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -157,7 +157,6 @@ async function settleCliAuthProfile(params: {
           : undefined,
     });
     if (reason) {
-      const failureMessage = formatErrorMessage(error);
       await markAuthProfileFailure({
         store: params.store,
         profileId: params.profileId,
@@ -166,8 +165,7 @@ async function settleCliAuthProfile(params: {
         agentDir: params.agentDir,
         runId: params.terminal.runId,
         modelId: params.terminal.modelId,
-        failureMessage,
-        retryAfterMs: resolveRetryAfterMs(failureMessage, Date.now(), error),
+        ...readErrorRetrySignal(formatErrorMessage(error), error),
       });
     }
   } catch (error) {

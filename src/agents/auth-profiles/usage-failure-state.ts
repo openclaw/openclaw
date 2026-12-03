@@ -97,7 +97,6 @@ function computeRateLimitUsageStats(params: {
   existing: ProfileUsageStats;
   now: number;
   modelId?: string;
-  sharedRateLimit?: boolean;
   retryAfterMs?: number;
 }): ProfileUsageStats {
   const { existing, now } = params;
@@ -108,22 +107,16 @@ function computeRateLimitUsageStats(params: {
   const activeUntil = isActiveUnusableWindow(existing.cooldownUntil, now)
     ? (existing.cooldownUntil ?? 0)
     : 0;
-  const previous = existing.rateLimitReset;
-  const keepPrevious = activeUntil > providerUntil && previous?.at === activeUntil;
-  // One window can reflect overlapping observations. Keep the winning deadline,
-  // but do not attribute the combined restriction exclusively to one model.
-  const shared =
-    params.sharedRateLimit ||
-    (params.sharedRateLimit === false && previous && !previous.model && previous.at > now);
   return {
     ...existing,
     lastRateLimitAt: now,
     cooldownUntil: Math.max(activeUntil, providerUntil),
     cooldownReason: "rate_limit",
-    rateLimitReset: {
-      at: keepPrevious ? activeUntil : providerUntil,
-      model: shared ? undefined : keepPrevious ? previous.model : params.modelId,
-    },
+    // An existing backoff can outlast this response, and the enforced scope can span models.
+    rateLimitReset:
+      activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
+        ? existing.rateLimitReset
+        : { at: providerUntil, model: params.modelId },
     cooldownClassification: undefined,
     cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
   };
@@ -134,7 +127,6 @@ export function computeNextProfileUsageStats(params: {
   now: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
-  sharedRateLimit?: boolean;
   retryAfterMs?: number;
 }): ProfileUsageStats {
   if (params.reason === "rate_limit") {

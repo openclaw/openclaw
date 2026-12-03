@@ -529,7 +529,7 @@ describe("handleEmbeddedPromptFailure", () => {
 
   it("returns the profile-rotation retry before failure marking finishes", async () => {
     const events: string[] = [];
-    const providerError = "429 Workspace rate limit reached. Please try again in 30s.";
+    const rawError = "429 Workspace rate limit reached.";
     const { promise: markCanFinish, resolve: releaseMark } = createDeferredCore();
     const maybeMarkAuthProfileFailure = vi.fn(async () => {
       events.push("mark-start");
@@ -540,7 +540,7 @@ describe("handleEmbeddedPromptFailure", () => {
     try {
       const outcome = await handleEmbeddedPromptFailure(
         makeParams({
-          promptError: new Error(providerError),
+          promptError: new FailoverError("Retry-After: 30", { reason: "rate_limit", rawError }),
           failover: {
             advanceAuthProfile: vi.fn(async () => {
               events.push("advance");
@@ -562,7 +562,7 @@ describe("handleEmbeddedPromptFailure", () => {
         profileId: "openai:p1",
         reason: "rate_limit",
         modelId: "gpt-5",
-        failureMessage: providerError,
+        message: rawError,
         retryAfterMs: 30_000,
       });
     } finally {

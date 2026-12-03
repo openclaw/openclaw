@@ -126,6 +126,11 @@ export function resolveRetryAfterMs(
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
 }
 
+/** A thrown error can wrap provider text in its own retry or failover message. */
+export function readErrorRetrySignal(message: string, error: unknown, rawMessage = message) {
+  return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
+}
+
 /** Usage-window evidence is distinct from a temporary throttle's retry floor. */
 export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(

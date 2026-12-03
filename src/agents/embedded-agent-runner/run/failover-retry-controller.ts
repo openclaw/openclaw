@@ -142,10 +142,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
     profileId?: string;
     reason?: AuthProfileFailureReason | null;
     modelId?: string;
-    failureMessage?: string;
+    message?: string;
     retryAfterMs?: number;
   }) => {
-    const { profileId, reason } = failure;
+    const { profileId, reason, message } = failure;
     if (
       preparedRuntime.snapshot().pluginHarnessOwnsTransport &&
       (reason === "auth" || reason === "auth_permanent")
@@ -172,11 +172,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       retryAfterMs: failure.retryAfterMs,
     };
     if (profileId) {
-      await markAuthProfileFailure({
-        ...failureParams,
-        profileId,
-        failureMessage: failure.failureMessage,
-      });
+      await markAuthProfileFailure({ ...failureParams, profileId, message });
       return;
     }
     const apiKeyInfo = preparedRuntime.getApiKeyInfo();
@@ -496,7 +492,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
             profileId: preparedRuntime.snapshot().lastProfileId,
             reason: resolveProfileFailureReason("rate_limit", { transientRateLimit: true }),
             modelId,
-            failureMessage: retry.message,
+            message: retry.message,
             retryAfterMs: retry.retryAfterMs,
           });
         } catch (error) {

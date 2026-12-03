@@ -29,6 +29,7 @@ const [blockedFields, cooldownFields, disabledFields] = [
   ["disabledUntil", "disabledReason"],
 ] as const;
 const expiryWindows = [cooldownFields, blockedFields, disabledFields];
+const clearedCooldown = Object.fromEntries(cooldownFields.map((field) => [field, undefined]));
 const clearedWindows = Object.fromEntries(
   [...blockedFields, ...cooldownFields, ...disabledFields].map((field) => [field, undefined]),
 );
@@ -91,14 +92,7 @@ export function readAuthProfileUsageStats(
   ) {
     return stats;
   }
-  return {
-    ...stats,
-    cooldownUntil: undefined,
-    cooldownReason: undefined,
-    cooldownClassification: undefined,
-    cooldownModel: undefined,
-    rateLimitReset: undefined,
-  };
+  return { ...stats, ...clearedCooldown };
 }
 
 export function resolveInlineProviderApiKeyUsageId(provider: string): string {
@@ -181,12 +175,8 @@ export function projectVerifiedModelCooldownRecovery(
   ) {
     return undefined;
   }
-  const recovered = { ...stats };
-  for (const field of cooldownFields) {
-    delete recovered[field];
-  }
   // A session pinned to a fallback uses lastRateLimitAt to return to a recovered primary.
-  return recovered;
+  return { ...stats, ...clearedCooldown };
 }
 
 function isBlockScopedToDifferentModel(

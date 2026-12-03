@@ -17,20 +17,18 @@ import {
   listProfilesForProvider,
   resolveAuthProfileDisplayLabel,
   resolveAuthProfileEligibility,
+  isProfileInCooldown,
+  resolveProfilesUnavailableReason,
   upsertAuthProfileWithLock,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
-import {
-  isProfileInCooldown,
-  resolveProfilesUnavailableReason,
-} from "../../agents/auth-profiles/usage-state.js";
-import type { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.js";
+import { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.js";
 import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
-import { describeFailoverError, FailoverError } from "../../agents/failover-error.js";
+import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
-import { hasSharedRateLimitEvidence } from "../../agents/failover/retry-evidence.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
+import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -105,8 +103,8 @@ type AuthProbeTarget = Pick<
   "provider" | "profileId" | "label" | "source" | "mode"
 > & {
   model?: { provider: string; model: string } | null;
-  /** Only a named Gateway check of a saved Anthropic OAuth profile may verify early recovery. */
-  recovery?: ReturnType<typeof prepareAuthProfileModelProbe>;
+  /** Only a named Gateway check carries the selected account’s recovery. */
+  recovery?: RunIsolatedCompletionParams["accountProbe"];
   boundValue?: string;
   useRuntimeAuth?: boolean;
 };
@@ -246,7 +244,7 @@ export async function buildProbeTargets(params: {
   const providerFilter = options.provider?.trim();
   const providerFilterKey = providerFilter ? normalizeProviderId(providerFilter) : null;
   const profileFilter = new Set(normalizeUniqueStringEntries(options.profileIds));
-  const checkSelectedProfile = options.selectedProfileApi !== undefined;
+  const { selectedProfileApi } = options;
   const refResolveCache: SecretRefResolveCache = {};
   const candidates = buildProbeCandidateMap(modelCandidates);
   const requestedProviders = providerFilterKey
@@ -378,7 +376,7 @@ export async function buildProbeTargets(params: {
       store,
       provider: providerKey,
       forModel: model?.model,
-      ...(checkSelectedProfile ? { readinessMode: "read-only" } : {}),
+      readinessMode: selectedProfileApi ? "read-only" : "execution",
     });
     const allowedProfiles = orderResolution.hasExplicitOrder
       ? new Set(orderResolution.profileIds)
@@ -411,7 +409,7 @@ export async function buildProbeTargets(params: {
         profileId === configuredReference.profileId;
       const excludedFromOrder = allowedProfiles && !allowedProfiles.has(profileId);
       const eligibility =
-        !isConfigBoundProfile && (checkSelectedProfile || excludedFromOrder)
+        !isConfigBoundProfile && (selectedProfileApi || excludedFromOrder)
           ? resolveAuthProfileEligibility({ cfg, store, provider: providerKey, profileId })
           : undefined;
       let issue: { reasonCode: AuthProbeReasonCode; error: string } | null;
@@ -438,6 +436,12 @@ export async function buildProbeTargets(params: {
           if (!ref) {
             return null;
           }
+          if (selectedProfileApi && profile.type === "token") {
+            // The Gateway already materialized this reference for its credential owner.
+            return profile.token
+              ? null
+              : { reasonCode: "unresolved_ref", error: ELIGIBILITY_PROBE_ERRORS.unresolved_ref };
+          }
           try {
             await resolveSecretRefString(ref, {
               config: cfg,
@@ -459,7 +463,7 @@ export async function buildProbeTargets(params: {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
         continue;
       }
-      if (checkSelectedProfile && model) {
+      if (selectedProfileApi && model) {
         // Only the pinned, saved Messages route has a verified single-request transport.
         if (
           profile?.provider === providerKey &&
@@ -468,28 +472,17 @@ export async function buildProbeTargets(params: {
           store.runtimePersistedProfileIds?.includes(profileId) &&
           !store.runtimeExternalProfileIds?.includes(profileId)
         ) {
-          const { prepareAuthProfileModelProbe } =
-            await import("../../agents/auth-profiles/usage.js");
-          target.recovery = prepareAuthProfileModelProbe({
-            store,
-            profileId,
-            modelId: model.model,
-            agentDir,
-          });
+          target.recovery = {
+            ...prepareAuthProfileModelProbe({ store, profileId, modelId: model.model, agentDir }),
+            api: selectedProfileApi,
+          };
         }
-        if (
-          isProfileInCooldown(
-            target.recovery?.authStore ?? store,
-            profileId,
-            undefined,
-            model.model,
-          )
-        ) {
-          const reason = resolveProfilesUnavailableReason({ store, profileIds: [profileId] });
+        const view = target.recovery?.authStore ?? store;
+        if (isProfileInCooldown(view, profileId, undefined, model.model)) {
+          const reason =
+            resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
           results.push(
-            buildProbeResult(target, {
-              status: reason ? PROBE_STATUS_BY_FAILOVER_REASON[reason] : "unknown",
-            }),
+            buildProbeResult(target, { status: PROBE_STATUS_BY_FAILOVER_REASON[reason] }),
           );
           continue;
         }
@@ -754,7 +747,7 @@ export async function runAuthProbes(
               }
               // Keep normal status reads from loading the inference runtime; only --probe needs it.
               const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
-              const complete = () =>
+              const completionResult = await work.run(() =>
                 runIsolatedCompletion({
                   config: probeConfig,
                   agentId,
@@ -763,14 +756,7 @@ export async function runAuthProbes(
                   provider: model.provider,
                   model: model.model,
                   authProfileId: isolatedProfileId ?? target.profileId,
-                  ...(target.recovery && options.selectedProfileApi
-                    ? {
-                        accountProbe: {
-                          store: target.recovery.authStore,
-                          api: options.selectedProfileApi,
-                        },
-                      }
-                    : {}),
+                  accountProbe: target.recovery,
                   ...(isolatedAgentDir
                     ? { preparedModelRuntimeMode: "isolated-read-only" as const }
                     : {}),
@@ -786,28 +772,8 @@ export async function runAuthProbes(
                   onRequestComplete: (durationMs) => {
                     latencyMs = Math.round(durationMs);
                   },
-                });
-              if (target.recovery) {
-                const { withTargetedRateLimitProbe } =
-                  await import("../../llm/provider-rate-limit.js");
-                const { settle } = target.recovery;
-                await work.run(() =>
-                  withTargetedRateLimitProbe(async () => {
-                    const reply = await complete();
-                    if (
-                      !reply.text.trim() ||
-                      reply.provider !== model.provider ||
-                      reply.model !== model.model
-                    ) {
-                      throw new FailoverError("The requested model did not return visible text.", {
-                        reason: "format",
-                      });
-                    }
-                  }, settle),
-                );
-                return buildResult("ok");
-              }
-              const completionResult = await work.run(complete);
+                }),
+              );
               if (!completionResult.text.trim()) {
                 return buildResult("format", "The provider returned no visible text.");
               }
@@ -815,24 +781,11 @@ export async function runAuthProbes(
             } catch (err) {
               const described = describeFailoverError(err);
               if (
-                target.recovery &&
-                target.profileId &&
-                err instanceof IsolatedCompletionError &&
-                err.cause?.retryAfterMs &&
                 described.reason === "rate_limit" &&
-                hasSharedRateLimitEvidence(err.cause.message)
+                err instanceof IsolatedCompletionError &&
+                err.cause
               ) {
-                const { markAuthProfileFailure } =
-                  await import("../../agents/auth-profiles/usage.js");
-                await markAuthProfileFailure({
-                  store: target.recovery.authStore,
-                  profileId: target.profileId,
-                  agentDir,
-                  modelId: model.model,
-                  reason: "rate_limit",
-                  failureMessage: err.cause.message,
-                  retryAfterMs: err.cause.retryAfterMs,
-                });
+                await target.recovery?.recordSharedLimit(err.cause);
               }
               return buildResult(
                 described.reason

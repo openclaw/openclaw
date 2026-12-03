@@ -13,6 +13,7 @@ import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
+import { withTargetedRateLimitProbe } from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
@@ -26,7 +27,7 @@ import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
-import { fingerprintResolvedProviderAuth } from "./execution-auth-binding.js";
+import { FailoverError } from "./failover/error.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
   AgentHarnessIsolatedCompletionAuthorization,
@@ -63,7 +64,6 @@ import {
   acquireReadOnlyPreparedModelRuntime,
 } from "./prepared-model-runtime.js";
 import { isProviderModelRerouted } from "./provider-model-route.js";
-import { getModelProviderRequestTransport } from "./provider-request-config.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
@@ -79,6 +79,12 @@ export type { IsolatedCompletionResult } from "./isolated-completion-output.js";
 export async function runIsolatedCompletion(
   params: RunIsolatedCompletionParams,
 ): Promise<IsolatedCompletionResult> {
+  return params.accountProbe
+    ? withTargetedRateLimitProbe(params.accountProbe, () => complete(params))
+    : complete(params);
+}
+
+async function complete(params: RunIsolatedCompletionParams): Promise<IsolatedCompletionResult> {
   const deadline = performance.now() + params.timeoutMs;
   const diagnostics = createIsolatedCompletionDiagnostics(params);
   const abortSignal = params.abortSignal;
@@ -154,6 +160,7 @@ async function runIsolatedCompletionOwned(
     ...params,
     streamParams: params.streamParams && { ...params.streamParams },
   };
+  const { accountProbe } = input;
   const completionId = randomUUID();
   const requestConfig = input.config ?? {};
   const agentId = input.agentId ?? resolveDefaultAgentId(requestConfig);
@@ -269,7 +276,7 @@ async function runIsolatedCompletionOwned(
         ...context,
       });
       if (
-        request.accountProbe &&
+        accountProbe &&
         (cliOwner || !selection.builtIn || !request.authProfileId || provider !== input.provider)
       ) {
         throw new IsolatedCompletionError(
@@ -461,9 +468,8 @@ async function runIsolatedCompletionOwned(
             modelId: request.model,
             agentDir,
             profileId: authProfileId,
-            ...(request.accountProbe
-              ? { authStore: request.accountProbe.store, modelIdSource: "selected" }
-              : {}),
+            authStore: accountProbe?.authStore,
+            modelIdSource: accountProbe ? "selected" : undefined,
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
             skipAgentDiscovery: true,
@@ -482,37 +488,17 @@ async function runIsolatedCompletionOwned(
             cause: prepared.cause,
           });
         }
-        if (request.accountProbe) {
-          const { auth, model } = prepared;
-          const profile = authProfileId
-            ? request.accountProbe.store.profiles[authProfileId]
-            : undefined;
-          const savedBearer =
-            profile?.type === "oauth"
-              ? profile.access
-              : profile?.type === "token"
-                ? profile.token
-                : undefined;
-          const transport = getModelProviderRequestTransport(model);
-          if (
-            auth.profileId !== request.authProfileId ||
-            !savedBearer ||
-            (auth.mode !== "oauth" && auth.mode !== "token") ||
-            fingerprintResolvedProviderAuth(auth) !==
-              fingerprintResolvedProviderAuth({ ...auth, apiKey: savedBearer }) ||
-            model.provider !== request.provider ||
-            model.id !== request.model ||
-            model.api !== request.accountProbe.api ||
-            (transport?.auth && transport.auth.mode !== "provider-default") ||
-            Object.keys({ ...model.headers, ...transport?.headers }).some((name) =>
-              /^(?:authorization|x-api-key|api-key)$/iu.test(name),
-            )
-          ) {
-            throw new IsolatedCompletionError(
-              "unsupported",
-              "The check cannot verify this credential and model without substitution.",
-            );
-          }
+        if (
+          accountProbe &&
+          (prepared.auth.profileId !== request.authProfileId ||
+            prepared.model.provider !== provider ||
+            prepared.model.id !== request.model ||
+            prepared.model.api !== accountProbe.api)
+        ) {
+          throw new IsolatedCompletionError(
+            "unsupported",
+            "The requested account and model could not be selected.",
+          );
         }
         return { owner: "host", ...prepared };
       };
@@ -691,24 +677,31 @@ async function runIsolatedCompletionOwned(
         result = await (diagnostics ? diagnostics.dispatch("harness", dispatch) : dispatch());
         execution.assertCurrent?.();
       }
-      const text = requireIsolatedAssistantText(result.assistant);
-      if (
-        request.accountProbe &&
-        (!result.assistant.responseModel ||
-          isProviderModelRerouted({ provider, model: request.model }, result.assistant) ||
-          result.assistant.diagnostics?.some((event) => event.type === "provider_fallback"))
-      ) {
-        throw new IsolatedCompletionError(
-          "output-rejected",
-          "The provider did not confirm the checked model.",
-        );
+      const { assistant } = result;
+      const text = requireIsolatedAssistantText(assistant);
+      if (accountProbe) {
+        if (
+          !assistant.responseModel ||
+          isProviderModelRerouted({ provider, model: request.model }, assistant) ||
+          assistant.diagnostics?.some((event) => event.type === "provider_fallback")
+        ) {
+          throw new IsolatedCompletionError(
+            "output-rejected",
+            "The provider did not confirm the checked model.",
+          );
+        }
+        if (!text) {
+          throw new FailoverError("The requested model did not return visible text.", {
+            reason: "format",
+          });
+        }
       }
       return {
         text,
-        provider: result.assistant.provider,
-        model: result.assistant.model,
+        provider: assistant.provider,
+        model: assistant.model,
         owner: { kind: "harness", id: harness.id },
-        usage: result.assistant.usage,
+        usage: assistant.usage,
       };
     };
     return await lease.run(() =>

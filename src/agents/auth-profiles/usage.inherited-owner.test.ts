@@ -252,48 +252,30 @@ describe("inherited auth-profile usage persistence", () => {
     const modelId = "checked";
     writeMainStore({
       version: 1,
-      profiles: { [profileId]: { type: "api_key", provider: "anthropic", key: "fixture-key" } },
+      profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-token" } },
     });
     const store = ensureAuthProfileStore(childAgentDir);
-    const mark = (failureMessage: string, retryAfterMs: number) =>
-      markAuthProfileFailure({
-        store,
-        profileId,
-        modelId,
-        agentDir: childAgentDir,
-        reason: "rate_limit",
-        failureMessage,
-        retryAfterMs,
-      });
-    const readSharedFloor = () => {
-      const reloaded = loadPersistedAuthProfileStore(mainAgentDir);
-      const stats = reloaded?.usageStats?.[profileId];
-      if (!reloaded || !stats?.lastRateLimitAt) {
-        throw new Error("Missing persisted rate-limit observation");
-      }
+    const target = { store, profileId, modelId, agentDir: childAgentDir };
+    let until = 0;
+    for (const [message, retryAfterMs, shared] of [
+      ["429 Too many requests", 60_000, false],
+      ["429 Workspace request limit exceeded", 0, false],
+      ["429 Workspace request limit exceeded", 30_000, true],
+      ["429 Provider-wide rate limit exceeded", 120_000, true],
+      ["429 Too many requests", 180_000, true],
+    ] as const) {
+      await markAuthProfileFailure({ ...target, reason: "rate_limit", message, retryAfterMs });
+      const reloaded = loadPersistedAuthProfileStore(mainAgentDir)!;
+      const stats = reloaded.usageStats![profileId]!;
+      until = Math.max(until, stats.lastRateLimitAt! + retryAfterMs);
+      expect(stats.cooldownUntil).toBe(until);
+      expect(stats.rateLimitReset).toEqual(shared ? { at: until } : { at: until, model: modelId });
       expect(isProfileInCooldown(reloaded, profileId, undefined, modelId)).toBe(true);
       expect(isProfileInCooldown(reloaded, profileId, undefined, "sibling")).toBe(false);
-      const probe = prepareAuthProfileModelProbe({ store: reloaded, profileId, modelId });
-      expect(probe.settle).toBeUndefined();
-      return { stats, observedAt: stats.lastRateLimitAt };
-    };
-    await mark("429 Too many requests", 60_000);
-    expect(store.usageStats?.[profileId]?.rateLimitReset?.model).toBe(modelId);
-
-    for (const [message, delay] of [
-      ["429 Workspace request limit exceeded", 30_000],
-      ["429 Provider-wide rate limit exceeded", 120_000],
-    ] as const) {
-      await mark(message, delay);
-      const { stats, observedAt } = readSharedFloor();
-      expect(stats.cooldownUntil).toBeGreaterThanOrEqual(observedAt + delay);
-      expect(stats.rateLimitReset).toEqual({ at: stats.cooldownUntil });
+      const probe = prepareAuthProfileModelProbe({ ...target, store: reloaded });
+      expect(isProfileInCooldown(probe.authStore, profileId, undefined, modelId)).toBe(shared);
+      expect(Boolean(probe.settle)).toBe(!shared);
     }
-
-    await mark("429 Too many requests", 180_000);
-    const { stats, observedAt } = readSharedFloor();
-    expect(stats.cooldownUntil).toBe(observedAt + 180_000);
-    expect(stats.rateLimitReset).toEqual({ at: stats.cooldownUntil });
   });
 
   it("keeps selected personal health in its owner without publishing credentials or selection", async () => {
