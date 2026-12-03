@@ -195,6 +195,18 @@ it("keeps the whole text of a long note in its row's details", async () => {
   expect(row?.details).toBe(note.trim());
 });
 
+it("opens no card for a note followed straight by the answer", async () => {
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    events: [preamble("Let me answer that directly.", "p-1"), settle],
+  });
+
+  const texts = expectStreamMessages()
+    .flat()
+    .flatMap((call) => chunksOf(call.params));
+  expect(texts.filter((chunk) => chunk.type === "task_update")).toEqual([]);
+});
+
 it("keeps today's tool rows when toolProgress is explicitly true", async () => {
   await dispatchCardsScenario({
     progress: { toolProgress: true },

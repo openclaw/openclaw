@@ -7,7 +7,6 @@ import {
   createLivePreviewLifecycle,
   resolveChannelProgressDraftMaxLineChars,
   resolveChannelStreamingPreviewToolProgress,
-  resolveChannelStreamingProgressCommentary,
   resolveChannelStreamingSuppressDefaultToolProgressMessages,
   type ChannelProgressDraftCompositorSnapshot,
   type ChannelProgressDraftLine,
@@ -130,7 +129,67 @@ export function createSlackProgressRuntime(runtimeParams: {
   // latest tool still running, else thinking since the last tool finished.
   const runningTools = new Map<string, { line: ChannelProgressDraftLine; startedAt: number }>();
   let thinkingSince = Date.now();
+  // Commentary rows of the quiet native card: each complete model preamble,
+  // anchored after the compositor line that was newest when it arrived so it
+  // keeps its place among reasoning rows. The compositor keeps the preamble
+  // as its headline, so a note alone does not start the card.
+  let commentaryNotes: { id: string; text: string; afterLineId?: string }[] = [];
+  const noteCommentary = (payload: SlackItemEvent) => {
+    if (payload.phase === "start" || payload.phase === "update") {
+      return;
+    }
+    const text = payload.progressText?.replace(/\s+/gu, " ").trim() ?? "";
+    const id = payload.itemId ?? text;
+    const existing = commentaryNotes.find((note) => note.id === id);
+    if (!text) {
+      commentaryNotes = commentaryNotes.filter((note) => note !== existing);
+    } else if (existing) {
+      existing.text = text;
+    } else {
+      const newest = progressDraft.getSnapshot().lines.at(-1);
+      commentaryNotes.push({
+        id,
+        text,
+        ...(typeof newest === "object" && newest.id ? { afterLineId: newest.id } : {}),
+      });
+    }
+  };
+  const withCommentaryNotes = (
+    snapshot: ChannelProgressDraftCompositorSnapshot,
+  ): ChannelProgressDraftCompositorSnapshot => {
+    if (commentaryNotes.length === 0) {
+      return snapshot;
+    }
+    const lines = [...snapshot.lines];
+    const isCommentary = (line: (typeof lines)[number] | undefined) =>
+      typeof line === "object" && line.id?.startsWith("commentary:") === true;
+    for (const note of commentaryNotes) {
+      let index = note.afterLineId
+        ? lines.findIndex((line) => typeof line === "object" && line.id === note.afterLineId) + 1
+        : 0;
+      if (note.afterLineId && index === 0) {
+        index = lines.length;
+      }
+      while (index < lines.length && isCommentary(lines[index])) {
+        index += 1;
+      }
+      lines.splice(index, 0, {
+        id: `commentary:${note.id}`,
+        kind: "item",
+        label: "Commentary",
+        text: note.text,
+        prefix: false,
+      });
+    }
+    return { ...snapshot, lines };
+  };
   const noteItemActivity = (payload: SlackItemEvent) => {
+    if (payload.kind === "preamble") {
+      if (commentaryNotesEnabled) {
+        noteCommentary(payload);
+      }
+      return;
+    }
     const id = payload.itemId ?? payload.toolCallId;
     if (!id) {
       return;
@@ -169,21 +228,11 @@ export function createSlackProgressRuntime(runtimeParams: {
     shouldUseDraftStream && isProgressMode && slackProgressStyle === "card";
   const explicitProgressTitle = resolveExplicitSlackProgressTitle(account.config);
   // The quiet native card shows the model's commentary as its rows instead
-  // of tool rows; `progress.commentary: false` keeps it as the card title.
-  const commentaryRows =
-    useNativeProgressStreaming &&
-    !previewToolProgressEnabled &&
-    resolveChannelStreamingProgressCommentary(account.config, true, slackStreaming.mode);
+  // of tool rows, never also as reply text. `progress.commentary: false`
+  // keeps the latest note as the card title.
+  const commentaryRows = useNativeProgressStreaming && !previewToolProgressEnabled;
   const reasoningCards = createSlackReasoningCardsRuntime({
-    entry: commentaryRows
-      ? {
-          ...account.config,
-          streaming: {
-            ...account.config.streaming,
-            progress: { ...account.config.streaming?.progress, commentary: true },
-          },
-        }
-      : account.config,
+    entry: account.config,
     // Cards are task rows: they need a native card, detailed or quiet.
     nativeCard: useNativeProgressStreaming,
     toolRows: previewToolProgressEnabled,
@@ -250,20 +299,27 @@ export function createSlackProgressRuntime(runtimeParams: {
     }
   };
 
-  // A finished detailed card summarizes the think instead of the running
-  // headline; a finished quiet card says Completed, Failed or Stopped.
+  // A running quiet card titles itself with its headline unless that is a
+  // commentary note its rows already show; a finished quiet card says
+  // Completed, Failed or Stopped. A finished detailed card summarizes the think.
   const resolveNativeProgressTitle = (
     snapshot: ChannelProgressDraftCompositorSnapshot,
     completed = false,
-  ) =>
-    completed && !previewToolProgressEnabled
-      ? explicitProgressTitle
-      : combineProgressHeadlineAndExplanation(
-          explicitProgressTitle ??
-            (completed ? reasoningCards.summaryTitle() : undefined) ??
-            snapshot.statusHeadline,
-          snapshot.planExplanation,
-        );
+  ) => {
+    if (completed && !previewToolProgressEnabled) {
+      return explicitProgressTitle;
+    }
+    const headline = snapshot.statusHeadline?.replace(/\s+/gu, " ").trim();
+    const headlineIsNote =
+      headline !== undefined &&
+      commentaryNotes.some((note) => note.text.includes(headline) || headline.includes(note.text));
+    return combineProgressHeadlineAndExplanation(
+      explicitProgressTitle ??
+        (completed ? reasoningCards.summaryTitle() : undefined) ??
+        (headlineIsNote ? undefined : snapshot.statusHeadline),
+      snapshot.planExplanation,
+    );
+  };
 
   const nativeStream = createSlackNativeProgressStream({
     delivery,
@@ -275,7 +331,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     maxLineChars: progressDraftMaxLineChars,
     summaryRow: !previewToolProgressEnabled,
     resolveSummaryActivity,
-    getSnapshot: () => progressDraft.getSnapshot(),
+    getSnapshot: () => withCommentaryNotes(progressDraft.getSnapshot()),
     resolveTitle: resolveNativeProgressTitle,
     resolveSessionLinks: () => progressCard.resolveSessionLinks(),
     onRolled: (throughCard) => reasoningCards.rollover(throughCard),
@@ -387,6 +443,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     nativeStream.reset();
     runningTools.clear();
     thinkingSince = Date.now();
+    commentaryNotes = [];
   };
 
   const progressDraft = createChannelProgressDraftCompositor({
@@ -532,6 +589,10 @@ export function createSlackProgressRuntime(runtimeParams: {
   });
   // Commentary on the quiet native card is its rows, never reply text too.
   const commentaryProgressEnabled = !commentaryRows && progressDraft.commentaryProgressEnabled;
+  // Slack keeps the notes itself unless `progress.commentary` is set: false
+  // keeps the headline, true already puts commentary lines on the card.
+  const commentaryNotesEnabled =
+    commentaryRows && account.config.streaming?.progress?.commentary === undefined;
 
   // Core fires onReasoningEnd and onAssistantMessageStart without awaiting
   // them, so a draft boundary can land while the final reply is delivered; it
