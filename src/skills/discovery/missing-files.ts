@@ -39,6 +39,7 @@ function isMissingReference(
       // An unescaped percent sign can be part of a local filename.
     }
   }
+  const wantsDirectory = name.endsWith("/");
   const anchored = name.startsWith("{baseDir}/") || name.startsWith("../");
   name = name.replace(/^\{baseDir\}\//u, "");
   if (!name || /^(?:[a-z][a-z\d+.-]*:|[~/\\])|[<>*${}]/iu.test(name) || name.includes("\0")) {
@@ -69,11 +70,13 @@ function isMissingReference(
     }
   }
 
-  return [...candidates].every(
-    (candidate) =>
-      isInScope(candidate, boundaries) &&
-      !fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
-  );
+  return [...candidates].every((candidate) => {
+    if (!isInScope(candidate, boundaries)) {
+      return false;
+    }
+    const stat = fs.statSync(candidate, { throwIfNoEntry: false });
+    return !(wantsDirectory ? stat?.isDirectory() : stat?.isFile());
+  });
 }
 
 /** References in each skill file to files that are not there, resolved as the agent reads them. */
