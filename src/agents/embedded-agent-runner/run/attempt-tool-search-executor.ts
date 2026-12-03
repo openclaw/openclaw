@@ -85,13 +85,13 @@ export function createSubscribedToolSearchExecutor(params: {
             }),
             idempotencyKey: `${activityScope}:${toolParams.toolCallId}`,
           };
-          const accepted = await runWithOwnedSessionTranscriptWrite(
+          await runWithOwnedSessionTranscriptWrite(
             { sessionTarget: manager.getSessionTarget(), sessionKey: attempt.sessionKey },
             () =>
               withSessionManagerAppend(manager, async () => {
                 // Revalidate the exact attempt after awaited acceptance and writer admission.
                 if (!params.isCurrent()) {
-                  return false;
+                  return;
                 }
                 if (isRecord(terminal.result)) {
                   copyInternalToolResultState(terminal.result, message);
@@ -100,7 +100,7 @@ export function createSubscribedToolSearchExecutor(params: {
                 const sessionId = manager.getSessionId();
                 const entryId = await manager.appendMessageAsync(message);
                 if (!params.isCurrent()) {
-                  return false;
+                  return;
                 }
                 const activity = params.nestedToolActivityState;
                 if (!terminal.isError) {
@@ -115,14 +115,9 @@ export function createSubscribedToolSearchExecutor(params: {
                   };
                   activity.accepted.lastEntryId = entryId;
                 }
-                return true;
               }),
           );
-          if (!accepted) {
-            return false;
-          }
           notifyToolActivity(attempt.runId);
-          return undefined;
         },
         // Acceptance belongs inside execution: observers must never see a rejected success.
         execute: async (onImplementationStart) =>

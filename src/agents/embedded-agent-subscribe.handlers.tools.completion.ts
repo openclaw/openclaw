@@ -97,8 +97,8 @@ import { isToolResultError, readToolResultDetails } from "./tool-result-error.js
 import { cancelAskUserPromptDelivery } from "./tools/ask-user-tool.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
-/** Capture semantic outcome immediately; nested callers publish after activity acceptance. */
-export async function prepareToolExecutionEnd(
+/** Handles a tool-execution result and commits replay, media, hook, and error state. */
+export async function handleToolExecutionEnd(
   ctx: ToolHandlerContext,
   evt: Extract<AgentEvent, { type: "tool_execution_end" }>,
   readResult: () => unknown,
@@ -417,6 +417,20 @@ export async function prepareToolExecutionEnd(
     !isToolError && toolName === "progress_card"
       ? projectProgressCardChannelUpdate(startArgs)
       : undefined;
+  if (planUpdate) {
+    const planEvent = {
+      stream: "plan" as const,
+      data: {
+        phase: "update",
+        title: "Plan updated",
+        source: "openclaw",
+        ...planUpdate,
+      },
+    };
+    emitAgentEvent({ runId: ctx.params.runId, ...planEvent });
+    emitAgentEventCallbackBestEffort(ctx, planEvent);
+  }
+
   const endedAt = Date.now();
   const execDetails = readExecToolDetails(sanitizedResult);
   const itemData = {
@@ -435,6 +449,7 @@ export async function prepareToolExecutionEnd(
     ...(errorMessage ? { error: errorMessage } : {}),
   };
   const hideFromChannelProgress = explicitHideFromChannelProgress;
+  terminalMeta.activity = itemData;
   const createResultData = () => ({
     phase: "result",
     name: toolName,
@@ -446,6 +461,144 @@ export async function prepareToolExecutionEnd(
     ...(toolErrorSummary ? { toolErrorSummary } : {}),
     ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
   });
+  emitAgentEvent({
+    runId: ctx.params.runId,
+    stream: "tool",
+    data: {
+      ...createResultData(),
+      result: eventResult,
+    },
+  });
+  emitTrackedItemEvent(ctx, itemData);
+  emitAgentEventCallbackBestEffort(ctx, {
+    stream: "tool",
+    data: createResultData(),
+  });
+
+  if (isExecToolName(toolName)) {
+    const commandItemId = buildCommandItemId(toolCallId);
+    if (
+      execDetails?.status === "approval-pending" ||
+      execDetails?.status === "approval-unavailable"
+    ) {
+      const approvalStatus = execDetails.status === "approval-pending" ? "pending" : "unavailable";
+      emitToolActivityEvent(ctx, {
+        stream: "approval",
+        data: {
+          phase: "requested",
+          kind: "exec",
+          status: approvalStatus,
+          title:
+            approvalStatus === "pending"
+              ? "Command approval requested"
+              : "Command approval unavailable",
+          itemId: commandItemId,
+          toolCallId,
+          ...(execDetails.status === "approval-pending"
+            ? {
+                approvalId: execDetails.approvalId,
+                approvalSlug: execDetails.approvalSlug,
+              }
+            : {}),
+          command: execDetails.command,
+          host: execDetails.host,
+          ...(execDetails.status === "approval-unavailable" ? { reason: execDetails.reason } : {}),
+          message: execDetails.warningText,
+        },
+      });
+    } else {
+      const output = extractLiveExecOutput(eventResult);
+      const rawOutput = extractExecOutput(sanitizedResult);
+      const commandStatus =
+        execDetails?.status === "failed" || isToolError ? terminalErrorStatus : "completed";
+      emitToolActivityEvent(ctx, {
+        stream: "command_output",
+        data: {
+          itemId: commandItemId,
+          phase: "end",
+          title: buildCommandItemTitle(toolName, meta),
+          toolCallId,
+          name: toolName,
+          ...(output ? { output } : {}),
+          status: commandStatus,
+          ...(execDetails && "exitCode" in execDetails ? { exitCode: execDetails.exitCode } : {}),
+          ...(execDetails &&
+          "durationMs" in execDetails &&
+          typeof execDetails.durationMs === "number" &&
+          Number.isFinite(execDetails.durationMs) &&
+          execDetails.durationMs >= 0
+            ? { durationMs: execDetails.durationMs }
+            : {}),
+          ...(execDetails && "cwd" in execDetails && typeof execDetails.cwd === "string"
+            ? { cwd: execDetails.cwd }
+            : {}),
+        },
+      });
+
+      if (typeof rawOutput === "string") {
+        const parsedApprovalResult = parseExecApprovalResultText(rawOutput);
+        if (parsedApprovalResult.kind === "denied") {
+          emitToolActivityEvent(ctx, {
+            stream: "approval",
+            data: {
+              phase: "resolved",
+              kind: "exec",
+              status: normalizeOptionalLowercaseString(parsedApprovalResult.metadata)?.includes(
+                "approval-request-failed",
+              )
+                ? "failed"
+                : "denied",
+              title: "Command approval resolved",
+              itemId: commandItemId,
+              toolCallId,
+              message: parsedApprovalResult.body || parsedApprovalResult.raw,
+            },
+          });
+        }
+      }
+    }
+  }
+
+  if (resolveFileMutationToolName(toolName) === "apply_patch") {
+    const patchSummary = readApplyPatchSummary(sanitizedResult);
+    const patchItemId = `patch:${toolCallId}`;
+    if (patchSummary) {
+      emitToolActivityEvent(ctx, {
+        stream: "patch",
+        data: {
+          itemId: patchItemId,
+          phase: "end",
+          title: meta ? `patch ${meta}` : "apply patch",
+          toolCallId,
+          name: toolName,
+          added: patchSummary.added,
+          modified: patchSummary.modified,
+          deleted: patchSummary.deleted,
+          summary: buildPatchSummaryText(patchSummary),
+        },
+      });
+    }
+  }
+
+  ctx.log.debug(
+    `embedded run tool end: runId=${ctx.params.runId} tool=${toolName} toolCallId=${toolCallId}`,
+  );
+
+  if (!planUpdate) {
+    await emitToolResultOutput({
+      ctx,
+      toolName,
+      rawToolName: evt.toolName,
+      meta,
+      isToolError,
+      result,
+      sanitizedResult,
+    });
+  }
+  await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {
+    ctx.log.debug(`embedded run tool stream boundary callback failed: ${String(error)}`);
+  });
+
   // Run after_tool_call plugin hook (fire-and-forget)
   const hookRunnerAfter = ctx.hookRunner ?? (await loadHookRunnerGlobal()).getGlobalHookRunner();
   if (hookRunnerAfter?.hasHooks("after_tool_call")) {
@@ -473,175 +626,5 @@ export async function prepareToolExecutionEnd(
       });
   }
   terminal.executedArguments ??= startArgs;
-  let presentation: Promise<void> | undefined;
-  const publishPresentation = () => (presentation ??= publish());
-  return Object.assign(terminal, { isError: observerIsError, publishPresentation });
-
-  async function publish(): Promise<void> {
-    if (planUpdate) {
-      const planEvent = {
-        stream: "plan" as const,
-        data: {
-          phase: "update",
-          title: "Plan updated",
-          source: "openclaw",
-          ...planUpdate,
-        },
-      };
-      emitAgentEvent({ runId: ctx.params.runId, ...planEvent });
-      emitAgentEventCallbackBestEffort(ctx, planEvent);
-    }
-
-    terminalMeta.activity = itemData;
-    emitAgentEvent({
-      runId: ctx.params.runId,
-      stream: "tool",
-      data: {
-        ...createResultData(),
-        result: eventResult,
-      },
-    });
-    emitTrackedItemEvent(ctx, itemData);
-    emitAgentEventCallbackBestEffort(ctx, {
-      stream: "tool",
-      data: createResultData(),
-    });
-
-    if (isExecToolName(toolName)) {
-      const commandItemId = buildCommandItemId(toolCallId);
-      if (
-        execDetails?.status === "approval-pending" ||
-        execDetails?.status === "approval-unavailable"
-      ) {
-        const approvalStatus =
-          execDetails.status === "approval-pending" ? "pending" : "unavailable";
-        emitToolActivityEvent(ctx, {
-          stream: "approval",
-          data: {
-            phase: "requested",
-            kind: "exec",
-            status: approvalStatus,
-            title:
-              approvalStatus === "pending"
-                ? "Command approval requested"
-                : "Command approval unavailable",
-            itemId: commandItemId,
-            toolCallId,
-            ...(execDetails.status === "approval-pending"
-              ? {
-                  approvalId: execDetails.approvalId,
-                  approvalSlug: execDetails.approvalSlug,
-                }
-              : {}),
-            command: execDetails.command,
-            host: execDetails.host,
-            ...(execDetails.status === "approval-unavailable"
-              ? { reason: execDetails.reason }
-              : {}),
-            message: execDetails.warningText,
-          },
-        });
-      } else {
-        const output = extractLiveExecOutput(eventResult);
-        const rawOutput = extractExecOutput(sanitizedResult);
-        const commandStatus =
-          execDetails?.status === "failed" || isToolError ? terminalErrorStatus : "completed";
-        emitToolActivityEvent(ctx, {
-          stream: "command_output",
-          data: {
-            itemId: commandItemId,
-            phase: "end",
-            title: buildCommandItemTitle(toolName, meta),
-            toolCallId,
-            name: toolName,
-            ...(output ? { output } : {}),
-            status: commandStatus,
-            ...(execDetails && "exitCode" in execDetails ? { exitCode: execDetails.exitCode } : {}),
-            ...(execDetails &&
-            "durationMs" in execDetails &&
-            typeof execDetails.durationMs === "number" &&
-            Number.isFinite(execDetails.durationMs) &&
-            execDetails.durationMs >= 0
-              ? { durationMs: execDetails.durationMs }
-              : {}),
-            ...(execDetails && "cwd" in execDetails && typeof execDetails.cwd === "string"
-              ? { cwd: execDetails.cwd }
-              : {}),
-          },
-        });
-
-        if (typeof rawOutput === "string") {
-          const parsedApprovalResult = parseExecApprovalResultText(rawOutput);
-          if (parsedApprovalResult.kind === "denied") {
-            emitToolActivityEvent(ctx, {
-              stream: "approval",
-              data: {
-                phase: "resolved",
-                kind: "exec",
-                status: normalizeOptionalLowercaseString(parsedApprovalResult.metadata)?.includes(
-                  "approval-request-failed",
-                )
-                  ? "failed"
-                  : "denied",
-                title: "Command approval resolved",
-                itemId: commandItemId,
-                toolCallId,
-                message: parsedApprovalResult.body || parsedApprovalResult.raw,
-              },
-            });
-          }
-        }
-      }
-    }
-
-    if (resolveFileMutationToolName(toolName) === "apply_patch") {
-      const patchSummary = readApplyPatchSummary(sanitizedResult);
-      const patchItemId = `patch:${toolCallId}`;
-      if (patchSummary) {
-        emitToolActivityEvent(ctx, {
-          stream: "patch",
-          data: {
-            itemId: patchItemId,
-            phase: "end",
-            title: meta ? `patch ${meta}` : "apply patch",
-            toolCallId,
-            name: toolName,
-            added: patchSummary.added,
-            modified: patchSummary.modified,
-            deleted: patchSummary.deleted,
-            summary: buildPatchSummaryText(patchSummary),
-          },
-        });
-      }
-    }
-
-    ctx.log.debug(
-      `embedded run tool end: runId=${ctx.params.runId} tool=${toolName} toolCallId=${toolCallId}`,
-    );
-
-    if (!planUpdate) {
-      await emitToolResultOutput({
-        ctx,
-        toolName,
-        rawToolName: evt.toolName,
-        meta,
-        isToolError,
-        result,
-        sanitizedResult,
-      });
-    }
-    await Promise.resolve(ctx.params.onToolStreamBoundary?.()).catch((error: unknown) => {
-      ctx.log.debug(`embedded run tool stream boundary callback failed: ${String(error)}`);
-    });
-  }
-}
-
-export async function handleToolExecutionEnd(
-  ctx: ToolHandlerContext,
-  evt: Extract<AgentEvent, { type: "tool_execution_end" }>,
-  readResult: () => unknown,
-) {
-  const terminal = await prepareToolExecutionEnd(ctx, evt, readResult);
-  await terminal.publishPresentation();
-  return terminal;
+  return Object.assign(terminal, { isError: observerIsError });
 }
