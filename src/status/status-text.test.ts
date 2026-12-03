@@ -313,6 +313,7 @@ describe("prepared status", () => {
 
   it.each([
     {
+      model: "claude-sonnet-5-5",
       reasoning: true,
       restricted: false,
       profileLevel: "medium",
@@ -320,6 +321,7 @@ describe("prepared status", () => {
       effective: "medium",
     },
     {
+      model: "claude-sonnet-5-5",
       reasoning: true,
       restricted: true,
       profileLevel: "high",
@@ -327,6 +329,7 @@ describe("prepared status", () => {
       effective: "medium",
     },
     {
+      model: "claude-sonnet-5-5",
       reasoning: false,
       restricted: false,
       profileLevel: "high",
@@ -334,17 +337,49 @@ describe("prepared status", () => {
       effective: "off",
     },
     {
+      model: "claude-sonnet-5-5",
       reasoning: false,
       restricted: true,
       profileLevel: "high",
       requested: "off",
       effective: "off",
     },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: true,
+      restricted: false,
+      profileLevel: "high",
+      requested: "high",
+      effective: "high",
+    },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: true,
+      restricted: true,
+      profileLevel: "medium",
+      requested: "medium",
+      effective: "low",
+    },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: false,
+      restricted: false,
+      profileLevel: "medium",
+      requested: "off",
+      effective: "off",
+    },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: false,
+      restricted: true,
+      profileLevel: "medium",
+      requested: "off",
+      effective: "off",
+    },
   ] as const)(
-    "keeps Sonnet profile intent and effective status distinct (reasoning=$reasoning, restricted=$restricted)",
-    async ({ reasoning, restricted, profileLevel, requested, effective }) => {
+    "keeps $model profile intent and effective status distinct (reasoning=$reasoning, restricted=$restricted)",
+    async ({ model, reasoning, restricted, profileLevel, requested, effective }) => {
       const provider = "anthropic";
-      const model = "claude-sonnet-5-5";
       const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
       if (!policy?.resolveThinkingProfile) {
         throw new Error("Missing Anthropic thinking policy artifact");
@@ -354,7 +389,7 @@ describe("prepared status", () => {
         id: model,
         api: "anthropic-messages",
         reasoning,
-        thinkingLevelMap: restricted ? { high: null } : undefined,
+        thinkingLevelMap: restricted ? { [profileLevel]: null } : undefined,
         [PREPARED_THINKING_POLICY]: { resolve: policy.resolveThinkingProfile },
       };
       const preparedModelProfile = prepareThinkingProfileFixture({

@@ -3,6 +3,7 @@
  * path for config defaults and thinking profiles.
  */
 import {
+  resolveClaudeHaiku55ModelIdentity,
   resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
@@ -42,12 +43,13 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
         includeNativeMax: true,
       });
       const defaultLevel = params.modelProfileDefaultThinkingLevel;
-      // Embedded Opus and Sonnet consume selected defaults; their ladders and wire mappings stay here.
+      // These embedded Claude profiles consume selected defaults; ladders and wire mappings stay here.
       return provider === "anthropic" &&
         params.agentRuntime === "openclaw" &&
         defaultLevel !== undefined &&
         (resolveClaudeOpus55ModelIdentity(modelRef) !== undefined ||
-          resolveClaudeSonnet55ModelIdentity(modelRef) !== undefined)
+          resolveClaudeSonnet55ModelIdentity(modelRef) !== undefined ||
+          resolveClaudeHaiku55ModelIdentity(modelRef) !== undefined)
         ? { ...profile, requestedDefaultLevel: defaultLevel }
         : profile;
     }
