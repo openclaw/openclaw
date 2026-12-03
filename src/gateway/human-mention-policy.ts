@@ -44,6 +44,7 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { resolveOperatorSessionCreation } from "./session-creation-provenance.js";
 import { isSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { readSessionMemberFacts } from "./session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
 import {
@@ -198,8 +199,11 @@ export function createHumanMentionPolicy(params: {
       profile,
       rolePolicy: policy,
       canRead: (target) =>
-        entryFilter?.(target.sessionKey, target.entry, target.membership?.has(profile.profileId)) ??
-        true,
+        entryFilter?.(
+          target.sessionKey,
+          target.entry,
+          readSessionMemberFacts(profile.profileId, target).present,
+        ) ?? true,
       canInvite: (target) =>
         admin || isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
     });
@@ -229,10 +233,7 @@ export function createHumanMentionPolicy(params: {
       scopes,
       creator: isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
       admin: false,
-      member: {
-        present: target.membership?.has(profile.profileId) ?? false,
-        access: target.memberAccess?.[profile.profileId],
-      },
+      member: readSessionMemberFacts(profile.profileId, target),
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito,
     });
