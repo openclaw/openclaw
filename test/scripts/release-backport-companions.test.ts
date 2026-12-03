@@ -27,9 +27,9 @@ function commit(root: string, message: string, files: Record<string, string>): s
   return git(root, ["rev-parse", "HEAD"]);
 }
 
-function audit(root: string, bounds: Record<string, string> = {}, separator = false) {
+function audit(root: string, bounds: Record<string, string> = {}, ...flags: string[]) {
   const args = Object.entries(bounds).flatMap(([name, value]) => [`--${name}`, value]);
-  return spawnSync(process.execPath, [script, ...(separator ? ["--"] : []), ...args, "--json"], {
+  return spawnSync(process.execPath, [script, ...flags, ...args, "--json"], {
     cwd: root,
     encoding: "utf8",
   });
@@ -82,7 +82,7 @@ describe("release-backport-companions", () => {
         "scan-end": repo.prMentionFollowup,
         selected: repo.selected,
       },
-      true,
+      "--",
     );
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(result.stdout);
@@ -149,37 +149,46 @@ describe("release-backport-companions", () => {
     git(repo.root, ["switch", "-qc", "line", repo.baseline]);
     git(repo.root, ["cherry-pick", "-x", repo.selected]);
     git(repo.root, ["switch", "-q", "main"]);
-    const reference = commit(repo.root, `test: compare against ${repo.selected}`, {
-      proof: "comparison",
-    });
+    const reference = commit(
+      repo.root,
+      `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
+      {
+        [file]: "refactored\n",
+      },
+    );
     const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
       [file]: "corrected\n",
     });
     const guard = commit(repo.root, "guard the caller", { caller: "guarded" });
-    const status = (sha: string) => {
-      const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
-      expect(result.status, result.stderr).toBe(0);
-      return JSON.parse(result.stdout).followUps.find((row: { sha: string }) => row.sha === sha)
-        ?.disposition;
+    const scan = (exit: number) => {
+      const result = audit(repo.root, { candidate: "line", "scan-end": "main" }, "--check");
+      expect(result.status, result.stderr).toBe(exit);
+      const { followUps }: { followUps: { sha: string; disposition: string }[] } = JSON.parse(
+        result.stdout,
+      );
+      return Object.fromEntries(followUps.map(({ sha, disposition }) => [sha, disposition]));
     };
     git(repo.root, ["switch", "-q", "line"]);
     commit(repo.root, `chore: compared with ${correction}`, { notes: "freeze" });
-    expect(status(reference)).toBe("lead");
-    expect(status(correction)).toBe("missing");
+    expect(scan(0)).toMatchObject({ [reference]: "lead", [correction]: "lead" });
     commit(
       repo.root,
-      `audit\n\nBackport-companion: ${repo.selected} ${correction} not-applicable producer disabled on this line\nBackport-companion: ${repo.selected} ${guard} missing caller still unguarded`,
+      `audit\n\nBackport-companion: ${repo.selected} ${guard} not-applicable producer disabled`,
       { notes: "decision" },
     );
     commit(repo.root, "refresh release notes", { notes: "final" });
-    expect(status(correction)).toBe("not-applicable");
+    expect(scan(0)[guard]).toBe("not-applicable");
     commit(repo.root, "enable producer", { [file]: "selected\nenabled\n" });
-    expect(status(correction)).toBe("missing");
+    expect(scan(1)).toMatchObject({ [guard]: "unresolved", [correction]: "lead" });
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${guard} missing caller still unguarded\nBackport-companion: ${repo.selected} ${correction} missing producer still broken`,
+      { notes: "reassessed" },
+    );
     commit(repo.root, "adapt producer repair", { [file]: "corrected\n" });
-    expect(status(correction)).toBe("present-equivalent");
-    expect(status(guard)).toBe("missing");
+    expect(scan(1)).toMatchObject({ [guard]: "missing", [correction]: "present-equivalent" });
     commit(repo.root, "protect release caller", { caller: "guarded" });
-    expect(status(guard)).toBe("present-equivalent");
+    expect(scan(0)[guard]).toBe("present-equivalent");
   });
 
   it("rejects a selected commit already included in the pinned baseline", () => {

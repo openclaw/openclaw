@@ -281,10 +281,10 @@ export async function runReleasePublishPreflight(
       const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
       rows.push({
         id: "release.pick-follow-ups",
-        status: report.missing ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
+        status: report.blocked ? (options.tag.includes("-beta.") ? "WARN" : "FAIL") : "PASS",
         message: formatPickFollowUps(report),
-        remediation: report.missing
-          ? "Carry the missing correction or record its evidenced backport decision on the release line."
+        remediation: report.blocked
+          ? "Carry the correction or reassess it against the candidate and record the decision on the release line."
           : "",
       });
     } catch (error) {

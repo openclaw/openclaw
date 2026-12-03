@@ -41,7 +41,7 @@ vi.mock("../../scripts/release-backport-companions.mjs", async (importOriginal) 
     scanEndSha: "c".repeat(40),
     pickCount: 0,
     followUps: [],
-    missing: false,
+    blocked: false,
   })),
 }));
 // mock-isolation: protected tooling identity reads live GitHub refs.
@@ -229,7 +229,7 @@ it("refuses direct stable publication for a missing pick correction", async () =
   vi.mocked(findPickFollowUps).mockReturnValueOnce({
     scanEndSha: "c".repeat(40),
     pickCount: 1,
-    missing: true,
+    blocked: true,
     followUps: [
       {
         sha: toolingSha,

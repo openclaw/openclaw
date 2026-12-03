@@ -380,97 +380,29 @@ function shaTokens(message) {
   return [...message.matchAll(/\b[a-f0-9]{7,40}\b/giu)].map((match) => match[0].toLowerCase());
 }
 
-// A mention in a reproduction or a comparison identifies a lead, not the
-// target of a repair. Leave other prose for the existing companion audit.
-function correctionTargets(message) {
-  const ref = "(#\\d+|[a-f0-9]{7,40})\\b";
-  return Array.from(
-    message.matchAll(
-      new RegExp(
-        "\\b(?:undo of|reverts?(?: commit)?|fix(?:es|up for)|corrects?|repairs?|(?:introduced|caused) by)\\s+[`*]*" +
-          ref +
-          "|(?:^|\\s)" +
-          ref +
-          "\\s+(?:broke|caused|introduced|refused|rejected)\\b",
-        "gimu",
-      ),
-    ),
-    (match) => (match[1] ?? match[2]).toLowerCase(),
-  );
-}
-
-function assessFollowUp({
-  source,
-  pick,
-  correction,
-  candidate,
-  paths,
-  recorded,
-  carrier,
-  targeted,
-}) {
-  const changed = (from, to, files) => git(["diff", "--name-only", "-z", from, to, "--", ...files]);
-  const pickPaths = entryPaths(changedEntries(pick));
-  if (paths.length && !changed(correction, candidate, paths)) {
+function assessFollowUp({ recorded, pick, correction, candidate, carried }) {
+  if (!recorded) {
+    return { disposition: "lead", evidence: "reference only" };
+  }
+  const changed = (from, paths) =>
+    git(["diff", "--name-only", "-z", from, candidate, "--", ...paths]);
+  const paths = entryPaths(changedEntries(correction));
+  if (paths.length && !changed(correction, paths)) {
     return {
-      disposition: carrier ? "carried" : "present-equivalent",
+      disposition: carried ? "carried" : "present-equivalent",
       evidence: "candidate has the corrected files",
     };
   }
-  if (
-    recorded &&
-    (recorded.disposition === "missing" ||
-      !changed(recorded.sha, candidate, [...pickPaths, ...paths]))
-  ) {
-    return { disposition: recorded.disposition, evidence: recorded.reason };
-  }
-  if (targeted) {
-    for (const path of paths.filter(
-      (file) => pickPaths.includes(file) && !isTestPath(file) && !file.endsWith(".md"),
-    )) {
-      // Compare both sets of hunks in the correction parent's coordinates.
-      // An unrelated edit in the candidate must not clear the affected lines.
-      const hunks = (to) =>
-        Array.from(
-          git(["diff", "--no-renames", "-U0", correction + "^", to, "--", path]).matchAll(
-            /^@@ -(\d+)(?:,(\d+))? \+/gmu,
-          ),
-          ([, start, count]) => [Number(start), Number(count ?? 1)],
-        );
-      const changes = hunks(candidate);
-      const ranges = hunks(correction)
-        .filter(
-          ([start, count]) =>
-            count &&
-            !changes.some(([line, size]) =>
-              size
-                ? line < start + count && line + size > start
-                : line >= start && line < start + count - 1,
-            ),
-        )
-        .flatMap(([line, count]) => ["-L", line + ",+" + count]);
-      if (!ranges.length) {
-        continue;
-      }
-      const blame = git([
-        "blame",
-        "--line-porcelain",
-        ...ranges,
-        source + "^.." + correction + "^",
-        "--",
-        path,
-      ]);
-      if (blame.split("\n").some((line) => line.startsWith(source + " "))) {
-        return {
-          disposition: "missing",
-          evidence: path + " still contains the picked code removed by the correction",
-        };
-      }
+  if (recorded.disposition !== "missing") {
+    const affected = [...paths, ...entryPaths(changedEntries(pick))];
+    if (affected.length && changed(recorded.sha, affected)) {
+      return {
+        disposition: "unresolved",
+        evidence: "affected files changed since review; reassess this correction",
+      };
     }
   }
-  return recorded
-    ? { disposition: recorded.disposition, evidence: recorded.reason }
-    : { disposition: "lead", evidence: "no unresolved correction established" };
+  return { disposition: recorded.disposition, evidence: recorded.reason };
 }
 
 export function findPickFollowUps({ candidate, scanEnd }) {
@@ -492,7 +424,6 @@ export function findPickFollowUps({ candidate, scanEnd }) {
     }
   }
   const upstreamCommits = logRecords(baseSha + ".." + scanEndSha);
-  const upstream = new Set(upstreamCommits.map(({ sha }) => sha));
   const byPr = new Map();
   const byPrefix = new Map();
   for (const source of picks.keys()) {
@@ -507,7 +438,6 @@ export function findPickFollowUps({ candidate, scanEnd }) {
   }
   const followUps = [];
   for (const { sha, time, subject, message } of upstreamCommits) {
-    const targets = correctionTargets(message);
     const reviewed = decisions.get(sha);
     const sources = new Set([
       ...(reviewed?.keys() ?? []),
@@ -522,27 +452,13 @@ export function findPickFollowUps({ candidate, scanEnd }) {
       if (!pick || source === sha || (!recorded && time < pick.time)) {
         continue;
       }
-      const targeted =
-        upstream.has(source) &&
-        targets.some((target) =>
-          target.startsWith("#")
-            ? byPr.get(target.slice(1))?.includes(source)
-            : source.startsWith(target),
-        );
-      const carrier = picks.get(sha);
-      const result =
-        targeted || recorded || carrier
-          ? assessFollowUp({
-              source,
-              pick: pick.sha,
-              correction: sha,
-              candidate: candidateSha,
-              paths: entryPaths(changedEntries(sha)),
-              targeted,
-              recorded,
-              carrier,
-            })
-          : { disposition: "lead", evidence: "reference only" };
+      const result = assessFollowUp({
+        recorded,
+        pick: pick.sha,
+        correction: sha,
+        candidate: candidateSha,
+        carried: picks.has(sha),
+      });
       followUps.push({ sha, subject, source, pick: pick.sha, ...result });
     }
   }
@@ -550,7 +466,9 @@ export function findPickFollowUps({ candidate, scanEnd }) {
     scanEndSha,
     pickCount: picks.size,
     followUps,
-    missing: followUps.some((row) => row.disposition === "missing"),
+    blocked: followUps.some(
+      (row) => row.disposition === "missing" || row.disposition === "unresolved",
+    ),
   };
 }
 
@@ -671,7 +589,7 @@ function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.selected.length === 0) {
     const report = findPickFollowUps(options);
-    if (options.check && report.missing) {
+    if (options.check && report.blocked) {
       process.exitCode = 1;
     }
     process.stdout.write(

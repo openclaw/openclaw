@@ -200,16 +200,19 @@ pnpm release:backport-companions -- \
 
 Publication preflight runs this scan for the checklist and direct recovery or
 fast-track. SHA and source PR references are leads, including comparisons and
-forward-ports. Stable stops only on a missing correction; beta reports it.
-The scan can prove a named repair removes picked lines the candidate still
-contains. Inspect other leads in the existing companion audit.
+forward-ports. Inspect these leads in the existing companion audit. Neither
+commit wording nor shared files establish a correction. Stable stops for a
+reviewed correction that is missing or needs reassessment; beta reports it.
 
 When recording a reviewed ledger decision in the release commit body, use
 `Backport-companion: <source-sha> <correction-sha> <disposition> <reason>`
 with full SHAs and evidence for `carried` (selected and applied),
 `present-equivalent`, `missing`, or `not-applicable`. A bare mention is not a
-decision. The same row carries forward across unrelated commits; changes to
-the pick or correction's files reopen it. A new correction needs its own evidence.
+decision. A decision carries forward across unrelated commits. If the pick or
+correction's files differ from the reviewed candidate, reassess the row at
+freeze. A recorded missing correction stays missing until the candidate matches
+the corrected files or a newer decision resolves it. Without a reviewed row,
+even a real undo is only a lead. A new correction needs its own evidence.
 
 Read callers and sibling consumers too. For an IPC-readiness consumer, check
 that the baseline's fixture producer emits the expected receipt and preserves
