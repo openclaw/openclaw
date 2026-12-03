@@ -1,28 +1,16 @@
-import { createHash } from "node:crypto";
-import path from "node:path";
 import { serialize } from "node:v8";
-import { compileFunction } from "node:vm";
 import { zstdCompressSync } from "node:zlib";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
-import { z } from "zod";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
 import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
-import { jsonExtractText } from "../infra/database-engine/json-values.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
-import {
-  executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
-  sqliteStringSetEntries,
-} from "../infra/kysely-sync.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
-import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
 import { ownedWorkerBytes } from "../infra/worker-transfer-bytes.js";
@@ -37,7 +25,6 @@ import {
   readOpenClawStateReadOnlyLocation,
   withOpenClawStateReadOnlyLocation,
 } from "./openclaw-state-db-read-connection.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { resolveQuarantineStorePath } from "./openclaw-state-db.paths.js";
 import { postgresStateReadSnapshot } from "./openclaw-state-postgres-snapshot-context.js";
 import { stateReadRegistry } from "./openclaw-state-read-operation-registry.js";
@@ -48,55 +35,11 @@ import type {
   OpenClawStateReadResult,
 } from "./openclaw-state-read.types.js";
 import { encodeOpenClawStateWorkerError } from "./openclaw-state-worker-error.js";
-import { UPDATE_RUN_STATUS_PROGRAM_SHA256 } from "./update-run-status-integrity.generated.js";
+
+declare const WORKER_DEPLOY_BUILD: boolean;
+const packagedReader = typeof WORKER_DEPLOY_BUILD !== "undefined" && !WORKER_DEPLOY_BUILD;
 
 const log = createSubsystemLogger("sqlite/transaction");
-
-type StatusReader = ReturnType<
-  typeof import("../infra/update-run-read.kernel.js").createUpdateRunStatusReader
->;
-let compiledStatusReader: StatusReader | undefined;
-
-function getStatusReader(bytes: SharedArrayBuffer | undefined): StatusReader | undefined {
-  if (compiledStatusReader || !bytes) {
-    return compiledStatusReader;
-  }
-  // Verify an immutable local copy against this worker build before compiling it.
-  const source = Buffer.from(bytes).toString("utf8");
-  if (createHash("sha256").update(source).digest("hex") !== UPDATE_RUN_STATUS_PROGRAM_SHA256) {
-    // A restored worker can serve the original command with its own installed query.
-    return undefined;
-  }
-  const platform = {
-    // Passing the whole namespace here pulls unused Zod locales and compilers into idle readers.
-    z: {
-      array: z.array,
-      boolean: z.boolean,
-      discriminatedUnion: z.discriminatedUnion,
-      enum: z.enum,
-      literal: z.literal,
-      number: z.number,
-      object: z.object,
-      strictObject: z.strictObject,
-      string: z.string,
-      uuid: z.uuid,
-    },
-    path,
-    getNodeSqliteKysely,
-    executeSqliteQueryTakeFirstSync,
-    sqliteStringSetEntries,
-    executeSqliteQuerySync,
-    jsonExtractText,
-    tableExists,
-    runSqliteReadSnapshotSync,
-  };
-  // SAFETY: The digest belongs to this worker build. Only its generator output can execute.
-  const bind = compileFunction(source, ["platform"], { filename: "openclaw:update-status" }) as (
-    bindings: typeof platform,
-  ) => StatusReader;
-  compiledStatusReader = bind(platform);
-  return compiledStatusReader;
-}
 
 const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
   message,
@@ -136,10 +79,14 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             sourceAdmitted = true;
           })
         : undefined;
-    const statusRead =
-      input.command.type === "updateRuns.status"
-        ? getStatusReader(input.updateStatusProgram)
-        : undefined;
+    // A literal require bundles the initializer with the worker without evaluating the
+    // ledger schema for unrelated reads. Unbundled ESM uses its normal module loader.
+    const statusRead: typeof import("../infra/update-run-status-snapshot.js") | undefined =
+      input.command.type !== "updateRuns.status"
+        ? undefined
+        : packagedReader
+          ? require("../infra/update-run-status-snapshot.js")
+          : await import("../infra/update-run-status-snapshot.js");
     const dedicatedRead =
       statusRead !== undefined ||
       readStream !== undefined ||
@@ -165,7 +112,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           ).prepareAcpSessionMetadataRead(input.command)
         : undefined;
     const preparedRead =
-      statusRead ??
+      statusRead?.readUpdateRunStatusSnapshot ??
       (handlers
         ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead)
         : undefined);
@@ -428,10 +375,9 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     // SAFETY: The typed state-read pool owns this private task input.
     const input = message as OpenClawStateReadRequest;
     const selection = input.context.databaseEngineSelection ?? getDatabaseEngineSelection();
-    // A captured status query has no module load to overlap. Its PostgreSQL connection opens the bridge.
     await using bridge =
       selection?.postgres &&
-      !input.updateStatusProgram &&
+      !(packagedReader && input.command.type === "updateRuns.status") &&
       (input.command.type !== "admit" || input.exportPostgresSnapshot)
         ? (
             await import("../infra/database-engine/bridge-prestart.js")

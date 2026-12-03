@@ -19,7 +19,7 @@ import {
 // `UXAGENT steps=4 chunks=150 interval=20` is an agent turn instead: `steps` rounds of commentary
 // plus a tool call (progress card updates alternating with `exec`), then the same final reply.
 // Plain replies never showed tool rows or a progress card, and the iOS transcript only went
-// blank after a keyboard-up send in a turn shaped like this (#191478). Tool calls go through the
+// blank after a keyboard-up send in a turn shaped like this. Tool calls go through the
 // request's declared tool surface (direct, dispatcher or code mode), and a failed step ends the
 // turn with `UX-AGENT-TOOL-FAILED` instead of the reply, so a harness never passes on error rows.
 const QA_UX_AGENT_TOOL_FAILED = "UX-AGENT-TOOL-FAILED";

@@ -12,7 +12,7 @@ import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
 import type { SessionProgressCardRefreshAction } from "../../../components/session-progress-card.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
   ChatGoalRecovery,
@@ -255,7 +255,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onClearReply?: () => void;
   goalRecovery?: ChatGoalRecovery;
   goalResumeBusy?: boolean;
-  onGoalAction?: (goalId: string, action: ChatGoalAction) => void;
+  onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
   goalDraftMode?: ChatGoalDraftMode | null;
   onGoalDraftModeChange?: (mode: ChatGoalDraftMode | null) => void;

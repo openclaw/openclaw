@@ -1547,7 +1547,6 @@ src/infra/update-run-recovery-package-schema.ts
 src/infra/update-run-recovery-schema.ts
 src/infra/update-run-recovery-store.ts
 src/infra/update-run-schema.ts
-src/infra/update-run-status-program.generated.ts
 src/infra/update-run-step-key.ts
 src/infra/update-run-step-upsert.ts
 src/infra/update-run-step.ts
@@ -1770,6 +1769,7 @@ src/plugins/installed-plugin-index-store-path.ts
 src/plugins/installed-plugin-index-store.ts
 src/plugins/installed-plugin-index-types.ts
 src/plugins/installed-plugin-index.ts
+src/plugins/installed-plugin-npm-roots.ts
 src/plugins/installed-plugin-package-ownership.ts
 src/plugins/installed-plugin-record-match.ts
 src/plugins/jiti-factory.ts
@@ -3012,7 +3012,6 @@ src/plugin-state/plugin-state-publication.ts
 src/config/sessions/transcript-recent-text.ts
 src/state/startup-metadata-live-read.worker.ts
 src/state/state-domain-publication.ts
-src/state/update-run-status-integrity.generated.ts
 src/state/user-model-account-authority.ts
 src/state/user-model-account-id.ts
 src/state/user-profile-authority.ts

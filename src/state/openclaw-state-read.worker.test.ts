@@ -1,5 +1,4 @@
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { MessagePort } from "node:worker_threads";
 import type {
   WorkerTaskChannel,
@@ -18,7 +17,6 @@ import {
   publishSqliteDatabaseAdmission,
   retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
-import { UPDATE_RUN_STATUS_PROGRAM } from "../infra/update-run-status-program.generated.js";
 import { withOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-connection.js";
 import { getOpenClawStateFeatureSchemaSql } from "./openclaw-state-feature-schema.js";
 import type {
@@ -310,64 +308,6 @@ it.each(["runtime", "runtime-discovery"] as const)(
     }
   },
 );
-
-it("only uses its build-pinned status program when the installed query handlers are unavailable", async () => {
-  const share = (source: string) => {
-    const bytes = new SharedArrayBuffer(Buffer.byteLength(source));
-    new Uint8Array(bytes).set(Buffer.from(source));
-    return bytes;
-  };
-  const db = new DatabaseSync(":memory:");
-  try {
-    mock.database = db;
-    db.exec(getOpenClawStateFeatureSchemaSql("update_runs"));
-    const id = "7dad132b-4634-4be0-8c76-1620e81b1662";
-    db.prepare(`INSERT INTO update_runs
-      (run_id, created_at_ms, updated_at_ms, trigger, phase, status, origin_json, target_json,
-       before_json, after_json, steps_json, verification_json, repair_json)
-      VALUES (?, 1, 1, 'cli', 'staging', 'running', '{}', '{}', '{}', '{}', '[]', '{}', '[]')`).run(
-      id,
-    );
-    // mock-isolation: Rollback removed the installed handlers before this reader's first lookup.
-    vi.doMock("./openclaw-state-read-handlers.js", () => {
-      throw new Error("old query files removed");
-    });
-    // mock-isolation: The optional PostgreSQL prestart chunk is missing from the replaced package.
-    vi.doMock("../infra/database-engine/bridge-prestart.js", () => {
-      throw new Error("old bridge prestart chunk removed");
-    });
-    const status: OpenClawStateReadRequest = {
-      ...request,
-      context: {
-        ...request.context,
-        databaseEngineSelection: {
-          effectiveEngines: createSqliteFamilyEngines({ agent: "postgres" }),
-          postgres: { connection: "postgresql://unused", schemaPrefix: "fixture" },
-        },
-      },
-      command: { type: "updateRuns.status" },
-    };
-    const rejected = await mock.handler({
-      ...status,
-      updateStatusProgram: share('return () => ({type:"updateRuns.status",status:{}});'),
-    });
-    expect(rejected.ok).toBe(false);
-    const reply = await mock.handler({
-      ...status,
-      updateStatusProgram: share(UPDATE_RUN_STATUS_PROGRAM),
-    });
-    expect(reply).toMatchObject({
-      ok: true,
-      type: "updateRuns.status",
-      sourceAdmitted: true,
-      status: { activeRun: { runId: id }, lastRun: { runId: id } },
-    });
-  } finally {
-    vi.doUnmock("../infra/database-engine/bridge-prestart.js");
-    vi.doUnmock("./openclaw-state-read-handlers.js");
-    db.close();
-  }
-});
 
 it("starts its PG bridge while the first command module is still loading", async () => {
   const databasePath = path.join(tempDirs.make("state-reader-bridge-prestart-"), "state.sqlite");

@@ -413,7 +413,7 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
-  // Regression for #139278: forced consults must not disable interruption.
+  // Forced consults must not disable interruption.
   it.each([
     { forced: true, interrupt: undefined, expectedInterrupt: true },
     { forced: false, interrupt: undefined, expectedInterrupt: true },

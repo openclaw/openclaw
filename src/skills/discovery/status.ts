@@ -344,6 +344,7 @@ export function buildWorkspaceSkillStatus(
       ...(clawhub ? { clawhub } : {}),
       ...(skillCard ? { skillCard } : {}),
       ...(fileFacts?.missingFiles ? { missingFiles: true as const } : {}),
+      ...(fileFacts?.firstMissingFile ? { firstMissingFile: fileFacts.firstMissingFile } : {}),
     });
   }
   return report;

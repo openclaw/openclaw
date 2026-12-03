@@ -229,11 +229,6 @@ export async function prepareOpenClawStateRead(
     const { prepareUpdateRunAdmissionRead } = await import("../infra/update-run-admission.read.js");
     return prepareUpdateRunAdmissionRead(command);
   }
-  if (command.type === "updateRuns.status") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { createUpdateRunStatusReader } = await import("../infra/update-run-read.kernel.js");
-    return createUpdateRunStatusReader(runSqliteReadSnapshotSync);
-  }
   if (command.type === "updateRuns.historyStatus") {
     const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
     const { readUpdateRunHistoryStatusInDatabase } =

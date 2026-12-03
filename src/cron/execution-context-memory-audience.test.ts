@@ -310,7 +310,7 @@ it("keeps a bound job with no recorded requester off the parent's private memory
   run.settle();
 });
 
-// Jobs created before #179062 name their conversation only by key and record no requester.
+// Older jobs name their conversation only by key and record no requester.
 const keyOnly = (overrides: Partial<CronStoredJob> = {}) =>
   storedJob({ sourceConversation: undefined, createdActor: undefined, ...overrides });
 

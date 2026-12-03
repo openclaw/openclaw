@@ -111,7 +111,7 @@ describe("buildOpenAIProvider", () => {
     >;
     expect(openaiModels.length).toBeGreaterThan(0);
     // Transport selection is runtime-owned; a manifest row pinning api/baseUrl
-    // would bypass route policy (the original #91710 regression).
+    // would bypass route policy.
     for (const entry of openaiModels) {
       expect(entry.api, `catalog row ${String(entry.id)} must not pin api`).toBeUndefined();
       expect(entry.baseUrl, `catalog row ${String(entry.id)} must not pin baseUrl`).toBeUndefined();

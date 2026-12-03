@@ -3189,14 +3189,7 @@ const reviewedOperations = new Map([
     [
       {
         tier: "T3",
-        // The baseline query lives in readUpdateRuns. Its active, latest, and history callers
-        // now share the same SQL in the private readMatchingUpdateRuns selector.
-        operations: [
-          "readUpdateRunRecord",
-          "hasStoredUpdateRecovery",
-          "readUpdateRuns",
-          "readMatchingUpdateRuns",
-        ],
+        operations: ["readUpdateRunRecord", "hasStoredUpdateRecovery", "readUpdateRuns"],
         evidence:
           "Runtime reads dispatch through update-run-reader.ts to openclaw-state-read.worker.ts; mutations read their current record in update-run-mutation.worker.ts, reconciliation and interruption workers. Native readers serve CLI update-command-* / update-repair-command.ts, Doctor admission, update-migrated-finalize.worker.ts and update-repair-turn-worker.ts. Gateway update/report/restart/notice and startup campaign callers use async APIs; generated managed-handoff ledger reads execute in the helper child.",
       },

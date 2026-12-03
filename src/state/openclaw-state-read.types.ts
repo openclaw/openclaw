@@ -249,8 +249,6 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
-  /** Only the selected status task receives a reference to this build-pinned program. */
-  updateStatusProgram?: SharedArrayBuffer;
   context: SqliteWorkerStateContext;
   databasePath: string;
   location: string;
@@ -265,6 +263,7 @@ export type OpenClawStateReadRequest = {
 type ReadResult<Reply> = Reply extends { ok: true } ? Omit<Reply, "ok" | "sourceAdmitted"> : Reply;
 
 export type OpenClawStateReadResult =
+  | ReturnType<typeof import("../infra/update-run-status-snapshot.js").readUpdateRunStatusSnapshot>
   | ReadResult<
       ReturnType<
         Awaited<

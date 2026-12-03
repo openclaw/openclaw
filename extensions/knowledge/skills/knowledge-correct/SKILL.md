@@ -40,9 +40,7 @@ record exists or treat a retraction as evidence for its opposite.
   same-kind create payload without inner fences. Read the full authored body
   with `offset: 0` and follow `nextOffset` when reusing its text. In Code Mode
   forward citations from `knowledge_record` without `excerpt`, `excerptTruncated`
-  or `verified`. A compact read dropped an authored comment, and forwarding an
-  evidence preview caused a correction to fail validation.
-  <!-- Authored-body and forwarded-citation regressions are covered in commit b2e67704de2f. -->
+  or `verified`.
   Reuse the original request and UUID after an interruption.
   The operation supersedes the original and publishes the replacement together.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with
