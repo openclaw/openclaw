@@ -2,6 +2,7 @@ import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-c
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionRow } from "../../packages/gateway-protocol/src/index.js";
 import { isHeartbeatAcknowledgementText } from "../auto-reply/heartbeat.js";
+import { readSessionTranscriptFailureRunId } from "../sessions/transcript-events.js";
 import {
   isSessionTranscriptTerminalModel,
   readSessionTranscriptTerminalModel,
@@ -32,11 +33,11 @@ export function projectSessionRowAssistantMessage(
   event: unknown,
   text: string,
 ): SessionRowAssistantMessage | null {
-  if (!isRecord(event) || !isRecord(event.message)) {
+  if (!isRecord(event)) {
     return null;
   }
   const timestamp =
-    parseDateFirstTimestampMs(event.message.timestamp) ??
+    (isRecord(event.message) ? parseDateFirstTimestampMs(event.message.timestamp) : undefined) ??
     parseDateFirstTimestampMs(event.timestamp);
   return timestamp === undefined
     ? null
@@ -50,6 +51,23 @@ export type SessionRowTranscriptProjection = {
   indexedSeq: number | null;
 };
 
+export function sessionRowPreviewMessage(event: unknown): unknown {
+  if (!isRecord(event) || event.type === "session") {
+    return undefined;
+  }
+  // Only the lifecycle owner's visible notice supersedes the attempted reply. Its
+  // diagnostic details and the contents of the preceding text are not preview input.
+  if (
+    event.type === "custom_message" &&
+    event.display === true &&
+    typeof event.content === "string" &&
+    readSessionTranscriptFailureRunId(event)
+  ) {
+    return { role: "assistant", content: event.content, display: true };
+  }
+  return event.message;
+}
+
 /** Undefined needs a bounded tail lookup; a complete projection can include empty fields. */
 export function projectSessionRowTranscriptFields(
   event: unknown,
@@ -57,12 +75,13 @@ export function projectSessionRowTranscriptFields(
   indexedSeq: number,
   previousAssistantMessage: SessionRowAssistantMessageUpdate,
 ): SessionRowTranscriptProjection | undefined {
-  if (!isRecord(event) || event.type === "session" || !event.message) {
+  const message = sessionRowPreviewMessage(event);
+  if (!message) {
     return undefined;
   }
   const projected =
     serializedBytes <= SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES
-      ? projectSessionDisplayMessage(event.message, { flattenMarkdown: true })
+      ? projectSessionDisplayMessage(message, { flattenMarkdown: true })
       : null;
   if (!projected && serializedBytes <= SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES) {
     return undefined;
