@@ -75,6 +75,7 @@ import {
 } from "./model-fallback-observation.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import { takeStickyRateLimitFallback } from "./model-fallback-sticky.js";
+import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -204,6 +205,9 @@ async function runWithModelFallbackInternal<T>(
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
   let lastError: unknown;
+  let transcriptRejection:
+    | { provider: string; model: string; error: TranscriptContinuationUnsupportedError }
+    | undefined;
   let selectionChanged = false;
   let latestClassifiedResult: ModelFallbackClassifiedResult<T> | undefined;
   let exhaustionResult: ModelFallbackExhaustionResult<T> | undefined;
@@ -593,6 +597,17 @@ async function runWithModelFallbackInternal<T>(
     }
     // Local coordination failures must not consume provider fallbacks (#83510).
     const failoverContext = { ...candidateRef, ...runAttribution };
+    if (err instanceof TranscriptContinuationUnsupportedError) {
+      // Admission refused before replay; a later runtime may still continue the turn.
+      transcriptRejection ??= { ...candidateRef, error: err };
+      pushSkippedAttempt(err.message, "route_unavailable");
+      await observeCandidateDecision("skip_candidate", {
+        reason: "route_unavailable",
+        code: err.code,
+        error: err.message,
+      });
+      continue;
+    }
     const transcriptStop = isTranscriptNotContinuableError(err);
     if (isNonProviderRuntimeCoordinationError(err) || transcriptStop) {
       logModelFallbackChainStopped({
@@ -698,6 +713,15 @@ async function runWithModelFallbackInternal<T>(
     if (failedNextCandidateIndex > i + 1) {
       i = failedNextCandidateIndex - 1;
     }
+  }
+
+  if (transcriptRejection) {
+    logModelFallbackChainStopped({
+      reason: "transcript_not_continuable",
+      ...runAttribution,
+      ...transcriptRejection,
+    });
+    throw transcriptRejection.error;
   }
 
   if (exhaustionResult) {
