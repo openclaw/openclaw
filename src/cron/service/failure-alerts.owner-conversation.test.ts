@@ -307,6 +307,7 @@ it.each([
   "owner thread",
   "wrong parent peer",
   "matching parent",
+  "channel DM topic",
   "own topic",
 ] as const)(
   "keeps the %s alert with its recorded conversation after its main alias changes",
@@ -314,10 +315,15 @@ it.each([
     await withOwnerConversation(async ({ cfg }) => {
       const config: OpenClawConfig = { session: { ...cfg.session, scope: "global" } };
       const store = { agentId: "main", storePath: cfg.session.store };
-      const parentKey = "agent:main:main";
+      const groupTopic = binding === "channel DM topic";
+      const parentKey = groupTopic ? "agent:main:telegram:group:-100123" : "agent:main:main";
       const thread = binding !== "captured" && binding !== "legacy current";
       const captured = {
-        sessionKey: thread ? `${parentKey}:thread:12345:99` : parentKey,
+        sessionKey: groupTopic
+          ? `${parentKey}:direct-topic:99`
+          : thread
+            ? `${parentKey}:thread:12345:99`
+            : parentKey,
         sessionId: "captured-session",
       };
       if (thread) {
@@ -326,11 +332,13 @@ it.each([
           {
             sessionId: "parent-session",
             updatedAt: 1,
-            ...((binding === "wrong parent peer" || binding === "matching parent") && {
+            ...((binding === "wrong parent peer" ||
+              binding === "matching parent" ||
+              groupTopic) && {
               delivery: normalizeSessionDeliveryState({
                 context: {
                   channel: "telegram",
-                  to: binding === "wrong parent peer" ? "67890" : "12345",
+                  to: groupTopic ? "-100123" : binding === "wrong parent peer" ? "67890" : "12345",
                 },
               }),
             }),
@@ -372,6 +380,8 @@ it.each([
           "telegram",
           { deliveryMode: "direct", sendText },
           {
+            resolveSessionConversation: telegramPlugin.messaging?.resolveSessionConversation,
+            resolveSessionTarget: telegramPlugin.messaging?.resolveSessionTarget,
             resolveOutboundSessionRoute: telegramPlugin.messaging?.resolveOutboundSessionRoute,
             inferTargetChatType: telegramPlugin.messaging?.inferTargetChatType,
           },
@@ -399,9 +409,12 @@ it.each([
         }
         await sent;
         expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
-        if (binding === "matching parent" || binding === "own topic") {
+        if (binding === "matching parent" || binding === "own topic" || groupTopic) {
           expect(sendText).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ to: "12345:topic:99", threadId: 99 }),
+            expect.objectContaining({
+              to: groupTopic ? "-100123:direct-topic:99" : "12345:topic:99",
+              threadId: 99,
+            }),
           );
         } else {
           expect(sendText).not.toHaveBeenCalled();

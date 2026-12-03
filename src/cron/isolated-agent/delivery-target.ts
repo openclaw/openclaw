@@ -1,6 +1,7 @@
 /** Resolves isolated cron delivery requests into concrete outbound targets. */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveChannelAllowFrom } from "../../channels/account-resolution.js";
+import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -503,23 +504,30 @@ export async function resolveDeliveryTarget(
     }
   };
   const boundThread = sessionContext.boundThreadRoute;
+  const conversation = boundThread ? resolveSessionConversationRef(threadSessionKey) : null;
+  // Some channels encode the topic family in the address. Let its owner encode
+  // the child only when its base id is the already qualified recipient.
+  const boundTarget =
+    conversation?.channel === channel && conversation.id === toCandidate
+      ? deliveryTargetRuntime
+          .getLoadedChannelPluginForRead(channel)
+          ?.messaging?.resolveSessionTarget?.(conversation)
+      : undefined;
   const route = await resolveRoute({
     accountId,
-    target: routeTargetCandidate,
+    target: boundTarget ?? routeTargetCandidate,
     resolvedTarget,
     threadId: explicitThreadId ?? boundThread?.id,
   });
   // A shared parent can remember a different peer. Only the channel can prove
   // that this recipient and topic resolve back to the recorded child.
   if (
-    boundThread?.fromParent &&
+    (boundThread?.fromParent || (boundTarget && boundTarget !== routeTargetCandidate)) &&
     (route?.recipientSessionExact !== true ||
       route.sessionKey !== threadSessionKey ||
       !isNonEmptyThreadId(route.threadId))
   ) {
-    return failTarget(
-      new Error("The parent delivery route does not identify the alert conversation."),
-    );
+    return failTarget(new Error("The delivery route does not identify the alert conversation."));
   }
   const routeCanCanonicalizeTarget = deliveryTargetRuntime.channelCanResolveOutboundSessionRoute({
     cfg,
