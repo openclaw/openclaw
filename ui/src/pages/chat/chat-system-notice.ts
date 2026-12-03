@@ -151,8 +151,20 @@ export function projectChatSystemNotice(
       ];
     }
   }
-  if (raw?.customType === "openclaw.project-move") {
-    return [{ kind: "notice", key: item.key, text: "", timestamp: 0, projectMove: raw }];
+  if (raw?.role === "custom" && raw.customType === "openclaw.project-move") {
+    const project = asRecord(raw.details)?.projectName;
+    if (typeof project === "string") {
+      return [
+        {
+          kind: "notice",
+          key: item.key,
+          timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+          icon: "folder",
+          label: t("chat.systemNotice.openedProject", { project }),
+          text: "",
+        },
+      ];
+    }
   }
   const provenance = asRecord(raw?.provenance);
   const agentUpdate = provenance?.kind === "inter_session";

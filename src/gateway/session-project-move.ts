@@ -12,7 +12,6 @@ import {
   captureSessionTarget,
   runSessionMutation,
 } from "../sessions/session-controller.lifecycle.js";
-import { PROJECT_MOVE_NOTICE_TYPE } from "../shared/project-move-notice.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import { resolveRequesterProject } from "./project-access.js";
 import { emitSessionsChanged } from "./server-methods/session-change-event.js";
@@ -254,16 +253,13 @@ export async function moveSessionIntoProject(params: {
     const noted = await runWithoutOwnedSessionTranscriptWrites(() =>
       appendSessionTranscriptReport(chat, {
         kind: "custom",
-        customTypes: [PROJECT_MOVE_NOTICE_TYPE],
+        customTypes: ["openclaw.project-move"],
         selectReport: () => ({
-          customType: PROJECT_MOVE_NOTICE_TYPE,
-          content: `Continued in ${projectName}.`,
+          customType: "openclaw.project-move",
+          content: `Opened project ${projectName}`,
           display: true,
           excludeFromContext: true,
-          details: {
-            projectName,
-            ...(moved.carried ? { unsavedFiles: moved.carried.unsavedFiles } : {}),
-          },
+          details: { projectName },
         }),
       }),
     );

@@ -2626,9 +2626,9 @@ const enChatToolOperations = {
         session_project: {
           list: operationLabels("List projects", "Listing projects", "Listed projects"),
           move: operationLabels(
-            "Continue in a project",
-            "Continuing in a project",
-            "Continued in a project",
+            "Move chat to project",
+            "Moving chat to project",
+            "Moved chat to project",
           ),
         },
         subagents: {

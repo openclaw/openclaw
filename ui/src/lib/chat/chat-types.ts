@@ -268,8 +268,6 @@ export type ChatItem =
       activityBoundary?: true;
       /** A background skill review's changes; rendered as a native row instead of `text`. */
       skillChanges?: SkillWorkshopChangeNotice;
-      /** A saved project-move note; its divider and copy load on demand. */
-      projectMove?: Record<string, unknown>;
       runError?: RunFailureNotice;
       /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;

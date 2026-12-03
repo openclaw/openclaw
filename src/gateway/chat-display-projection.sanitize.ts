@@ -21,7 +21,6 @@ import {
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
-import { readProjectMoveNotice } from "../shared/project-move-notice.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
   isToolHistoryBlockType,
@@ -523,12 +522,16 @@ export function sanitizeChatHistoryMessage(
       typeof modelChange?.from === "string" && typeof modelChange.to === "string"
         ? { from: modelChange.from, to: modelChange.to }
         : undefined;
+    const projectName =
+      entry.role === "custom" && entry.customType === "openclaw.project-move"
+        ? readRecord(entry.details)?.projectName
+        : undefined;
     const projectedDetails =
       conflictDetails ??
       toolResultDetails?.details ??
       runFailureDetails ??
       modelChangeDetails ??
-      readProjectMoveNotice(entry);
+      (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;
     } else {

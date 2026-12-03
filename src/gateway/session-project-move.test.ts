@@ -27,7 +27,6 @@ import { registerProjectRegistry } from "../projects/project-registry.js";
 import { withSessionControllerOwner } from "../sessions/session-controller.context.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { PROJECT_MOVE_NOTICE_TYPE } from "../shared/project-move-notice.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
@@ -374,17 +373,16 @@ it.each([
           priorWorkspace: { worktreeId: worktree.id, workspaceDir: state.workspaceDir },
         });
         expect(loadSessionEntryReadOnly(target)?.pendingWorktree).toBeUndefined();
-        // The chat keeps a display-only note of where it continued.
         expect(
           await readLatestSessionTranscriptReport({ ...target, sessionId: "carry" }, [
-            PROJECT_MOVE_NOTICE_TYPE,
+            "openclaw.project-move",
           ]),
         ).toEqual({
           ok: true,
           value: {
-            customType: PROJECT_MOVE_NOTICE_TYPE,
-            content: "Continued in carry.",
-            details: { projectName: "carry", unsavedFiles: 5 },
+            customType: "openclaw.project-move",
+            content: "Opened project carry",
+            details: { projectName: "carry" },
           },
         });
         expect(await requireGit(worktree.path, ["rev-parse", "HEAD"])).toBe(carriedCommit);
