@@ -445,11 +445,11 @@ describe("native Slack progress stream chunks", () => {
     expect(repeated.chunks).toBeUndefined();
     expect(failed.chunks).toEqual([taskUpdate(taskId, "Bash", "error", { output: "exit 1" })]);
     expect(finished.chunks).toEqual([
-      taskUpdate(taskId, "Bash", "complete", { output: " · +5 −2" }),
+      taskUpdate(taskId, "Recovered: Bash", "complete", { output: " · +5 −2" }),
     ]);
   });
 
-  it("settles a failure the turn worked past after its tool row leaves the rolling window", () => {
+  it("settles a recovered failure after its tool row leaves the rolling window", () => {
     const failed = reconcileSlackNativeTaskChunks({
       previous: EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
       chunks: [
@@ -473,7 +473,7 @@ describe("native Slack progress stream chunks", () => {
     });
     expect(finished.chunks).toEqual([
       taskUpdate("next-call", "Read", "complete"),
-      taskUpdate("failed-call", "Bash", "complete"),
+      taskUpdate("failed-call", "Recovered: Bash", "complete"),
     ]);
     expect([...finished.snapshot.tasks.values()].every((task) => task.status === "complete")).toBe(
       true,

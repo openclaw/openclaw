@@ -5,9 +5,7 @@ import {
   createChannelProgressWorkCounter,
   createDraftStreamLoop,
   createLivePreviewLifecycle,
-  resolveChannelProgressDraftConfig,
   resolveChannelProgressDraftMaxLineChars,
-  resolveChannelProgressDraftMaxLines,
   resolveChannelStreamingPreviewToolProgress,
   resolveChannelStreamingProgressCommentary,
   resolveChannelStreamingSuppressDefaultToolProgressMessages,
@@ -102,31 +100,13 @@ export function createSlackProgressRuntime(runtimeParams: {
       })
     : undefined;
   const progressDraftActive = Boolean(draftStream);
-  // A progress card shows the work by default: a row per tool call and the
-  // model's commentary between them. Compact drafts and explicit settings
-  // keep their own choice.
-  const progressCardDefault = slackProgressStyle === "card";
-  const toolProgressSetting = resolveChannelStreamingPreviewToolProgress(
-    account.config,
-    slackStreaming.mode !== "progress" || progressCardDefault,
-    slackStreaming.mode,
-  );
-  const progressEntry = {
-    ...account.config,
-    streaming: {
-      ...account.config.streaming,
-      progress: {
-        ...account.config.streaming?.progress,
-        toolProgress: toolProgressSetting,
-        commentary: resolveChannelStreamingProgressCommentary(
-          account.config,
-          progressCardDefault,
-          slackStreaming.mode,
-        ),
-      },
-    },
-  };
-  const previewToolProgressEnabled = progressDraftActive && toolProgressSetting;
+  const previewToolProgressEnabled =
+    progressDraftActive &&
+    resolveChannelStreamingPreviewToolProgress(
+      account.config,
+      slackStreaming.mode !== "progress",
+      slackStreaming.mode,
+    );
   const suppressDefaultToolProgressMessages =
     quietProgress ||
     resolveChannelStreamingSuppressDefaultToolProgressMessages(account.config, {
@@ -188,8 +168,22 @@ export function createSlackProgressRuntime(runtimeParams: {
   const useDraftProgressCard =
     shouldUseDraftStream && isProgressMode && slackProgressStyle === "card";
   const explicitProgressTitle = resolveExplicitSlackProgressTitle(account.config);
+  // The quiet native card shows the model's commentary as its rows instead
+  // of tool rows; `progress.commentary: false` keeps it as the card title.
+  const commentaryRows =
+    useNativeProgressStreaming &&
+    !previewToolProgressEnabled &&
+    resolveChannelStreamingProgressCommentary(account.config, true, slackStreaming.mode);
   const reasoningCards = createSlackReasoningCardsRuntime({
-    entry: progressEntry,
+    entry: commentaryRows
+      ? {
+          ...account.config,
+          streaming: {
+            ...account.config.streaming,
+            progress: { ...account.config.streaming?.progress, commentary: true },
+          },
+        }
+      : account.config,
     // Cards are task rows: they need a native card, detailed or quiet.
     nativeCard: useNativeProgressStreaming,
     toolRows: previewToolProgressEnabled,
@@ -234,7 +228,9 @@ export function createSlackProgressRuntime(runtimeParams: {
     }
     const chunks = buildNativeProgressCompletionChunks(isError ? "error" : "complete");
     const narrationUpdate = nativeStream.resolveNarrationUpdate(
-      resolveNativeProgressNarration(progressDraft.getSnapshot()),
+      resolveNativeProgressNarration(progressDraft.getSnapshot(), {
+        commentaryRows: !previewToolProgressEnabled,
+      }),
     );
     if (!chunks?.length && !narrationUpdate.delta) {
       return;
@@ -253,22 +249,20 @@ export function createSlackProgressRuntime(runtimeParams: {
     }
   };
 
-  // A finished card summarizes the turn instead of the running headline; a
-  // failed or stopped turn says so first.
+  // A finished detailed card summarizes the think instead of the running
+  // headline; a finished quiet card says Completed, Failed or Stopped.
   const resolveNativeProgressTitle = (
     snapshot: ChannelProgressDraftCompositorSnapshot,
-    finalStatus?: "complete" | "error" | "stopped",
-  ) => {
-    const summary = finalStatus ? reasoningCards.summaryTitle() : undefined;
-    return combineProgressHeadlineAndExplanation(
-      explicitProgressTitle ??
-        (summary && finalStatus !== "complete"
-          ? `${finalStatus === "error" ? "Failed" : "Stopped"} · ${summary}`
-          : summary) ??
-        snapshot.statusHeadline,
-      snapshot.planExplanation,
-    );
-  };
+    completed = false,
+  ) =>
+    completed && !previewToolProgressEnabled
+      ? explicitProgressTitle
+      : combineProgressHeadlineAndExplanation(
+          explicitProgressTitle ??
+            (completed ? reasoningCards.summaryTitle() : undefined) ??
+            snapshot.statusHeadline,
+          snapshot.planExplanation,
+        );
 
   const nativeStream = createSlackNativeProgressStream({
     delivery,
@@ -280,16 +274,6 @@ export function createSlackProgressRuntime(runtimeParams: {
     maxLineChars: progressDraftMaxLineChars,
     summaryRow: !previewToolProgressEnabled,
     resolveSummaryActivity,
-    // An explicit maxLines caps every row per message and rolls the rest to
-    // continuation messages; only the default folds later tool calls.
-    toolRowLimit:
-      resolveChannelProgressDraftConfig(account.config).maxLines === undefined
-        ? resolveChannelProgressDraftMaxLines(account.config)
-        : Number.POSITIVE_INFINITY,
-    resolveRunningElapsed: () => {
-      const now = Date.now();
-      return new Map([...runningTools].map(([id, tool]) => [id, now - tool.startedAt]));
-    },
     getSnapshot: () => progressDraft.getSnapshot(),
     resolveTitle: resolveNativeProgressTitle,
     resolveSessionLinks: () => progressCard.resolveSessionLinks(),
@@ -387,7 +371,7 @@ export function createSlackProgressRuntime(runtimeParams: {
         streamText: narrationUpdate.delta,
         appendSeparator: false,
         taskDisplayMode: "plan",
-        ...(useStreamRollover ? { onMessageEnded: nativeStream.retryNarrationOnNewMessage } : {}),
+        ...(useStreamRollover ? { onMessageTooLong: nativeStream.retryNarrationOnNewMessage } : {}),
       });
       if (result.visibleReplySent && !delivery.streamFailed) {
         nativeStream.commitNarration(narrationUpdate.next);
@@ -545,7 +529,8 @@ export function createSlackProgressRuntime(runtimeParams: {
     onCleanupFailure: (error) =>
       logVerbose(`slack: progress preview cleanup failed (${formatSlackError(error)})`),
   });
-  const commentaryProgressEnabled = progressDraft.commentaryProgressEnabled;
+  // Commentary on the quiet native card is its rows, never reply text too.
+  const commentaryProgressEnabled = !commentaryRows && progressDraft.commentaryProgressEnabled;
 
   // Core fires onReasoningEnd and onAssistantMessageStart without awaiting
   // them, so a draft boundary can land while the final reply is delivered; it
@@ -578,7 +563,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       return await delivery.deliverWithStreaming({
         payload,
         kind,
-        ...(useStreamRollover ? { onMessageEnded: nativeStream.retryAnswerOnNewMessage } : {}),
+        ...(useStreamRollover ? { onMessageTooLong: nativeStream.retryAnswerOnNewMessage } : {}),
       });
     }
     await drainNativeProgressBeforeCloseNow();

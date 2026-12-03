@@ -458,7 +458,9 @@ it("keeps a tool that is still running across a rollover until its result arrive
   const toolRows = taskRowsOf(second, /^tool_1$/u);
   expect(toolRows[0]?.status).toBe("in_progress");
   expect(toolRows.map((chunk) => chunk.status)).toContain("error");
-  expect(toolRows.at(-1)).toEqual(taskUpdate(toolRowId, "Bash", "complete"));
+  expect(toolRows.at(-1)).toEqual(
+    taskUpdate(toolRowId, expect.stringMatching(/^Recovered: /u), "complete"),
+  );
   expect(reasoningIdsOf(second)).toEqual(range(CARDS_PER_MESSAGE + 1, 30));
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });
@@ -544,7 +546,7 @@ it("rolls a slow think with sparse rows before Slack closes its stream", async (
   // The new message continues with the next row and ends the turn.
   expect(second[0]?.kind).toBe("start");
   expect(taskRowsOf(second, /^tool_2$/u)).not.toHaveLength(0);
-  expect(planTitlesOf(second).at(-1)).toMatch(/^Thought for (?:\d+m )?\d+s, 2 tool calls$/u);
+  expect(planTitlesOf(second).at(-1)).toMatch(/^Thought for \d+s, 2 tool calls$/u);
   expect(carriesText(second)).toBe(true);
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });

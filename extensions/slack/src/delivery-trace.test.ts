@@ -54,8 +54,6 @@ type SlackTraceState = {
   /** Scripted benign rejection for the next chat.startStream call (scenario-owned). */
   rejectStartStreamCode: string | undefined;
   rejectStreamCode?: string;
-  /** The stream that ended: the first one called after rejectStreamCode was set. */
-  endedStreamTs?: string;
 };
 
 const traceRuntimeError = vi.fn();
@@ -133,7 +131,6 @@ afterEach(async () => {
   traceState.dispatchDone = null;
   traceState.rejectStartStreamCode = undefined;
   traceState.rejectStreamCode = undefined;
-  traceState.endedStreamTs = undefined;
 });
 
 const CHANNEL_ID = "C0TRACE";
@@ -266,13 +263,8 @@ function createRecordingSlackClient(): Record<string, unknown> {
   const acknowledge =
     (method: string, includeChannel = false) =>
     async (args: Record<string, unknown>) => {
-      // An expired stream keeps rejecting appends and stop requests; a new
-      // stream opened after it is not affected.
-      const code = method === "chat.update" ? undefined : traceState.rejectStreamCode;
-      const error =
-        code && (traceState.endedStreamTs ??= asWireString(args.ts)) === asWireString(args.ts)
-          ? code
-          : undefined;
+      // An expired stream keeps rejecting appends and stop requests.
+      const error = method === "chat.update" ? undefined : traceState.rejectStreamCode;
       if (error) {
         record(method, args, args.ts, { ok: false, error });
         throw Object.assign(new Error(`An API error occurred: ${error}`), {
@@ -769,13 +761,13 @@ describe("slack delivery trace goldens", () => {
           thread_ts: INBOUND_TS,
           task_display_mode: "plan",
         });
-        // The default card's last task row carries the session link.
         expect(wirePayloads(out, "chat.appendStream")).toContainEqual(
           expect.objectContaining({
             chunks: expect.arrayContaining([
               expect.objectContaining({
                 type: "task_update",
-                title: "Read",
+                id: "openclaw_summary",
+                title: "Completed",
                 status: "complete",
                 sources: [{ type: "url_source", url, text: "Open in OpenClaw" }],
               }),
@@ -906,34 +898,32 @@ describe("slack delivery trace goldens", () => {
           JSON.stringify(event.data).includes(`"error":"${code}"`),
       );
       expect(rejected).toBeGreaterThan(-1);
-      // The card continues on a new stream in the thread, carrying the text
-      // the ended stream rejected; no stop is sent to the ended stream.
+      // The card continues on a new stream in the thread, carrying the row the
+      // ended stream never showed; no stop is sent to the ended stream.
       const reopened = methods.indexOf("chat.startStream", rejected);
       expect(reopened).toBeGreaterThan(rejected);
       expect(methods.slice(rejected, reopened)).not.toContain("chat.stopStream");
-      const reopenedChunks = [
-        ...wirePayloads(events.slice(reopened), "chat.startStream"),
-        ...wirePayloads(events.slice(reopened), "chat.appendStream"),
-      ].flatMap((payload) =>
-        payload &&
-        typeof payload === "object" &&
-        "chunks" in payload &&
-        Array.isArray(payload.chunks)
-          ? payload.chunks
-          : [],
-      );
-      expect(reopenedChunks).toContainEqual(
-        expect.objectContaining({ text: expect.stringContaining("Checking the second file.") }),
-      );
-      // No draft card or plain post stands in for the native one.
+      expect(events[reopened]).toMatchObject({
+        data: expect.objectContaining({
+          payload: expect.objectContaining({
+            chunks: expect.arrayContaining([
+              expect.objectContaining({ title: "🧠 Waiting for checks." }),
+            ]),
+          }),
+        }),
+      });
+      // No draft card stands in for the native one.
       expect(wirePayloads(events, "chat.update")).toEqual([]);
-      expect(wirePayloads(events, "chat.postMessage")).toEqual([]);
       expect(
         collectSlackWireTexts(events).filter((text) => text.includes("All files checked.")),
       ).toHaveLength(1);
       // The finished card lands on the new stream, which is then stopped.
-      expect(reopenedChunks).toContainEqual(
-        expect.objectContaining({ type: "task_update", title: "Read", status: "complete" }),
+      expect(wirePayloads(events.slice(reopened), "chat.appendStream")).toContainEqual(
+        expect.objectContaining({
+          chunks: expect.arrayContaining([
+            expect.objectContaining({ title: "🧠 Waiting for checks.", status: "complete" }),
+          ]),
+        }),
       );
       expect(methods.slice(reopened)).toContain("chat.stopStream");
     },

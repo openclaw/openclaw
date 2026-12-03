@@ -192,13 +192,10 @@ describe("rolloverSlackReasoningCards", () => {
 });
 
 describe("formatReasoningSummaryTitle", () => {
-  it("rounds the elapsed time, shows minutes past one minute and pluralizes tool calls", () => {
+  it("rounds the elapsed time and pluralizes tool calls", () => {
     expect(formatReasoningSummaryTitle({ elapsedMs: 200, toolCalls: 0 })).toBe("Thought for 1s");
     expect(formatReasoningSummaryTitle({ elapsedMs: 61_600, toolCalls: 1 })).toBe(
-      "Thought for 1m 2s, 1 tool call",
-    );
-    expect(formatReasoningSummaryTitle({ elapsedMs: 240_000, toolCalls: 12 })).toBe(
-      "Thought for 4m, 12 tool calls",
+      "Thought for 62s, 1 tool call",
     );
     expect(formatReasoningSummaryTitle({ elapsedMs: 4_400, toolCalls: 3 })).toBe(
       "Thought for 4s, 3 tool calls",

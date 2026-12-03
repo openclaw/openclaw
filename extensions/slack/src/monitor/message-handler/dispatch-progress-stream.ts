@@ -36,7 +36,6 @@ import {
   resolveNativeProgressNarration,
 } from "./dispatch-progress-render.js";
 import {
-  foldSlackToolRows,
   planSlackMessageOpening,
   planSlackMessageRetirement,
   planSlackRolloverCloseout,
@@ -92,14 +91,10 @@ export function createSlackNativeProgressStream(params: {
   summaryRow: boolean;
   /** What the quiet card's summary row shows while the turn runs. */
   resolveSummaryActivity: () => SlackSummaryActivity;
-  /** Detailed card: tool calls a message shows as their own rows before it counts the rest. */
-  toolRowLimit: number;
-  /** Detailed card: how long each running tool line (by line id) has run. */
-  resolveRunningElapsed: () => ReadonlyMap<string, number>;
   getSnapshot: () => ChannelProgressDraftCompositorSnapshot;
   resolveTitle: (
     snapshot: ChannelProgressDraftCompositorSnapshot,
-    finalStatus?: SlackProgressFinalStatus,
+    completed?: boolean,
   ) => string | undefined;
   resolveSessionLinks: () => readonly SlackProgressSessionLink[];
   /** Cards through `throughCard` are on a finished message. */
@@ -133,9 +128,6 @@ export function createSlackNativeProgressStream(params: {
   // thaws the row: it becomes eligible again and renders whole on the
   // current message with its result.
   let frozenRows = new Map<string, string>();
-  // Finished tool calls the current message counts instead of showing; they
-  // retire with it like its rows.
-  let foldedFinishedTaskIds = new Set<string>();
   // Authored plan steps across the chain (see SlackChainPlanSteps).
   let planSteps = new SlackChainPlanSteps();
   let rolledMessages = 0;
@@ -159,7 +151,7 @@ export function createSlackNativeProgressStream(params: {
   // (lines with their own id) and again by task id (content-keyed lines).
   // Frozen rows whose rendered state moved on carry a result; let them through again.
   const resolveCurrentMessageLines = (draft: ChannelProgressDraftCompositorSnapshot) => {
-    const lines = resolveNativeProgressLines(draft);
+    const lines = resolveNativeProgressLines(draft, { commentaryRows: params.summaryRow });
     if (frozenRows.size > 0) {
       for (const id of resolveThawedSlackRows({
         lines,
@@ -171,25 +163,13 @@ export function createSlackNativeProgressStream(params: {
         rolledTaskIds.delete(id);
       }
     }
-    const current =
-      rolledTaskIds.size === 0
-        ? lines
-        : lines.filter((line) => {
-            const id = resolveSlackNativeLineTaskId(line);
-            return !id || !rolledTaskIds.has(id);
-          });
-    if (params.summaryRow) {
-      return current;
+    if (rolledTaskIds.size === 0) {
+      return lines;
     }
-    const fold = foldSlackToolRows({
-      lines: current,
-      shown: (taskId) => snapshot.tasks.has(taskId),
-      limit: params.toolRowLimit,
+    return lines.filter((line) => {
+      const id = resolveSlackNativeLineTaskId(line);
+      return !id || !rolledTaskIds.has(id);
     });
-    for (const id of fold.finishedTaskIds) {
-      foldedFinishedTaskIds.add(id);
-    }
-    return fold.lines;
   };
 
   const buildCurrentMessageChunks = (build: {
@@ -199,16 +179,13 @@ export function createSlackNativeProgressStream(params: {
   }): AnyChunk[] | undefined => {
     const { draft } = build;
     const chunks = buildSlackProgressStreamChunks({
-      title: params.resolveTitle(draft, build.completed ? build.finalInProgressStatus : undefined),
+      title: params.resolveTitle(draft, build.completed),
       lines: resolveCurrentMessageLines(draft),
       plan: draft.plan,
       maxLineChars: params.maxLineChars,
       summaryRow: params.summaryRow,
       ...(params.summaryRow && !build.completed && !build.finalInProgressStatus
         ? { summaryActivity: params.resolveSummaryActivity() }
-        : {}),
-      ...(!params.summaryRow && !build.completed && !build.finalInProgressStatus
-        ? { runningElapsedMs: params.resolveRunningElapsed() }
         : {}),
       ...(build.finalInProgressStatus
         ? {
@@ -272,7 +249,9 @@ export function createSlackNativeProgressStream(params: {
   const buildCompletionChunks = (finalInProgressStatus: SlackProgressFinalStatus) => {
     const draft = params.getSnapshot();
     const lines = resolveCurrentMessageLines(draft);
-    const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));
+    const narrationUpdate = resolveNarrationUpdate(
+      resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
+    );
     const hasRetirableNativeTasks = [...snapshot.tasks.values()].some(
       (task) => task.status !== "complete" && task.status !== "error",
     );
@@ -309,7 +288,6 @@ export function createSlackNativeProgressStream(params: {
     rolledMessages += 1;
     snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
     planSteps.onMessage = undefined;
-    foldedFinishedTaskIds = new Set();
   };
 
   /** Records what a finished message keeps (see planSlackMessageRetirement), then forgets it. */
@@ -321,9 +299,6 @@ export function createSlackNativeProgressStream(params: {
   }) => {
     const plan = planSlackMessageRetirement(retire);
     for (const id of plan.retiredTaskIds) {
-      rolledTaskIds.add(id);
-    }
-    for (const id of foldedFinishedTaskIds) {
       rolledTaskIds.add(id);
     }
     planSteps.retire((retire.chunksRejected ? retire.previous : retire.finished).tasks);
@@ -460,7 +435,9 @@ export function createSlackNativeProgressStream(params: {
       }
       const released = params.rollover ? await params.releasePending() : false;
       const draft = params.getSnapshot();
-      const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));
+      const narrationUpdate = resolveNarrationUpdate(
+        resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
+      );
       let text = narrationUpdate.delta;
       if (text) {
         delivery.pendingTextIsProgress = true;
@@ -635,7 +612,7 @@ export function createSlackNativeProgressStream(params: {
     const roll = await rollMessage({
       previous: snapshot,
       full: buildRunningChunks(draft),
-      reason: rejected ? "rejected" : delivery.streamLedger.expiring ? "age" : "budget",
+      reason: rejected ? "msg_too_long" : delivery.streamLedger.expiring ? "age" : "budget",
     });
     if (!roll.rolled) {
       return false;
@@ -681,7 +658,9 @@ export function createSlackNativeProgressStream(params: {
         finished: previous,
         chunksRejected: true,
       });
-      const narrationUpdate = resolveNarrationUpdate(resolveNativeProgressNarration(draft));
+      const narrationUpdate = resolveNarrationUpdate(
+        resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
+      );
       const opened = await openMessage({
         chunks: buildCurrentMessageChunks({
           draft,
@@ -805,7 +784,6 @@ export function createSlackNativeProgressStream(params: {
       completionSent = false;
       rolledTaskIds = new Set();
       frozenRows = new Map();
-      foldedFinishedTaskIds = new Set();
       planSteps = new SlackChainPlanSteps();
       rolledMessages = 0;
     },
@@ -825,7 +803,7 @@ export function createSlackNativeProgressStream(params: {
     retryNarrationOnNewMessage: async (rejected: SlackStreamSession): Promise<boolean> => {
       runtime.log?.(
         warn(
-          `slack-stream: Slack took no more streamed text on this message at ${delivery.streamLedger.size} size units; retrying in a new message`,
+          `slack-stream: Slack rejected streamed text with msg_too_long at ${delivery.streamLedger.size} size units; retrying in a new message`,
         ),
       );
       return await rollForNarration(rejected.pendingText, rejected);
@@ -896,7 +874,7 @@ export function createSlackNativeProgressStream(params: {
     retryAnswerOnNewMessage: async (rejected: SlackStreamSession): Promise<boolean> => {
       runtime.log?.(
         warn(
-          `slack-stream: Slack took no more of the answer on this message at ${delivery.streamLedger.size} size units; retrying as a new message`,
+          `slack-stream: Slack rejected the answer with msg_too_long at ${delivery.streamLedger.size} size units; retrying as a new message`,
         ),
       );
       return await finishBeforeAnswer(rejected);

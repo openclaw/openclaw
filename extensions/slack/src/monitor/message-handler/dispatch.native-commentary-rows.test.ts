@@ -1,0 +1,133 @@
+import { expect, it, vi } from "vitest";
+import { preamble, toolStart } from "./dispatch.compact-progress.test-support.js";
+import {
+  chunksOf,
+  dispatchCardsScenario,
+  expectStreamMessages,
+  type NativeStreamCall,
+  planTitlesOf,
+  settle,
+  taskRowsOf,
+} from "./dispatch.native-stream.test-support.js";
+
+// With no progress settings, the native card in a thread shows the model's
+// commentary as its rows and no tool rows; its title follows the turn.
+
+const DEFAULT_PROGRESS = { toolProgress: undefined };
+
+const toolEnd = (index: number, exitCode = 0) => ({
+  kind: "command_output" as const,
+  itemId: `tool-${index}`,
+  name: "bash",
+  phase: "end",
+  exitCode,
+});
+
+function taskUpdates(messages: NativeStreamCall[][]) {
+  return messages
+    .flat()
+    .flatMap((call) => chunksOf(call.params))
+    .filter((chunk) => chunk.type === "task_update");
+}
+
+function lastRowStates(messages: NativeStreamCall[][]): Map<string, Record<string, unknown>> {
+  const rows = new Map<string, Record<string, unknown>>();
+  for (const chunk of taskUpdates(messages)) {
+    rows.set(String(chunk.id), { ...rows.get(String(chunk.id)), ...chunk });
+  }
+  return rows;
+}
+
+it("shows commentary as rows, never tool rows, and ends Completed", async () => {
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    events: [
+      preamble("Checking the build first.", "p-1"),
+      toolStart({ command: "pnpm build" }, { itemId: "tool-1" }),
+      settle,
+      toolEnd(1),
+      preamble("The build passed; running the tests next.", "p-2"),
+      toolStart({ command: "pnpm test" }, { itemId: "tool-2" }),
+      settle,
+      toolEnd(2, 1),
+      settle,
+    ],
+  });
+
+  const messages = expectStreamMessages(1);
+  const rows = [...lastRowStates(messages).values()];
+  expect(rows.map((row) => [row.title, row.status])).toEqual([
+    ["Checking the build first.", "complete"],
+    ["The build passed; running the tests next.", "complete"],
+  ]);
+  // Commentary is on the card once: no streamed text repeats it.
+  const texts = messages
+    .flat()
+    .flatMap((call) => chunksOf(call.params))
+    .filter((chunk) => chunk.type === "markdown_text")
+    .map((chunk) => String(chunk.text));
+  expect(texts.join("\n")).not.toContain("Checking the build");
+  expect(JSON.stringify(taskUpdates(messages))).not.toMatch(/pnpm|Bash|Exec/u);
+  const titles = messages.flatMap(planTitlesOf);
+  expect(titles).not.toContainEqual(expect.stringContaining("Checking the build"));
+  expect(titles.at(-1)).toBe("Completed");
+});
+
+it("keeps the newest commentary row in progress while earlier rows are complete", async () => {
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    finalPayload: undefined,
+    events: [
+      preamble("Reading the config.", "p-1"),
+      toolStart({ command: "cat openclaw.json" }, { itemId: "tool-1" }),
+      settle,
+      toolEnd(1),
+      preamble("Now checking the logs.", "p-2"),
+      toolStart({ command: "tail gateway.log" }, { itemId: "tool-2" }),
+      settle,
+      {
+        kind: "checkpoint",
+        run: async () => {
+          const rows = lastRowStates(expectStreamMessages());
+          expect([...rows.values()].map((row) => [row.title, row.status])).toEqual([
+            ["Reading the config.", "complete"],
+            ["Now checking the logs.", "in_progress"],
+          ]);
+          expect(expectStreamMessages().flatMap(planTitlesOf).at(-1)).toBe("Working");
+        },
+      },
+    ],
+  });
+});
+
+it("shows how long the current step has run on its row", async () => {
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    events: [
+      preamble("Waiting for the long build.", "p-1"),
+      toolStart({ command: "sleep 45" }, { itemId: "tool-1" }),
+      settle,
+      { kind: "checkpoint", run: () => vi.advanceTimersByTimeAsync(46_000) },
+      toolEnd(1),
+      settle,
+    ],
+  });
+
+  const titles = taskUpdates(expectStreamMessages()).map((chunk) => String(chunk.title));
+  expect(titles).toContain("Waiting for the long build. · 45s");
+  expect(titles.at(-1)).toBe("Waiting for the long build.");
+});
+
+it("keeps today's tool rows when toolProgress is explicitly true", async () => {
+  await dispatchCardsScenario({
+    progress: { toolProgress: true },
+    events: [
+      preamble("Checking the build first.", "p-1"),
+      toolStart({ command: "pnpm build" }, { itemId: "tool-1" }),
+      settle,
+    ],
+  });
+
+  const messages = expectStreamMessages();
+  expect(messages.flatMap((message) => taskRowsOf(message, /^tool_1$/u))).not.toHaveLength(0);
+});

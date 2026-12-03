@@ -195,15 +195,10 @@ export function formatReasoningSummaryTitle(params: {
   elapsedMs: number;
   toolCalls: number;
 }): string {
-  const totalSeconds = Math.max(1, Math.round(params.elapsedMs / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const duration =
-    minutes === 0
-      ? `${totalSeconds}s`
-      : `${minutes}m${totalSeconds % 60 ? ` ${totalSeconds % 60}s` : ""}`;
+  const seconds = Math.max(1, Math.round(params.elapsedMs / 1000));
   const tools =
     params.toolCalls > 0
       ? `, ${params.toolCalls} tool call${params.toolCalls === 1 ? "" : "s"}`
       : "";
-  return `Thought for ${duration}${tools}`;
+  return `Thought for ${seconds}s${tools}`;
 }

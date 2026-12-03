@@ -1380,7 +1380,7 @@ it("posts and seals a failure card for a quiet failed turn without a reply", asy
     }),
   ];
 
-  await dispatchProgress({ style: "card", toolProgress: false });
+  await dispatchProgress({ style: "card" });
 
   const blocks = [section("Failed", true)];
   expect(sendMessageSlackMock).toHaveBeenCalledExactlyOnceWith(
@@ -2029,7 +2029,7 @@ it.each([false, true])(
     ];
     await dispatchProgress({
       label: false,
-      commentary: !toolProgress,
+      ...(!toolProgress ? { commentary: true } : {}),
       toolProgress,
       maxLines: 1,
     });
@@ -2546,19 +2546,6 @@ it.each(["plain", "detailed"] as const)(
   },
 );
 
-it("shows tool activity and commentary on the default Block Kit card", async () => {
-  const draftStream = useDraftStream();
-  mockedReplyOptionEvents = [
-    preamble("Checking the workspace", "preamble-1"),
-    toolStart({ command: "pnpm test" }, { itemId: "tool-1" }),
-  ];
-  await dispatchProgress({ style: "card" });
-  const text = draftUpdateTexts(draftStream).at(-1)!;
-  expect(text).toContain("Bash — running");
-  expect(text.match(/_Checking the workspace_/g)).toHaveLength(1);
-  expect(text).not.toContain("__Checking");
-});
-
 it("caps the card fallback text at the draft limit while keeping the long blocks", async () => {
   const draftStream = useDraftStream();
   const long = (word: string) => Array.from({ length: 400 }, () => word).join(" ");
@@ -2569,7 +2556,7 @@ it("caps the card fallback text at the draft limit while keeping the long blocks
       approval(`${long("run")}-${index}`, `approval-${index}`),
     ),
   ];
-  await dispatchProgress({ style: "card", toolProgress: false, commentary: false });
+  await dispatchProgress({ style: "card" });
   const update = requireRecord(draftStream.update.mock.calls.at(-1)?.[0], "long card update");
   const blocks = update.blocks as unknown[];
   // Precondition: the full card text exceeds the 4,000-character draft limit.
@@ -2588,12 +2575,12 @@ it.each([
     const draftStream = useDraftStream();
     draftStream.messageId = () => messageId;
     mockedReplyOptionEvents = [
-      // The quiet card hides the plan, but the compositor still holds it.
+      // The default card hides the plan, but the compositor still holds it.
       planEvent("Inspect"),
       approval("run checks"),
       { kind: "approval", phase: "resolved", approvalId: "approval-1" },
     ];
-    await dispatchProgress({ style: "card", toolProgress: false });
+    await dispatchProgress({ style: "card" });
     expect(draftUpdateTexts(draftStream)).toEqual([
       "Approval required: run checks; approval requested",
     ]);

@@ -4,15 +4,11 @@ import {
   buildSlackProgressStreamChunks,
   EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT,
   reconcileSlackNativeTaskChunks,
-  resolveSlackLineTaskStatus,
   resolveSlackNativeLineTaskId,
   resolveSlackReasoningTaskIndex,
   type SlackNativeStreamSnapshot,
 } from "../../progress-blocks.js";
-import {
-  isSlackReasoningCardLine,
-  SLACK_REASONING_CONTINUED_TITLE,
-} from "../../progress-reasoning.js";
+import { SLACK_REASONING_CONTINUED_TITLE } from "../../progress-reasoning.js";
 import { planSlackStreamUpdateFit, SlackStreamMessageLedger } from "../../stream-size.js";
 
 // Task rows the continuation must show again: authored plan steps are the
@@ -197,77 +193,6 @@ function resolveSlackFrozenRowState(chunk: AnyChunk): string | undefined {
   return chunk.type === "task_update"
     ? JSON.stringify([chunk.status, chunk.details ?? "", chunk.output ?? ""])
     : undefined;
-}
-
-// Line id of the row that counts the tool calls a message does not show one by one.
-const SLACK_TOOL_RUNS_LINE_ID = "openclaw_tool_runs";
-
-/**
- * A message shows its first `limit` tool calls as their own rows; later calls
- * share one counter row that names the call running now. Slack cannot remove
- * a native row, so without this a long turn grows a wall of rows and opens a
- * continuation every 50 calls. Failed calls keep their own row, and lines
- * without an id stay as they are (nothing could retire them later).
- */
-export function foldSlackToolRows(params: {
-  lines: readonly ChannelProgressDraftLine[];
-  /** Whether the current message already shows this task id. */
-  shown: (taskId: string) => boolean;
-  limit: number;
-}): { lines: ChannelProgressDraftLine[]; finishedTaskIds: string[] } {
-  // Tool rows with their task id; other lines are never folded.
-  const entries = params.lines.map((line) => ({
-    line,
-    toolTaskId:
-      line.toolName && line.kind !== "approval" && !isSlackReasoningCardLine(line)
-        ? resolveSlackNativeLineTaskId(line)
-        : undefined,
-  }));
-  let rows = entries.filter(
-    ({ toolTaskId }) => toolTaskId !== undefined && params.shown(toolTaskId),
-  ).length;
-  const lines: ChannelProgressDraftLine[] = [];
-  const folded: ChannelProgressDraftLine[] = [];
-  let counterIndex: number | undefined;
-  for (const { line, toolTaskId } of entries) {
-    if (
-      toolTaskId === undefined ||
-      params.shown(toolTaskId) ||
-      resolveSlackLineTaskStatus(line) === "error"
-    ) {
-      lines.push(line);
-      continue;
-    }
-    if (rows < params.limit) {
-      rows += 1;
-      lines.push(line);
-      continue;
-    }
-    counterIndex ??= lines.length;
-    folded.push(line);
-  }
-  if (counterIndex === undefined) {
-    return { lines, finishedTaskIds: [] };
-  }
-  const running = folded.findLast((line) => resolveSlackLineTaskStatus(line) === "in_progress");
-  const count = `+${folded.length} tool call${folded.length === 1 ? "" : "s"}`;
-  const text = running
-    ? `${count} · ${running.detail ? `${running.label} — ${running.detail}` : running.label}`
-    : count;
-  lines.splice(counterIndex, 0, {
-    id: SLACK_TOOL_RUNS_LINE_ID,
-    kind: "item",
-    label: text,
-    text,
-    status: running ? "running" : "completed",
-    prefix: false,
-  });
-  return {
-    lines,
-    finishedTaskIds: folded
-      .filter((line) => resolveSlackLineTaskStatus(line) !== "in_progress")
-      .flatMap((line) => resolveSlackNativeLineTaskId(line) ?? []),
-  };
 }
 
 /** Frozen rows whose rendered state moved on: they carry a result and may render again. */
