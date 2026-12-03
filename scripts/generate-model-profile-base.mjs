@@ -52,6 +52,11 @@ for (const [name, exportName, sourcePath] of [
     "../extensions/minimax/model-profiles/m31-flash.yml",
   ],
   ["zai-glm-5-3", "ZAI_GLM_53_MODEL_PROFILE", "../extensions/zai/model-profiles/glm-5-3.yml"],
+  [
+    "meta-muse-spark-1-3",
+    "META_MUSE_SPARK_1_3_MODEL_PROFILE",
+    "../extensions/meta/model-profiles/muse-spark-1.3.yml",
+  ],
 ]) {
   const profileSource = new URL(sourcePath, import.meta.url);
   const profileTarget = new URL(
