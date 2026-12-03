@@ -479,6 +479,22 @@ ${hook}`;
 }
 
 describe.skipIf(process.platform === "win32")("Crabbox reusable staging ownership", () => {
+  it("flushes piped inspection JSON before exiting", async () =>
+    withFixture(async (f) => {
+      const preload = join(f.root, "cork-stdout.mjs");
+      writeFileSync(
+        preload,
+        "process.stdout.cork(); process.once('beforeExit', () => process.stdout.uncork());\n",
+      );
+      const result = await f.wrapper(["inspect"], {
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
+          .filter(Boolean)
+          .join(" "),
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ entries: [], incomplete: false });
+    }));
+
   it("waits for allocation contention and reuses the other repository's warm mirror", async ({
     signal,
   }) =>

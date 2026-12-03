@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { inboxMention } from "../components/sidebar-inbox.test-support.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -28,6 +29,24 @@ suite.define(() => {
     await suite.withPage(
       { viewport, reducedMotion: "reduce", serviceWorkers: "block" },
       async ({ page }) => {
+        const now = Date.now();
+        const first = {
+          ...inboxMention("mobile-mention"),
+          sessionKey: "agent:main:main",
+          agentId: "main",
+          sessionTitle: "Release checklist",
+          createdAt: now - 5 * 60_000,
+          expiresAt: now + 7 * 24 * 60 * 60_000,
+        };
+        const second = {
+          ...first,
+          id: "another-mention",
+          senderProfileId: "profile-morgan",
+          senderLabel: "Morgan",
+          messageId: "message-another-mention",
+          createdAt: now - 10 * 60_000,
+        };
+        const mentions = { gatewayInstanceId: "e2e-gateway-boot", revision: 1 };
         const gateway = await installMockGateway(page, {
           presenceUsers: [
             {
@@ -39,23 +58,8 @@ suite.define(() => {
           ],
           featureMethods: [...defaultControlUiFeatureMethods, "mentions.list", "mentions.dismiss"],
           methodResponses: {
-            "mentions.list": {
-              gatewayInstanceId: "e2e-gateway-boot",
-              revision: 1,
-              items: [
-                {
-                  id: "mobile-mention",
-                  senderProfileId: "riley",
-                  senderLabel: "Riley",
-                  sessionKey: "agent:main:main",
-                  agentId: "main",
-                  sessionTitle: "Release checklist",
-                  messageId: "message-1",
-                  createdAt: 1_000,
-                  expiresAt: 10_000,
-                },
-              ],
-            },
+            "mentions.list": { ...mentions, items: [first, second] },
+            "mentions.dismiss": { ...mentions, revision: 2, items: [second] },
           },
         });
         await page.goto(suite.server.baseUrl + "activity");
@@ -81,16 +85,33 @@ suite.define(() => {
         await panel.waitFor({ state: "hidden" });
         expect(await drawer.getAttribute("aria-hidden")).toBeNull();
         await page.locator(".sidebar-issues-button:visible").click();
-        await panel.locator('[data-mention-id="mobile-mention"] summary').click();
-        await panel.locator('[data-mention-id="mobile-mention"] a').click();
+        const firstRow = panel.locator('[data-mention-id="mobile-mention"]');
+        const secondRow = panel.locator('[data-mention-id="another-mention"]');
+        await firstRow.locator("summary").click();
+        expect(await gateway.getRequests("mentions.dismiss")).toHaveLength(0);
+        await firstRow.locator("a").click();
         await waitForControlUiRoute(page, { pathname: "/chat/main", routeId: "chat" });
         await expectClosed();
         // An Inbox link to the already-open session must close the drawer too.
         await openInbox();
-        await panel.locator('[data-mention-id="mobile-mention"] summary').click();
-        await panel.locator('[data-mention-id="mobile-mention"] a').click();
+        await panel.getByRole("tab", { name: /Mentions/ }).click();
+        await secondRow.waitFor();
+        expect((await gateway.getRequests("mentions.dismiss")).map((r) => r.params)).toEqual([
+          { ids: [first.id] },
+        ]);
+        await firstRow.waitFor({ state: "detached" });
+        await gateway.setMethodResponse("mentions.dismiss", {
+          ...mentions,
+          revision: 3,
+          items: [],
+        });
+        await secondRow.locator("summary").click();
+        await secondRow.locator("a").press("Enter");
         await expectClosed();
-        expect(await gateway.getRequests("mentions.dismiss")).toHaveLength(0);
+        expect((await gateway.getRequests("mentions.dismiss")).map((r) => r.params)).toEqual([
+          { ids: [first.id] },
+          { ids: [second.id] },
+        ]);
         await gateway.emitGatewayEvent("exec.approval.requested", {
           id: "mobile-approval",
           createdAtMs: Date.now(),
@@ -100,7 +121,7 @@ suite.define(() => {
         await openInbox();
         await panel.locator('[data-approval-id="mobile-approval"] a').click();
         await expectClosed();
-        expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
+        expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
         await openInbox();
         await panel.locator(".sidebar-issues-panel__more").click();
         await panel.getByRole("menuitem", { name: "Notification settings" }).click();

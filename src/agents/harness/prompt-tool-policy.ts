@@ -15,7 +15,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES, type ToolSearchConfig } from "../tool-search-protocol.js";
 import {
   buildToolSchemaDirectoryPrompt,
   restrictToolSearchCatalog,
@@ -93,6 +93,7 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
     sessionKey?: string;
     contextTokenBudget?: number;
     usageRanking?: ToolUsageRankingSnapshot;
+    toolSearchConfig?: ToolSearchConfig;
   };
 }) {
   const baselineTools = [...params.tools];

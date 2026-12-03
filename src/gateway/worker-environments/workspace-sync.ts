@@ -607,7 +607,6 @@ export function createWorkerWorkspaceActions(
       const gitPackPath = await historyTransfer.downloadPack();
       return await acceptLocal({
         stagingRoot,
-        base,
         current,
         baseRaw,
         currentRaw,

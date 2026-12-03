@@ -14,7 +14,10 @@ import {
   isJobEnabled,
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
-import { pendingOneShotRetryAtMs, resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
+import {
+  pendingOneShotFollowUpAtMs,
+  resolveForcePreservedOneShotAtMs,
+} from "./one-shot-schedule.js";
 
 /** Keep the harness-owned immutable envelope intact when copying mutable job fields. */
 export function cloneCronJobForMutation(job: CronStoredJob): CronStoredJob {
@@ -130,7 +133,7 @@ export function finalizeUpdatedJob(params: {
   if (schedulingInputsChanged) {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
-    // the old one and looks perpetually stale against the new slots (#91944).
+    // the old one and looks perpetually stale against the new slots.
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
@@ -153,7 +156,7 @@ export function finalizeUpdatedJob(params: {
         job.state.runningAtMs === undefined &&
         job.state.queuedAtMs === undefined
       ) {
-        nextJob.state.forcePreservedNextRunAtMs ??= pendingOneShotRetryAtMs(
+        nextJob.state.forcePreservedNextRunAtMs ??= pendingOneShotFollowUpAtMs(
           job,
           resolveJobLastRunStatus(job),
         );

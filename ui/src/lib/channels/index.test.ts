@@ -282,6 +282,7 @@ describe("channels controller DM pairing", () => {
     senderId: "+1555",
     notification: "not-requested" as const,
     commandOwnerBootstrap: "not-requested" as const,
+    identityLink: "not-requested" as const,
   };
   const emptyPairing: ChannelsPairingListResult = {
     accounts: [],
@@ -543,6 +544,19 @@ describe("channel refresh sequencing", () => {
       expect(channels.state.channelsSnapshot).toBeNull();
     },
   );
+
+  it("shows the read-access denial without asking the Gateway for channel status", async () => {
+    const request = vi.fn(async (_method: string) => createChannelsSnapshot("refused"));
+    const { channels } = createHarness(request, ["operator.sessions.read", "operator.pairing"]);
+
+    await channels.refresh();
+
+    expect(request.mock.calls.some(([method]) => method === "channels.status")).toBe(false);
+    expect(channels.state.channelsSnapshot).toBeNull();
+    expect(channels.state.channelsError).toBe(
+      "Couldn’t view channel status. Ask an admin to grant read access.",
+    );
+  });
 
   it("clears a failed request generation on reconnect so status can recover", async () => {
     const request = vi

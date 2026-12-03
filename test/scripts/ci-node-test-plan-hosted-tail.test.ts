@@ -8,6 +8,8 @@ import {
   createNodeTestShardBundles,
   createNodeTestShards,
   createSelectedNodeTestShardBundles,
+  packCompactNodeTestJobsToCapacity,
+  packNodeTestGroups,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
 import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
@@ -205,6 +207,46 @@ it.each(["push", "main"] as const)("admits measured hosted workloads (%s)", (mod
   );
 });
 
+it("skips exchanges for incoming groups that cannot join another bin", () => {
+  const canShare = vi.fn(() => false);
+  expect(packNodeTestGroups(["a", "b", "anchor"], canShare, () => false)).toEqual([
+    ["a"],
+    ["b"],
+    ["anchor"],
+  ]);
+  expect(canShare).toHaveBeenCalledTimes(3);
+});
+
+it("does not exchange singleton bins after direct placement rejects them", () => {
+  const canShare = vi.fn(() => false);
+  expect(packNodeTestGroups(["a", "b", "c"], canShare, true)).toEqual([["a"], ["b"], ["c"]]);
+  expect(canShare).toHaveBeenCalledTimes(3);
+});
+
+it("exchanges eligible incoming groups in admission order", () => {
+  const groups = [4, 4, 6, 6].map((seconds, index) => ({
+    name: String.fromCharCode(97 + index),
+    seconds,
+  }));
+  const bins = packNodeTestGroups(
+    groups,
+    (bin, group) => {
+      const members = [...bin, group];
+      return (
+        members.reduce((sum, entry) => sum + entry.seconds, 0) <= 10 &&
+        !(
+          members.some((entry) => entry.name === "b") && members.some((entry) => entry.name === "c")
+        )
+      );
+    },
+    () => true,
+  );
+  expect(bins.map((bin) => bin.map((group) => group.name))).toEqual([
+    ["a", "c"],
+    ["b", "d"],
+  ]);
+});
+
 it("retains a complete-generation cost when an owner is reunited", () => {
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
   const owner = createNodeTestShards({
@@ -248,6 +290,67 @@ it("retains a complete-generation cost when an owner is reunited", () => {
   ).toBeGreaterThanOrEqual(100);
 });
 
+it("rejects an overdue hosted retry after native worker pricing", () => {
+  vi.stubEnv("CI", "true");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
+  const readTimings = testTimings.readCompactGroupTimings;
+  vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
+    ...readTimings(profile),
+    ...(profile === "github" ? { "changed-agentic-commands-runtime#file-parallel-2": 3_601 } : {}),
+  }));
+
+  expect(() =>
+    createNodeTestShardBundles({
+      ...options,
+      runnerBackend: "hybrid",
+      compactMode: "pull-request",
+      mainValidation: true,
+      includeReleaseOnlyToolingShards: true,
+      compactNodeJobCap: 75,
+    }),
+  ).toThrow(/compact hybrid node test plan exceeds the existing .* deadline/);
+});
+
+it("keeps individually admissible hosted retries in separate hourly jobs", () => {
+  vi.stubEnv("CI", "true");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
+  const names = new Set(["agentic-agents-tools", "agentic-command-support"]);
+  const readTimings = testTimings.readCompactGroupTimings;
+  vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
+    ...readTimings(profile),
+    "changed-agentic-agents-tools": profile === "github" ? 2_000 : 20,
+    "changed-agentic-command-support": profile === "github" ? 2_000 : 20,
+  }));
+  const selectedOptions = {
+    ...options,
+    runnerBackend: "hybrid",
+    compactMode: "pull-request" as const,
+    mainValidation: true,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyToolingShards: true,
+    compactNodeJobCap: 75,
+  };
+  const owners = createNodeTestShards(selectedOptions).filter((owner) =>
+    names.has(owner.shardName),
+  );
+  expect(owners).toHaveLength(2);
+  const jobs = createNodeTestShardBundles(selectedOptions);
+  const retained = jobs.filter((job) => job.groups.some((group) => names.has(group.shard_name)));
+  expect(retained).toHaveLength(2);
+  expect(
+    retained
+      .flatMap((job) =>
+        job.groups
+          .filter((group) => names.has(group.shard_name))
+          .flatMap((group) => group.includePatterns ?? []),
+      )
+      .toSorted(),
+  ).toEqual(owners.flatMap((owner) => owner.includePatterns ?? []).toSorted());
+  expect(jobs.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(75);
+});
+
 describe("scripts/lib/ci-node-test-plan.mts", () => {
   type TestGroup = CompactNodeTestShard["groups"][number];
 
@@ -265,6 +368,103 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
   }
 
   const DEFAULT_NODE_TEST_RUNNER = "blacksmith-8vcpu-ubuntu-2404";
+
+  it.each<{
+    label: string;
+    mainValidation?: boolean;
+    seconds: number;
+    admitted: boolean;
+    retrySeconds?: number;
+    firstTimeout?: number;
+    secondTimeout?: number;
+  }>([
+    { label: "hourly", mainValidation: true, seconds: 180, admitted: true },
+    { label: "ordinary", mainValidation: undefined, seconds: 180, admitted: false },
+    { label: "over-budget hourly", mainValidation: true, seconds: 211, admitted: false },
+    { label: "planner-proof", mainValidation: true, seconds: 80, admitted: false },
+    {
+      label: "retry at deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 600,
+      admitted: true,
+    },
+    {
+      label: "retry over deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 601,
+      admitted: false,
+    },
+    {
+      label: "shorter retry deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 601,
+      secondTimeout: 60,
+      admitted: false,
+    },
+    {
+      label: "shorter second retry deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 601,
+      firstTimeout: 60,
+      admitted: false,
+    },
+  ])("keeps $label tooling within its budget during final packing", (scenario) => {
+    const jobs = [1, 2].map((index): CompactNodeTestShard => ({
+      checkName: `checks-node-tooling-${index}`,
+      shardName: `tooling-${index}`,
+      runner: DEFAULT_NODE_TEST_RUNNER,
+      requiresDist: false,
+      planConcurrency: 1,
+      predictedSeconds: scenario.seconds,
+      timeoutMinutes: index === 2 ? (scenario.secondTimeout ?? 20) : (scenario.firstTimeout ?? 20),
+      env: { OPENCLAW_VITEST_MAX_WORKERS: "2" },
+      groups: [
+        {
+          shard_name: `core-tooling-${index}-hosted-1`,
+          configs: ["test/vitest/vitest.tooling.config.ts"],
+          runner: DEFAULT_NODE_TEST_RUNNER,
+          requiresDist: false,
+          includePatterns: [
+            scenario.label === "planner-proof" && index === 1
+              ? "test/scripts/ci-changed-node-test-plan.test.ts"
+              : `test/scripts/ordinary-${index}.test.ts`,
+          ],
+        },
+      ],
+    }));
+    const retrySeconds = scenario.retrySeconds;
+    const packingOptions = {
+      compactJobCap: 1,
+      runnerBackend: "hybrid",
+      mainValidation: scenario.mainValidation,
+      estimateGroupSeconds: () => scenario.seconds,
+      ...(retrySeconds === undefined
+        ? {}
+        : {
+            canShare: (groups: TestGroup[], timeoutMinutes: number) =>
+              groups.length * retrySeconds <= timeoutMinutes * 60,
+          }),
+    };
+    if (!scenario.admitted) {
+      expect(() => packCompactNodeTestJobsToCapacity(jobs, packingOptions)).toThrow(
+        /no compatible bundles fit the existing limits/,
+      );
+      return;
+    }
+    const packed = packCompactNodeTestJobsToCapacity(jobs, packingOptions);
+    expect(packed).toHaveLength(1);
+    expect(packed[0]).toMatchObject({
+      predictedSeconds: 360,
+      planConcurrency: 1,
+      timeoutMinutes: 20,
+      env: { OPENCLAW_VITEST_MAX_WORKERS: "2" },
+    });
+    expect(packed[0]!.groups).toEqual(jobs.flatMap((job) => job.groups));
+  });
 
   const measuredCompactFixture = JSON.parse(
     readFileSync(new URL("./fixtures/ci-measured-compact-jobs.json", import.meta.url), "utf8"),

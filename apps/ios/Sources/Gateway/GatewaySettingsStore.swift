@@ -409,6 +409,8 @@ enum GatewaySettingsStore {
             // Connection/Bonjour updates do not own ingress identity. Retain the
             // last admitted origin until its owner retires or replaces the grant.
             replacement.accessOrigin = replacement.accessOrigin ?? registry.entries[index].accessOrigin
+            // Connection updates do not own the user's sign-in choice.
+            replacement.personalTailscaleAuthentication = saved.personalTailscaleAuthentication
             if replacement.lastConnectedAtMs == nil {
                 replacement.lastConnectedAtMs = registry.entries[index].lastConnectedAtMs
             }
@@ -430,6 +432,22 @@ enum GatewaySettingsStore {
         }) else { return false }
         registry.entries[index].accessOrigin = origin
         return self.saveGatewayRegistry(registry)
+    }
+
+    @discardableResult
+    static func savePersonalTailscaleAuthentication(stableID: String, enabled: Bool) -> Bool {
+        var registry = self.loadGatewayRegistry()
+        guard let index = registry.entries.firstIndex(where: {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }) else { return false }
+        registry.entries[index].personalTailscaleAuthentication = enabled ? true : nil
+        return self.saveGatewayRegistry(registry)
+    }
+
+    static func usesPersonalTailscaleAuthentication(stableID: String) -> Bool {
+        self.loadGatewayRegistry().entries.first {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }?.personalTailscaleAuthentication == true
     }
 
     @discardableResult
@@ -903,6 +921,9 @@ extension GatewaySettingsStore {
         var useTLS: Bool
         var contextPath: String?
         var accessOrigin: CloudflareAccessOrigin?
+        /// User choice: operator sessions sign in as the Tailscale person instead of sending
+        /// the shared Gateway token or password. Nil (off) keeps rows written by older apps unchanged.
+        var personalTailscaleAuthentication: Bool?
         var lastConnectedAtMs: Int?
 
         init(
@@ -940,6 +961,7 @@ extension GatewaySettingsStore {
                 lhs.useTLS == rhs.useTLS &&
                 lhs.contextPath == rhs.contextPath &&
                 lhs.accessOrigin == rhs.accessOrigin &&
+                lhs.personalTailscaleAuthentication == rhs.personalTailscaleAuthentication &&
                 lhs.lastConnectedAtMs == rhs.lastConnectedAtMs
         }
     }

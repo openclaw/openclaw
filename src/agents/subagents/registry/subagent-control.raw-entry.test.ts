@@ -153,7 +153,7 @@ function protectSession(
   const before = readSession(storePath, sessionKey);
   const { followup, target } = queueFollowup(storePath, sessionId, sessionKey, agentId, cfg);
   return {
-    cleanup: () => clearSessionQueues([sessionKey], target),
+    cleanup: () => clearSessionQueues([sessionKey], "reset", target),
     check: () => {
       expect(readSession(storePath, sessionKey)).toEqual(before);
       expect(getExistingFollowupQueue(sessionKey, target)?.items).toContain(followup);
@@ -244,7 +244,7 @@ it("cancelling a watched main/global child preserves the newer foreign row and o
     expect(getExistingFollowupQueue("global", foreignTarget)?.items).toContain(followup);
     expect(childSource.controller.signal.aborted).toBe(true);
     expect(foreignTurn).not.toHaveBeenCalled();
-    clearSessionQueues(["global"], foreignTarget, [followup.controllerInput!]);
+    clearSessionQueues(["global"], "reset", foreignTarget, [followup.controllerInput!]);
     await detachActiveEmbeddedRun(foreignId, foreignHandle, "global");
     expect(await outcome).toEqual([
       { status: "fulfilled", value: "foreign command survived" },
@@ -254,8 +254,8 @@ it("cancelling a watched main/global child preserves the newer foreign row and o
   } finally {
     childAdmission.release();
     childSource.cleanup();
-    clearSessionQueues(["global"], childTarget);
-    clearSessionQueues(["global"], foreignTarget);
+    clearSessionQueues(["global"], "reset", childTarget);
+    clearSessionQueues(["global"], "reset", foreignTarget);
     await detachActiveEmbeddedRun(foreignId, foreignHandle, "global");
     await outcome;
   }

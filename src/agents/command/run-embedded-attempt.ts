@@ -8,6 +8,7 @@ import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -35,6 +36,7 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import {
   resolveConfiguredThinkingDefault,
@@ -444,6 +446,18 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               }).catalog;
             }
           }
+          const preparedModelProfile = prepareCandidateModelProfile({
+            provider: providerOverride,
+            modelId: modelOverride,
+            wireModelId: findModelInCatalog(
+              candidateThinkingCatalog ?? [],
+              providerOverride,
+              modelOverride,
+            )?.id,
+            runtime: candidateRuntime,
+            policy: resolveProviderModelProfilePolicy({ provider: providerOverride }),
+            previous: params.modelSelection.preparedModelProfile,
+          });
           const { requestedLevel, level: candidateThinkLevel } = resolveThinkingSelection({
             cfg,
             agentId: sessionAgentId,
@@ -461,6 +475,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               preparedRunAdmission: params.preparedRunAdmission,
               providerOverride,
               modelOverride,
+              preparedModelProfile,
               ...prepareModelRunCapabilities(
                 [candidateThinkingCatalog, params.prepared.configuredThinkingCatalog],
                 [providerOverride, modelOverride, candidateRuntime],
@@ -530,6 +545,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               onAgentEvent: attemptLifecycleCallbacks.onAgentEvent,
               onAttemptStart: attemptLifecycleCallbacks.onAttemptStart,
               onAttemptTerminalReplaced: attemptLifecycleCallbacks.onAttemptTerminalReplaced,
+              emitLifecycleStart: () => lifecycle.emitStart(),
               deferTerminalLifecycle: true,
               deferredLifecycle,
             });

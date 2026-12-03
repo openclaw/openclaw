@@ -1780,6 +1780,19 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.chatSessionKey == "incident-42")
     }
 
+    @Test @MainActor func `opening a chat from its list row keeps the row for the header`() {
+        let appModel = NodeAppModel()
+        var row = OpenClawChatSessionEntry(key: "agent:main:release-notes")
+        row.label = "Release notes"
+
+        appModel.openChat(sessionKey: row.key, preview: row)
+        #expect(appModel.chatSessionPreview(for: "agent:main:release-notes")?.label == "Release notes")
+        #expect(appModel.chatSessionPreview(for: "agent:main:pricing") == nil)
+
+        appModel.openChat(sessionKey: "agent:main:pricing")
+        #expect(appModel.chatSessionPreview(for: "agent:main:release-notes") == nil)
+    }
+
     @Test @MainActor func `opening nil chat session clears explicit chat focus`() {
         let appModel = NodeAppModel()
         appModel.gatewayDefaultAgentId = "main"
@@ -1860,7 +1873,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.pendingExecApprovalPrompt?.commandText == "echo tapped-b")
     }
 
-    @Test @MainActor func `approval inbox discovers inactive sessions across kinds without granting system actions`() async throws {
+    @Test @MainActor func `inactive session approvals cannot resolve unreviewed system requests`() async throws {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
         defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
         let (watchService, appModel) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
@@ -1895,7 +1908,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(exec.expiresAtMs == 4_000_000_000_000)
         let system = try #require(appModel.pendingExecApprovalInboxItems.first { $0.prompt.id == "system-inactive" })
         #expect(system.prompt.kind == "system-agent")
-        #expect(system.prompt.allowedDecisions.isEmpty)
+        #expect(system.prompt.allowedDecisions == ["allow-once", "deny"])
         appModel.presentPendingExecApprovalFromInbox(system.id)
         await appModel.resolvePendingExecApprovalPrompt(decision: "deny")
         #expect(appModel.pendingExecApprovalPromptOutcome == nil)
@@ -1916,6 +1929,51 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel._test_setUnifiedExecApprovalGetResponse(makePendingExecApprovalJSON("exec-inactive"))
         await appModel.presentExecApprovalGatewayEventPrompt(approvalId: "exec-inactive")
         #expect(appModel.pendingApprovalAttentionRequests.first { $0.id == "exec-inactive" }?.createdAtMs == 51)
+    }
+
+    @Test(arguments: [([String](), false), (["operator.approvals"], true), (["operator.admin"], true)])
+    @MainActor func `approval inbox asks for lists only when the connection may review approvals`(
+        _ grantedScopes: [String],
+        expectsLists: Bool) async throws
+    {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, appModel) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(appModel)
+        let methods = WatchApprovalReadbackProbe()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+            guard sendIndex > 0,
+                  let id = GatewayWebSocketTestSupport.requestID(from: message),
+                  let method = GatewayWebSocketTestSupport.requestMethod(from: message)
+            else { return }
+            await methods.record(method)
+            socket.emitReceiveSuccess(.data(Data(#"{"type":"res","id":"\#(id)","ok":true,"payload":[]}"#.utf8)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                scopes: ["operator.read", "operator.write"] + grantedScopes))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = "test-gateway"
+        try await appModel.operatorSession.connect(
+            url: #require(URL(string: "ws://approval-scope-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+
+        await appModel.refreshPendingApprovalInbox()
+        await appModel.operatorSession.disconnect()
+
+        let listed = await methods.snapshot().filter { $0.hasSuffix(".approval.list") }
+        #expect(listed == (expectsLists
+                ? ["exec.approval.list", "plugin.approval.list", "openclaw.approval.list"]
+                : []))
     }
 
     @Test @MainActor func `the session card resolves its own request rather than the selected inbox review`() async throws {
@@ -1949,6 +2007,79 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(await writes.snapshot() == ["request-a:deny"])
         #expect(model.pendingApproval(forSession: "agent:worker:room-a", agentID: "worker") == nil)
         #expect(model.pendingApproval(forSession: "agent:worker:room-b", agentID: "worker")?.id == other.id)
+    }
+
+    @Test(arguments: ["allow-once", "deny", "account", "gateway", "other-reviewer", "expired"])
+    @MainActor func `system approval only resolves the reviewed request`(_ scenario: String) async throws {
+        NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
+        defer { NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState() }
+        let (_, model) = makeWatchModel(notificationCenter: MockBootstrapNotificationCenter())
+        configureMockApprovalRoute(model)
+        model.apply(.connected(GatewaySessionInfo(hasAdminScope: true, profileID: "first")), to: .operator, route: nil)
+        let id = "system-request"
+        let presentation = systemAgentApprovalPresentation()
+        try model._test_setUnifiedExecApprovalGetResponses([
+            (id, makePendingApprovalJSON(id: id, presentation: presentation)),
+        ], listResponses: [
+            "openclaw.approval.list": makePendingApprovalListJSON(
+                id: id, kind: .systemAgent, sessionKey: "agent:main:main"),
+        ])
+        await model.refreshPendingApprovalInbox()
+        let item = try #require(model.pendingExecApprovalInboxItems.first)
+        #expect(model.systemApprovalReviewItem(for: item.prompt) == item)
+        model.presentPendingExecApprovalFromInbox(item.id)
+        let writes = WatchApprovalReadbackProbe()
+        model._test_setExecApprovalResolutionSuccessHandler { id, kind, decision, _ in
+            await writes.record([id, kind.rawValue, decision].joined(separator: ":"))
+        }
+        await model.resolveSessionApproval(item, decision: .allowAlways)
+        #expect(await writes.snapshot().isEmpty)
+        switch scenario {
+        case "account":
+            model.apply(
+                .connected(GatewaySessionInfo(hasAdminScope: true, profileID: "second")),
+                to: .operator,
+                route: nil)
+        case "gateway":
+            configureMockApprovalRoute(model, stableID: "second-gateway")
+        case "other-reviewer", "expired":
+            let terminal: TerminalApprovalSnapshot = scenario == "expired"
+                ? .expired(ExpiredApprovalSnapshot(
+                    id: id,
+                    urlpath: "/approve/" + id,
+                    createdatms: 100,
+                    expiresatms: 200,
+                    presentation: presentation,
+                    resolvedatms: 200,
+                    status: "expired",
+                    reason: .timeout))
+                : .denied(DeniedApprovalSnapshot(
+                    id: id,
+                    urlpath: "/approve/" + id,
+                    createdatms: 100,
+                    expiresatms: 200,
+                    presentation: presentation,
+                    resolvedatms: 150,
+                    status: "denied",
+                    decision: "deny",
+                    reason: .user))
+            let result = ApprovalResolveResult(applied: false, approval: terminal)
+            #expect(try await model._test_applyUnifiedExecApprovalResolveResult(
+                encodedFixtureJSON(result), approvalID: id, attemptedDecision: .allowOnce))
+            #expect(model.pendingExecApprovalPromptResolvedText == (scenario == "expired"
+                    ? "This approval has expired." : "This approval was already denied."))
+        default:
+            let decision = try #require(ApprovalDecision(rawValue: scenario))
+            await model.resolveSessionApproval(item, decision: decision)
+            #expect(await writes.snapshot() == [id + ":system-agent:" + scenario])
+            #expect(model
+                .pendingExecApprovalPromptResolvedText ==
+                (decision == .deny ? "Approval denied." : "Approval allowed once."))
+            return
+        }
+        #expect(model.systemApprovalReviewItem(for: item.prompt) == nil)
+        await model.resolveSessionApproval(item, decision: .allowOnce)
+        #expect(await writes.snapshot().isEmpty)
     }
 
     @Test(arguments: ["terminal", "gateway", "operator"])
@@ -2024,7 +2155,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
     }
 
     @Test(arguments: [ApprovalKind.exec, .plugin, .systemAgent])
-    @MainActor func `requested approval events retain source session without changing native powers`(
+    @MainActor func `requested approval events retain source session and advertised decisions`(
         _ kind: ApprovalKind) async throws
     {
         NodeAppModel._test_resetPersistedWatchExecApprovalBridgeState()
@@ -2058,7 +2189,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(request.createdAtMs == 75)
         let prompt = try #require(appModel.pendingExecApprovalInboxItems.first?.prompt)
         #expect(prompt.kind == kind.rawValue)
-        #expect(prompt.allowedDecisions == (kind == .systemAgent ? [] : ["allow-once", "deny"]))
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
@@ -6256,6 +6387,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         appModel._test_setUnifiedExecApprovalGetResponses(responses)
         await appModel.reconcileWatchExecApprovalCache(reason: "operator_reconnected")
         #expect(appModel.pendingExecApprovalPrompt?.id == "approval-a")
+    }
+
+    @Test @MainActor
+    func `Reconnect prepares a preview only for an installed Watch companion`() async throws {
+        let (watchService, appModel) = makeWatchModel()
+        appModel.enterAppleReviewDemoMode()
+        watchService.currentStatus.reachable = false
+        watchService.currentStatus.paired = false
+        watchService.currentStatus.appInstalled = false
+        await appModel.onNodeGatewayConnected()
+        #expect(watchService.lastSentAppSnapshot == nil)
+
+        watchService.currentStatus.paired = true
+        await appModel.onNodeGatewayConnected()
+        #expect(watchService.lastSentAppSnapshot == nil)
+
+        watchService.currentStatus.appInstalled = true
+        await appModel.onNodeGatewayConnected()
+        let preview = try #require(watchService.lastSentAppSnapshot?.chatItems)
+        #expect(!preview.isEmpty)
     }
 
     @Test @MainActor func `watch app snapshot request publishes current dashboard state`() async throws {

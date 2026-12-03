@@ -317,7 +317,7 @@ export async function queryOllamaModelShowInfo(
   }
 }
 
-async function queryOllamaModelShowInfoCached(
+export async function queryOllamaModelShowInfoCached(
   apiBase: string,
   model: Pick<OllamaTagModel, "name" | "digest" | "modified_at">,
   opts?: OllamaModelRequestOptions,

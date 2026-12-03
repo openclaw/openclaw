@@ -512,7 +512,7 @@ it.each(["release", "replacement", "rotation", "abort"] as const)(
                 broadcast: vi.fn(),
                 nodeSendToSession: vi.fn(),
               },
-              { runId: requestParams.runId, sessionKey: requestParams.sessionKey },
+              { diagnosticReason: "rpc", runId: requestParams.runId },
             ),
           ).toEqual({ aborted: true });
         } finally {

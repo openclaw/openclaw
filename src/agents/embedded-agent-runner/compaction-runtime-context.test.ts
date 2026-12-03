@@ -22,6 +22,7 @@ import {
   resolveEmbeddedCompactionThinkingLevel,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
+import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
 import { buildAfterTurnRuntimeContext } from "./run/attempt-prompt-helpers.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { buildContextEngineCompactionSessionTarget } from "./run/session-bootstrap.js";
@@ -339,6 +340,61 @@ describe("compaction runtime context", () => {
         }),
       ).toBe(expected);
     }
+  });
+
+  it("does not carry a CLI session's runtime onto a different compaction provider (#210168)", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("mockapi", "http://127.0.0.1:19499/v1", {
+          api: "openai-completions",
+          models: [modelDefinition("echo")],
+        }),
+        ...config("mockapi/echo"),
+      },
+      provider: "cursor-cli",
+      modelId: "auto",
+      // The manual-compaction CLI target binds the session's CLI backend runtime.
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("mockapi");
+    expect(selection.selectedHarnessRuntime).toBeUndefined();
+    expect(selection.boundHarnessRuntime).toBeUndefined();
+  });
+
+  it("keeps a CLI session's own runtime when it compacts on its own model", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      provider: "cursor-cli",
+      modelId: "auto",
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("cursor-cli");
+    expect(selection.selectedHarnessRuntime).toBe("cursor-cli");
+    expect(selection.boundHarnessRuntime).toBe("cursor-cli");
+  });
+
+  it("keeps a Codex session's runtime for a compaction model on the same provider", () => {
+    // ChatGPT sign-in, no API key: only the session's Codex runtime can make this call.
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("openai", "https://example.test/v1", {
+          api: "openai-responses",
+          models: ["gpt-5.5", "gpt-5.4-mini"].map((id) => modelDefinition(id)),
+        }),
+        ...config("openai/gpt-5.4-mini"),
+      },
+      provider: "openai",
+      modelId: "gpt-5.5",
+      boundHarnessRuntime: "codex",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target).toMatchObject({ provider: "openai", model: "gpt-5.4-mini" });
+    expect(selection.selectedHarnessRuntime).toBe("codex");
+    expect(selection.boundHarnessRuntime).toBe("codex");
   });
 
   it.each([

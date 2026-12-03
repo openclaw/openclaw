@@ -189,15 +189,10 @@ struct CommandSessionActionsModifier: ViewModifier {
         let configuredMain = OpenClawChatSessionKey.agentID(from: mainKey) == nil
             ? mainKey
             : String(mainKey.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)[2])
-        guard !self.isArchived, !self.session.isArchived, self.session.isMain != true,
-              self.session.sessionId?.trimmedNonEmpty != nil,
-              self.session.kind != "global", self.session.kind != "unknown",
-              key != "main", key != "global", key != "unknown", sessionName != configuredMain,
-              !sessionName.hasPrefix("subagent:"), self.session.spawnedBy?.trimmedNonEmpty == nil
-        else { return false }
-        guard let parent = self.session.parentSessionKey?.trimmedNonEmpty else { return true }
-        // Ordinary dashboard conversations link to Home without becoming nested children.
-        return agentID.map { parent == "agent:\($0):main" } ?? false
+        return !self.isArchived && !self.session.isArchived && self.session.isMain != true &&
+            self.session.sessionId?.trimmedNonEmpty != nil &&
+            self.session.kind != "global" && self.session.kind != "unknown" &&
+            key != "main" && key != "global" && key != "unknown" && sessionName != configuredMain
     }
 
     @ViewBuilder

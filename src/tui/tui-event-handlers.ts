@@ -30,7 +30,7 @@ import {
   getPendingSubmitAcceptedRunId,
   hasPendingSubmit,
 } from "./tui-submit-state.js";
-import { renderTuiActivityItem } from "./tui-tool-activity.js";
+import { renderTuiActivityItem, renderTuiToolEvent } from "./tui-tool-activity.js";
 import type {
   AgentEvent,
   BtwEvent,
@@ -316,7 +316,7 @@ export function createEventHandlers(context: EventHandlerContext) {
         projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
       }
       // Skip history reload for displayable output: loadHistory() rebuilds from
-      // server data that may not contain the final yet, making it vanish (#87922).
+      // server data that may not contain the final yet, making it vanish.
       maybeRefreshHistoryForRun(evt.runId, {
         hasDisplayableFinal: !suppressEmptyExternalPlaceholder,
         wasPendingChatRun: isPendingChatRun,
@@ -613,34 +613,11 @@ export function createEventHandlers(context: EventHandlerContext) {
       if (isActiveRun) {
         armStreamingWatchdog(evt.runId);
       }
-      const verbose = state.sessionInfo.verboseLevel ?? "off";
-      const allowToolEvents = verbose !== "off";
-      const allowToolOutput = verbose === "full";
-      if (!allowToolEvents) {
-        return;
+      if (
+        renderTuiToolEvent({ chatLog, event: evt, verboseLevel: state.sessionInfo.verboseLevel })
+      ) {
+        tui.requestRender();
       }
-      const data = evt.data ?? {};
-      const phase = formatPrimitiveString(data.phase, "");
-      const toolCallId = formatPrimitiveString(data.toolCallId, "");
-      const toolName = formatPrimitiveString(data.name, "tool");
-      if (!toolCallId) {
-        return;
-      }
-      if (phase === "start") {
-        chatLog.startTool(toolCallId, toolName, data.args, evt.runId);
-      } else if (phase === "update") {
-        if (!allowToolOutput) {
-          return;
-        }
-        chatLog.updateToolResult(toolCallId, data.partialResult, {
-          partial: true,
-        });
-      } else if (phase === "result") {
-        chatLog.updateToolResult(toolCallId, allowToolOutput ? data.result : { content: [] }, {
-          isError: Boolean(data.isError),
-        });
-      }
-      tui.requestRender();
       return;
     }
     if (evt.stream === "lifecycle") {

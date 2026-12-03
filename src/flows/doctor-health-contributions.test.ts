@@ -193,7 +193,6 @@ const mocks = vi.hoisted(() => ({
     async (): Promise<readonly HealthFinding[]> => [],
   ),
   applyWizardMetadata: vi.fn((cfg: unknown) => cfg),
-  logConfigUpdated: vi.fn(),
   isRecord: vi.fn(
     (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value),
@@ -591,10 +590,6 @@ vi.mock("./doctor-startup-channel-maintenance.js", async (importOriginal) => ({
 vi.mock("../commands/onboard-helpers.js", () => ({
   applyWizardMetadata: mocks.applyWizardMetadata,
   randomToken: vi.fn(() => "generated-gateway-token"),
-}));
-
-vi.mock("../config/logging.js", () => ({
-  logConfigUpdated: mocks.logConfigUpdated,
 }));
 
 vi.mock("../utils.js", async (importOriginal) => {
@@ -3042,4 +3037,3 @@ describe("doctor health contributions", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -39,7 +39,7 @@ function pendingResponse() {
   const response = createDeferred<Response>();
   const fetchMock = vi.fn(() => response.promise);
   vi.stubGlobal("fetch", fetchMock);
-  return { response, fetchMock };
+  return { response };
 }
 
 function drawOwned(container: HTMLElement, props: ImageFixtureProps) {

@@ -174,13 +174,14 @@ Session controls:
 - `/reasoning <on|off|stream>`
 - `/usage <off|tokens|full|cost|reset>` (`cost` shows session, today, and 30-day costs). `reset`/`inherit`/`clear`/`default` clears the session override.
 - `/goal <objective> | /goal [status] | /goal start <objective> | /goal edit <objective> | /goal pause|resume|complete|block|clear`
-- `/btw <side question>` (alias: `/side`) asks without changing future session context. If the Gateway is disconnected, the question stays in the editor. Press Return after reconnecting to send it.
+- `/btw <side question>` (alias: `/side`) asks without changing future session context. If the Gateway is disconnected or a session change is still in progress, a blocked question stays in the editor. Press Return once the Gateway reconnects or the session change finishes to send it.
   Multiline questions follow the same ephemeral path in local mode; neither the
   question nor its answer is added to the main session transcript.
 - `/elevated <on|off|ask|full>` (alias: `/elev`)
 - `/activation <mention|always>`
 - `/queue <steer|followup|collect|interrupt> [debounce:<duration>] [cap:<n>] [drop:<summarize|old|new>]`
 - `/queue default` (or `/queue reset`) clears the session override
+- `/followup <message>` starts a separate turn without changing the queue mode. If you submit it during `/reset`, the message stays in the editor. Press Return after the reset to send it.
 
 Session lifecycle:
 

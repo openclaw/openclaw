@@ -17,6 +17,10 @@ public enum OpenClawIOSBrand {
             : UIColor(red: 200 / 255.0, green: 40 / 255.0, blue: 63 / 255.0, alpha: 1)
     }
 
+    /// Fill and label of a filled primary button (glass prominent, bordered prominent): ink, never the brand red.
+    public static let prominentFill = adaptive((32, 32, 30), (243, 243, 238))
+    public static let prominentForeground = adaptive((251, 250, 250), (27, 27, 26))
+
     public static let danger = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 240 / 255.0, green: 133 / 255.0, blue: 122 / 255.0, alpha: 1)

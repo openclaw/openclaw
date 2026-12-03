@@ -19,10 +19,10 @@ import {
   CATALOG_SESSION_GROUP_LIMIT,
   catalogSessionGroups,
   createCatalogSessionRowRef,
+  formatSidebarTimestamp,
 } from "./app-sidebar-session-catalog-row.ts";
 import {
   catalogErrorMessages,
-  formatSidebarTimestamp,
   type CatalogSessionMenuRequest,
   type CatalogRowControls,
   catalogSessionActivity,
@@ -42,6 +42,8 @@ import {
   SessionRowBadges,
   sessionRunVisibility,
 } from "./solid/session-presentation.tsx";
+// Rendering and applying a cursor page share the catalog's lazy entry. Its data owner stays usable on its own.
+export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
   revealSidebarCatalogSelection,
@@ -402,7 +404,7 @@ function renderCatalogHostGroup(
                     onClick={() => params.host.toggleSection(collapsedSectionId() ?? sectionId())}
                   >
                     <span class="sidebar-session-catalog-project__icon" aria-hidden="true">
-                      {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+                      <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
                     </span>
                     <span class="sidebar-session-catalog-project__label">{group().label}</span>
                     <Show when={collapsed() && activity().running}>
@@ -501,7 +503,7 @@ function renderCatalogGroup(
     >
       <SessionSectionHeader
         sectionId={sectionId()}
-        sectionHeaders={params.host.sessionOrganizer.sectionHeaders}
+        organizer={params.host.sessionOrganizer}
         status={
           hasError()
             ? {
@@ -522,8 +524,6 @@ function renderCatalogGroup(
             : undefined
         }
         draggable={canWriteGroups()}
-        onStartDrag={(id) => params.host.sessionOrganizer.startSidebarSectionDrag(id)}
-        onFinishDrag={() => params.host.sessionOrganizer.finishSidebarSectionDrag()}
         onContextMenu={(event) => {
           event.preventDefault();
           params.host.sidebarMenus.openCatalogViewMenu(
@@ -559,7 +559,7 @@ function renderCatalogGroup(
                   />
                 ) : undefined}
                 <span class="sidebar-session-group-toggle__icon">
-                  {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+                  <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
                 </span>
               </span>
               {renderHoverMarquee(readCatalog().label, "sidebar-recent-sessions__label-text")}

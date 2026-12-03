@@ -14,7 +14,14 @@ sidebarTitle: "Client UI"
 - Native settings: **Use realtime Gateway relay** is a local, default-off opt-in for this Mac.
 - **Open in Dashboard** hands provider, model, voice, and transport setup to Control UI **Settings → Talk** under **Connections**.
 - Menu bar: **Talk Mode** starts or stops the current Talk session.
+- Chat composer: ending Talk stops listening and playback without canceling accepted agent work when the Gateway advertises `talk-session-close-disposition` (older Gateways keep their legacy aborting close). While Talk is active, the Talk control stays reachable alongside Stop or Send when a draft or stoppable response is present.
 - Overlay: the orb renders the universal talk waveform (shared with iOS, watchOS, and Android). Listening follows the live mic level, Speaking follows the actual TTS playback envelope, Thinking breathes softly. Click the orb to pause/resume, double-click to stop speaking, click X to exit Talk mode.
+
+## iOS UI
+
+- An empty, idle Chat composer shows **Start voice conversation** in the same slot as **Send** and **Stop response**. While Talk is live, **End voice conversation** sits with the call controls and stops listening and playback without canceling accepted agent work. **Stop response** stays reachable during and after the call while there is a reply to stop; if a sendable follow-up takes its place, clear the draft to show Stop again.
+- Realtime relay closes send `disposition: "detach"` when the Gateway advertises `talk-session-close-disposition` (older Gateways keep their legacy aborting close); direct WebRTC stops preserve accepted consult runs by default.
+- Ending Talk does not retarget chat focus if the active Talk call belongs to a different session than the displayed chat.
 
 ## Apple status chimes
 
@@ -88,4 +95,4 @@ Watch background behavior. See [Watch setup and limits](/platforms/ios#standalon
 - Dictation and voice-note recording stop when the app leaves the foreground or
   the user leaves Chat.
 - Talk Mode keeps running until toggled off or the node disconnects, using Android's microphone foreground-service type while active.
-- Android supports `pcm_16000`, `pcm_22050`, `pcm_24000`, and `pcm_44100` output formats for low-latency `AudioTrack` streaming.
+- Android streams `pcm_8000`, `pcm_16000`, `pcm_22050`, `pcm_24000`, `pcm_32000`, `pcm_44100`, and `pcm_48000` through `AudioTrack`.

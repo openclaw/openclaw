@@ -102,7 +102,7 @@ export type OpenClawTestInstance = {
   ) => Promise<OpenClawTestInstanceCommandResult>;
   startGateway: () => Promise<void>;
   /** Crash only the command; retain descendant custody until stop/cleanup. */
-  crashGateway: () => Promise<void>;
+  crashGateway: (exitSignal?: AbortSignal) => Promise<void>;
   stopGateway: () => Promise<void>;
   logs: () => string;
   /** Bounded owner/readiness/listener facts for a failure after startup. */
@@ -1182,9 +1182,10 @@ export async function createOpenClawTestInstance(
         }
       });
     },
-    crashGateway: () =>
+    crashGateway: (exitSignal = signal) =>
       enqueue("crash", async () => {
         signal?.throwIfAborted();
+        exitSignal?.throwIfAborted();
         const target = child;
         if (
           !acceptingWork ||
@@ -1197,7 +1198,7 @@ export async function createOpenClawTestInstance(
         target.ready = false;
         // The adapter exposes the command PID, not its relay/anchor. Do not use
         // target.process.kill(), whose adapter implementation cancels the entire tree.
-        const exited = once(target.process, "exit");
+        const exited = once(target.process, "exit", { signal: exitSignal });
         process.kill(target.process.pid, "SIGKILL");
         await exited;
         crashedChildren.add(target);

@@ -26,6 +26,94 @@ struct ChatAssistantListCell: Identifiable {
         return .row(row.id)
     }
 
+    /// One native reader keeps its last flat list. Settling a trailing live group changes only
+    /// that group's chrome and actions; an overlapping run or history edit still uses full grouping.
+    @MainActor
+    final class History {
+        private struct Snapshot {
+            let owner: ObjectIdentifier
+            let target: OpenClawChatSessionTarget
+            let sessionID: String?
+            let rows: [ChatTranscriptRow]
+            let liveRunID: String?
+            let hasLive: Bool
+            let search: Bool
+            let cells: [ChatAssistantListCell]
+        }
+
+        private var last: Snapshot?
+
+        func project(
+            rows: [ChatTranscriptRow],
+            model: OpenClawChatViewModel,
+            liveRunID: String?,
+            hasLive: Bool,
+            search: Bool) -> [ChatAssistantListCell]
+        {
+            let owner = ObjectIdentifier(model), target = model.currentSessionTarget, sessionID = model.sessionId
+            let previous = self.last.flatMap {
+                $0.owner == owner && $0.target == target && $0.sessionID == sessionID && $0.search == search ? $0 : nil
+            }
+            if let previous, previous.hasLive == hasLive, previous.liveRunID == liveRunID, previous.rows == rows {
+                return previous.cells
+            }
+            let next: [ChatAssistantListCell]
+            if !hasLive, let previous, let settled = self.settled(previous, rows: rows) {
+                next = settled
+            } else {
+                let groups = ChatAssistantRunGroup.build(
+                    rows,
+                    liveRunID: liveRunID,
+                    hasLiveContent: hasLive,
+                    searchActive: search)
+                next = ChatAssistantListCell.cells(groups[...])
+            }
+            self.last = Snapshot(
+                owner: owner,
+                target: target,
+                sessionID: sessionID,
+                rows: rows,
+                liveRunID: liveRunID,
+                hasLive: hasLive,
+                search: search,
+                cells: next)
+            return next
+        }
+
+        private func settled(_ previous: Snapshot, rows: [ChatTranscriptRow]) -> [ChatAssistantListCell]? {
+            guard previous.hasLive, let live = previous.cells.last, live.id == .live,
+                  rows.count == previous.rows.count || rows.count == previous.rows.count + 1,
+                  rows.starts(with: previous.rows) else { return nil }
+            let extra = rows.count > previous.rows.count ? rows.last : nil
+            if let extra {
+                guard case .message = extra, !extra.startsTurn else { return nil }
+            }
+            var group = live.group
+            if group.id == .live {
+                // The live group had no matching input. A final for a different run can instead
+                // belong to a historical group; don't guess its placement.
+                if let extra {
+                    let part = ChatAssistantRunGroup.Part.row(extra)
+                    guard part.runID == nil || previous.search ||
+                        (part.runID == previous.liveRunID && previous.liveRunID != nil) else { return nil }
+                    group = ChatAssistantRunGroup(id: .row(extra.id), runID: nil, parts: [part])
+                }
+            } else {
+                guard !group.parts.isEmpty else { return nil }
+                group.includesLive = false
+                if let extra {
+                    let part = ChatAssistantRunGroup.Part.row(extra)
+                    guard part.runID == group.runID else { return nil }
+                    group.parts.append(part)
+                }
+            }
+            var cells = previous.cells
+            cells.removeLast(live.group.parts.count + 1)
+            if group.id != .live { cells.append(contentsOf: ChatAssistantListCell.cells([group][...])) }
+            return cells
+        }
+    }
+
     static func cells(_ groups: ArraySlice<ChatAssistantRunGroup>) -> [Self] {
         groups.flatMap { group in
             let count = group.parts.count + (group.includesLive ? 1 : 0)

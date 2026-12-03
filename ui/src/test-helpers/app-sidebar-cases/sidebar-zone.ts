@@ -119,7 +119,7 @@ it.each(["agent:main:main", "agent:main:alpha"])(
     sidebar.onUpdateSidebarEntries = (entries) => {
       sidebar.sidebarEntries = entries;
     };
-    sidebar.setSessionsEmptyGroupsMode("never");
+    sidebar.setSessionsEmptyGroupsMode("filtering");
     await sidebar.updateComplete;
     const ordinary = key === "agent:main:alpha";
     const other = '[data-session-section="ungrouped"]';
@@ -138,6 +138,27 @@ it.each(["agent:main:main", "agent:main:alpha"])(
     expect(sessions.patch).not.toHaveBeenCalled();
   },
 );
+
+it("rejects an archived chat dropped on a pinned neighbor", async () => {
+  const { sidebar, dom } = await mountZone(sessionKeys, (row) => {
+    row.archived = row.key === "agent:main:beta";
+  });
+  sidebar.sessionsStatusFilter = "all";
+  sidebar.sidebarEntries = ["session:agent:main:alpha"];
+  const save = vi.fn();
+  sidebar.onUpdateSidebarEntries = save;
+  await sidebar.updateComplete;
+  const source = dom.query('[data-session-key="agent:main:beta"]')!;
+  const target = dom.query(
+    '[data-session-section="pinned"] [data-session-key="agent:main:alpha"]',
+  )!;
+  const transfer = createDataTransferStub();
+  dispatchDragEvent(source, "dragstart", transfer);
+  const over = dispatchDragEvent(target, "dragover", transfer);
+  dispatchDragEvent(target, "drop", transfer);
+  expect(save).not.toHaveBeenCalled();
+  expect(over.defaultPrevented).toBe(false);
+});
 
 it("badges pinned attention just like ordinary rows", async () => {
   const keys = ["agent:main:main", "agent:main:page", "agent:main:plain"];
@@ -245,10 +266,16 @@ it("keeps Pages flat and rail pins independently ordered", async () => {
   const settled = (entry: Element) =>
     entry.querySelector<SolidBridgeElement<object>>("openclaw-plugin-contributions")!
       .updateComplete;
-  // Pages lists the parent alone; its children live in the parent's own sidebar.
+  // More keeps the section and its open pinned child, not the rest of the board catalog.
   const entries = [...pages.all<HTMLElement>('[data-sidebar-entry^="plugin:example/"]')];
   await Promise.all(entries.map(settled));
-  expect(entries.map((entry) => entry.dataset.sidebarEntry)).toEqual(["plugin:example/boards"]);
+  expect(entries.map((entry) => entry.dataset.sidebarEntry)).toEqual([
+    "plugin:example/boards",
+    "plugin:example/notes",
+  ]);
+  expect(
+    [...pages.all('a[aria-current="page"]')].map((link) => link.getAttribute("aria-label")),
+  ).toEqual(["notes"]);
   expect(pages.all(".nav-item-group, .nav-item__children, .nav-item--child")).toHaveLength(0);
   for (const entry of entries) {
     const row = entry.closest<HTMLElement>(".sidebar-pages__entry")!;

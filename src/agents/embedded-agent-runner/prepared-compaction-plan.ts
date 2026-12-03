@@ -211,8 +211,8 @@ export function prepareCompactionPlan(
       throw new Error("Prepared compaction lost its retained boundary");
     }
     const candidates = entries.map((entry, seq) => {
-      if (entry.placementResultIds === "invalid") {
-        throw new Error("Invalid background result placement marker");
+      if (entry.placementResultIds && "invalid" in entry.placementResultIds) {
+        throw new Error(entry.placementResultIds.invalid);
       }
       return {
         seq,
@@ -349,7 +349,7 @@ export function prepareCompactionPlan(
     }
     summarizableMessageCount = selected.size + synthetic;
   }
-  const { reconcile, ...summary } = prepareCompactionSafeguardSummaryFacts({
+  const summary = prepareCompactionSafeguardSummaryFacts({
     previousSummary,
     requestSelection: preparation.requestSelection,
     latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest,
@@ -377,7 +377,7 @@ export function prepareCompactionPlan(
     floor: renderCompactionFloor(floor),
   });
   const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
-  const selectedHistory = options.safeguard === false ? rawHistory : reconcile ? oracle : [];
+  const selectedHistory = options.safeguard === false ? rawHistory : oracle;
   const selectedPrefix = options.safeguard === false ? rawPrefix : prefix;
   const summaryReplayTokenBudget =
     preparation.summaryTokenBudget === undefined
@@ -416,7 +416,7 @@ export function prepareCompactionPlan(
           ),
           preservedTurnsSection,
         },
-        reconciliationCount: selectedHistory.length,
+        historyCount: selectedHistory.length,
         turnPrefixCount: selectedPrefix.length,
       },
       floor,

@@ -246,24 +246,45 @@ function createRewriteFixture(state: OpenClawTestState, events: readonly unknown
   return { db, snapshot, rewrite, scope, write, setKeyOwner };
 }
 
-it("preserves admission for the first exact native identity of an accepted steer", async () => {
-  await withRewriteFixture(({ snapshot, rewrite }) => {
-    const before = snapshot().generation;
-    const metadata = {
-      steerTargetRunId: "active-run",
-      importedFrom: "claude-cli",
-      cliSessionId: "native-session",
-      externalId: "input-1",
-    };
-    const message = { ...rewriteEvents[1].message, __openclaw: metadata };
-    rewrite(rewriteMessage(1, message));
-    expect(snapshot().generation).toBe(before);
-    rewrite(
-      rewriteMessage(1, { ...message, __openclaw: { ...metadata, externalId: "different" } }),
+it.each([
+  {
+    name: "an accepted steer",
+    message: rewriteEvents[1].message,
+    correlation: { steerTargetRunId: "active-run" },
+  },
+  {
+    name: "a delivered reply",
+    message: { ...rewriteEvents[2].message, provider: "openclaw", model: "delivery-mirror" },
+    correlation: {},
+  },
+])(
+  "preserves admission for the first exact native identity of $name",
+  async ({ message, correlation }) => {
+    const entry = messageEvent("entry", null, message);
+    const withCheckpoint = (externalId: string) => ({
+      ...entry,
+      message: {
+        ...message,
+        __openclaw: {
+          ...correlation,
+          importedFrom: "claude-cli",
+          cliSessionId: "native-session",
+          externalId,
+        },
+      },
+    });
+    await withRewriteFixture(
+      ({ snapshot, rewrite }) => {
+        const before = snapshot().generation;
+        rewrite(withCheckpoint("first"), 0);
+        expect(snapshot().generation).toBe(before);
+        rewrite(withCheckpoint("different"), 0);
+        expect(snapshot().generation).not.toBe(before);
+      },
+      [entry],
     );
-    expect(snapshot().generation).not.toBe(before);
-  });
-});
+  },
+);
 
 it("preserves the generation when initially recording identical model prompt text", async () => {
   await withRewriteFixture(({ snapshot, rewrite }) => {

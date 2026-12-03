@@ -18,22 +18,26 @@ extension OpenClawSnapshotUITests {
         let restingHeight = surface.frame.height
         let talk = app.buttons["chat-realtime-control"].firstMatch
         XCTAssertEqual(talk.label, "Start voice conversation")
+        XCTAssertFalse(app.buttons["chat-send-message"].exists)
+        XCTAssertTrue(app.buttons["chat-dictation-control"].exists)
         talk.tap()
 
         let status = app.staticTexts["chat-talk-status"].firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 3))
         XCTAssertEqual(status.label, "Listening")
-        XCTAssertEqual(talk.label, "End voice conversation")
-        XCTAssertEqual(talk.value as? String, "Listening")
+        let end = app.buttons["chat-end-talk"].firstMatch
+        XCTAssertEqual(end.label, "End voice conversation")
+        XCTAssertEqual(end.value as? String, "Listening")
+        XCTAssertFalse(talk.exists)
         // One place says the state: no strip above the card or idle sign-in row under it.
         XCTAssertFalse(app.otherElements["chat-talk-activity"].exists)
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1, "Talk keeps the card's height")
         self.assertMinimumTouchTarget(app.buttons["chat-talk-microphone"].firstMatch)
-        self.assertMinimumTouchTarget(talk)
+        self.assertMinimumTouchTarget(end)
         self.attachScreenshot(named: "talk-listening")
 
-        talk.tap()
+        end.tap()
         XCTAssertTrue(status.waitForNonExistence(timeout: 3))
         XCTAssertTrue(input.waitForExistence(timeout: 3))
         XCTAssertEqual(talk.label, "Start voice conversation")
@@ -80,8 +84,8 @@ extension OpenClawSnapshotUITests {
             let status = app.staticTexts["chat-talk-status"].firstMatch
             XCTAssertTrue(status.waitForExistence(timeout: 8), state)
             XCTAssertEqual(status.label, label, state)
-            let end = app.buttons["chat-realtime-control"].firstMatch
-            // In every state the main button ends Talk; it is never an inert Stop.
+            let end = app.buttons["chat-end-talk"].firstMatch
+            // Even when there is a call issue, hanging up is available without an inert Stop.
             XCTAssertEqual(end.label, "End voice conversation", state)
             XCTAssertTrue(end.isEnabled, state)
             XCTAssertFalse(app.buttons["chat-stop-response"].exists, state)
@@ -89,6 +93,58 @@ extension OpenClawSnapshotUITests {
             self.attachScreenshot(named: "talk-\(state)")
             app.terminate()
         }
+    }
+
+    func testTalkSeparatesStopFromEndCall() throws {
+        let app = try self.launchTalkFixture("listening", live: true, extra: ["--openclaw-external-run-fixture"])
+        let row = app.otherElements["chat-talk-row"]
+        let end = row.buttons["End voice conversation"]
+        let stop = row.buttons["chat-stop-response"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        XCTAssertEqual(end.label, "End voice conversation")
+        let primaryX = stop.frame.midX
+        self.attachScreenshot(named: "talk-live-running")
+
+        end.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
+        let detachedStop = app.buttons["chat-stop-response"].firstMatch
+        let start = app.buttons["chat-realtime-control"].firstMatch
+        XCTAssertTrue(detachedStop.exists)
+        XCTAssertTrue(detachedStop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        XCTAssertFalse(start.exists, "Do not offer Start Talk beside Stop while accepted work is running")
+        XCTAssertFalse(app.buttons["End voice conversation"].exists)
+        XCTAssertFalse(app.buttons["chat-send-message"].exists)
+        XCTAssertEqual(detachedStop.frame.midX, primaryX, accuracy: 1)
+        self.attachScreenshot(named: "talk-ended-running")
+
+        detachedStop.tap()
+        XCTAssertTrue(detachedStop.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(start.waitForExistence(timeout: 3))
+        XCTAssertEqual(start.frame.midX, primaryX, accuracy: 1)
+    }
+
+    func testStopCancelsTheReplyWithoutEndingTalk() throws {
+        let app = try self.launchTalkFixture("listening", live: true, extra: ["--openclaw-external-run-fixture"])
+        let row = app.otherElements["chat-talk-row"]
+        let end = row.buttons["chat-end-talk"]
+        let stop = row.buttons["chat-stop-response"]
+        XCTAssertTrue(end.waitForExistence(timeout: 8))
+        let endX = end.frame.midX
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        XCTAssertLessThan(end.frame.midX, app.staticTexts["chat-talk-status"].firstMatch.frame.midX)
+        XCTAssertFalse(app.buttons["chat-realtime-control"].exists)
+        XCTAssertFalse(app.buttons["chat-send-message"].exists)
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(end.value as? String, "Listening")
+        XCTAssertEqual(end.frame.midX, endX, accuracy: 1)
+        self.attachScreenshot(named: "talk-live-idle")
+        end.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["chat-realtime-control"].waitForExistence(timeout: 3))
     }
 
     func testMuteReadsAsSelectedAndLeavesTalkOn() throws {
@@ -103,7 +159,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(mute.isSelected)
         mute.tap()
         self.waitForLabel("Listening", of: status)
-        XCTAssertEqual(app.buttons["chat-realtime-control"].firstMatch.label, "End voice conversation")
+        XCTAssertEqual(app.buttons["chat-end-talk"].firstMatch.label, "End voice conversation")
     }
 
     func testTalkOverADraftKeepsTheDraft() throws {
@@ -120,8 +176,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(status.waitForExistence(timeout: 20))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Talk puts the keyboard away")
         self.attachScreenshot(named: "talk-over-draft")
-        // The held draft keeps its own hidden copy of the main button (below the card with a draft); End is the row's.
-        app.otherElements["chat-talk-row"].buttons["chat-realtime-control"].tap()
+        app.otherElements["chat-talk-row"].buttons["chat-end-talk"].tap()
         XCTAssertTrue(status.waitForNonExistence(timeout: 3))
         self.waitForValue("Keep this draft", of: input)
         XCTAssertTrue(app.buttons["chat-send-message"].waitForExistence(timeout: 3))

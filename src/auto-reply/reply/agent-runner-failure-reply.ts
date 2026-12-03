@@ -15,6 +15,7 @@ import {
 import { classifyCompactionReason } from "../../agents/embedded-agent-runner/compact-reasons.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
+  describeFailoverError,
   FailoverError,
   findCliTerminalStopError,
   findCliTimeoutError,
@@ -112,33 +113,34 @@ export function resolveReplyFailureSummary(params: {
     return undefined;
   }
   const failoverError = isFailoverError(params.error) ? params.error : undefined;
-  const code = failoverError?.code ?? attempts?.at(-1)?.code;
   const facts = params.facts;
+  const code = facts.code;
   const text =
     kind === "rate_limit" && !attempts?.length && facts.requestFailureText
       ? facts.requestFailureText
       : kind === "billing"
         ? renderBillingReplyCopy({
             attempts,
-            provider: failoverError?.provider,
-            model: failoverError?.model,
-            authMode: failoverError?.authMode,
+            provider: facts.provider,
+            model: facts.model,
+            authMode: facts.authMode,
             rawError: failoverError?.rawError ?? params.message,
           })
         : kind === "overloaded"
           ? // A host-authored refusal names its own cause; overload copy would blame the AI service.
             (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE && renderFailoverCodeUserCopy(code)) ||
+            facts.requestFailureText ||
             renderRateLimitOrOverloadedCopy({ reason: kind, raw: params.message })
           : renderRateLimitReplyCopy({
               message: params.message,
               reason: facts.reason,
               attempts,
-              provider: failoverError?.provider,
-              code: failoverError?.code,
-              rateLimitRetriesExhausted: failoverError?.rateLimitRetriesExhausted,
+              provider: facts.provider,
+              code: facts.code,
+              rateLimitRetriesExhausted: facts.rateLimitRetriesExhausted,
               cooldownExpiry: failoverError?.soonestCooldownExpiry,
               rateLimitResetAt: facts.rateLimitResetAt,
-              model: failoverError?.model,
+              model: facts.model,
               locale: params.config?.ui?.prefs?.locale,
               timeZone: params.config?.agents?.defaults?.userTimezone,
               sanitizeText: (rawText) => sanitizeUserFacingText(rawText, { errorContext: true }),
@@ -262,9 +264,8 @@ export function buildExternalRunFailureReply(
   const providerAuthFailure = readProviderAuthFailure(error);
   if (providerAuthFailure) {
     const recovery = buildProviderLoginRecovery({
-      provider: isProviderAuthError(error)
-        ? error.provider
-        : (options?.failoverFacts ?? resolveReplyFailoverFacts(error, normalizedMessage)).provider,
+      // The typed failure belongs to the summary's own (last) leg, so its provider does too.
+      provider: isProviderAuthError(error) ? error.provider : describeFailoverError(error).provider,
       providerAuthFailure,
     });
     const next = recovery
@@ -338,7 +339,7 @@ export function buildExternalRunFailureReply(
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
     options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
       : undefined;
   if (failoverCodeCopy) {
     return { text: failoverCodeCopy, isGenericRunnerFailure: false };
@@ -406,7 +407,7 @@ export function buildExternalRunFailureReply(
     return { text: cliBackendTimeoutFailure, isGenericRunnerFailure: false };
   }
   if (
-    (isFailoverError(error) && error.rateLimitRetriesExhausted !== undefined) ||
+    failoverFacts.rateLimitRetriesExhausted !== undefined ||
     failoverFacts.rateLimitResetAt !== undefined
   ) {
     const summary =
@@ -421,7 +422,12 @@ export function buildExternalRunFailureReply(
       return { text: summary.text, isGenericRunnerFailure: false };
     }
   }
-  if (error instanceof FailoverError && error.userMessage) {
+  // A chain's billing guidance outranks the last provider's own copy; a single failure keeps it.
+  if (
+    error instanceof FailoverError &&
+    error.userMessage &&
+    (options?.failureSummary?.kind !== "billing" || readFallbackAttempts(error).length < 2)
+  ) {
     return { text: error.userMessage, isGenericRunnerFailure: false, summaryAsTitle: true };
   }
   const providerRequestError = failoverFacts.providerRequestError;
