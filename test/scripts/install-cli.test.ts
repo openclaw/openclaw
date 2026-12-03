@@ -1126,6 +1126,60 @@ esac
   });
 
   it.each([
+    { state: "inactive", result: "success", refreshes: false },
+    { state: "failed", result: "exit-code", refreshes: true },
+    { state: "active", result: "success", refreshes: true },
+  ])("leaves a cleanly stopped owned gateway stopped (%j)", ({ state, result, refreshes }) => {
+    const f = makeFixture("refresh-stopped");
+    f.runtime("prefix/tools/node/bin");
+    const home = realpathSync(f.root);
+    const runtime = "prefix/tools/node-v22.23.1";
+    const runner = f.write(join(runtime, "bin/node"), "");
+    const pkg = join(home, runtime, "lib/node_modules/openclaw");
+    const entry = join(pkg, "dist/index.js");
+    f.write(
+      "status.json",
+      JSON.stringify({
+        gateway: { port: 28789, portSource: "service args" },
+        service: {
+          loaded: true,
+          layout: { entrypoint: entry, packageRootReal: pkg, entrypointSourceCheckout: false },
+          command: { programArguments: [runner, entry, "gateway", "--port", "28789"] },
+          runtime: {
+            status: state === "active" ? "running" : "stopped",
+            state,
+            systemd: { scope: "user", unit: "openclaw-gateway.service", result },
+          },
+        },
+      }),
+    );
+    f.shell(
+      "prefix/bin/openclaw",
+      `
+          printf '%s\\n' "$*" >> "$ROOT/commands"
+          if [[ "$*" == "gateway status --json" ]]; then cat "$ROOT/status.json"; fi
+        `,
+    );
+    const result_ = f.run(
+      `PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/repo"; refresh_gateway_service_if_loaded`,
+    );
+    expect(result_.status).toBe(0);
+    const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
+    if (refreshes) {
+      expect(calls).toEqual([
+        "gateway status --json",
+        "gateway install --force --port 28789",
+        "gateway status --json",
+      ]);
+    } else {
+      expect(calls).toEqual(["gateway status --json"]);
+      expect(result_.stderr + result_.stdout).toContain(
+        "Leaving the stopped gateway service stopped",
+      );
+    }
+  });
+
+  it.each([
     { error: "SERVICE_DEFINITION_SEALED: protected", args: "--json", stream: "stdout" },
     { error: "SERVICE_DEFINITION_UNKNOWN: inaccessible", args: "--json", stream: "stderr" },
   ])("handles a traced $error refresh in $stream", ({ args, error, stream }) => {

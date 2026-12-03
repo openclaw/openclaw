@@ -1349,8 +1349,15 @@ if (service?.loaded !== true) {
     const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
     return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
   }
+  // A unit that exited cleanly was stopped on purpose (`gateway stop`); a failed unit is repaired.
+  const runtime = service.runtime;
+  const cleanlyStopped = runtime?.state === "inactive" && runtime?.systemd?.result === "success";
   if (ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage()) {
-    console.log("owned", gateway?.portSource === "service args" ? gateway.port : "");
+    if (cleanlyStopped) {
+      console.log("stopped");
+    } else {
+      console.log("owned", gateway?.portSource === "service args" ? gateway.port : "");
+    }
   } else {
     console.log("unowned");
   }
@@ -1368,7 +1375,9 @@ refresh_gateway_service_if_loaded() {
   read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
   if [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"
-    if [[ "$scope" != not-loaded ]]; then
+    if [[ "$scope" == stopped ]]; then
+      log "Leaving the stopped gateway service stopped; start it with: openclaw gateway start"
+    elif [[ "$scope" != not-loaded ]]; then
       log "Leaving the gateway service unchanged: could not confirm it belongs to this prefix."
     fi
     return 0
