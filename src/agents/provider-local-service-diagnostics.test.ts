@@ -10,7 +10,7 @@ import {
 describe("local service diagnostic egress", () => {
   it.each(["Error", "TimeoutError"])(
     "redacts reused leases and preserves %s identity across replacement",
-    (kind) => {
+    async (kind) => {
       const first = {
         providerId: "local-demo",
         healthUrl: "http://127.0.0.1/health",
@@ -31,7 +31,7 @@ describe("local service diagnostic egress", () => {
           : new DOMException("request timed out", "TimeoutError"),
         { status: 500 },
       );
-      expect(attachLocalServiceDiagnostics(error, reused)).toBe(error);
+      expect(await attachLocalServiceDiagnostics(error, reused)).toBe(error);
       expect(error.status).toBe(500);
       expect(error.message).toContain("old-child");
       expect(error.message).not.toContain("synthetic-second");

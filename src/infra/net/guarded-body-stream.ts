@@ -43,7 +43,7 @@ type BodyStreamOptions = {
   refreshTimeout?: () => void;
   signal?: AbortSignal;
   /** Adds request-owner diagnostics before releasing the failed body's resources. */
-  mapError?: (error: unknown) => unknown;
+  mapError?: (error: unknown) => Promise<unknown>;
 };
 
 function wrapBodyStream(
@@ -95,7 +95,7 @@ function wrapBodyStream(
             if (finalized) {
               return;
             }
-            const failure = params.mapError?.(error) ?? error;
+            const failure = params.mapError ? await params.mapError(error) : error;
             // The SDK response contract exposes release failures; guarded streams
             // report the source failure immediately and release resources best-effort.
             if (errorSource === "release") {

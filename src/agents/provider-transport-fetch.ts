@@ -239,8 +239,7 @@ function buildManagedResponse(
     cleanup: () => release().finally(finalizeLocalServiceLease),
     refreshTimeout,
     mapError: localServiceLease
-      ? (error) =>
-          signal?.aborted ? error : attachLocalServiceDiagnostics(error, localServiceLease)
+      ? (error) => attachLocalServiceDiagnostics(error, localServiceLease, signal)
       : undefined,
   });
   return new Response(wrappedBody, response);
@@ -384,9 +383,7 @@ export function buildGuardedModelFetch(
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
-        localServiceSignal?.aborted
-          ? error
-          : attachLocalServiceDiagnostics(error, localServiceLease),
+        await attachLocalServiceDiagnostics(error, localServiceLease, localServiceSignal),
         { baseUrl: model.baseUrl, providerId: model.provider, url },
       );
       emitModelTransportError(

@@ -7,6 +7,7 @@ import type { ModelProviderLocalServiceConfig } from "../config/types.models.js"
 import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
 import { isSensitiveFieldKey, redactSensitiveText } from "../logging/redact.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { setProcessTimeout } from "../process/process-deadline.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { LocalServiceError, type LocalServiceExit } from "./provider-local-service-error.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
@@ -14,10 +15,12 @@ import { redactProviderResponseErrorText } from "./provider-request-header-redac
 
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES = 8 * 1024;
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_LINES = 64;
+const LOCAL_SERVICE_EXIT_OBSERVATION_MS = 250;
 
 export type LocalServiceDiagnostics = {
   providerId: string;
   exit?: LocalServiceExit;
+  waitForExit?: (signal: AbortSignal) => Promise<unknown>;
   healthUrl: string;
   pid?: number;
   spawnedAt?: number;
@@ -123,27 +126,54 @@ export function getLocalServiceDiagnosticTail(
   return owned ? formatLocalServiceDiagnosticTail(owned.diagnostics, owned.headers) : "";
 }
 
-export function attachLocalServiceDiagnostics(
+export async function attachLocalServiceDiagnostics(
   error: unknown,
   lease: ProviderLocalServiceLease | undefined,
-): unknown {
-  if (error instanceof Error && error.name !== "AbortError") {
-    const tail = getLocalServiceDiagnosticTail(lease);
+  signal?: AbortSignal | null,
+): Promise<unknown> {
+  if (!signal?.aborted && error instanceof Error && error.name !== "AbortError") {
     const diagnostics = lease && leaseDiagnostics.get(lease)?.diagnostics;
     if (
-      diagnostics?.exit &&
+      diagnostics &&
       collectNestedErrorCandidates(error).some((candidate) =>
         ["ECONNRESET", "ECONNREFUSED", "EPIPE", "ECONNABORTED", "UND_ERR_SOCKET"].includes(
           extractErrorCodeOrErrno(candidate) ?? "",
         ),
       )
     ) {
-      return new LocalServiceError(
-        diagnostics.providerId,
-        `exited with ${formatLocalServiceExit(diagnostics.exit)}`,
-        { exit: diagnostics.exit, stderrTail: tail, cause: error },
-      );
+      // A dying child's socket can close before Node delivers its exit event. Never
+      // wait indefinitely for a live server that only dropped the connection.
+      if (!diagnostics.exit && diagnostics.waitForExit) {
+        const controller = new AbortController();
+        const deadline = setProcessTimeout(
+          () => controller.abort(),
+          LOCAL_SERVICE_EXIT_OBSERVATION_MS,
+        );
+        const waitSignal = signal
+          ? AbortSignal.any([signal, controller.signal])
+          : controller.signal;
+        try {
+          await diagnostics.waitForExit(waitSignal).catch(() => undefined);
+        } finally {
+          deadline.clear();
+        }
+        if (signal?.aborted) {
+          return error;
+        }
+      }
+      if (diagnostics.exit) {
+        return new LocalServiceError(
+          diagnostics.providerId,
+          `exited with ${formatLocalServiceExit(diagnostics.exit)}`,
+          {
+            exit: diagnostics.exit,
+            stderrTail: getLocalServiceDiagnosticTail(lease),
+            cause: error,
+          },
+        );
+      }
     }
+    const tail = getLocalServiceDiagnosticTail(lease);
     if (tail) {
       // DOMException has a getter-only message. Preserve the error and its metadata.
       Object.defineProperty(error, "message", {
