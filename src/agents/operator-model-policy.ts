@@ -17,6 +17,7 @@ import { normalizeProviderId } from "./model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import { buildModelAliasIndex, resolveModelRefFromString } from "./model-selection-shared.js";
+import { createModelVisibilityPolicy } from "./model-visibility-policy.js";
 import type { PreparedOperatorModelPolicy } from "./operator-model-policy.types.js";
 
 export type { PreparedOperatorModelPolicy } from "./operator-model-policy.types.js";
@@ -93,6 +94,33 @@ export function resolveOperatorModelDefault(
     prepareAgentModels(params, preparedConfigModels(params)).models.map(identity),
   );
   return params.policy.models.find((ref) => automatic.has(identity(ref)) || params.allows(ref));
+}
+
+/**
+ * Whether the role leaves this agent any model to run on. A role wildcard can match models only
+ * the live catalog lists, so a policy with one always leaves a choice here.
+ */
+export function operatorModelPolicyLeavesAgentModel(
+  params: {
+    cfg: OpenClawConfig;
+    agentId: string;
+    policy: PreparedOperatorModelPolicy | undefined;
+  } & ModelManifestNormalizationContext,
+): boolean {
+  const { policy } = params;
+  if (!policy || modelPolicySnapshots.get(policy)?.snapshot.allowed.wildcards.length !== 0) {
+    return true;
+  }
+  const primary = resolveDefaultModelForAgent({ ...params, allowPluginNormalization: false });
+  const visibility = createModelVisibilityPolicy({
+    ...params,
+    catalog: [],
+    defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
+    defaultModel: primary,
+  });
+  return Boolean(
+    resolveOperatorModelDefault({ ...params, model: undefined, allows: visibility.allows }),
+  );
 }
 
 function identity(ref: ModelRef): string {

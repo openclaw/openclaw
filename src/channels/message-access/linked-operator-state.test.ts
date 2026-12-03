@@ -25,6 +25,18 @@ const testRoles: typeof roles = {
       sessions: { others: "view" },
       modelPolicy: { allow: [] },
     },
+    wrongmodel: {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "view" },
+      modelPolicy: { allow: ["stub/unlisted-model"] },
+    },
+    guest: {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "view" },
+      modelPolicy: { allow: ["stub/guest-model"] },
+    },
     gated: {
       scopes: ["operator.read", "operator.write"],
       agents: "*",
@@ -89,6 +101,34 @@ it.each(["empty", "nomodel"])(
       });
     }),
 );
+
+it("refuses at ingress a linked sender whose role leaves the agent no model it can use", () =>
+  withAdminIngress(async ({ admins, activatePolicy, cfg, context }) => {
+    cfg.agents = {
+      defaults: {
+        model: { primary: "stub/restricted-model" },
+        modelPolicy: { allow: ["stub/restricted-model", "stub/guest-model"] },
+      },
+    };
+    await activatePolicy({ roles: testRoles });
+    const wrong = expectDefined(admins[0], "wrong-model member");
+    const guest = expectDefined(admins[1], "guest member");
+    setUserProfileRole(wrong.profile.id, "wrongmodel");
+    setUserProfileRole(guest.profile.id, "guest");
+
+    const wrongTurn = await context(wrong.identity.senderId);
+    expect(readChannelOperatorRefusal(wrongTurn)).toEqual({
+      text: operatorRefusalText("role-denies"),
+    });
+    expect(prepareInternalGetReplyOptions(undefined, wrongTurn)?.operatorAuthority).toBeUndefined();
+
+    // A role model the agent allows is used instead of the configured default.
+    const guestTurn = await context(guest.identity.senderId);
+    expect(readChannelOperatorRefusal(guestTurn)).toBeUndefined();
+    expect(
+      prepareInternalGetReplyOptions(undefined, guestTurn)?.operatorAuthority?.modelPolicy?.models,
+    ).toEqual([{ provider: "stub", model: "guest-model" }]);
+  }));
 
 it("refuses a linked sender with retry text while their role's access policy is not loaded", () =>
   withAdminIngress(async ({ admins, activatePolicy, context }) => {

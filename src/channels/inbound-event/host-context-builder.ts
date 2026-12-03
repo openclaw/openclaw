@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { operatorModelPolicyLeavesAgentModel } from "../../agents/operator-model-policy.js";
 import { bindCommandOwnerAuthority } from "../../auto-reply/command-owner-authority.js";
 import {
   bindRequesterProfile,
@@ -9,6 +10,7 @@ import { buildInboundSessionCreationStamp } from "../../config/sessions/session-
 import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
 import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
 import {
@@ -209,12 +211,21 @@ export function createHostChannelInboundEventContextBuilder<
             };
           }
           // A linked sender runs under its role or not at all; it never falls back to unlinked.
+          // A role that leaves this agent no model refuses here, once, instead of at model selection.
           const operator =
-            operatorAuthority ??
-            links.find((link): link is ChannelOperatorDenial => link?.state === "denied") ??
-            (links.some((link) => link?.state === "linked")
-              ? ({ state: "denied", refusal: "access-ended" } as const)
-              : undefined);
+            operatorAuthority &&
+            !operatorModelPolicyLeavesAgentModel({
+              cfg: config,
+              agentId: binding.agentId,
+              policy: operatorAuthority.modelPolicy,
+              manifestPlugins: getProcessGatewayPluginMetadataSnapshot() ?? [],
+            })
+              ? ({ state: "denied", refusal: "role-denies" } as const)
+              : (operatorAuthority ??
+                links.find((link): link is ChannelOperatorDenial => link?.state === "denied") ??
+                (links.some((link) => link?.state === "linked")
+                  ? ({ state: "denied", refusal: "access-ended" } as const)
+                  : undefined));
           if (requester && (linked || (sameRequester && operator && "refusal" in operator))) {
             bindRequesterProfile(built, {
               ...requester,
