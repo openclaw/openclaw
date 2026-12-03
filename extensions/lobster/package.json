@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/lobster",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "description": "Lobster workflow tool plugin for typed pipelines and resumable approvals.",
   "repository": {
     "type": "git",
@@ -28,7 +28,7 @@
       "pluginApi": ">=2026.11.4"
     },
     "build": {
-      "openclawVersion": "2026.10.34"
+      "openclawVersion": "2026.10.35"
     },
     "release": {
       "publishToClawHub": true,

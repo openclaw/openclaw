@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/discord",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "description": "OpenClaw Discord channel plugin for channels, DMs, commands, and app events.",
   "repository": {
     "type": "git",
@@ -106,7 +106,7 @@
       "workerEntries": [
         "./src/voice/audio-worker.runtime.ts"
       ],
-      "openclawVersion": "2026.10.34",
+      "openclawVersion": "2026.10.35",
       "staticAssets": [
         {
           "source": "./assets/embedded-app-sdk.mjs",

@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "openclaw": {
     "nodeLauncherTransport": "byte-pipe-v1",
     "updateAdmissionProtocol": 1,

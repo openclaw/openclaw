@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/telegram",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "private": true,
   "description": "OpenClaw Telegram channel plugin",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/memory-wiki",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "description": "OpenClaw persistent wiki plugin",
   "type": "module",
   "dependencies": {
@@ -37,7 +37,7 @@
     },
     "build": {
       "bundledDist": true,
-      "openclawVersion": "2026.10.34"
+      "openclawVersion": "2026.10.35"
     },
     "release": {
       "publishToClawHub": true,

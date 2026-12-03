@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/nextcloud-talk",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "description": "OpenClaw Nextcloud Talk channel plugin for conversations.",
   "repository": {
     "type": "git",
@@ -137,7 +137,7 @@
       "pluginApi": ">=2026.11.4"
     },
     "build": {
-      "openclawVersion": "2026.10.34"
+      "openclawVersion": "2026.10.35"
     },
     "release": {
       "publishToClawHub": true,

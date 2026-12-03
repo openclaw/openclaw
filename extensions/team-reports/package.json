@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/team-reports",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "description": "OpenClaw team activity reports plugin (GitHub org + Discord activity with model summaries)",
   "repository": {
     "type": "git",
@@ -36,7 +36,7 @@
       "pluginApi": ">=2026.11.4"
     },
     "build": {
-      "openclawVersion": "2026.10.34",
+      "openclawVersion": "2026.10.35",
       "bundledDist": false,
       "workerEntries": [
         "./src/store.worker.ts",

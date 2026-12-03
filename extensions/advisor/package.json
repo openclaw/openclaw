@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/advisor",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "private": true,
   "description": "OpenClaw experimental periodic agent advisor",
   "type": "module",

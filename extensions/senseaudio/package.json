@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/senseaudio-provider",
-  "version": "2026.10.34",
+  "version": "2026.10.35",
   "private": true,
   "description": "OpenClaw SenseAudio media-understanding provider",
   "type": "module",
