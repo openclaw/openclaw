@@ -1,3 +1,4 @@
+import { isOpenClawRuntimeContextCustomMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   selectQaActiveSessionTranscriptEvents,
   wrapPromptDataBlock,
@@ -78,7 +79,12 @@ export async function findSubagentHandoffReply(
     if (
       event.type === "reset" ||
       event.type === "compaction" ||
-      (event.type === "custom_message" && event.customType !== "openclaw.runtime-context")
+      (event.type === "custom_message" &&
+        !isOpenClawRuntimeContextCustomMessage({
+          role: "custom",
+          customType: event.customType,
+          details: event.details,
+        }))
     ) {
       delivered = false;
       continue;
