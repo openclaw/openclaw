@@ -262,6 +262,7 @@ describe("CronService failure alerts", () => {
           agentId: "work",
           sessionKey,
           deliver: false,
+          requireExactSessionKey: true,
           deliveryContext: { channel: "webchat" },
           contextKey: `cron:${job.id}:failure-alert`,
         }),

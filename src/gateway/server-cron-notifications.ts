@@ -517,7 +517,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         };
         const session = resolveCronFailureAlertSessionRoute(params.job, agentId, route);
         let conversationKey = session.conversationKey;
-        if (conversationKey && !session.sourceConversation) {
+        if (conversationKey && !session.storedConversation) {
           const key = { cfg: runtimeConfig, sessionKey: conversationKey };
           // A named run uses cron's agent-scoped keys under per-sender scope, including "global".
           conversationKey =

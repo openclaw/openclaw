@@ -136,7 +136,7 @@ const otherKey = "agent:main:dashboard:another";
 
 function sendAlert(
   cfg: OpenClawConfig,
-  job: Pick<FailureAlert["job"], "sessionTarget" | "owner" | "sourceConversation">,
+  job: Pick<FailureAlert["job"], "sessionTarget" | "sessionKey" | "owner" | "sourceConversation">,
   route?: Pick<FailureAlert, "channel">,
 ) {
   const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
@@ -299,51 +299,58 @@ it.each([
   },
 );
 
-it("keeps a captured source in its recorded transcript after its main alias changes", async () => {
-  await withOwnerConversation(async ({ cfg }) => {
-    const config: OpenClawConfig = { session: { ...cfg.session, scope: "global" } };
-    const store = { agentId: "main", storePath: cfg.session.store };
-    const captured = { sessionKey: "agent:main:main", sessionId: "captured-session" };
-    await replaceSessionEntry(
-      { ...store, sessionKey: captured.sessionKey },
-      { sessionId: captured.sessionId, updatedAt: 1 },
-    );
-    await replaceSessionEntry(
-      { ...store, sessionKey: "global" },
-      {
-        sessionId: "global-session",
-        updatedAt: 2,
-        delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to: "12345" } }),
-      },
-    );
-    const registry = captureActivePluginRegistrySnapshot();
-    try {
-      const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "unexpected" }));
-      installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
-      const { sent, onDeliverySettled } = sendAlert(config, {
-        sessionTarget: "current",
-        sourceConversation: captured,
-      });
-      await sent;
-      expect(sendText).not.toHaveBeenCalled();
-      expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
-      expect(JSON.stringify(await loadTranscriptEvents({ ...store, ...captured }))).toContain(
-        "Automation failed",
+it.each(["captured", "legacy current"] as const)(
+  "keeps a %s source in its recorded transcript after its main alias changes",
+  async (binding) => {
+    await withOwnerConversation(async ({ cfg }) => {
+      const config: OpenClawConfig = { session: { ...cfg.session, scope: "global" } };
+      const store = { agentId: "main", storePath: cfg.session.store };
+      const captured = { sessionKey: "agent:main:main", sessionId: "captured-session" };
+      await replaceSessionEntry(
+        { ...store, sessionKey: captured.sessionKey },
+        { sessionId: captured.sessionId, updatedAt: 1 },
       );
-      expect(
-        JSON.stringify(
-          await loadTranscriptEvents({
-            ...store,
-            sessionKey: "global",
-            sessionId: "global-session",
+      await replaceSessionEntry(
+        { ...store, sessionKey: "global" },
+        {
+          sessionId: "global-session",
+          updatedAt: 2,
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "telegram", to: "12345" },
           }),
-        ),
-      ).not.toContain("Automation failed");
-    } finally {
-      restoreActivePluginRegistrySnapshot(registry);
-    }
-  });
-});
+        },
+      );
+      const registry = captureActivePluginRegistrySnapshot();
+      try {
+        const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "unexpected" }));
+        installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+        const { sent, onDeliverySettled } = sendAlert(
+          config,
+          binding === "captured"
+            ? { sessionTarget: "current", sourceConversation: captured }
+            : { sessionTarget: "current", sessionKey: captured.sessionKey },
+        );
+        await sent;
+        expect(sendText).not.toHaveBeenCalled();
+        expect(onDeliverySettled).toHaveBeenCalledWith({ delivered: true, status: "delivered" });
+        expect(JSON.stringify(await loadTranscriptEvents({ ...store, ...captured }))).toContain(
+          "Automation failed",
+        );
+        expect(
+          JSON.stringify(
+            await loadTranscriptEvents({
+              ...store,
+              sessionKey: "global",
+              sessionId: "global-session",
+            }),
+          ),
+        ).not.toContain("Automation failed");
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);
 
 it("keeps an explicit failure recipient owed when no channel can be selected", async () => {
   await withOwnerConversation(async ({ cfg, transcript }) => {

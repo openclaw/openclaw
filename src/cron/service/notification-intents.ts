@@ -106,12 +106,22 @@ export function resolveCronFailureAlertSessionRoute(
     };
   }
   const sessionKey = resolveCronDeliverySessionKey(job);
-  if (
-    job.sessionTarget === "current" ||
-    job.sourceConversation ||
-    resolveCronSessionTargetSessionKey(job.sessionTarget)
-  ) {
-    return { sessionKey, conversationKey: sessionKey, sourceConversation: job.sourceConversation };
+  if (sessionKey && (job.sourceConversation || job.sessionTarget === "current")) {
+    const storedConversation = Boolean(
+      job.sourceConversation ||
+      parseAgentSessionKey(sessionKey) ||
+      sessionKey === "global" ||
+      sessionKey === "unknown",
+    );
+    return {
+      sessionKey,
+      conversationKey: sessionKey,
+      storedConversation,
+      sourceConversation: job.sourceConversation,
+    };
+  }
+  if (resolveCronSessionTargetSessionKey(job.sessionTarget)) {
+    return { sessionKey, conversationKey: sessionKey };
   }
   const owner = job.owner;
   const ownerKey = owner?.sessionKey?.trim();
@@ -121,7 +131,7 @@ export function resolveCronFailureAlertSessionRoute(
     (!owner?.agentId || owner.agentId === agentId) &&
     parseAgentSessionKey(ownerKey)?.agentId === agentId
   ) {
-    return { sessionKey: ownerKey, conversationKey: ownerKey };
+    return { sessionKey: ownerKey, conversationKey: ownerKey, storedConversation: true };
   }
   return { sessionKey };
 }
