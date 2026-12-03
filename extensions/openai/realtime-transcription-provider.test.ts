@@ -257,9 +257,24 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
       parseSent(socket).filter(({ type }) => type === "input_audio_buffer.commit"),
     ).toHaveLength(1);
     emitJson(socket, { type: "input_audio_buffer.committed", item_id: "final-item" });
+    expect(socket.closed).toBe(false);
     emitCompleted(socket, "final-item", "final caller sentence");
     expect(onTranscript).toHaveBeenCalledExactlyOnceWith("final caller sentence");
-    socket.close();
+    expect(socket.closed).toBe(true);
+  });
+
+  it("finishes when the final commit acknowledgment follows its transcript", async () => {
+    const { session, socket, transcripts } = await connectSession();
+    emitCommitted(socket, "first", null);
+    emitCompleted(socket, "first", "earlier sentence");
+    session.sendAudio(Buffer.alloc(800, 1));
+    session.close();
+    emitCompleted(socket, "last", "last words");
+    emitCommitted(socket, "first", null);
+    expect(socket.closed).toBe(false);
+    emitCommitted(socket, "last", "first");
+    expect(socket.closed).toBe(true);
+    expect(transcripts).toEqual(["earlier sentence", "last words"]);
   });
 
   it("never commits audio from a previous websocket generation", async () => {

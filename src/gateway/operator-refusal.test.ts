@@ -13,10 +13,14 @@ const SENTENCES = {
     "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
   "role-denies":
     "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
+  "owner-only":
+    "I did not start this request. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it.",
   "channel-unverified":
     "I did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":
     "I did not start this request. Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.",
+  "sandbox-required":
+    "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
   "channel-access-ended":
@@ -29,8 +33,28 @@ const SENTENCES = {
     "I did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
   "github-not-linked":
     "I did not start this request. Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  "automation-script-source-required":
+    "I did not start this request. This copy needs the permissions of the person who made it. Choose Clone from the menu to run a new copy with your permissions.",
+  "automation-script-sign-in-ended":
+    "I did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
+  "automation-script-source-unsupported":
+    "I did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
+  "automation-channel-settings":
+    "I did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  "automation-command-admin-only":
+    "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
+  "automation-agent-admin-only":
+    "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-account-unrecorded":
     "I did not start this request. It has no recorded inference account, so OpenClaw refused the selected credentials. Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+  "automation-owner-unrecorded":
+    "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-edit-chat-unrecorded":
+    "I did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
+  "automation-owner-catalog-unavailable":
+    "I did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
+  "automation-owner-removed":
+    "I did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":
     "I did not start this request. Only the person who started this conversation or an administrator can restore its workspace. Ask an administrator to restore this workspace, or start a new conversation.",
 } satisfies Record<OperatorRefusalCause, string>;

@@ -69,7 +69,7 @@ function createFastToolNames(options: CreateOpenClawToolsOptions): string[] {
   );
 }
 
-function createTestOpenClawTools(options: CreateOpenClawToolsOptions = {}) {
+function createTestOpenClawTools(options: CreateOpenClawToolsOptions) {
   return createOpenClawTools({
     ...options,
     config: withDefaultRoster(options.config),
@@ -501,6 +501,23 @@ describe("gateway client capability tool filtering", () => {
     expect(built()).toBe(false);
     expect(built(true)).toBe(true);
     expect(built(false, { alsoAllow: ["session_project"] })).toBe(false);
+  });
+
+  it("selects the Home schema from the run's routing config", () => {
+    setRuntimeConfigSnapshot({ session: { mainKey: "resident" } });
+    const allowsMove = (sessionKey: string) => {
+      const tools = createTestOpenClawTools({
+        agentSessionKey: sessionKey,
+        config: { session: { mainKey: "run-home" } },
+        sessionProjectMoveEligible: true,
+      });
+      return Value.Check(expectToolNamed(tools, "session_project").parameters, {
+        action: "move",
+        projectId: "test-project",
+      });
+    };
+    expect(allowsMove("agent:main:run-home")).toBe(false);
+    expect(allowsMove("agent:main:resident")).toBe(true);
   });
 
   describe.each(["embedded", "cli"] as const)("%s project-move tool eligibility", (runtime) => {

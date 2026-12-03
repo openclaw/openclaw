@@ -82,13 +82,16 @@ Unless `--url` or `--public-url` is supplied, `--remote` requires either
 `gateway.remote.url` or `gateway.tailscale.mode=serve|funnel` before URL resolution
 runs. `gateway.publicOrigin` alone does not satisfy that prerequisite.
 
-URL selection preserves existing routes: an explicit pairing override, a
-preferred remote URL, Tailscale Serve/Funnel, a non-preferred remote URL, then
-bind-derived addresses. For local QR setup, `gateway.publicOrigin` is the final
-fallback before the loopback-only error. Without `--remote`, the configured
-`plugins.entries.device-pair.config.publicUrl` supplies the override.
-Unlike QR setup, [cloud enrollment](/gateway/cloud-workers) explicitly asks the
-same resolver to prefer public ingress over discovery for fresh cloud workers.
+When `gateway.roles.default` is set, full and limited phone setup codes prefer
+a non-loopback `gateway.publicOrigin` so the app can sign in through the
+Gateway's identity proxy. A loopback origin points back at the phone and stays
+last in the discovery order. Node join codes and voice-node codes keep their
+configured pairing route. Explicit `--url`, `--public-url`, and `--remote`
+selections take precedence.
+
+Otherwise, local QR setup checks `plugins.entries.device-pair.config.publicUrl`,
+Tailscale Serve/Funnel, `gateway.remote.url`, and bind-derived addresses in order.
+It uses `gateway.publicOrigin` as the final fallback.
 
 QR setup, join codes, and cloud enrollment preserve context paths in fully
 qualified URLs. The device-pair plugin's `/pair` command retains its historical

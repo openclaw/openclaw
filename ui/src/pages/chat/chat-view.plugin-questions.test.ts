@@ -6,6 +6,7 @@ import type {
   ControlUiReplacement,
   ControlUiSurface,
 } from "../../../../src/plugin-sdk/control-ui.js";
+import { SESSION_REFRESH_GUIDANCE } from "../../../../src/shared/run-failure-notice.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
@@ -271,14 +272,14 @@ it.each(["native", "delegated"] as const)(
       mobileComposer: true,
       loading: true,
       draft: "Retain this draft",
-      runError: { summary: "Request interrupted.\nPlease check the conversation." },
+      runError: { summary: SESSION_REFRESH_GUIDANCE },
       onRefresh,
     });
     render(initial);
     await waitForSolid(() => {
       expect(provider.querySelector(".chat-conversation-loading")).not.toBeNull();
       expect(provider.querySelector(".chat-error--reply .app-toast__message")?.textContent).toBe(
-        "Request interrupted.\nPlease check the conversation.",
+        SESSION_REFRESH_GUIDANCE,
       );
     });
     const textarea = provider.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -292,7 +293,7 @@ it.each(["native", "delegated"] as const)(
       expect(provider.querySelector(".chat-conversation-loading")).toBeNull();
       expect(provider.querySelector(".chat-error--reply")).toBe(notice);
       expect(notice?.querySelector(".app-toast__message")?.textContent).toBe(
-        "Request interrupted.\nPlease check the conversation.",
+        SESSION_REFRESH_GUIDANCE,
       );
     });
     expect(provider.querySelector("textarea")).toBe(textarea);

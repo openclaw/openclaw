@@ -13,6 +13,8 @@ export type RealtimeTranscriptionSessionCallbacks = {
   onSpeechStart?: () => void;
   /** Terminal errors indicate the session has exhausted its recovery path. */
   onError?: (error: Error, disposition?: "terminal") => void;
+  /** Signals that a requested close finished draining and no more transcripts will arrive. */
+  onClose?: () => void;
 };
 
 /** Runtime control surface for a realtime transcription session. */

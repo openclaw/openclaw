@@ -16,7 +16,6 @@ import {
   type UpdateRunRecord,
   type UpdateRunStep,
 } from "../../../src/infra/update-run-record.ts";
-import { resolveUpdateRunIdentity } from "../../../src/infra/update-run-report.ts";
 import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
 import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
@@ -69,8 +68,10 @@ export function projectUpdateRun(
   serving?: UpdateRunServingIdentity,
 ) {
   const terminal = run.status !== "running";
-  // Machine lint receipts stay in saved diagnostics, not user-facing steps or output.
-  const visibleSteps = run.steps.filter(({ step }) => !step.startsWith("finalize:doctor-lint:"));
+  // Delivery and machine lint receipts stay in saved diagnostics, not user-facing output.
+  const visibleSteps = run.steps.filter(
+    ({ step }) => !step.startsWith("notice:") && !step.startsWith("finalize:doctor-lint:"),
+  );
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
   const historical = connected ? projectUpdateRunHistory(run, serving) : null;
@@ -127,7 +128,6 @@ export function projectUpdateRun(
   // Supplemental receipts share the ledger but do not represent installation steps.
   const steps = visibleSteps.filter(
     (step) =>
-      !step.step.startsWith("notice:") &&
       !step.step.startsWith("diagnostic:") &&
       !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
   );
@@ -154,7 +154,13 @@ export function projectUpdateRun(
   );
   const details = detailStep ? (stepDetails.get(updateRunStepOwner(detailStep.step)) ?? "") : "";
   const facts = run.verification;
-  const identity = resolveUpdateRunIdentity(facts, run.after);
+  const identityMismatch =
+    Boolean(
+      facts.runningVersion && run.after.version && facts.runningVersion !== run.after.version,
+    ) ||
+    Boolean(
+      facts.runningBuildId && run.after.buildId && facts.runningBuildId !== run.after.buildId,
+    );
   const booleanState = (value: boolean | undefined): "pass" | "warn" | "fail" | "pending" =>
     value === undefined ? (terminal ? "warn" : "pending") : value ? "pass" : "fail";
   const oracles = [
@@ -166,10 +172,10 @@ export function projectUpdateRun(
     {
       name: "version",
       state:
-        identity.kind === "unavailable"
+        facts.versionMatch === false && !identityMismatch
           ? "warn"
-          : booleanState(identity.kind === "unobserved" ? undefined : identity.kind === "verified"),
-      observed: identity.kind !== "unobserved",
+          : booleanState(facts.versionMatch),
+      observed: facts.versionMatch !== undefined,
     },
     {
       name: "plugins",

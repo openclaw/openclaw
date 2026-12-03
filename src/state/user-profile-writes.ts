@@ -265,14 +265,34 @@ export async function setCanonicalUserProfileAvatar(
 export async function linkCanonicalUserProfileEmail(
   email: string,
   targetProfileId: string,
-  options: ProfileWriteOptions = {},
+  options: ProfileWriteOptions & { onProfilesRetired?: (profileIds: string[]) => void } = {},
 ) {
-  return unwrap(await write("userProfiles.linkEmail", { email, targetProfileId }, options));
+  return unwrap(
+    await write("userProfiles.linkEmail", { email, targetProfileId }, options, (publication) =>
+      publishRetiredProfiles(publication, options.onProfilesRetired),
+    ),
+  );
+}
+
+function publishRetiredProfiles(
+  publication: UserProfileMutationPublication,
+  onRetired: ((profileIds: string[]) => void) | undefined,
+) {
+  const before = new Map(publication.before);
+  const retired = publication.after.flatMap(([id, row]) =>
+    before.get(id) && !before.get(id)?.merged_into && row?.merged_into ? [id] : [],
+  );
+  if (retired.length) {
+    onRetired?.(retired);
+  }
 }
 export async function mergeCanonicalUserProfiles(
   sourceProfileId: string,
   targetProfileId: string,
-  options: ProfileWriteOptions & { onCommitted?: (profileIds: string[]) => void } = {},
+  options: ProfileWriteOptions & {
+    onCommitted?: (profileIds: string[]) => void;
+    onProfilesRetired?: (profileIds: string[]) => void;
+  } = {},
 ) {
   return unwrap(
     await write(
@@ -280,6 +300,7 @@ export async function mergeCanonicalUserProfiles(
       { sourceProfileId, targetProfileId },
       options,
       (publication) => {
+        publishRetiredProfiles(publication, options.onProfilesRetired);
         if (publication.changes.profiles.length) {
           options.onCommitted?.(publication.changes.profiles);
         }

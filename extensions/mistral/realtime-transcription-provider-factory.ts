@@ -193,8 +193,13 @@ export function buildMistralRealtimeTranscriptionProvider({
         }
         terminal = true;
         clearPartial();
-        transport.closeNow();
-        req.onError?.(error, "terminal");
+        try {
+          req.onError?.(error, "terminal");
+        } catch {
+          // A terminal observer must not trigger a second error dispatch.
+        } finally {
+          transport.closeNow();
+        }
       };
 
       return createRealtimeTranscriptionWebSocketSession<MistralRealtimeTranscriptionEvent>({

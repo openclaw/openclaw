@@ -1150,7 +1150,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       });
     });
 
-    // #164246: automatic summary timeouts still commit deterministic reduction.
+    // Automatic summary timeouts still commit deterministic reduction.
     it("commits automatic reduction at the operation ceiling", async () => {
       const prepMs = 5_000;
       const run = await compactWhileStreaming(Number.POSITIVE_INFINITY, "done", {
@@ -1184,10 +1184,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       ...config.agents?.defaults,
       compaction: { model: "anthropic/reloaded-summary" },
     });
+    // A reloaded compaction model is a different route; the session's codex binding stays off it.
     expect(plannedCompactionPluginSelections(admittedConfig)).toContainEqual({
       ...fallback,
       modelId: "reloaded-summary",
-      runtime: "codex",
     });
   });
 
@@ -1580,7 +1580,8 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     );
     expect(abortEmbeddedAgentRun(TEST_SESSION_ID)).toBe(true);
 
-    await expect(pending).resolves.toMatchObject(abortedCompaction);
+    // A session Stop is the user's choice: not compacted, not failed.
+    await expect(pending).resolves.toMatchObject({ ok: true, compacted: false });
     expect(sourceController.signal.aborted).toBe(false);
     expect(admittedSignal.aborted).toBe(true);
     expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(false);
@@ -2234,7 +2235,8 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
   });
 
   it.each([
-    { position: "primary", ownsCompaction: false, abortReason: "user_abort", resultOk: false },
+    // A user Stop reads as not compacted, not failed.
+    { position: "primary", ownsCompaction: false, abortReason: "user_abort", resultOk: true },
     { position: "secondary", ownsCompaction: true, abortReason: "restart", resultOk: true },
   ] as const)(
     "aborts $position native harness compaction through the registered handle",
@@ -2287,7 +2289,7 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
         expect(pending.signal?.aborted).toBe(true);
         expect(pending.signal?.reason).toBe(replyOperation.abortSignal.reason);
         pending.release.resolve(undefined);
-        await expect(resultPromise).resolves.toMatchObject(notCompacted);
+        await expect(resultPromise).resolves.toMatchObject({ ok: true, compacted: false });
         expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(false);
         expect(isSessionRunActive(TEST_SESSION_ID)).toBe(true);
       } finally {
@@ -2471,4 +2473,3 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

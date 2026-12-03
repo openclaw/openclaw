@@ -317,6 +317,9 @@ importers:
       acorn:
         specifier: 8.19.0
         version: 8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a)
+      agentprofiles:
+        specifier: 0.2.0
+        version: 0.2.0
       chalk:
         specifier: 6.0.1
         version: 6.0.1
@@ -431,9 +434,6 @@ importers:
       semver:
         specifier: 7.8.5
         version: 7.8.5
-      tar:
-        specifier: 7.5.22
-        version: 7.5.22
       tslog:
         specifier: 5.4.0
         version: 5.4.0
@@ -612,6 +612,9 @@ importers:
       stylelint-config-recommended:
         specifier: 18.0.0
         version: 18.0.0(stylelint@17.16.0(supports-color@10.2.2)(typescript@7.1.0-dev.20261028.1))
+      tar:
+        specifier: 7.5.22
+        version: 7.5.22
       tinyglobby:
         specifier: 0.2.17
         version: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
@@ -1383,12 +1386,6 @@ importers:
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
 
-  extensions/gbrain:
-    devDependencies:
-      '@openclaw/plugin-sdk':
-        specifier: workspace:*
-        version: link:../../packages/plugin-sdk
-
   extensions/geolocation:
     dependencies:
       maxmind:
@@ -1428,6 +1425,9 @@ importers:
       google-auth-library:
         specifier: 11.3.2
         version: 11.3.2(supports-color@10.2.2)
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -2121,31 +2121,6 @@ importers:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
-
-  extensions/openclaw-id-access:
-    dependencies:
-      '@openclaw/openclaw-id-protocol':
-        specifier: workspace:*
-        version: link:../../packages/openclaw-id-protocol
-      '@solidjs/web':
-        specifier: 2.0.0-rc.18
-        version: 2.0.0-rc.18(patch_hash=6d6b2e52e607edf3c9cfcc1a26f331d013537d051f43bbb4f3e7877ed08fa5cf)(solid-js@2.0.0-rc.18)
-      solid-js:
-        specifier: 2.0.0-rc.18
-        version: 2.0.0-rc.18
-    devDependencies:
-      '@openclaw/plugin-sdk':
-        specifier: workspace:*
-        version: link:../../packages/plugin-sdk
-      '@solidjs/compiler':
-        specifier: 2.0.0-rc.18
-        version: 2.0.0-rc.18
-      esbuild:
-        specifier: 0.28.2
-        version: 0.28.2
-      openclaw:
-        specifier: workspace:*
-        version: link:../..
 
   extensions/opencode:
     devDependencies:
@@ -7401,6 +7376,10 @@ packages:
   agentkeepalive@4.6.0:
     resolution: {integrity: sha512-kja8j7PjmncONqaTsB8fQ+wE2mSU2DJ9D4XKoJ5PFWIdRMa6SLSN1ff4mOr4jCbfRSsxR4keIiySJU0N9T5hIQ==}
     engines: {node: '>= 8.0.0'}
+
+  agentprofiles@0.2.0:
+    resolution: {integrity: sha512-Kkox9mpiOYBIkQ72Geqv04MU0bmznZB8b5wKe0gOvLjxIoglUWugLmcMwoJN4fo66RCqmcfxFqu/xCfD8kYJwA==}
+    engines: {node: '>=20'}
 
   ajv-formats@3.0.1:
     resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
@@ -15428,6 +15407,11 @@ snapshots:
       humanize-ms: 1.2.1
     optional: true
 
+  agentprofiles@0.2.0:
+    dependencies:
+      ajv: 8.20.0
+      yaml: 2.9.1
+
   ajv-formats@3.0.1(ajv@8.20.0):
     optionalDependencies:
       ajv: 8.20.0
@@ -16060,8 +16044,7 @@ snapshots:
 
   escape-html@1.0.3: {}
 
-  escape-string-regexp@4.0.0:
-    optional: true
+  escape-string-regexp@4.0.0: {}
 
   escape-string-regexp@5.0.0: {}
 

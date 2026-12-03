@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { AgentSelectionRequiredError } from "../agents/agent-scope-config.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
@@ -52,6 +51,7 @@ import {
   sessionMutationTargetChanged,
   type SessionMutationAuthorizationParams,
 } from "./session-sharing-authorization.js";
+import { admittedSessionSend } from "./session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
   SessionMutationFactsUnavailableError,
@@ -196,9 +196,13 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const { scopes, openclawIdPrincipal } = admitted.authority;
     const ceiling = params.participationCeiling;
+    const delegatedTarget =
+      Boolean(params.preserveRecordedSource && ceiling) &&
+      ceiling?.sessionKey !== params.sessionKey;
     if (
       ceiling &&
-      (ceiling.profileId !== params.profileId || ceiling.sessionKey !== params.sessionKey)
+      (ceiling.profileId !== params.profileId ||
+        (ceiling.sessionKey !== params.sessionKey && !delegatedTarget))
     ) {
       throw new Error("Participation source does not match its original target.");
     }
@@ -219,6 +223,7 @@ export async function prepareSessionPrincipalRunAuthority(
         syntheticClient: true,
         operatorRoleActor: { kind: "operator", profileId: params.profileId },
         openclawIdPrincipal,
+        ...(delegatedTarget ? { operatorRunAuthority: admitted.authority } : {}),
       },
     };
     const assertPrincipalCurrent = composeSessionSourceAssertion(
@@ -242,11 +247,12 @@ export async function prepareSessionPrincipalRunAuthority(
       requestParams: { agentId: params.agentId, sessionKey: params.sessionKey },
       assertInvocationCurrent: assertPrincipalCurrent,
       assertPrincipalTargetCurrent: (target) => {
-        const origin = ceiling?.source;
+        const origin = delegatedTarget ? undefined : ceiling?.source;
         if (
           !target ||
           target.agentId !== params.agentId ||
           target.entry.archivedAt !== undefined ||
+          (delegatedTarget && !target.entry.delegatedOperatorSource) ||
           (origin &&
             !matchesSessionParticipationSource(
               { sessionKey: params.sessionKey, source: origin },
@@ -282,20 +288,8 @@ export async function prepareSessionPrincipalRunAuthority(
       { synchronousCheck: true },
     );
     assertAccessCurrent();
-    const participationSignal = sharing.participationSignal;
-    const signal = participationSignal
-      ? AbortSignal.any(
-          [admitted.authority.signal, participationSignal].filter(
-            (entry): entry is AbortSignal => entry !== undefined,
-          ),
-        )
-      : admitted.authority.signal;
     return {
       ...admitted,
-      authority:
-        signal === admitted.authority.signal
-          ? admitted.authority
-          : createAdmittedRunOperatorAuthority({ ...admitted.authority, signal }),
       release,
       assertCurrent: assertAccessCurrent,
       participationCeiling: sharing.participationCeiling,
@@ -580,7 +574,6 @@ export async function resolveSessionMutationAuthorizationAsync(
     const authorization = result.authorization;
     if (childParticipation) {
       authorization.participationCeiling = childParticipation.authority.participationCeiling;
-      authorization.participationSignal = childParticipation.authority.signal;
     }
     if (authorization.release) {
       creationReleases.push(authorization.release);
@@ -614,7 +607,12 @@ export async function resolveSessionMutationAuthorizationAsync(
         },
         retain,
         retainForRun: () => ({
-          signal: authorization.participationSignal,
+          ...((startsSessionRun ||
+            params.method === "sessions.send" ||
+            params.method === "sessions.steer") &&
+            authorization.admittedTarget && {
+              [admittedSessionSend]: authorization.admittedTarget,
+            }),
           participationCeiling: bindSessionParticipationSource(
             authorization.participationCeiling,
             () => preparedTargets[0]?.read().target,
@@ -622,10 +620,8 @@ export async function resolveSessionMutationAuthorizationAsync(
             authorization.assertAdmittedInputCurrent ?? authorization.assertCurrent,
           ),
           participationAuthority: childParticipation?.authority,
-          assertCurrent: () => {
-            authorization.participationSignal?.throwIfAborted();
-            (authorization.assertAdmittedInputCurrent ?? authorization.assertCurrent)();
-          },
+          assertCurrent: authorization.assertAdmittedInputCurrent ?? authorization.assertCurrent,
+          assertFenceCurrent: authorization.assertAdmittedInputCurrent,
           release: retain(),
         }),
         release: () => {

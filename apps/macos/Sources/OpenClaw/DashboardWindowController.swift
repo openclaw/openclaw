@@ -487,9 +487,11 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
                 window.setFrame(WindowPlacement.centeredFrame(size: DashboardWindowLayout.windowSize), display: false)
             }
         }
+        // Give the document keyboard input before AppKit shows the window. Otherwise its
+        // initial key-view traversal selects the first link in an already loaded page.
+        window?.makeFirstResponder(self.webView)
         AppActivation.shared.showWindow(controller: self)
         AppActivation.shared.makeKeyAndOrderFront(window: window)
-        window?.makeFirstResponder(self.webView)
         AppActivation.shared.orderFrontRegardless(window: window)
         AppActivation.shared.activate()
         self.requestBrowserProfileImportOfferIfNeeded()
@@ -540,7 +542,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.retiredDocumentURL = nil
         self.invalidateGatewayHealth()
         self.nativeCommandsReady = false
-        self.documentHost.load(url)
+        // Every document load of a private chat must enter the signed-in app shell.
+        self.documentHost.load(WebChatRoute.documentURL(for: url, baseURL: self.currentURL))
     }
 
     func reloadDashboard() {
@@ -548,7 +551,12 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         if self.isShowingFailurePage {
             DashboardManager.shared.recoverDashboard(self)
         } else if self.isTrustedDashboardDocument {
-            self.webView.reload()
+            // A WebKit reload of a private chat would request the public reader.
+            if let url = self.webView.url, WebChatRoute.documentURL(for: url, baseURL: self.currentURL) != url {
+                self.load(url)
+            } else {
+                self.webView.reload()
+            }
         }
     }
 

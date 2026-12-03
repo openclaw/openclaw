@@ -51,6 +51,7 @@ async function createRealtimeServer(
   const errorReceived = createDeferred<void>();
   const onError = vi.fn(() => errorReceived.resolve());
   const onTranscript = vi.fn();
+  const onClose = vi.fn();
   const server = createServer();
   const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
   wss.on("connection", (ws, request) => {
@@ -73,6 +74,7 @@ async function createRealtimeServer(
     providerConfig: { apiKey: "fixture-value", ...config, baseUrl: `http://127.0.0.1:${port}/v1` },
     onPartial,
     onTranscript,
+    onClose,
     onError,
   });
   cleanup = async () => {
@@ -91,6 +93,7 @@ async function createRealtimeServer(
     session,
     onPartial,
     onTranscript,
+    onClose,
     onError,
     errorReceived: errorReceived.promise,
     waitClosed: async () => {
@@ -260,5 +263,21 @@ it.each<[string, Record<string, unknown>[], number, string | number]>([
 
   expect(partialCalls).toBe(count);
   expect(typeof last === "number" ? lastPartial.length : lastPartial).toBe(last);
+  expect(onTranscript).not.toHaveBeenCalled();
+});
+
+it("reports a terminal error before drain completion", async () => {
+  const { session, sockets, onClose, onError, onTranscript, waitClosed } =
+    await createRealtimeServer();
+  expect(sockets).toHaveLength(1);
+  session.close();
+  sockets[0]?.send(JSON.stringify(oversized));
+  await waitClosed();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(onError).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: limitMessage }),
+    "terminal",
+  );
+  expect(onError).toHaveBeenCalledBefore(onClose);
   expect(onTranscript).not.toHaveBeenCalled();
 });

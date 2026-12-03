@@ -15,7 +15,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
@@ -47,9 +47,10 @@ import type { PromptCacheRequestObservation } from "../prompt-cache-request-obse
 import { resolveCacheRetention } from "../prompt-cache-retention.js";
 import {
   type ProviderPromptState,
+  readSettledTurnRequest,
   wrapStreamFnWithProviderPromptState,
 } from "../provider-prompt-state.js";
-import { applySessionForkRequest } from "../session-fork-request.js";
+import { applySessionForkRequest, applySettledTurnRequest } from "../session-fork-request.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import {
   resolveEmbeddedAgentApiKey,
@@ -501,7 +502,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     (messages) => messages,
     async ({ context, ...provider }) => {
       assertRunCurrent?.();
-      let localRoots: readonly string[] | undefined;
       const prepared = await materializeProviderContext({
         ...provider,
         context,
@@ -512,11 +512,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
         maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
         localRoots: input.workspaceOnly
           ? undefined
-          : () =>
-              (localRoots ??= getAgentScopedMediaLocalRoots(
-                attempt.config ?? {},
-                input.sessionAgentId,
-              )),
+          : sessionMediaLocalRoots({
+              cfg: attempt.config,
+              agentId: input.sessionAgentId,
+              sessionWorkspaceDir: input.workspaceDir,
+            }),
         onCurrentTurnImageFailure: input.onCurrentTurnImageFailure,
         sandbox:
           input.sandbox?.enabled && input.sandbox.fsBridge
@@ -561,6 +561,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   // Install inside provider/config wrappers so their full onPayload chain runs
   // before admission hashes the request body that the built-in transport sends.
   const sessionFork = attempt.sessionForkRequest;
+  const settledRequest =
+    attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
@@ -573,7 +575,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
               allowedTools: attempt.toolExecutionAllow ?? [],
             }),
         }
-      : {}),
+      : settledRequest
+        ? {
+            finalizePayload: (payload: Record<string, unknown>) =>
+              applySettledTurnRequest(payload, settledRequest, attempt.model.api),
+          }
+        : {}),
   });
   session.agent.streamFn = wrapStreamFnWithProviderReviewContinuation({
     streamFn: session.agent.streamFn,
@@ -638,6 +645,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         preparedExtraParams: effectiveExtraParams,
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
+        fallbackActive: attempt.fallbackActive,
         auth,
         nativeWebSearchPolicyContext,
       },

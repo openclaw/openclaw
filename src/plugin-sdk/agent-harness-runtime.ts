@@ -91,7 +91,7 @@ export const execPolicy = Object.freeze({ resolveExecModePolicy, minSecurity, ma
  * Renders the Watched Sessions prompt block for plugin-owned harness prompts.
  * Harness runtimes that assemble their own instruction layers (e.g. Codex)
  * must surface the same watched-session facts as the embedded prompt, or the
- * model keeps refusing cross-session questions on those runtimes (openclaw#114797).
+ * model keeps refusing cross-session questions on those runtimes.
  * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function buildWatchedSessionsHarnessContext(params: {
@@ -154,7 +154,6 @@ export type {
   AgentHarnessRuntimeArtifactBinding,
   AgentHarnessSideQuestionParams,
   AgentHarnessSideQuestionParamsV2,
-  AgentHarnessSideQuestionRequest,
   AgentHarnessSideQuestionResult,
   AgentHarnessSettledTurnFinalizationResult,
   AgentHarnessResetParams,
@@ -371,6 +370,7 @@ export {
 export { buildHarnessVisibleReplyGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 export { buildCredentialSafetyPrompt } from "../agents/credential-safety-prompt.js";
 export { buildAgentHarnessBasePrompt } from "../agents/system-prompt-harness-base.js";
+export { compactCatalogForSkillRead } from "../agents/system-prompt-skills.js";
 export { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 export { normalizeQuestionTimeoutSeconds } from "../agents/tools/ask-user-tool-normalization.js";
 export { resolveAttemptFsWorkspaceOnly } from "../agents/embedded-agent-runner/run/attempt-prompt-helpers.js";
@@ -483,7 +483,10 @@ export type {
 } from "../agents/codex-mcp-config.types.js";
 export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/tool-schema-runtime.js";
 
-/** Detect prompt image references and load them through the same limits used by embedded runs. */
+/**
+ * Detect prompt image references and load them through the same limits used by embedded runs.
+ * With `agentId` and no `localRoots`, a host read uses the session's own media roots.
+ */
 export async function detectAndLoadAgentHarnessPromptImages(params: {
   prompt: string;
   userTurnTranscriptRecorder?: EmbeddedAgentQueueMessageOptions["userTurnTranscriptRecorder"];
@@ -494,6 +497,7 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   imageOrder?: PromptImageOrderEntry[];
   media?: import("../media/media-facts.js").MediaFact[];
   config?: import("../config/types.openclaw.js").OpenClawConfig;
+  agentId?: string;
   workspaceOnly?: boolean;
   localRoots?: readonly string[];
   sandbox?: { root: string; bridge: SandboxFsBridge };
@@ -505,12 +509,17 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   skippedCount: number;
   failedMediaCount: number;
 }> {
-  const [{ resolveImageSanitizationLimits }, { detectAndLoadPromptImages }, { MAX_IMAGE_BYTES }] =
-    await Promise.all([
-      import("../agents/image-sanitization.js"),
-      import("../agents/embedded-agent-runner/run/images.js"),
-      import("@openclaw/media-core/constants"),
-    ]);
+  const [
+    { resolveImageSanitizationLimits },
+    { detectAndLoadPromptImages },
+    { MAX_IMAGE_BYTES },
+    { sessionMediaLocalRoots },
+  ] = await Promise.all([
+    import("../agents/image-sanitization.js"),
+    import("../agents/embedded-agent-runner/run/images.js"),
+    import("@openclaw/media-core/constants"),
+    import("../media/session-media-local-roots.js"),
+  ]);
 
   return detectAndLoadPromptImages({
     prompt: params.prompt,
@@ -524,7 +533,16 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
     maxBytes: MAX_IMAGE_BYTES,
     maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
     workspaceOnly: params.workspaceOnly,
-    localRoots: params.localRoots,
+    localRoots:
+      params.localRoots ??
+      (params.agentId && !params.workspaceOnly
+        ? sessionMediaLocalRoots({
+            cfg: params.config,
+            agentId: params.agentId,
+            sessionWorkspaceDir: params.workspaceDir,
+            sessionOnly: true,
+          })
+        : undefined),
     sandbox: params.sandbox,
   });
 }

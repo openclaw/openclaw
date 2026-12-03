@@ -1,4 +1,5 @@
 // @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import {
@@ -9,6 +10,7 @@ import { resetWorkingProgress } from "./chat-progress.ts";
 import { pendingSessionsYield, readHandoffDisplay } from "./chat-sessions-yield.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { projectTranscriptActivity } from "./components/chat-transcript-activity.ts";
 
 const call = {
@@ -247,7 +249,10 @@ describe("sessions_yield transcript projection", () => {
       });
       // Search hides rows, not what the run is answering.
       expect(
-        status([asked, ...separateHistory], { searchOpen: true, searchQuery: "no such text" }),
+        status([asked, ...separateHistory], {
+          searchOpen: true,
+          searchQuery: compileTranscriptSearch("no such text"),
+        }),
       ).toMatchObject({ startedAt: 1_000, request });
       // A second handoff in the same request extends the chain, oldest run first.
       const again = handoffRun("second-run", 500);
@@ -369,7 +374,10 @@ it("does not revive a completed message wait when search hides the resumed reply
       ],
     },
   ];
-  const search = { searchOpen: true, searchQuery: "Waiting for the parent" };
+  const search = {
+    searchOpen: true,
+    searchQuery: compileTranscriptSearch("Waiting for the parent"),
+  };
   expect(projectHistory(messages, search)).toContainEqual(waitingNotice);
   expect(projectHistory([...messages, resumedReply], search)).not.toContainEqual(waitingNotice);
 });

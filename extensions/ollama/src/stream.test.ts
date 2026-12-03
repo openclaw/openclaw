@@ -167,6 +167,50 @@ it.each([
   expect(isOllamaCompatProvider({ provider: "custom", baseUrl })).toBe(expected);
 });
 
+it("preserves the Ollama model namespace on a custom provider", async () => {
+  const body = await successfulRequest({
+    ...STREAM_MODEL,
+    provider: "ollama-fast",
+    id: "ollama/team-vision:latest",
+  });
+  expect(body.model).toBe("ollama/team-vision:latest");
+});
+
+it.each([
+  [404, "model 'ollama/qwen2.5:0.5b' not found", true],
+  [404, "route not found", false],
+  [404, "model 'other' not found", false],
+  [503, "model 'ollama/qwen2.5:0.5b' not found", false],
+] as const)(
+  "only retries the Ollama shortcut for a missing exact model (%i, %s)",
+  async (status, error, retry) => {
+    const release = vi.fn();
+    fetchWithSsrFGuardMock.mockResolvedValueOnce({
+      response: Response.json({ error }, { status }),
+      release,
+    });
+    mockResponse([makeOllamaResponse({ content: "hello", done_reason: "stop" })]);
+    const model = { ...STREAM_MODEL, provider: "ollama-fast", id: "ollama/qwen2.5:0.5b" };
+    const result = await (
+      await createOllamaStreamFn(model.baseUrl)(model, realContext, { apiKey: "ollama" })
+    ).result();
+    const bodies = fetchWithSsrFGuardMock.mock.calls.map(([request]) =>
+      JSON.parse(requestBodyText(request.init.body)),
+    );
+    expect(bodies.map((body) => body.model)).toEqual(
+      retry ? [model.id, "qwen2.5:0.5b"] : [model.id],
+    );
+    expect(result.stopReason).toBe(retry ? "stop" : "error");
+    expect(release).toHaveBeenCalledTimes(1);
+    if (retry) {
+      expect(bodies[1]).toEqual({ ...bodies[0], model: "qwen2.5:0.5b" });
+    } else if (error.includes("ollama/")) {
+      expect(result.errorMessage).toContain("***/qwen2.5:0.5b");
+      expect(result.errorMessage).not.toContain(model.id);
+    }
+  },
+);
+
 describe("buildAssistantMessage", () => {
   it.each(["From thinking field", ""])("prefers thinking=%s over reasoning", (thinking) => {
     const response = makeOllamaResponse({
@@ -190,6 +234,46 @@ describe("buildAssistantMessage", () => {
 });
 
 describe("createOllamaStreamFn thinking events", () => {
+  it("measures generation from reported output and decode time only", async () => {
+    const events = await streamOllamaEvents([
+      chunk({ content: "ok" }),
+      {
+        ...makeOllamaResponse({}),
+        prompt_eval_duration: 3_000_000_000,
+        eval_duration: 2_000_000_000,
+        load_duration: 4_000_000_000,
+      },
+    ]);
+    expect(doneEvent(events)?.message.usage.generationTokensPerSecond).toBe(25);
+  });
+
+  it.each([{ remote_model: "upstream" }, { remote_host: "https://ollama.com" }])(
+    "omits generation speed when a local Ollama alias reports an upstream",
+    async (upstream) => {
+      const events = await streamOllamaEvents([
+        { ...makeOllamaResponse({ content: "ok" }), ...upstream, eval_duration: 2_000_000_000 },
+      ]);
+      const usage = doneEvent(events)?.message.usage;
+      expect(usage?.output).toBe(50);
+      expect(usage?.generationTokensPerSecond).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["https://hosted.example", "qwen3.5"],
+    [STREAM_MODEL.baseUrl, "qwen3.5:cloud"],
+  ])("omits generation speed for hosted Ollama (%s, %s)", async (baseUrl, id) => {
+    const events = await streamOllamaEvents(
+      [{ ...makeOllamaResponse({ content: "ok" }), eval_duration: 2_000_000_000 }],
+      {},
+      realContext,
+      { ...STREAM_MODEL, baseUrl, id },
+    );
+    const terminal = doneEvent(events);
+    expect(terminal?.message.usage.output).toBe(50);
+    expect(terminal?.message.usage.generationTokensPerSecond).toBeUndefined();
+  });
+
   it.each([
     [
       { prompt_eval_duration: 1_250_000, eval_duration: 2_500_000, load_duration: 900_000_000 },
@@ -517,7 +601,7 @@ describe("createOllamaStreamFn thinking events", () => {
       const usage = doneEvent(events)?.message.usage;
       const contextUsage =
         totalTokens === undefined
-          ? undefined
+          ? { state: "unavailable" }
           : { state: "available", promptTokens: promptCount, totalTokens };
       expect(usage).toMatchObject({
         input: expectedInput,
@@ -525,7 +609,7 @@ describe("createOllamaStreamFn thinking events", () => {
         cacheRead,
         cacheWrite: 0,
         cacheTelemetry: { state: cacheRead ? "available" : "unavailable" },
-        usageReport: { state: contextUsage ? "available" : "unavailable" },
+        usageReport: { state: contextUsage.state },
         totalTokens: expectedInput + cacheRead + expectedOutput,
       });
       expect(usage?.contextUsage).toEqual(contextUsage);

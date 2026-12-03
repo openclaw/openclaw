@@ -5,10 +5,14 @@ import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import * as modelsConfig from "../../models-config-state.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { NormalizedUsage } from "../../usage.js";
-import { mergeUsageIntoAccumulator } from "../usage-accumulator.js";
+import {
+  mergeAttemptToolSummaryIntoAccumulator,
+  mergeUsageIntoAccumulator,
+} from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "./lane-runtime.js";
+import { buildTraceToolSummary } from "./run-attempt-result.js";
 import { useFinalizationAdmission } from "./settled-finalization-harness.test-support.js";
 import {
   prepareTerminalWithSettledTurnFinalization as finalize,
@@ -195,7 +199,7 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["length", "stop"] as const)(
     "labels a recovered summary only when the settled turn was cut off (%s)",
     async (stopReason) => {
-      // #178300: a tool-free summary of a cut-off turn must not read as a clean finish.
+      // A tool-free summary of a cut-off turn must not read as a clean finish.
       backendMocks.finalize.mockResolvedValueOnce(
         finalizationReply("answered", "All steps are complete."),
       );
@@ -231,10 +235,15 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
   it.each(["answered", "empty"] as const)(
     "carries only a real finalizer answer across message-tool-only suppression (%s)",
     async (outcome) => {
-      // #181226: the stranded-reply retry finalizes in message_tool_only mode with the
+      // The stranded-reply retry finalizes in message_tool_only mode with the
       // harness-captured context. A real answer must reach the source channel; a failed
       // recovery must leave no visible text for the retry's diagnostic to misread.
       const attempt = settledAttempt(false);
+      attempt.messagingToolSentTargets = [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ];
+      attempt.messagingToolSentTexts = ["Started the run, I will report back."];
+      attempt.sourceReplyDeliveryState = "missing";
       attempt.settledTurnFinalizationContext = { source: "harness", data: [] } as never;
       const input = finalizationInput(attempt, { sourceReplyDeliveryMode: "message_tool_only" });
       backendMocks.finalize.mockResolvedValueOnce(
@@ -466,6 +475,32 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
     }
     await vi.advanceTimersByTimeAsync(EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS + 1);
     expect(input.finalization.abortSignal.aborted).toBe(false);
+  });
+
+  it.each([
+    { name: "successful tools", failed: false },
+    { name: "failed tool", failed: true },
+  ])("preserves tool totals through tool-free finalization ($name)", async ({ failed }) => {
+    const attempt = settledAttempt(failed);
+    const input = finalizationInput(attempt);
+    const { usageAccumulator } = input.terminalBase;
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, { calls: 1, tools: ["glob"] });
+    mergeAttemptToolSummaryIntoAccumulator(usageAccumulator, buildTraceToolSummary(attempt));
+    const expected = {
+      calls: 3,
+      tools: ["glob", "read", "exec"],
+      failures: Number(failed),
+      ...(failed ? { unresolvedError: { toolName: "exec" } } : {}),
+    };
+    backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", "Done."));
+
+    const result = await finalize(input);
+
+    expect(backendMocks.finalize).toHaveBeenCalledTimes(1);
+    expect(backendMocks.finalize.mock.calls[0]?.[0]).toMatchObject({ disableTools: true });
+    expect(result.finalizationOutcome).toBe("answered");
+    expect(result.prepared.runToolSummary).toStrictEqual(expected);
+    expect(usageAccumulator.toolSummary?.calls).toBe(expected.calls);
   });
 
   it("normalizes an unlimited budget when the finalizer publishes no deadline", async () => {

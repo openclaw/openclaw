@@ -296,6 +296,8 @@ function requestCronRunsInDatabase(
       job.enabled = false;
       job.updatedAtMs = input.nowMs;
       job.state.scheduleActivatedAtMs = input.nowMs;
+      // Record the watched command’s exit in the same write that disarms it.
+      job.state.oneShotEnded = true;
       delete job.state.nextRunAtMs;
       delete job.state.startupCatchupAtMs;
       delete job.state.pacedNextRunAtMs;

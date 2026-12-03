@@ -452,6 +452,39 @@ it.each([
   expect(operation.complete).not.toHaveBeenCalled();
   expect(state.preflight).toHaveBeenCalledTimes(change === "paused during preflight" ? 1 : 0);
 });
+it.each(["Stop", "session reset", "new input", "stopped during preflight"] as const)(
+  "drops an automatic plan follow-up when admission observes %s",
+  async (change) => {
+    const original: SessionEntry = {
+      sessionId: "queued-session",
+      lifecycleRevision: "revision-1",
+      updatedAt: 1,
+    };
+    let current = change === "stopped during preflight" ? original : structuredClone(original);
+    if (change === "Stop") {
+      current.abortedLastRun = true;
+    } else if (change === "session reset") {
+      current.lifecycleRevision = "revision-2";
+    } else if (change === "new input") {
+      state.queueDepth.mockReturnValue(1);
+    } else {
+      state.preflight.mockImplementation(async () => {
+        current = { ...original, updatedAt: 2, abortedLastRun: true };
+        return original;
+      });
+    }
+    admit(operation, change === "stopped during preflight" ? original : current);
+    state.loadEntry.mockImplementation(() => current);
+    const result = await prepare(
+      createRun({
+        planFollowup: { sessionId: "queued-session", lifecycleRevision: "revision-1" },
+      }),
+      { sessionEntry: original, storePath: "/fixture/sessions.json" },
+    );
+    expect(result).toMatchObject({ kind: "skipped", reason: "goal-inactive", operation });
+    expect(state.preflight).toHaveBeenCalledTimes(change === "stopped during preflight" ? 1 : 0);
+  },
+);
 
 it("preserves the admitted legacy transcript target", async () => {
   const queued = createRun();

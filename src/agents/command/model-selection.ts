@@ -13,6 +13,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { isValidAgentHarnessSessionStoreEntry } from "../../sessions/agent-harness-session-key.js";
@@ -55,6 +56,7 @@ import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "../model-selection-shared.js";
@@ -160,10 +162,11 @@ export async function resolveEmbeddedModelSelection(params: {
     typeof params.opts.provider === "string"
       ? normalizeExplicitOverrideInput(params.opts.provider, "provider")
       : undefined;
-  const explicitModelOverride =
+  const explicitModelSelection =
     typeof params.opts.model === "string"
-      ? normalizeExplicitOverrideInput(params.opts.model, "model")
+      ? splitTrailingAuthProfile(normalizeExplicitOverrideInput(params.opts.model, "model"))
       : undefined;
+  const explicitModelOverride = explicitModelSelection?.model;
   const hasExplicitRunOverride = Boolean(explicitProviderOverride || explicitModelOverride);
   if (hasExplicitRunOverride && isModelSelectionLocked(sessionEntry)) {
     throw new ModelSelectionLockedError();
@@ -570,6 +573,15 @@ export async function resolveEmbeddedModelSelection(params: {
     }
   }
 
+  if (explicitModelSelection?.profile) {
+    sessionEntryForAttempt = {
+      ...(sessionEntryForAttempt ?? { sessionId: params.sessionId, updatedAt: Date.now() }),
+      authProfileOverride: explicitModelSelection.profile,
+      authProfileOverrideSource: "user",
+      authProfileOverrideCompactionCount: undefined,
+    };
+  }
+
   const configuredThinkLevel = normalizeThinkLevel(
     resolveAgentConfig(params.cfg, params.sessionAgentId)?.thinkingDefault,
   );
@@ -626,6 +638,15 @@ export async function resolveEmbeddedModelSelection(params: {
     }
   }
   const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
+  const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
+  const preparedModelProfile = prepareCandidateModelProfile({
+    provider,
+    modelId: model,
+    wireModelId: thinkingModel?.id,
+    modelParams: thinkingModel?.params,
+    runtime: thinkingRuntime,
+    policy: resolveProviderModelProfilePolicy({ provider }),
+  });
   const primaryThinking = resolveThinkingSelection({
     cfg: params.cfg,
     agentId: params.sessionAgentId,
@@ -634,15 +655,19 @@ export async function resolveEmbeddedModelSelection(params: {
     level: primaryConfiguredThinkLevel,
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
+    preparedModelProfile,
   });
   if (!primaryThinking.supported) {
     const explicitThink = Boolean(params.thinkOnce || params.thinkOverride);
     const isSubagentSpawnRun = params.isSubagentLane && isSubagentSessionKey(params.sessionKey);
-    // A machine-selected preference (Talk consult) falls back to a supported level per candidate.
+    const closestOnce =
+      params.opts.thinkingOnceClosest === true && params.thinkOnce && !params.thinkOverride;
+    // Machine-selected preferences fall back to a supported level per candidate.
     if (
       explicitThink &&
       !isSubagentSpawnRun &&
-      params.opts.normalizeThinkingLevelOverride !== true
+      params.opts.normalizeThinkingLevelOverride !== true &&
+      !closestOnce
     ) {
       throw new Error(
         `Thinking level "${primaryThinking.requestedLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,
@@ -700,6 +725,7 @@ export async function resolveEmbeddedModelSelection(params: {
     autoFallbackPrimaryProbe,
     sessionEntryForAttempt,
     thinkingCatalog,
+    preparedModelProfile,
     ...(loadDeferredThinkingCatalog ? { loadDeferredThinkingCatalog } : {}),
     immutableThinkLevel,
     effectiveTurnThinkLevel: primaryThinking.requestedLevel,

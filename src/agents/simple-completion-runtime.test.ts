@@ -46,9 +46,13 @@ vi.mock("./prepared-model-runtime.js", () => ({
   acquireAgentRunPreparedModelRuntime: hoisted.acquireRuntimeLeaseMock,
 }));
 
+// mock-isolation: preparation has no retained generation registry.
+vi.mock("../plugins/runtime/generation-state.js", () => ({
+  getPluginRuntimeGenerationRegistry: () => undefined,
+}));
+
 // mock-isolation: preparation runs without a published plugin generation.
 vi.mock("../plugins/runtime/generation-scope.js", () => ({
-  getPluginRuntimeGenerationRegistry: () => undefined,
   runOutsidePluginRuntimeGenerationScope: (run: () => unknown) => run(),
   withPluginRuntimeGenerationScope: (_snapshot: unknown, run: () => unknown) => run(),
 }));
@@ -236,25 +240,22 @@ function createOpenAIRouteModelResolver(params: {
 }
 
 describe("prepareSimpleCompletionModel", () => {
-  it.each([{}])(
-    "blocks helper inference under the admitted required policy with caller config %j",
-    async (cfg) => {
-      preparedModelRuntime = {
-        ...preparedModelRuntime,
-        config: { cloudWorkers: { requiredProfile: "required" } },
-      };
-      const result = await prepareSimpleCompletionModel({
-        preparedModelRuntime,
-        cfg,
-        provider: "anthropic",
-        modelId: "claude-opus-4-6",
-        modelResolver: hoisted.resolveModelAsyncMock as SimpleCompletionModelResolver,
-      });
-      expect(result).toMatchObject({ error: expect.stringContaining("Sessionless model helpers") });
-      expect(hoisted.resolveModelAsyncMock).not.toHaveBeenCalled();
-      expect(hoisted.getApiKeyForModelMock).not.toHaveBeenCalled();
-    },
-  );
+  it("blocks helper inference under the admitted required policy", async () => {
+    preparedModelRuntime = {
+      ...preparedModelRuntime,
+      config: { cloudWorkers: { requiredProfile: "required" } },
+    };
+    const result = await prepareSimpleCompletionModel({
+      preparedModelRuntime,
+      cfg: {},
+      provider: "anthropic",
+      modelId: "claude-opus-4-6",
+      modelResolver: hoisted.resolveModelAsyncMock as SimpleCompletionModelResolver,
+    });
+    expect(result).toMatchObject({ error: expect.stringContaining("Sessionless model helpers") });
+    expect(hoisted.resolveModelAsyncMock).not.toHaveBeenCalled();
+    expect(hoisted.getApiKeyForModelMock).not.toHaveBeenCalled();
+  });
 
   it("captures the exact locked auth owner used by a bound completion", async () => {
     const credential = {
@@ -546,6 +547,10 @@ describe("acquireSimpleCompletionModelForAgent", () => {
       expect(modelResolver.mock.calls[1]?.[4]).toMatchObject({ agentId: "main" });
       expect(modelResolver.mock.calls[0]?.[4]?.abortSignal).toBe(signal);
       expect(modelResolver.mock.calls[1]?.[4]?.abortSignal).toBe(signal);
+      const firstStores = modelResolver.mock.calls[0]?.[4];
+      const nextStores = modelResolver.mock.calls[1]?.[4];
+      expect(nextStores?.modelRegistry).toBe(firstStores?.modelRegistry);
+      expect(nextStores?.authStorage).toBe(firstStores?.authStorage);
     } finally {
       if (!("error" in result)) {
         await result[Symbol.asyncDispose]();

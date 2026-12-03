@@ -25,7 +25,6 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
-import ai.openclaw.app.chat.SessionRewindResult
 import ai.openclaw.app.chat.SessionWakeDeadline
 import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
 import ai.openclaw.app.chat.resolveChatComposerOwner
@@ -94,10 +93,6 @@ internal data class ChatDraft(
   val text: String,
   val placement: ChatDraftPlacement,
   val owner: ChatComposerOwner? = null,
-  val expectedExistingText: String? = null,
-  val acceptsEmptyText: Boolean = false,
-  // Attachment payloads stay in ViewModel heap state; saved drafts persist text only.
-  val attachments: List<PendingAttachment>? = null,
 )
 
 internal fun claimChatDraftForOwner(
@@ -700,7 +695,6 @@ class MainViewModel internal constructor(
   val chatPendingSessionSettingsKeys: StateFlow<Set<String>> =
     runtimeState(initial = emptySet()) { it.chat.pendingSessionSettingsKeys }
   internal val chatStreamingAssistant: StateFlow<ChatController.StreamingAssistant?> = runtimeState(initial = null) { it.chat.streamingAssistant }
-  val chatStreamingAssistantText: StateFlow<String?> = runtimeState(initial = null) { it.chat.streamingAssistantText }
   val chatPendingToolCalls: StateFlow<List<ChatPendingToolCall>> = runtimeState(initial = emptyList()) { it.chat.pendingToolCalls }
   val chatToolActivities: StateFlow<List<ChatPendingToolCall>> = runtimeState(initial = emptyList()) { it.chat.toolActivities }
   val chatQuestions: StateFlow<List<ChatQuestionPrompt>> = runtimeState(initial = emptyList()) { it.chat.questions }
@@ -1209,6 +1203,10 @@ class MainViewModel internal constructor(
     }.getOrDefault(false)
   }
 
+  internal suspend fun showSettingsForPermanentDenials(grants: Map<String, Boolean>) {
+    permissionRequester?.showSettingsForPermanentDenials(grants)
+  }
+
   internal fun tryAcquireVoiceNoteMic(): Boolean = runtimeRef.value?.tryAcquireVoiceNoteMic() == true
 
   internal fun releaseVoiceNoteMic() {
@@ -1273,9 +1271,12 @@ class MainViewModel internal constructor(
     launchGatewayConnectionOperation { runtime, isCurrent -> runtime.refreshGatewayConnection(isCurrent, manualTlsTrust = true) }
   }
 
-  fun startGatewayDiscovery() {
-    queueRuntimeStartup()
-  }
+  fun loadGatewaySettings(): Unit = queueRuntimeStartup()
+
+  fun startGatewayDiscovery(): Job =
+    viewModelScope.launch(Dispatchers.Default) {
+      ensureRuntime().discoverGateways()
+    }
 
   fun connect(endpoint: GatewayEndpoint) {
     launchGatewayConnectionOperation { runtime, isCurrent -> runtime.connectSwitchingGateway(endpoint, isCurrent = isCurrent) }
@@ -1607,7 +1608,16 @@ class MainViewModel internal constructor(
     fromLastCompleted: Boolean = false,
   ): String? = ensureRuntime().chat.forkSession(parentKey, ownerAgentId, fromLastCompleted)
 
-  suspend fun rewindChatAtEntry(entryId: String): SessionRewindResult? = ensureRuntime().rewindChatAtEntry(entryId)
+  internal fun rewindChatAtEntry(
+    entryId: String,
+    owner: ChatComposerOwner,
+  ) {
+    val guard = chatComposerState.textDrafts.captureForRestore(owner)
+    viewModelScope.launch {
+      val result = ensureRuntime().rewindChatAtEntry(entryId) ?: return@launch
+      chatComposerState.restoreSessionEditor(guard, result.editorText, result.editorAttachments)
+    }
+  }
 
   suspend fun forkChatAtEntry(entryId: String): SessionForkResult? = ensureRuntime().forkChatAtEntry(entryId)
 

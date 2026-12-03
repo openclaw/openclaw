@@ -3,11 +3,16 @@ import type { ProviderPresentation } from "../../../components/provider-icon-dat
 import { t } from "../../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import { formatContextTokenCapacity } from "../../../lib/format.ts";
+import { compactModelName } from "../../../lib/model-compact-name.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 
 registerModelControlsEnglish();
 
 export type ChatModelPickerOption = {
+  /** Admitted from the scoped catalog, not synthesized to show or clear a saved model. */
+  catalogBacked?: true;
+  /** Unabridged name for exact search, regardless of the display label. */
+  catalogName?: string;
   /** Configured provider branding from the admitted catalog row. */
   presentation?: ProviderPresentation;
   agentRuntimeId?: string;
@@ -87,7 +92,8 @@ export type ChatModelPickerTargetGroup = {
 
 /**
  * A row drops the provider name only when its group heading already shows that exact
- * name; otherwise the model keeps its full display name.
+ * name; otherwise the model keeps its full display name. The "· provider" detail that tells
+ * the same model from two providers apart is dropped too, since the heading names it.
  */
 export function formatModelLabel(label: string, groupLabel: string | undefined): string {
   if (!groupLabel) {
@@ -98,9 +104,9 @@ export function formatModelLabel(label: string, groupLabel: string | undefined):
   if (lowerLabel.startsWith(`${heading} `)) {
     return label.slice(heading.length + 1);
   }
-  // A catalog name that repeats the heading as a trailing "(Provider)" reads twice.
-  const suffix = ` (${heading})`;
-  return lowerLabel.endsWith(suffix) ? label.slice(0, label.length - suffix.length) : label;
+  // A catalog name that repeats the heading as a trailing "(Provider)" or "· provider" reads twice.
+  const suffix = [` (${heading})`, ` · ${heading}`].find((ending) => lowerLabel.endsWith(ending));
+  return suffix ? label.slice(0, label.length - suffix.length) : label;
 }
 
 export type ChatModelPickerOptionProps = {
@@ -142,6 +148,14 @@ export type ChatModelPickerTargetOptionProps = {
 
 export const modelProviderId = (option: ChatModelPickerOption) =>
   option.provider === "claude-cli" ? "anthropic" : option.provider;
+
+/** The trigger draws the provider's own mark; a configured icon may stand for anyone. */
+const modelMaker = (option: ChatModelPickerOption) =>
+  option.presentation?.providerIcon ? undefined : modelProviderId(option);
+
+export function compactModelOptionName(option: ChatModelPickerOption, label: string) {
+  return compactModelName(label, option.value, modelMaker(option));
+}
 
 export function prepareChatModelPickerPanel(
   params: {

@@ -13,7 +13,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.js";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
-import { expandProvider } from "./model-providers.test-support.ts";
+import { expandProvider, openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
 import { respondAsReasoningModel } from "./reasoning-upstream.test-support.js";
 
 const STATUS_BY_KEY: Record<string, [number, string]> = {
@@ -197,12 +197,12 @@ suite.define(() => {
         };
         await expect.poll(() => status.textContent()).toBe("Ready");
         const failed = await replace("sk-synthetic-quota");
-        expect(failed).toContain("rate limit");
-        expect.soft(await status.textContent()).toBe("Rate limited");
+        expect(failed).toContain("API key saved, but the account couldn’t be used.");
+        expect.soft(await status.textContent()).toBe("Billing problem");
         await row.getByRole("button", { name: "Test access: OpenAI", exact: true }).click();
         await expect
           .poll(() => row.locator(".model-providers__probe-summary").textContent())
-          .toBe("Rate limited");
+          .toBe("Billing problem");
         await expect
           .poll(() =>
             row.getByRole("button", { name: "Test access: OpenAI", exact: true }).isEnabled(),
@@ -223,10 +223,10 @@ suite.define(() => {
             }),
           );
         }
-        expect.soft(await status.textContent()).toBe("Rate limited");
+        expect.soft(await status.textContent()).toBe("Billing problem");
         await row.locator("button.provider-row__summary").click();
         expect(await row.locator(".provider-row__detail").count()).toBe(0);
-        expect.soft(await status.textContent()).toBe("Rate limited");
+        expect.soft(await status.textContent()).toBe("Billing problem");
         await expandProvider(page, "openai");
         const recovered = await replace("sk-synthetic-good");
         expect(recovered).toContain("API key saved and verified.");
@@ -285,9 +285,7 @@ suite.define(() => {
         expect(await row.getByLabel("API key", { exact: true }).count()).toBe(0);
 
         // Adding a provider checks the key the same way, inside the add dialog.
-        await page.locator("[data-models-catalog-search]").fill("tencent-tokenhub");
-        await page.locator('[data-models-catalog-provider="tencent-tokenhub"] button').click();
-        const form = page.getByRole("dialog", { name: "Add provider" });
+        const form = await openTencentTokenHubKeyForm(page);
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-revoked");
         const added = await saveAndRead(form, () =>
           form.getByRole("button", { name: "Save provider", exact: true }).click(),

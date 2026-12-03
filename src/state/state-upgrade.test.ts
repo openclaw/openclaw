@@ -5,17 +5,35 @@ import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import { load as loadSqliteVec } from "sqlite-vec";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
+import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
+import * as startupMigrations from "../commands/doctor-startup-migrations.js";
+import * as cronAdoption from "../commands/doctor/cron/inference-binding-migration.js";
+import * as automaticConfigRepair from "../commands/doctor/shared/automatic-config-repair.js";
+import * as legacyConfig from "../commands/doctor/shared/legacy-config-compat.js";
+import { createConfigIO } from "../config/io.factory.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from "../cron/store.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
-import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
+import {
+  OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
+  OUTBOUND_DELIVERY_QUEUE_NAME,
+} from "../infra/outbound/delivery-queue-namespaces.js";
+import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
+import { readConfigMachineState as readMachineState } from "./config-machine-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
@@ -28,10 +46,16 @@ import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.j
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import * as startupRestore from "./state-upgrade-restore.js";
+import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
 const dirs: string[] = [];
+const locks: Array<GatewayLockHandle | null> = [];
 afterEach(async () => {
+  for (const lock of locks.splice(0)) {
+    await lock?.release();
+  }
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   vi.restoreAllMocks();
@@ -40,6 +64,370 @@ afterEach(async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("preserves the implicit OpenAI primary in valid older config at first start", async () => {
+  await withOpenClawTestState(
+    { label: "boot-implicit-primary", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
+    async (state) => {
+      const cfg: OpenClawConfig = {
+        meta: { lastTouchedVersion: "2026.11.6" },
+        gateway: { mode: "local" },
+        plugins: { enabled: false },
+        agents: {
+          entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
+        },
+      };
+      await state.writeConfig({ plugins: cfg.plugins, agents: cfg.agents });
+      openOpenClawStateDatabase({ env: state.env });
+      await closeOpenClawStateDatabaseAsync();
+      const authored = JSON.stringify(cfg);
+      fs.writeFileSync(state.configPath, authored);
+      const planning = vi.spyOn(automaticConfigRepair, "planAutomaticConfigRepair");
+      const snapshot = await createConfigIO({
+        env: state.env,
+        configPath: state.configPath,
+        observe: false,
+        pluginValidation: "core-only",
+      }).readConfigFileSnapshot();
+      expect(snapshot.valid).toBe(true);
+      const prefix = resolvePrefix(state.env);
+      const target = path.join(prefix, "releases", "candidate", "openclaw");
+      fs.mkdirSync(target, { recursive: true });
+      const pending = await createTrialPending(
+        { runId: "config-convergence", target, previous: state.stateDir, version: "synthetic" },
+        prefix,
+      );
+      await writeTrial({ ...pending, phase: "trial" }, prefix);
+      const readSnapshot = vi.fn(async () => ({
+        snapshot: await createConfigIO({
+          env: state.env,
+          configPath: state.configPath,
+          observe: false,
+        }).readConfigFileSnapshot(),
+      }));
+      const admitted = await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
+      expect(admitted.snapshot.config).toHaveProperty(
+        "agents.defaults.model.primary",
+        "openai/gpt-6-astra",
+      );
+      expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
+        "agents.defaults.model.primary",
+        "openai/gpt-6-astra",
+      );
+      expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
+      const migrated = fs.readFileSync(state.configPath, "utf8");
+      const readsAfterMigration = readSnapshot.mock.calls.length;
+      await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
+      expect(readSnapshot).toHaveBeenCalledTimes(readsAfterMigration + 1);
+      expect(planning).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(migrated);
+      expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
+      ) as { files: Array<{ live: string; preimage: string | null }> };
+      const sharedPath = state.statePath("state", "openclaw.sqlite");
+      expect(manifest.files).toContainEqual({
+        live: sharedPath,
+        preimage: expect.any(String),
+      });
+      await closeOpenClawStateDatabaseAsync();
+      const generation = resolveRuntimeServiceBuildId() ?? VERSION;
+      runInNewContext(
+        `${LEGACY_ROLLBACK_SOURCE}\nconst files=collectPreserved(stateDir,suffix,0,4,[]); retirePlans(stateDir,generation); restoreState(files,suffix);`,
+        { fs, path, stateDir: state.stateDir, generation, suffix: `.pre-${generation}` },
+      );
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
+    },
+  );
+});
+
+it.each(["valid", "invalid", "restore-fails"] as const)(
+  "recovers an owner failure after config repair: %s",
+  async (mode) => {
+    await withOpenClawTestState(
+      { label: "boot-migration-retry", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
+      async (state) => {
+        await state.writeConfig({ plugins: { enabled: false } });
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        const authored = JSON.stringify({
+          meta: { lastTouchedVersion: "2026.11.6" },
+          plugins: { enabled: false },
+          ...(mode === "invalid" ? { session: { idleMinutes: 45 } } : {}),
+        });
+        fs.writeFileSync(state.configPath, authored);
+        const quarantinePath = state.statePath("cron", "jobs-quarantine.json");
+        const quarantineSource = JSON.stringify({
+          version: 1,
+          jobs: [{ reason: "invalid-schedule", job: makeCronJob({}) }],
+        });
+        if (mode === "valid") {
+          fs.mkdirSync(path.dirname(quarantinePath), { recursive: true });
+          fs.writeFileSync(quarantinePath, quarantineSource);
+        }
+        const plan = startupMigrations.planDoctorStartupMigrations;
+        const fail = vi
+          .spyOn(startupMigrations, "planDoctorStartupMigrations")
+          .mockImplementation(async (params) =>
+            (await plan(params)).map((owner) =>
+              owner.id === "cron-inference-bindings"
+                ? Object.assign(owner, {
+                    pending: "work" as const,
+                    apply: async () => {
+                      throw new Error("forced cron migration failure");
+                    },
+                  })
+                : owner,
+            ),
+          );
+        fail.mockRejectedValueOnce(new Error("pre-schema plan unavailable"));
+        const images: string[] = [];
+        if (mode === "restore-fails") {
+          const capture = startupRestore.captureStateUpgradeConvergenceRestore;
+          vi.spyOn(startupRestore, "captureStateUpgradeConvergenceRestore").mockImplementation(
+            async (params) => {
+              await capture(params);
+              images.push(
+                ...params.targets
+                  .map((target) => `${target.path}.pre-${params.generation}.convergence`)
+                  .filter((file) => fs.existsSync(file)),
+              );
+              return async () => {
+                throw new Error("forced restore failure");
+              };
+            },
+          );
+        }
+        const warn = vi.fn();
+        const lock = await acquireGatewayLock({
+          env: state.env,
+          role: "sqlite-maintenance",
+          allowInTests: true,
+        });
+        try {
+          await expect(
+            lock!.run(() =>
+              upgradeStateDirectory({
+                env: state.env,
+                log: { info() {}, warn },
+              }),
+            ),
+          ).resolves.toMatchObject(
+            mode === "restore-fails"
+              ? { status: "refused", reason: expect.stringContaining("forced restore failure") }
+              : { status: mode === "invalid" ? "upgraded" : "current" },
+          );
+        } finally {
+          await lock?.release();
+        }
+        if (mode !== "restore-fails") {
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-inference-bindings"));
+          if (mode === "invalid") {
+            expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
+              "session.reset.idleMinutes",
+              45,
+            );
+          } else {
+            expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+            expect(fs.readFileSync(quarantinePath, "utf8")).toBe(quarantineSource);
+          }
+        }
+        expect(
+          readMachineState("state.upgrade.convergedBuild", { env: state.env }),
+        ).toBeUndefined();
+        if (mode === "restore-fails") {
+          expect(images.length).toBeGreaterThan(0);
+          expect(images.every((file) => fs.existsSync(file))).toBe(true);
+          return;
+        }
+        fail.mockRestore();
+        await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
+          status: mode === "invalid" ? "current" : "upgraded",
+        });
+        expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
+          "agents.defaults.model.primary",
+          "openai/gpt-6-astra",
+        );
+        if (mode === "valid") {
+          const jobs = await loadCronJobsStore(state.statePath("cron", "jobs.json"));
+          expect(jobs.jobs).toMatchObject([{ id: "job-1" }]);
+        }
+        expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
+      },
+    );
+  },
+);
+
+it("reports a config warning once and skips planning on the next boot", async () => {
+  await withOpenClawTestState({ label: "boot-config-warning" }, async (state) => {
+    await state.writeConfig({
+      plugins: { enabled: false },
+      agents: { defaults: { model: "openai/gpt-6-astra" } },
+    });
+    openOpenClawStateDatabase({ env: state.env });
+    await closeOpenClawStateDatabaseAsync();
+    const migrate = legacyConfig.applyLegacyDoctorMigrations;
+    const planning = vi.spyOn(automaticConfigRepair, "planAutomaticConfigRepair");
+    vi.spyOn(legacyConfig, "applyLegacyDoctorMigrations").mockImplementation((...args) => {
+      const result = migrate(...args);
+      return { ...result, warnings: [...(result.warnings ?? []), "Fixture migration advisory."] };
+    });
+    const warn = vi.fn();
+    for (let boot = 0; boot < 2; boot++) {
+      const lock = await acquireGatewayLock({
+        env: state.env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        await lock!.run(() => upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }));
+      } finally {
+        await lock?.release();
+      }
+      if (boot === 0) {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("Fixture migration advisory."));
+        warn.mockClear();
+      }
+    }
+    expect(planning).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+it.skipIf(process.platform !== "linux")(
+  "skips a valid single-file config mount without refusing startup",
+  async () => {
+    await withOpenClawTestState(
+      { label: "boot-config-mount", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
+      async (state) => {
+        await state.writeConfig({ plugins: { enabled: false } });
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        const authored = JSON.stringify({
+          meta: { lastTouchedVersion: "2026.11.6" },
+          plugins: { enabled: false },
+        });
+        fs.writeFileSync(state.configPath, authored);
+        const read = fs.readFileSync;
+        vi.spyOn(fs, "readFileSync").mockImplementation((file, options) =>
+          file === "/proc/self/mountinfo"
+            ? `1 0 0:1 / ${state.configPath} rw - ext4 /dev/synthetic rw\n`
+            : read(file, options),
+        );
+        const warn = vi.fn();
+        const lock = await acquireGatewayLock({
+          env: state.env,
+          role: "sqlite-maintenance",
+          allowInTests: true,
+        });
+        try {
+          await expect(
+            lock!.run(() =>
+              upgradeStateDirectory({
+                env: state.env,
+                log: { info() {}, warn },
+              }),
+            ),
+          ).resolves.toEqual({ status: "current" });
+        } finally {
+          await lock?.release();
+        }
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(/single-file mount.*openai\/gpt-6-astra.*openclaw doctor --fix/),
+        );
+        expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
+      },
+    );
+  },
+);
+
+it.each([false, true])(
+  "adopts a legacy automation account during boot without Doctor (quarantined: %s)",
+  async (quarantined) => {
+    await withOpenClawTestState(
+      { label: "boot-cron-adoption", env: { OPENAI_API_KEY: undefined } },
+      async (state) => {
+        const cfg: OpenClawConfig = {
+          agents: {
+            entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
+            defaults: { model: "openai/gpt-5.5" },
+          },
+          plugins: { allow: ["openai"], slots: { memory: "none" } },
+        };
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        await persistAuthProfileBatch({
+          profiles: [
+            {
+              profileId: "openai:default",
+              credential: { type: "api_key", provider: "openai", key: "synthetic-boot-key" },
+            },
+          ],
+        });
+        const storePath = state.statePath("cron", "jobs.json");
+        await saveCronJobsStore(storePath, {
+          version: 1,
+          jobs: [
+            {
+              id: "legacy-job",
+              agentId: "main",
+              name: "Legacy automation",
+              enabled: true,
+              ownerProfileId: "fixture-owner",
+              createdAtMs: 1,
+              updatedAtMs: 1,
+              schedule: { kind: "every", everyMs: 60_000, anchorMs: 1 },
+              sessionTarget: "isolated",
+              wakeMode: "now",
+              payload: { kind: "agentTurn", message: "Synthetic work" },
+              delivery: { mode: "none" },
+              state: { lastRunAtMs: 123, lastRunStatus: "ok" },
+            },
+          ],
+        });
+        const before = (await loadCronJobsStore(storePath)).jobs[0];
+        if (quarantined && before) {
+          await saveCronJobsStore(storePath, { version: 1, jobs: [] });
+          await saveCronQuarantinedJobs({
+            storePath,
+            nowMs: 1,
+            entries: [{ sourceIndex: 0, reason: "invalid-schedule", job: { ...before } }],
+          });
+        }
+        const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline proof"));
+        const adoption = vi.spyOn(cronAdoption, "maybeRepairCronInferenceBindings");
+        await upgradeStateOnGatewayStart(state.env, () => true);
+        const expected = {
+          ...before,
+          inferenceBinding: {
+            version: 1,
+            provider: "openai",
+            profileId: "openai:default",
+            authorizationId: expect.any(String),
+            authRequirement: "api-key",
+            source: "auto",
+          },
+        };
+        expect((await loadCronJobsStore(storePath)).jobs[0]).toEqual(
+          quarantined
+            ? expect.objectContaining({
+                id: "legacy-job",
+                inferenceBinding: expected.inferenceBinding,
+              })
+            : expected,
+        );
+        const build = readMachineState("state.upgrade.convergedBuild", { env: state.env });
+        expect(build).toBeTypeOf("string");
+        const adopted = (await loadCronJobsStore(storePath)).jobs;
+        await upgradeStateOnGatewayStart(state.env, () => true);
+        expect(adoption).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+        expect((await loadCronJobsStore(storePath)).jobs).toEqual(adopted);
+      },
+    );
+  },
+);
 
 describe("startup retained deletion", () => {
   it.each([
@@ -181,10 +569,13 @@ describe("startup retained deletion", () => {
       };
       const activeSnapshot = snapshotActive();
       const log = { info: vi.fn(), warn: vi.fn() };
-      const upgrade = upgradeStateDirectory({
+      const lock = await acquireGatewayLock({
         env,
-        log,
+        role: "sqlite-maintenance",
+        allowInTests: true,
       });
+      locks.push(lock);
+      const upgrade = lock!.run(() => upgradeStateDirectory({ env, log }));
       if (cleanupCompleted) {
         await expect(upgrade).resolves.toEqual({
           status: upgradeShared ? "upgraded" : "current",
@@ -250,11 +641,59 @@ describe("canonical in-place migration", () => {
         runSqliteImmediateTransactionSync(state, () =>
           bindFreshClientCredentialStore(state, { env, path: statePath }),
         );
+        if (!trial) {
+          const delivery = {
+            id: "retained-delivery",
+            enqueuedAt: 1,
+            retryCount: 0,
+            attemptCount: 0,
+            channel: "matrix",
+            to: "!room:example",
+            preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "Retained delivery" }]),
+          };
+          state
+            .prepare(
+              "INSERT INTO delivery_queue_entries (queue_name, id, status, channel, target, entry_json, enqueued_at, updated_at) VALUES (?, ?, 'pending', ?, ?, ?, 1, 1)",
+            )
+            .run(
+              OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
+              delivery.id,
+              delivery.channel,
+              delivery.to,
+              JSON.stringify(delivery),
+            );
+        }
         using agent = new DatabaseSync(agentPath);
         agent.exec(getOpenClawAgentMigrationSchema(43));
         agent.exec(`PRAGMA user_version = 43;
           INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
             VALUES ('primary', 'agent', 43, 'main', 1, 1);`);
+      }
+      const dashboardKey = "agent:main:dashboard:retained";
+      if (!trial) {
+        using agent = new DatabaseSync(agentPath);
+        agent
+          .prepare(
+            "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
+          )
+          .run(
+            dashboardKey,
+            "orchid",
+            JSON.stringify({
+              sessionId: "orchid",
+              updatedAt: 1,
+              createdVia: "operator",
+              parentSessionKey: "agent:main:main",
+            }),
+          );
+        const sessionsDir = path.join(stateDir, "agents", "main", "sessions");
+        fs.mkdirSync(sessionsDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(sessionsDir, "sessions.json"),
+          JSON.stringify({
+            "agent:main:archive": { sessionId: "archive", label: "Retained archive", updatedAt: 1 },
+          }),
+        );
       }
       const stateIdentity = fs.statSync(statePath);
       const agentIdentity = fs.statSync(agentPath);
@@ -339,6 +778,30 @@ describe("canonical in-place migration", () => {
           `UPDATE config_machine_state SET value_json = '"allowlist"' WHERE state_key = 'plugins.bundledDiscovery'`,
         );
         using agent = new DatabaseSync(agentPath);
+        if (!trial) {
+          expect(
+            state
+              .prepare(
+                "SELECT queue_name, status, json_extract(entry_json, '$.preparedBatch.entries[0].payload.text') AS text FROM delivery_queue_entries WHERE id = ?",
+              )
+              .all("retained-delivery"),
+          ).toEqual([
+            {
+              queue_name: OUTBOUND_DELIVERY_QUEUE_NAME,
+              status: "pending",
+              text: "Retained delivery",
+            },
+          ]);
+          const entry = agent.prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?");
+          expect(JSON.parse(String(entry.get(dashboardKey)?.entry_json))).toHaveProperty(
+            "chatType",
+            "direct",
+          );
+          expect(JSON.parse(String(entry.get("agent:main:archive")?.entry_json))).toHaveProperty(
+            "label",
+            "Retained archive",
+          );
+        }
         expect(agent.prepare("PRAGMA user_version").get()).toEqual({
           user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
         });
@@ -429,10 +892,11 @@ describe("upgradeStateDirectory version zero", () => {
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_CONFIG_PATH: path.join(stateDir, "x.json"),
     };
-    const result = await upgradeStateDirectory({
-      env,
-      log: { info: () => {}, warn: () => {} },
-    });
+    const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
+    locks.push(lock);
+    const result = await lock!.run(() =>
+      upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
+    );
     expect(result).toEqual({ status: "current" });
   });
 });

@@ -1,7 +1,5 @@
 package ai.openclaw.app.ui.chat
 
-import ai.openclaw.app.ChatDraft
-import ai.openclaw.app.ChatDraftPlacement
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
@@ -41,7 +39,6 @@ import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.SessionBranch
-import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
@@ -349,21 +346,6 @@ private data class ChatBrowserPresentation(
   val tab: ChatBrowserTab,
 )
 
-private fun sessionEditorDraft(
-  owner: ChatComposerOwner,
-  expectedInput: String,
-  editorText: String?,
-  editorAttachments: List<SessionEditorAttachment>,
-): ChatDraft =
-  ChatDraft(
-    text = editorText.orEmpty(),
-    placement = ChatDraftPlacement.Replace,
-    owner = owner,
-    expectedExistingText = expectedInput,
-    acceptsEmptyText = true,
-    attachments = editorAttachments.toPendingAttachments(),
-  )
-
 /** Full chat surface that wires MainViewModel state to messages, attachments, voice, and composer actions. */
 @Composable
 internal fun ChatScreen(
@@ -603,7 +585,7 @@ internal fun ChatScreen(
       loading = viewModel.chatHistoryLoading.value || viewModel.chatSessionCreating.value,
       sending = expected in composerState.sendStates.value,
       activeRun = viewModel.pendingRunCount.value > 0,
-      streaming = viewModel.chatStreamingAssistantText.value != null,
+      streaming = viewModel.chatStreamingAssistant.value?.text != null,
       settingsMutationPending = viewModel.chatSessionKey.value in viewModel.chatPendingSessionSettingsKeys.value,
     )
 
@@ -828,11 +810,8 @@ internal fun ChatScreen(
         mainSessionKey = mainSessionKey,
       ) ?: return@LaunchedEffect
     val merged =
-      mergeChatDraft(draft = claimed, currentInput = input, currentOwner = composerOwner) ?: return@LaunchedEffect
+      mergeChatDraft(draft = claimed, currentInput = inputDrafts[composerOwner], currentOwner = composerOwner) ?: return@LaunchedEffect
     inputDrafts[composerOwner] = merged
-    // Rewind/fork replace the composer wholesale; an attachment staged during the
-    // in-flight round-trip is accepted collateral rather than a draft revision field.
-    claimed.attachments?.let { composerState.replaceAttachments(composerOwner, it) }
   }
 
   LaunchedEffect(composerOwner, pendingSendAdmissionIds) {
@@ -1051,20 +1030,14 @@ internal fun ChatScreen(
         !sessionBranchSwitching &&
         outboxPresentationRestored &&
         currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
-    onRewindMessage = { entryId ->
-      val expectedInput = inputDrafts[composerOwner].orEmpty()
-      scope.launch {
-        val result = viewModel.rewindChatAtEntry(entryId) ?: return@launch
-        viewModel.setChatDraft(sessionEditorDraft(composerOwner, expectedInput, result.editorText, result.editorAttachments))
-      }
-    },
+    onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
     onForkMessage = { entryId ->
       scope.launch {
         val result = viewModel.forkChatAtEntry(entryId) ?: return@launch
         val newOwner = composerOwner.copy(sessionKey = result.sessionKey)
-        val expectedInput = inputDrafts[newOwner].orEmpty()
+        val expectedInput = inputDrafts.captureForRestore(newOwner)
         viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
-        viewModel.setChatDraft(sessionEditorDraft(newOwner, expectedInput, result.editorText, result.editorAttachments))
+        composerState.restoreSessionEditor(expectedInput, result.editorText, result.editorAttachments)
       }
     },
     speechState = messageSpeechState,
@@ -2050,7 +2023,8 @@ private fun ChatMessageList(
                 }
               }
               item(key = "history-older") {
-                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty() && !historyLoading) {
+                // Hiding a confirmed boundary during a refresh shifts the oldest visible row.
+                ChatHistoryOlderBoundary(historyPaging, enabled = !gatewayOffline, showBoundary = timeline.items.isNotEmpty()) {
                   readerScroll.navigation.pause()
                   onLoadHistoryPage(true)
                 }

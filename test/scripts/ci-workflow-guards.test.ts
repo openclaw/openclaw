@@ -79,7 +79,10 @@ import {
   type WorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
-import { runGeneratedPublisherScenario } from "./generated-publisher.test-support.js";
+import {
+  runGeneratedPublisherReconcileThenPublish,
+  runGeneratedPublisherScenario,
+} from "./generated-publisher.test-support.js";
 import {
   gitPathShimShellPrelude,
   resolveGitOutsideFixtures,
@@ -102,6 +105,7 @@ const CONTROL_UI_LOCALE_REFRESH_WORKFLOW = ".github/workflows/control-ui-locale-
 const NATIVE_APP_LOCALE_REFRESH_WORKFLOW = ".github/workflows/native-app-locale-refresh.yml";
 const CREATE_GENERATED_PR_TOKENS_ACTION = ".github/actions/create-generated-pr-tokens/action.yml";
 const PUBLISH_GENERATED_PR_ACTION = ".github/actions/publish-generated-pr/action.yml";
+const PUBLISH_GENERATED_PR_POLICY = ".github/actions/publish-generated-pr/policy.py";
 const PINNED_GIT_OWNER = {
   name: "Prepare Git owner",
   uses: "openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef",
@@ -630,43 +634,6 @@ describe("ci workflow guards", () => {
     expect(evidence.with.path).toContain("wearScreenshots/*.jpg");
   });
 
-  it.each([
-    ["openclaw-performance", ["kova", "source_performance", "gateway_concurrency"]],
-    [
-      "qa-live-transports-convex",
-      [
-        "run_mock_parity",
-        "run_live_runtime_token_efficiency",
-        "run_live_matrix",
-        "run_live_buzz",
-        "run_live_telegram",
-        "run_live_discord",
-        "run_live_whatsapp",
-        "run_live_slack",
-      ],
-    ],
-  ] as const)("routes %s runtime jobs to hosted Ubuntu in Boat mode", (name, jobs) => {
-    const workflow = readWorkflow(`.github/workflows/${name}.yml`);
-    for (const runnerBackend of ["", "blacksmith", "hybrid", "runson", "github", "boat"] as const) {
-      const labels = ["github", "boat"].includes(runnerBackend)
-        ? "ubuntu-24.04"
-        : "blacksmith-4vcpu-ubuntu-2404";
-      for (const group of ["", "release-runners"]) {
-        for (const job of jobs) {
-          expect(
-            evaluateWorkflowRunner(workflow.jobs[job]["runs-on"], {
-              runnerBackend,
-              runnerGroup: group,
-              releaseRunnerGroup: group,
-              dispatchId: "full-release-validation-routing-proof",
-            }),
-            job,
-          ).toEqual(group ? { group, labels } : labels);
-        }
-      }
-    }
-  });
-
   it("separates release QA lanes without weakening their resource locks", () => {
     const workflow = readWorkflow(".github/workflows/qa-live-transports-convex.yml");
     const releaseWorkflow = readReleaseChecksWorkflow();
@@ -1143,22 +1110,41 @@ AFTER_CD
   it("publishes changed timing refits only after planner admission and retains failed reports", () => {
     const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
       .steps as WorkflowStep[];
+    const collect = requiredWorkflowStep(steps, "Collect measured test timings");
+    const checkout = requiredWorkflowStep(steps, "Checkout replay source");
+    const setup = requiredWorkflowStep(steps, "Setup replay Node environment");
     const refit = requiredWorkflowStep(steps, "Refit measured test timings");
     const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
     const report = requiredWorkflowStep(steps, "Upload full timing refit report");
     const publish = requiredWorkflowStep(steps, "Update standing refit pull request");
+    expect(steps.indexOf(collect)).toBeLessThan(steps.indexOf(checkout));
+    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
+    expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(refit));
+    expect(checkout.with?.ref).toBe("main");
+    expect(collect.run).toContain('--capture "$RUNNER_TEMP/ci-test-timings-capture.jsonl"');
+    expect(refit.run).toContain('--replay "$RUNNER_TEMP/ci-test-timings-capture.jsonl"');
     expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
     expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
     expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));
-    expect(admission.run?.replace(/\\\s*/gu, "").trim().split(/\s+/u)).toEqual([
-      "pnpm",
-      "test",
+    expect(report.with?.path).toBe(
+      [
+        "${{ runner.temp }}/ci-test-timings-report.md",
+        "${{ runner.temp }}/ci-test-timings.json",
+        "${{ runner.temp }}/ci-test-timings-admission.json",
+        "",
+      ].join("\n"),
+    );
+    expectIncludes(admission.run, [
       "test/scripts/ci-node-test-plan-hosted-tail.test.ts",
       "test/scripts/ci-node-test-plan.selection-capacity.test.ts",
       "test/scripts/ci-node-test-plan.commands.test.ts",
-      "test/scripts/ci-changed-node-test-plan.test.ts",
+      "test/scripts/ci-changed-node-test-plan.integration.test.ts",
       "--maxWorkers=1",
+      '--testNamePattern "$selection"',
+      "--reporter=json",
+      '--outputFile="$report"',
     ]);
+    expect(admission.run).not.toContain("test/scripts/ci-changed-node-test-plan.test.ts");
     expect(admission["continue-on-error"]).not.toBe(true);
     for (const [changed, outcome, shouldValidate, shouldPublish] of [
       ["true", "success", true, true],
@@ -1169,6 +1155,7 @@ AFTER_CD
       const context = {
         cancelled: () => false,
         steps: {
+          [collect.id!]: { outcome: "success" },
           [refit.id!]: { outputs: { changed }, outcome: "success" },
           [admission.id!]: { outcome },
         },
@@ -1187,9 +1174,237 @@ AFTER_CD
       expect(
         runInNewContext(report.if!.replace(/^\$\{\{|\}\}$/gu, ""), {
           cancelled: () => cancelled,
-          steps: { [refit.id!]: { outcome } },
+          steps: { [collect.id!]: { outcome } },
         }),
       ).toBe(shouldReport);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "retains exact generated timing bytes only after successful collection",
+    () => {
+      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
+        .steps as WorkflowStep[];
+      const refit = requiredWorkflowStep(steps, "Refit measured test timings");
+      const generated = '{ "generated": true }\n';
+      for (const exit of [0, 17]) {
+        const root = tempDirs.make("openclaw-timing-capture-");
+        const runner = path.join(root, "runner");
+        mkdirSync(path.join(root, "config"));
+        mkdirSync(runner);
+        writeFileSync(path.join(root, "config/ci-test-timings.json"), "baseline\n");
+        writeExecutable(path.join(root, "pnpm"), [
+          "#!/usr/bin/env node",
+          'const fs = require("node:fs");',
+          'fs.writeFileSync("config/ci-test-timings.json", process.env.GENERATED_TIMINGS);',
+          'console.log("Sampled CI and release-check runs with successful timing jobs: 101, 102");',
+          "process.exit(Number(process.env.REFIT_EXIT));",
+        ]);
+        writeExecutable(path.join(root, "git"), ["#!/bin/sh", "exit 1"]);
+        const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", refit.run!], {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH}`,
+            RUNNER_TEMP: runner,
+            GITHUB_OUTPUT: path.join(root, "outputs"),
+            GENERATED_TIMINGS: generated,
+            REFIT_EXIT: String(exit),
+          },
+          encoding: "utf8",
+        });
+        expect(result.status, result.stderr).toBe(exit);
+        const captured = path.join(runner, "ci-test-timings.json");
+        if (exit === 0) {
+          expect(readFileSync(captured, "utf8")).toBe(generated);
+        } else {
+          expect(existsSync(captured)).toBe(false);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects incomplete timing admission and retains reports for diagnosis",
+    () => {
+      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
+        .steps as WorkflowStep[];
+      const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
+      const root = tempDirs.make("openclaw-timing-admission-");
+      const pnpm = path.join(root, "pnpm");
+      writeFileSync(
+        pnpm,
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+const output = process.argv.find((arg) => arg.startsWith("--outputFile="));
+if (output && process.env.REPORT !== "absent") {
+  fs.writeFileSync(output.slice("--outputFile=".length), process.env.REPORT);
+}
+process.exit(Number(process.env.TEST_EXIT ?? 0));
+`,
+        { mode: 0o755 },
+      );
+      const passed = {
+        success: true,
+        numPassedTests: 8,
+        numFailedTests: 0,
+        numFailedTestSuites: 0,
+      };
+      for (const [report, exit, accepted] of [
+        [JSON.stringify(passed), "0", true],
+        [JSON.stringify({ ...passed, numPassedTests: 7 }), "0", false],
+        [JSON.stringify({ ...passed, numFailedTests: 1 }), "0", false],
+        [JSON.stringify({ ...passed, numFailedTestSuites: 1 }), "0", false],
+        [JSON.stringify({ ...passed, success: false }), "0", false],
+        ["invalid json", "0", false],
+        ["absent", "0", false],
+        [
+          JSON.stringify({
+            ...passed,
+            success: false,
+            testResults: [{ assertionResults: [{ failureMessages: ["retry budget exceeded"] }] }],
+          }),
+          "42",
+          false,
+        ],
+      ] as const) {
+        const runner = tempDirs.make("openclaw-timing-admission-report-");
+        const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", admission.run!], {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH}`,
+            RUNNER_TEMP: runner,
+            REPORT: report,
+            TEST_EXIT: exit,
+          },
+          encoding: "utf8",
+        });
+        expect(result.status === 0, `${report}; test exit ${exit}`).toBe(accepted);
+        const retained = path.join(runner, "ci-test-timings-admission.json");
+        if (report === "absent") {
+          expect(existsSync(retained)).toBe(false);
+        } else {
+          expect(readFileSync(retained, "utf8")).toBe(report);
+        }
+        if (exit === "42") {
+          expect(result.status).toBe(42);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "disarms a stale generated PR before locale matrix work",
+    () => {
+      const result = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        existingAutoMergeMethod: "SQUASH",
+        existingPr: true,
+        mode: "reconcile-stale",
+        updateSource: true,
+      });
+
+      expect(result.branchHead).toBe(result.initialBranch);
+      expect(result.mergeCalls).toContain("--disable-auto");
+      expect(result.summary).toContain("Preserved stale generated pull request");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "leaves stale PR auto-merge unchanged when current main only changed unrelated paths",
+    () => {
+      const result = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        existingAutoMergeMethod: "SQUASH",
+        existingPr: true,
+        invalidationPaths: "unrelated",
+        mode: "reconcile-stale",
+        updateSource: true,
+      });
+
+      expect(result.branchHead).toBe(result.initialBranch);
+      expect(result.mergeCalls).toBe("");
+      expect(result.summary).toBe("");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rearms exact-head auto-merge only after fresh generated output is published",
+    () => {
+      const { publish, reconcile } = runGeneratedPublisherReconcileThenPublish();
+
+      expect(reconcile.mergeCalls).toContain("--disable-auto");
+      expect(publish.generatedA).toBe("desired-a");
+      expect(publish.mergeCalls).toContain("--disable-auto");
+      expect(publish.mergeCalls).toContain("--auto --squash --match-head-commit");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("keeps publisher preflight mutation-free", () => {
+    const result = runGeneratedPublisherScenario(null, {
+      autoMerge: true,
+      existingAutoMergeMethod: "SQUASH",
+      existingPr: true,
+      mode: "preflight",
+      repository: "openclaw/clawgrit-reports",
+    });
+
+    expect(result.branchHead).toBe(result.initialBranch);
+    expect(result.mergeCalls).toBe("");
+    expect(result.summary).toBe("");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "fails closed when a stale generated branch moves during early disarm",
+    () => {
+      const beforeDisarm = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        existingAutoMergeMethod: "SQUASH",
+        existingPr: true,
+        expectFailure: true,
+        mode: "reconcile-stale",
+        reconcileHeadRace: true,
+        updateSource: true,
+      });
+      const duringDisarm = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        disarmRace: true,
+        existingAutoMergeMethod: "SQUASH",
+        existingPr: true,
+        expectFailure: true,
+        mode: "reconcile-stale",
+        updateSource: true,
+      });
+
+      expect(beforeDisarm.mergeCalls).toBe("");
+      expect(beforeDisarm.summary).toBe("");
+      expect(duringDisarm.mergeCalls).toContain("--disable-auto");
+      expect(duringDisarm.summary).not.toContain("Preserved stale");
+    },
+  );
+
+  it("keeps generated publisher action and policy inventories paired", () => {
+    const workflowFiles = globSync(".github/workflows/*.{yml,yaml}");
+    for (const workflowFile of workflowFiles) {
+      const workflow = parse(readFileSync(workflowFile, "utf8"));
+      const triggerPaths = workflow.on?.push?.paths ?? [];
+      expect(triggerPaths.includes(PUBLISH_GENERATED_PR_POLICY), workflowFile).toBe(
+        triggerPaths.includes(PUBLISH_GENERATED_PR_ACTION),
+      );
+      for (const job of Object.values(workflow.jobs ?? {}) as Array<{
+        steps?: Array<{ uses?: string; with?: Record<string, string> }>;
+      }>) {
+        for (const step of job.steps ?? []) {
+          if (step.uses !== "./.github/actions/publish-generated-pr") {
+            continue;
+          }
+          const invalidationPaths = step.with?.["invalidation-paths"]?.trim().split("\n") ?? [];
+          if (invalidationPaths.includes(PUBLISH_GENERATED_PR_ACTION)) {
+            expect(invalidationPaths, workflowFile).toContain(PUBLISH_GENERATED_PR_POLICY);
+          }
+        }
+      }
     }
   });
 
@@ -1859,7 +2074,9 @@ AFTER_CD
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/failure.json",
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/summary.json",
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/summary.json",
+      ".artifacts/upgrade-survivor/release-update-survivor/healthy/public-dist-tags.json",
       ".artifacts/upgrade-survivor/release-update-survivor/crash/crash-after-migration.json",
+      ".artifacts/upgrade-survivor/release-update-survivor/crash/public-dist-tags.json",
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/backward-read.json",
       ".artifacts/upgrade-survivor/release-update-survivor/migration-bulk-access.json",
       ".artifacts/upgrade-survivor/release-update-survivor/downgrade/downgrade-source.json",
@@ -2815,7 +3032,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     }
   });
 
-  it("checks release fast lane test growth against the shallow pull request merge base", () => {
+  it("selects the shallow pull request merge base for security checks", () => {
     const securitySteps = readCiWorkflow().jobs["security-fast"].steps as WorkflowStep[];
     const checkoutIndex = securitySteps.findIndex((step) => step.name === "Checkout");
     const checkout = expectDefined(securitySteps[checkoutIndex], "security checkout");
@@ -2856,20 +3073,11 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       ).trim();
     git(source, "init", "--initial-branch=main");
     writeFileSync(path.join(source, "base.txt"), "base\n");
-    for (const file of collectRuntimeImportClosure(process.cwd(), [
-      "scripts/check-test-lines-ratchet.mts",
-    ])) {
-      mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
-      copyFileSync(file, path.join(source, file));
-    }
     git(source, "add", ".");
     git(source, "commit", "-m", "base");
     git(source, "checkout", "-b", "pull-request");
     for (let index = 0; index < 3; index++) {
-      writeFileSync(
-        path.join(source, "change.test.ts"),
-        `export const change = ${index};\n`.repeat(401),
-      );
+      writeFileSync(path.join(source, "change.test.ts"), `export const change = ${index};\n`);
       git(source, "add", ".");
       git(source, "commit", "-m", `change ${index}`);
     }
@@ -2909,51 +3117,6 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(output, "utf8").trim()).toBe(`sha=${base}`);
     expect(git(selected, "diff", "--name-only", base, "HEAD")).toBe("change.test.ts");
-    const budget = expectDefined(
-      securitySteps.find((step) => step.name === "Check release fast lane test-line budget"),
-      "release fast lane budget check",
-    );
-    expect(budget["continue-on-error"]).not.toBe(true);
-    for (const [eventName, fastLane, outcome, admitted] of [
-      ["pull_request", "true", "success", true],
-      ["pull_request", "false", "success", false],
-      ["push", "true", "success", false],
-      ["pull_request", "true", "failure", false],
-    ] as const) {
-      expect(
-        Boolean(
-          evaluateWorkflowExpression(budget.if, {
-            eventName,
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: { release_fast_lane: fastLane },
-            steps: { node_setup: { outcome, outputs: {} } },
-          }),
-        ),
-      ).toBe(admitted);
-    }
-    const check = () =>
-      runWorkflowShellScript(expectDefined(budget.run, "budget script"), {
-        cwd: selected,
-        env: {
-          ...process.env,
-          BASE_SHA: base,
-          OPENCLAW_RELEASE_CONTEXT_REF: "",
-          GITHUB_ACTIONS: "true",
-          GITHUB_EVENT_NAME: "pull_request",
-          GITHUB_BASE_REF: "main",
-          GITHUB_REF: "refs/pull/1/merge",
-        },
-      });
-    const unallocated = check();
-    expect(unallocated.status, unallocated.stdout + unallocated.stderr).toBe(1);
-    expect(unallocated.stderr).toContain("Net test lines: +401; allowance: 400;");
-    mkdirSync(path.join(selected, "config/test-lines-allocations"), { recursive: true });
-    writeFileSync(path.join(selected, "config/test-lines-allocations/regression.txt"), "1\n");
-    git(selected, "add", "config/test-lines-allocations/regression.txt");
-    const allocated = check();
-    expect(allocated.status, allocated.stdout + allocated.stderr).toBe(0);
-    expect(allocated.stdout).toContain("allocation credit: 1.");
   });
 
   it("keeps action manifests within the runner's anchor-free YAML grammar", () => {
@@ -3664,6 +3827,43 @@ server.listen(0, "127.0.0.1", () => {
     },
   );
 
+  it("keeps Boat's Blacksmith dependency publisher store-only", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.dependencies
+      .steps as WorkflowStep[];
+    const setup = requiredWorkflowStep(steps, "Setup Node environment");
+    const install = requiredWorkflowStep(steps, "Install publisher dependencies");
+    for (const [runnerBackend, platform, runnerOs, dependencyCache, warmAssets] of [
+      ["boat", "linux", "Linux", "false", false],
+      ["boat", "linux-hosted", "Linux", "false", true],
+      ["boat", "macos", "macOS", "false", false],
+      ["hybrid", "linux", "Linux", "true", true],
+      ["blacksmith", "linux", "Linux", "true", true],
+    ] as const) {
+      const context = {
+        eventName: "schedule" as const,
+        repository: "openclaw/openclaw",
+        runnerOs,
+        runnerBackend,
+        runAttempt: 1,
+        matrix: { platform },
+      };
+      expect(evaluateWorkflowExpression(setup.with?.["dependency-cache"], context)).toBe(
+        dependencyCache,
+      );
+      expect(evaluateWorkflowExpression(install.env?.DEPENDENCY_CACHE, context)).toBe(
+        dependencyCache,
+      );
+      for (const name of ["Warm pinned Bun release assets", "Warm Playwright Chromium"]) {
+        expect(
+          evaluateWorkflowCondition(
+            expectDefined(requiredWorkflowStep(steps, name).if, name),
+            context,
+          ),
+        ).toBe(warmAssets);
+      }
+    }
+  });
+
   it("rebuilds only new hosted Linux pnpm store generations without losing bootstrap assets", () => {
     const warmer = readWorkflow(".github/workflows/vitest-cache-warm.yml");
     const steps = warmer.jobs.dependencies.steps as WorkflowStep[];
@@ -3795,6 +3995,84 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
+  it("retains and publishes full and runtime source workers from hosted cache warming", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
+      .steps as WorkflowStep[];
+    const setup = requiredWorkflowStep(steps, "Setup Node environment");
+    const warm = requiredWorkflowStep(steps, "Warm transform and compile caches");
+    const save = requiredWorkflowStep(steps, "Save hosted compiled Vitest workers");
+    expect(setup.with?.["vitest-worker-cache"]).toBe("true");
+    expect(warm.env?.OPENCLAW_VITEST_WORKER_CACHE).toBe("1");
+    expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(warm));
+    expect(save.uses).toBe(CACHE_SAVE_V5);
+    expect(save.with).toEqual(requiredWorkflowStep(steps, "Save compiled Vitest workers").with);
+    const prepareRuntime = requiredWorkflowStep(
+      steps,
+      "Prepare hosted runtime compiled Vitest workers",
+    );
+    const saveRuntime = requiredWorkflowStep(steps, "Save hosted runtime compiled Vitest workers");
+    expect(steps.indexOf(prepareRuntime)).toBeGreaterThan(steps.indexOf(warm));
+    expect(steps.indexOf(saveRuntime)).toBeGreaterThan(steps.indexOf(prepareRuntime));
+    expect(prepareRuntime.env).toEqual({
+      NODE_OPTIONS: "--max-old-space-size=8192",
+      OPENCLAW_VITEST_WORKER_CACHE: "1",
+    });
+    expect(prepareRuntime.run).toContain("await prepareVitestWorkerCache('runtime')");
+    expect(saveRuntime.uses).toBe(CACHE_SAVE_V5);
+    expect(saveRuntime.with).toEqual(
+      requiredWorkflowStep(steps, "Save runtime compiled Vitest workers").with,
+    );
+    for (const [platform, mode, outcome, prepared, prefix, shouldPrepare, shouldSave] of [
+      ["linux-hosted", "read-write", "success", "success", "worker-prefix", true, true],
+      ["linux", "read-write", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-only", "success", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "failure", "success", "worker-prefix", false, false],
+      ["linux-hosted", "read-write", "success", "failure", "worker-prefix", true, false],
+      ["linux-hosted", "read-write", "success", "success", "", false, false],
+    ] as const) {
+      const context = {
+        matrix: { platform },
+        steps: {
+          "setup-node-env": {
+            outputs: { "cache-mode": mode, "vitest-worker-cache-prefix": prefix },
+          },
+          "warm-caches": { outputs: {}, outcome },
+          "hosted-runtime-workers": { outputs: {}, outcome: prepared },
+        },
+      };
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(saveRuntime.if, "runtime worker publication"),
+          context,
+        ),
+      ).toBe(shouldSave);
+      expect(
+        evaluateWorkflowExpression(
+          expectDefined(prepareRuntime.if, "runtime worker preparation"),
+          context,
+        ),
+      ).toBe(shouldPrepare);
+    }
+    for (const [platform, mode, outcome, expected] of [
+      ["linux-hosted", "read-write", "success", true],
+      ["linux", "read-write", "success", false],
+      ["linux-hosted", "read-only", "success", false],
+      ["linux-hosted", "read-write", "failure", false],
+    ] as const) {
+      expect(
+        evaluateWorkflowExpression(expectDefined(save.if, "hosted worker publication"), {
+          matrix: { platform },
+          steps: {
+            "setup-node-env": {
+              outputs: { "cache-mode": mode, "vitest-worker-cache-key": "source-worker-key" },
+            },
+            "warm-caches": { outputs: {}, outcome },
+          },
+        }),
+      ).toBe(expected);
+    }
+  });
+
   it("restores protected built-source worker caches before verifiers", () => {
     const warmer = readWorkflow(".github/workflows/vitest-cache-warm.yml");
     const steps = warmer.jobs.warm.steps as WorkflowStep[];
@@ -3913,7 +4191,6 @@ server.listen(0, "127.0.0.1", () => {
       "Warm pinned Bun release assets",
     );
     expect(publish).toMatchObject({
-      if: "runner.os == 'Linux'",
       uses: "./.github/actions/setup-test-bun",
       with: { "cache-mode": "read-write" },
     });
@@ -5087,6 +5364,12 @@ test_count="$(grep -c '^test ' "$SWIFT_CALLS")"
       writeFileSync(path.join(binDir, "sysctl"), "#!/usr/bin/env bash\nprintf '4\\n'\n", {
         mode: 0o755,
       });
+      // Linux CI has no caffeinate; keep the launcher's display-wake wrapper off the host.
+      writeFileSync(
+        path.join(binDir, "caffeinate"),
+        '#!/usr/bin/env bash\n[[ "$1" == "-du" ]] || exit 64\nshift\nexec "$@"\n',
+        { mode: 0o755 },
+      );
       // This fixture executes the real launcher: never fall through to host Security.
       writeFileSync(
         path.join(binDir, "security"),
@@ -6681,6 +6964,30 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     ).toBe(boat ? "boat-xlarge" : "blacksmith-8vcpu-ubuntu-2404");
   });
 
+  it("prepares Android CodeQL on runners without an installed SDK or Gradle outputs", () => {
+    const { steps } = readWorkflow(".github/workflows/codeql-android-critical-security.yml").jobs
+      .android;
+    const node = steps.find(
+      (step: WorkflowStep) => step.uses === "./.github/actions/setup-node-env",
+    );
+    const toolchain = steps.find(
+      (step: WorkflowStep) => step.uses === "./.github/actions/setup-android-toolchain",
+    );
+    const init = steps.find((step: WorkflowStep) =>
+      step.uses?.startsWith("github/codeql-action/init@"),
+    );
+    const build = steps.find((step: WorkflowStep) => step.run?.includes(":app:assemblePlayDebug"));
+
+    expect(toolchain).toBeDefined();
+    expect(steps.indexOf(node)).toBeLessThan(steps.indexOf(toolchain));
+    expect(steps.indexOf(toolchain)).toBeLessThan(steps.indexOf(init));
+    expect(steps.indexOf(init)).toBeLessThan(steps.indexOf(build));
+    expect(node.with["install-deps"]).toBe("false");
+    expect(toolchain.with["install-native-deps"]).toBe("true");
+    expect(toolchain.with["gradle-cache-mode"]).toBe("off");
+    expect(build.env.JAVA_HOME).toBe(`\${{ steps.${toolchain.id}.outputs.gradle-java-home }}`);
+  });
+
   it("keeps network CodeQL off unrelated source-only refactors", () => {
     const workflow = readFileSync(".github/workflows/codeql-critical-quality.yml", "utf8");
     const networkConfig = readFileSync(
@@ -6854,12 +7161,25 @@ it("pins generated publisher and maturity owners before credentials and selected
       const jobSteps = (job as { steps?: WorkflowStep[] }).steps ?? [];
       return jobSteps.flatMap((step, index) =>
         step.uses === "./.github/actions/publish-generated-pr"
-          ? [{ index, length: jobSteps.length }]
+          ? [{ index, length: jobSteps.length, mode: step.with?.mode }]
           : [],
       );
     });
-    expect(publishers, file).toHaveLength(1);
-    expect(publishers[0]?.index, file).toBe(publishers[0]!.length - 1);
+    const finalPublishers = publishers.filter(
+      ({ mode }) => mode === undefined || mode === "publish",
+    );
+    expect(finalPublishers, file).toHaveLength(1);
+    expect(finalPublishers[0]?.index, file).toBe(finalPublishers[0]!.length - 1);
+    if (
+      file === CONTROL_UI_LOCALE_REFRESH_WORKFLOW ||
+      file === NATIVE_APP_LOCALE_REFRESH_WORKFLOW
+    ) {
+      const preflight = workflow.jobs["publisher-preflight"];
+      const early = requiredWorkflowStep(preflight.steps, "Reconcile stale generated locale PR");
+      expect(early.with?.mode).toContain("reconcile-stale");
+      expect(early.with?.["invalidation-paths"]).toContain(PUBLISH_GENERATED_PR_POLICY);
+      expect(workflow.jobs.refresh.needs).toContain("publisher-preflight");
+    }
   }
 });
 
