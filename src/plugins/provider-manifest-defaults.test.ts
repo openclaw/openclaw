@@ -244,7 +244,7 @@ describe("manifest profile default source", () => {
                 id: "model",
                 api: "openai-completions",
                 baseUrl: "https://models.example/v1",
-                compat,
+                compat: { ...compat, supportsStore: false },
               }),
             },
           ],
@@ -258,6 +258,11 @@ describe("manifest profile default source", () => {
       received.metadataProfileDefaultBindings!,
     );
     const metadata = restorePluginMetadataSnapshot(received.pluginMetadataSnapshot);
+    // An aliased target can be restored again after the shared metadata payload is frozen.
+    restoreProfileDefaultBindings(
+      received.profileDefaultSources!,
+      received.metadataProfileDefaultBindings!,
+    );
     restoreProfileDefaultBindings(
       received.profileDefaultSources!,
       received.configuredProfileDefaultBindings!,

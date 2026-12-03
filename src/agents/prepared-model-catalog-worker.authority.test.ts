@@ -319,7 +319,7 @@ it("keeps configured target bindings through auth refresh and metadata reuse", a
           id: "model",
           api: "openai-completions",
           baseUrl: "https://models.example/v1",
-          compat,
+          compat: { ...compat, supportsStore: false },
         }),
       },
     ],
