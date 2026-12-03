@@ -27,6 +27,9 @@ export type GitHubPublicationPreparation = {
 const identityNextAction =
   "Reconnect My GitHub, the shared agent account, or the agent’s own account in Settings → Profile → GitHub accounts, then request publication again.";
 
+/** The local Git cannot read attribute paths the publication snapshot verifies. */
+export class GitHubPublicationGitVersionError extends Error {}
+
 /** An owner observed a definitive outcome; an unavailable probe is not this failure. */
 export class GitHubPublicationKnownFailure extends Error {
   constructor(
@@ -306,6 +309,12 @@ export function resolveGitHubPublicationFailure(error: unknown): PublicationFail
     return {
       code: "unavailable",
       nextAction: `${error.message} Retry after the Gateway and GitHub are available.`,
+    };
+  }
+  if (error instanceof GitHubPublicationGitVersionError) {
+    return {
+      code: "unavailable",
+      nextAction: `${error.message} Upgrade Git on the host that publishes this session, then retry the same request.`,
     };
   }
   if (error instanceof GitHubPublicationKnownFailure) {
