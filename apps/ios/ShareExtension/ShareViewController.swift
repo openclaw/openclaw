@@ -124,7 +124,7 @@ final class ShareViewController: UIViewController {
     /// The sheet sends to the agent's main chat unless the person picks another session.
     private func configureDestination(config: ShareGatewayRelayConfig?, addressed: IOSShareSuggestion?) {
         guard let homeKey = addressed?.contact.sessionKey ?? config?.sessionKey else {
-            self.composeView.setRecipient(name: "OpenClaw", avatar: nil)
+            self.composeView.setRecipient(.app)
             self.composeView.setDestinations([], selectedKey: nil)
             return
         }
@@ -136,9 +136,10 @@ final class ShareViewController: UIViewController {
         let contact = addressed?.contact ?? config?.contact.flatMap { contact in
             ShareDestinationPlan.agentID(of: contact.sessionKey) == self.homeAgentID ? contact : nil
         }
-        let name = contact?.name ?? recentAgent?.agentName ?? "OpenClaw"
-        let avatarData = contact?.avatar ?? recentAgent?.agentAvatar
-        self.composeView.setRecipient(name: name, avatar: avatarData.flatMap(UIImage.init(data:)))
+        self.composeView.setRecipient(ShareRecipientLook.resolve(
+            contactName: contact?.name,
+            contactAvatar: contact?.avatar,
+            recent: recentAgent))
         self.composeView.setDestinations(
             ShareDestinationPlan.choices(homeKey: homeKey, recent: recent),
             selectedKey: homeKey)

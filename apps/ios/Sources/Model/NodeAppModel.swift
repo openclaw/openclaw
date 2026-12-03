@@ -5397,13 +5397,47 @@ extension NodeAppModel {
               GatewayStableIdentifier.matches(relay.gatewayStableID, gatewayID)
         else { return }
         let agentID = Self.trimmedOrNil(agentID)
+        let look = agentID.map { self.shareAgentLook(for: $0) }
         ShareGatewayRelaySettings.saveRecentDestinations(ShareRecentDestinations(
             gatewayStableID: relay.gatewayStableID,
             homeSessionKey: mainSessionKey,
             agentID: agentID,
             agentName: agentID.map { self.chatAgentDisplayName(for: $0) },
-            agentAvatar: agentID.flatMap { self.agentAvatarImage(for: $0) }.flatMap(Self.shareAvatarData),
+            agentAvatar: look?.avatar,
+            agentBadge: look?.badge,
             sessions: Self.shareRecentSessions(from: entries, mainSessionKey: mainSessionKey, agentID: agentID)))
+    }
+
+    /// The share sheet draws the agent as the app does: its avatar image, or the emoji or initials
+    /// once the app knows there is no image. Before that, neither, and the sheet shows the app.
+    private func shareAgentLook(for agentID: String) -> (avatar: Data?, badge: String?) {
+        if let image = self.agentAvatarImage(for: agentID) {
+            return (Self.shareAvatarData(image), nil)
+        }
+        guard self.knowsAgentAvatar(for: agentID) else { return (nil, nil) }
+        let agent = self.displayAgents.first { $0.id == agentID }
+        let badge = AgentIdentityPresentation.badge(
+            avatarText: agent?.identity?["emoji"]?.value as? String,
+            displayName: self.chatAgentDisplayName(for: agentID))
+        return (nil, badge)
+    }
+
+    /// Avatars resolve after the session list; refresh the agent in the saved list when they do.
+    func refreshShareRecentAgentLook() {
+        guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              let saved = ShareGatewayRelaySettings.loadRecentDestinations(gatewayStableID: relay.gatewayStableID),
+              let agentID = saved.agentID
+        else { return }
+        let look = self.shareAgentLook(for: agentID)
+        guard look.avatar != saved.agentAvatar || look.badge != saved.agentBadge else { return }
+        ShareGatewayRelaySettings.saveRecentDestinations(ShareRecentDestinations(
+            gatewayStableID: saved.gatewayStableID,
+            homeSessionKey: saved.homeSessionKey,
+            agentID: agentID,
+            agentName: self.chatAgentDisplayName(for: agentID),
+            agentAvatar: look.avatar,
+            agentBadge: look.badge,
+            sessions: saved.sessions))
     }
 
     static func shareRecentSessions(

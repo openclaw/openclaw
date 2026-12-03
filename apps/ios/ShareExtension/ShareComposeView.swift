@@ -16,7 +16,6 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         static let headerHeight: CGFloat = 64
         static let closeSize: CGFloat = 44
         static let avatarSize: CGFloat = 28
-        static let badgeSize: CGFloat = 14
         static let cardRadius: CGFloat = 26
         static let rowHeight: CGFloat = 52
         static let chipHeight: CGFloat = 32
@@ -40,7 +39,8 @@ final class ShareComposeView: UIView, UITextViewDelegate {
 
     private let closeButton = UIButton(configuration: .glass())
     private let avatarView = UIImageView()
-    private let badgeView = UIImageView()
+    private let badgeLabel = UILabel()
+    private var showsAppMark = true
     private let nameLabel = UILabel()
     private let card = UIView()
     private let toLabel = UILabel()
@@ -100,21 +100,43 @@ final class ShareComposeView: UIView, UITextViewDelegate {
 
     // MARK: - Content
 
-    func setRecipient(name: String, avatar: UIImage?) {
-        self.nameLabel.text = name
-        if let avatar {
-            self.avatarView.image = avatar
+    func setRecipient(_ look: ShareRecipientLook) {
+        var look = look
+        if case let .avatar(_, data) = look, UIImage(data: data) == nil {
+            // An unreadable image is not the agent's avatar: the app stands in, never the app's icon with the agent's
+            // name.
+            look = .app
+        }
+        let name: String
+        self.badgeLabel.isHidden = true
+        switch look {
+        case let .avatar(agentName, data):
+            name = agentName
+            self.showsAppMark = false
+            self.avatarView.image = UIImage(data: data)
+            self.avatarView.backgroundColor = nil
             self.avatarView.layer.cornerRadius = Metric.avatarSize / 2
             self.avatarView.layer.borderWidth = 0
-            self.badgeView.isHidden = false
-        } else {
-            // Without an agent avatar, show the app icon alone instead of a badge of itself.
+        case let .badge(agentName, text):
+            // The same emoji or initials the app draws for an agent without an image.
+            name = agentName
+            self.showsAppMark = false
+            self.avatarView.image = nil
+            self.avatarView.backgroundColor = OpenClawIOSBrand.raisedSurface
+            self.avatarView.layer.cornerRadius = Metric.avatarSize / 2
+            self.avatarView.layer.borderWidth = 1
+            self.badgeLabel.text = text
+            self.badgeLabel.isHidden = false
+        case .app:
+            name = "OpenClaw"
+            self.showsAppMark = true
             self.avatarView.image = UIImage(named: "ShareAppMark")
+            self.avatarView.backgroundColor = nil
             self.avatarView.layer.cornerRadius = 6.5
             self.avatarView.layer.borderWidth = 0.5
-            self.avatarView.layer.borderColor = ShareColor.imageStroke.cgColor
-            self.badgeView.isHidden = true
         }
+        self.refreshLayerColors()
+        self.nameLabel.text = name
         self.placeholderLabel.text = String(
             format: NSLocalizedString("Message %@", comment: "Share extension message placeholder naming the agent"),
             name)
@@ -502,12 +524,14 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         self.avatarView.clipsToBounds = true
         self.avatarView.layer.cornerCurve = .continuous
         self.avatarView.isAccessibilityElement = false
-        self.badgeView.image = UIImage(named: "ShareAppMark")
-        self.badgeView.clipsToBounds = true
-        self.badgeView.layer.cornerRadius = 4
-        self.badgeView.layer.cornerCurve = .continuous
-        self.badgeView.layer.borderWidth = 1.5
-        self.badgeView.layer.borderColor = OpenClawIOSBrand.canvas.cgColor
+        self.badgeLabel.font = ShareType.badge
+        self.badgeLabel.adjustsFontForContentSizeCategory = false
+        self.badgeLabel.textColor = ShareColor.strongText
+        self.badgeLabel.textAlignment = .center
+        self.badgeLabel.adjustsFontSizeToFitWidth = true
+        self.badgeLabel.minimumScaleFactor = 0.65
+        self.badgeLabel.isAccessibilityElement = false
+        self.badgeLabel.isHidden = true
         self.nameLabel.font = ShareType.title
         self.nameLabel.adjustsFontForContentSizeCategory = true
         self.nameLabel.textColor = ShareColor.strongText
@@ -700,7 +724,7 @@ final class ShareComposeView: UIView, UITextViewDelegate {
     private func avatarHolder() -> UIView {
         let holder = UIView()
         holder.translatesAutoresizingMaskIntoConstraints = false
-        for view in [self.avatarView, self.badgeView] {
+        for view in [self.avatarView, self.badgeLabel] {
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
         }
@@ -711,10 +735,9 @@ final class ShareComposeView: UIView, UITextViewDelegate {
             self.avatarView.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
             self.avatarView.widthAnchor.constraint(equalToConstant: Metric.avatarSize),
             self.avatarView.heightAnchor.constraint(equalToConstant: Metric.avatarSize),
-            self.badgeView.widthAnchor.constraint(equalToConstant: Metric.badgeSize),
-            self.badgeView.heightAnchor.constraint(equalToConstant: Metric.badgeSize),
-            self.badgeView.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: 4),
-            self.badgeView.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: 3),
+            self.badgeLabel.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
+            self.badgeLabel.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
+            self.badgeLabel.widthAnchor.constraint(equalToConstant: Metric.avatarSize - 6),
         ])
         return holder
     }
@@ -722,8 +745,8 @@ final class ShareComposeView: UIView, UITextViewDelegate {
     /// Layer colors do not update for light and dark mode on their own.
     private func refreshLayerColors() {
         self.card.layer.borderColor = OpenClawIOSBrand.border.cgColor
-        self.badgeView.layer.borderColor = OpenClawIOSBrand.canvas.cgColor
-        self.avatarView.layer.borderColor = ShareColor.imageStroke.cgColor
+        self.avatarView.layer.borderColor = (self.showsAppMark ? ShareColor.imageStroke : OpenClawIOSBrand.border)
+            .cgColor
         for view in self.attachmentHost.subviews {
             self.refreshBorders(in: view)
         }

@@ -7,6 +7,29 @@ struct ShareDestinationChoice: Equatable {
     let title: String
 }
 
+/// How the sheet's title shows who receives the share. The app's icon never stands in for the
+/// agent: without the agent's avatar the title names the app instead.
+enum ShareRecipientLook: Equatable {
+    case avatar(name: String, image: Data)
+    case badge(name: String, text: String)
+    case app
+
+    static func resolve(
+        contactName: String?,
+        contactAvatar: Data?,
+        recent: ShareRecentDestinations?) -> ShareRecipientLook
+    {
+        guard let name = (contactName ?? recent?.agentName)?.trimmedNonEmpty else { return .app }
+        if let image = contactAvatar ?? recent?.agentAvatar {
+            return .avatar(name: name, image: image)
+        }
+        if let badge = recent?.agentBadge?.trimmedNonEmpty {
+            return .badge(name: name, text: badge)
+        }
+        return .app
+    }
+}
+
 /// Which conversations the sheet offers, in a fixed order: the agent's main chat first,
 /// then the sessions the app saw most recently for the same agent.
 enum ShareDestinationPlan {

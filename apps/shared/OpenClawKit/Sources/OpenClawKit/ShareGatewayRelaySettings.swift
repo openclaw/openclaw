@@ -35,6 +35,9 @@ public struct ShareRecentDestinations: Codable, Sendable, Equatable {
     public let agentID: String?
     public let agentName: String?
     public let agentAvatar: Data?
+    /// The emoji or initials the app draws when the agent has no avatar image; nil until the
+    /// app knows the image is missing, so the sheet never shows initials for an agent with a portrait.
+    public let agentBadge: String?
     public let sessions: [ShareRecentSession]
 
     public init(
@@ -43,6 +46,7 @@ public struct ShareRecentDestinations: Codable, Sendable, Equatable {
         agentID: String?,
         agentName: String?,
         agentAvatar: Data?,
+        agentBadge: String? = nil,
         sessions: [ShareRecentSession])
     {
         self.gatewayStableID = gatewayStableID
@@ -50,6 +54,7 @@ public struct ShareRecentDestinations: Codable, Sendable, Equatable {
         self.agentID = agentID
         self.agentName = agentName
         self.agentAvatar = agentAvatar
+        self.agentBadge = agentBadge
         self.sessions = sessions
     }
 }

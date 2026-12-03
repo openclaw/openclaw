@@ -27,6 +27,11 @@ enum ShareType {
         self.make(.body, weight: 400, size: 13, relativeTo: .footnote)
     }
 
+    /// The app's avatar badge face (`OpenClawType.caption2Bold`), fixed so it fits the 28 pt circle.
+    static var badge: UIFont {
+        self.make(.display, weight: 750, size: 11, relativeTo: .caption2, scales: false)
+    }
+
     private enum Family { case display, body }
 
     private enum PostScriptName {
@@ -41,7 +46,8 @@ enum ShareType {
         _ family: Family,
         weight: CGFloat,
         size: CGFloat,
-        relativeTo style: UIFont.TextStyle) -> UIFont
+        relativeTo style: UIFont.TextStyle,
+        scales: Bool = true) -> UIFont
     {
         let name = family == .display ? PostScriptName.display : PostScriptName.body
         let metrics = UIFontMetrics(forTextStyle: style)
@@ -56,6 +62,7 @@ enum ShareType {
             .name: name,
             kCTFontVariationAttribute as UIFontDescriptor.AttributeName: variations,
         ])
-        return metrics.scaledFont(for: UIFont(descriptor: descriptor, size: size))
+        let font = UIFont(descriptor: descriptor, size: size)
+        return scales ? metrics.scaledFont(for: font) : font
     }
 }

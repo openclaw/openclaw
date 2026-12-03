@@ -8,6 +8,8 @@ struct ShareDestinationTests {
     private func recent(
         agentID: String? = "molty",
         home: String? = nil,
+        avatar: Data? = nil,
+        badge: String? = nil,
         _ sessions: [(String, String)]) -> ShareRecentDestinations
     {
         ShareRecentDestinations(
@@ -15,7 +17,8 @@ struct ShareDestinationTests {
             homeSessionKey: home,
             agentID: agentID,
             agentName: "Molty",
-            agentAvatar: nil,
+            agentAvatar: avatar,
+            agentBadge: badge,
             sessions: sessions.map { ShareRecentSession(sessionKey: $0.0, title: $0.1, updatedAtMs: nil) })
     }
 
@@ -61,6 +64,19 @@ struct ShareDestinationTests {
             "agent:molty:ios-6f0e1c2a-0000-4000-8000-000000000001")
         #expect(ShareDestinationPlan.newSessionKey(agentID: nil, id: id) ==
             "ios-6f0e1c2a-0000-4000-8000-000000000001")
+    }
+
+    @Test func `the title shows the agent only with its own avatar`() {
+        let image = Data([1, 2, 3])
+        #expect(ShareRecipientLook.resolve(contactName: nil, contactAvatar: nil, recent: self.recent(avatar: image, []))
+            == .avatar(name: "Molty", image: image))
+        #expect(ShareRecipientLook.resolve(contactName: nil, contactAvatar: nil, recent: self.recent(badge: "🦞", []))
+            == .badge(name: "Molty", text: "🦞"))
+        // A known name without an avatar names the app, never the agent next to the app's icon.
+        #expect(ShareRecipientLook.resolve(contactName: "Molty", contactAvatar: nil, recent: nil) == .app)
+        #expect(ShareRecipientLook.resolve(contactName: nil, contactAvatar: nil, recent: self.recent([])) == .app)
+        #expect(ShareRecipientLook.resolve(contactName: "Pacino", contactAvatar: image, recent: nil)
+            == .avatar(name: "Pacino", image: image))
     }
 
     @Test func `delivers to the saved route only from Home`() {
