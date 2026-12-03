@@ -1,0 +1,71 @@
+/* @vitest-environment jsdom */
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
+import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
+import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import { showMentionInviteDialog } from "./mention-invite-dialog.tsx";
+
+const createInvite = vi.hoisted(() => vi.fn());
+vi.mock("../../pages/access/invites.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../pages/access/invites.ts")>()),
+  createInvite,
+}));
+
+let endFeature = () => {};
+beforeEach(() => {
+  endFeature = startOpenClawIdFeatureLifetime();
+  vi.stubGlobal("indexedDB", new IDBFactory());
+});
+afterEach(() => {
+  cleanupSolid();
+  endFeature();
+  vi.unstubAllGlobals();
+});
+
+it("creates an administrator invite after confirmation and resolves the invitee", async () => {
+  const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
+  const link = {
+    linked: true,
+    clawId: "claw-1",
+    ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
+    roles: [
+      { name: "admin", requiresSandbox: false, defined: true, sessions: "write", admin: true },
+    ],
+  };
+  const client = {
+    request: vi.fn(async () => ({ link })),
+  } as unknown as GatewayBrowserClient;
+  createInvite.mockResolvedValue({
+    email: "dana@example.test",
+    url: "https://claw.example.test/join#secret",
+    expiresAt: 1,
+    profileId: "placeholder-dana",
+  });
+  const dana = { profileId: "placeholder-dana", displayName: "dana@example.test", online: false };
+  const resolvePerson = vi.fn(async () => dana);
+  const done = showMentionInviteDialog({ client, email: "dana@example.test", resolvePerson });
+  const button = (label: string) =>
+    Array.from(document.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
+  await vi.waitFor(() => expect(button("Invite as administrator")).toBeDefined());
+  expect(createInvite).not.toHaveBeenCalled();
+  button("Invite as administrator")!.click();
+  await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
+  expect(createInvite).toHaveBeenCalledWith(
+    expect.any(Function),
+    link,
+    "dana@example.test",
+    "admin",
+    true,
+    { placeholder: true },
+  );
+  expect(resolvePerson).toHaveBeenCalledWith("dana@example.test", "placeholder-dana");
+  button("Mention them")!.click();
+  await expect(done).resolves.toEqual(dana);
+});

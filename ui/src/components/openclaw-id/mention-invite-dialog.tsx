@@ -115,7 +115,7 @@ export function showMentionInviteDialog(params: {
                   class="ocid-access__form"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    void submit(false);
+                    void submit(confirmAdmin());
                   }}
                 >
                   <p class="ocid-access__hint">{t("chat.mentions.inviteBody")}</p>
@@ -165,11 +165,10 @@ export function showMentionInviteDialog(params: {
                       {t("common.cancel")}
                     </button>
                     <button
-                      type={confirmAdmin() ? "button" : "submit"}
+                      type="submit"
                       class="btn primary"
                       disabled={!ownerBrowser() || busy() || !role() || !EMAIL.test(email().trim())}
                       aria-busy={latest(busy) ? "true" : undefined}
-                      onClick={confirmAdmin() ? () => void submit(true) : undefined}
                     >
                       {confirmAdmin()
                         ? t("chat.mentions.inviteConfirmAdmin")
