@@ -40,6 +40,7 @@ const DriveCommentFileType = Type.Union([
   Type.Literal("sheet"),
   Type.Literal("file"),
   Type.Literal("slides"),
+  Type.Literal("bitable"),
 ]);
 
 const FeishuDriveSchema = Type.Union([
