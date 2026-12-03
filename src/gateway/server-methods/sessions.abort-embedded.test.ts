@@ -869,6 +869,28 @@ it("exact chat.abort on an idle session says nothing was stopped", async () => {
   expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
 });
 
+it("exact chat.abort leaves another agent's run on a shared key running", async () => {
+  const runId = "other-agent-run";
+  await seedEmbeddedSession(runId);
+  const abort = vi.fn();
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "work");
+  const respond = vi.fn();
+  try {
+    await requestStop(
+      "chat.abort",
+      adminClient(),
+      createDirectChatContext({ getRuntimeConfig }),
+      respond,
+      { runId },
+    );
+    expect(abort).not.toHaveBeenCalled();
+    expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
+  } finally {
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});
+
 it("a second Stop right after a successful one says nothing was stopped", async () => {
   const runId = "double-stop-run";
   await seedEmbeddedSession(runId);

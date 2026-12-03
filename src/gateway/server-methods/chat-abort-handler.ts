@@ -65,6 +65,7 @@ import { stopEmbeddedSessionRun } from "./embedded-run-stop.js";
 import { respondError } from "./response.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 import { emitSessionsChanged } from "./session-change-event.js";
+import { resolveSessionKeyAgentId } from "./sessions-abort-target.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -463,11 +464,9 @@ export async function handleChatAbortRequestWithLifecycle(
     stopped: boolean | undefined,
   ): Promise<void> => {
     const error = descendantAbortError(descendants, "Parent run");
-    if (error) {
-      respond(false, undefined, error);
-      return;
-    }
-    await respondWithWorkerRuns(stopped ? [runId] : []);
+    return error
+      ? respond(false, undefined, error)
+      : await respondWithWorkerRuns(stopped ? [runId] : []);
   };
   // A run owned elsewhere fences its descendants with its own chat's lifecycle revision.
   const runSessionEntry = async (input: SessionControllerInput) => {
@@ -537,12 +536,15 @@ export async function handleChatAbortRequestWithLifecycle(
       await respondRunStop(descendants, aborted);
       return;
     }
-    // A run holding this chat without an RPC chat source (restart resume, cron session target,
-    // goal continuation, HTTP) stops through its session-controller owner, authorized like a
-    // session Stop: its creator, an administrator or a non-participant with session authority.
+    // This agent's run without an RPC chat source (restart resume, cron, goal, HTTP) stops through
+    // its session-controller owner, authorized like a session Stop (creator, admin, session authority).
     const embeddedRun = resolveActiveEmbeddedRunOwnerByRunId(runId);
+    const embeddedAgentId =
+      embeddedRun?.agentId ?? resolveSessionKeyAgentId(embeddedRun?.sessionKey, abortCfg);
     if (
       embeddedRun?.runId === runId &&
+      embeddedAgentId !== undefined &&
+      normalizeAgentId(embeddedAgentId) === normalizeAgentId(abortAgentId) &&
       (embeddedRun.sessionKey === canonicalAbortSessionKey ||
         embeddedRun.sessionKey === rawSessionKey ||
         embeddedRun.sessionId === abortSessionEntry?.sessionId) &&
