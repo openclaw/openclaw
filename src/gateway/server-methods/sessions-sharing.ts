@@ -10,6 +10,7 @@ import {
   type SessionPublicShare,
   type SessionMember,
   type SessionMemberEvidence,
+  type SessionMemberPermissionLevel,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { addSessionMember, removeSessionMember } from "../../config/sessions.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -40,6 +41,11 @@ import {
 } from "../control-ui-public-session-token.js";
 import { getGatewayLocalUserIngress } from "../local-user-ingress.js";
 import { projectSessionActor } from "../session-identity-projection.js";
+import {
+  higherSessionMemberAccess,
+  projectSessionMemberProfiles,
+  sessionMemberProfileId,
+} from "../session-member-profile.js";
 import { prepareSessionPublicShareGrant } from "../session-publication-grant.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { SessionSharingTarget } from "../session-sharing-policy.js";
@@ -231,7 +237,9 @@ function createSessionMembersListHandler(
             tokenCodec = prepared;
           }
         }
-        const { entry, members: storedMembers } = evidence;
+        const { entry } = evidence;
+        // Rows keep raw profile IDs; list each person once, under their merge head.
+        const storedMembers = projectSessionMemberProfiles(evidence.members);
         const publicShareGrant = resolveSessionPublicShare(entry);
         const currentCfg = context.getRuntimeConfig();
         const { target, role } = access.current(entry);
@@ -391,14 +399,26 @@ function createSessionMemberMutationHandler(
           }
           grantedAccess = grant.value;
         } else {
-          const removed = await removeSessionMember(
-            scope,
-            params.identityId,
-            undefined,
-            current.entry.sessionId,
-            access.assertCurrent,
-            sharingExpectedEntry(current),
-          );
+          // Removing a person removes every row granted to one of their merged profiles.
+          const person = sessionMemberProfileId(params.identityId);
+          let removed: { access?: StoredSessionMember["access"] } | undefined;
+          for (const member of (await readSessionMembersInWorker(scope)).members) {
+            if (sessionMemberProfileId(member.identityId) !== person) {
+              continue;
+            }
+            const row = await removeSessionMember(
+              scope,
+              member.identityId,
+              undefined,
+              current.entry.sessionId,
+              access.assertCurrent,
+              sharingExpectedEntry(current),
+              person,
+            );
+            if (row) {
+              removed = { access: higherSessionMemberAccess(removed?.access, row.access) };
+            }
+          }
           if (!removed) {
             return;
           }
@@ -408,15 +428,10 @@ function createSessionMemberMutationHandler(
             context,
             actor,
             target: current,
-            identityId: params.identityId,
+            identityId: person,
             ts: now,
           });
-          stopped = stopWorkLosingSessionWrite(
-            context,
-            current,
-            removed.identityId,
-            removed.access,
-          );
+          stopped = stopWorkLosingSessionWrite(context, current, person, removed.access);
           return;
         }
         publishSharingChange({
@@ -660,17 +675,42 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           respondError(respond, ErrorCodes.INVALID_REQUEST, grant.error);
           return;
         }
-        const changed = await setSessionMemberAccess(
-          { agentId: target.agentId, sessionKey: target.storeKey, storePath: target.storePath },
-          {
-            identityId: params.identityId,
-            access: params.access,
-            expectedEntry: sharingExpectedEntry(target),
-          },
-          () => {
-            access.assertCurrent();
-          },
-        );
+        const scope = {
+          agentId: target.agentId,
+          sessionKey: target.storeKey,
+          storePath: target.storePath,
+        };
+        // A person's access spans every row granted to one of their merged profiles.
+        const person = sessionMemberProfileId(params.identityId);
+        let changed:
+          | { changed: boolean; previousAccess?: SessionMemberPermissionLevel }
+          | undefined;
+        for (const member of (await readSessionMembersInWorker(scope)).members) {
+          if (sessionMemberProfileId(member.identityId) !== person) {
+            continue;
+          }
+          const row = await setSessionMemberAccess(
+            scope,
+            {
+              identityId: member.identityId,
+              access: params.access,
+              expectedEntry: sharingExpectedEntry(target),
+            },
+            () => {
+              access.assertCurrent();
+            },
+          );
+          if (row) {
+            const previousAccess = higherSessionMemberAccess(
+              changed?.previousAccess,
+              row.previousAccess,
+            );
+            changed = {
+              changed: (changed?.changed ?? false) || row.changed,
+              ...(previousAccess ? { previousAccess } : {}),
+            };
+          }
+        }
         if (!changed) {
           refused = true;
           respondError(respond, ErrorCodes.INVALID_REQUEST, "identity is not a session member");
@@ -687,7 +727,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             context,
             actor,
             target,
-            identityId: params.identityId,
+            identityId: person,
             access: params.access,
             ts,
           });
@@ -695,7 +735,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           stopped = stopWorkLosingSessionWrite(
             context,
             target,
-            params.identityId,
+            person,
             changed.previousAccess,
             params.access,
           );
@@ -707,7 +747,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
               action: "member-access-changed",
               sessionKey: target.canonicalKey,
               agentId: target.agentId,
-              identityId: params.identityId,
+              identityId: person,
               access: params.access,
               ts,
             },

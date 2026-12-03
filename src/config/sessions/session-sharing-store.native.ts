@@ -258,6 +258,7 @@ export function removeSessionMember(
   expected?: Pick<SessionMember, "addedBy" | "addedAt">,
   expectedSessionId?: string,
   expectedEntry?: SessionSharingExpectedEntry,
+  revokedProfileId?: string,
 ): SessionMember | null {
   const normalizedIdentityId = identityId.trim();
   if (!normalizedIdentityId) {
@@ -296,11 +297,16 @@ export function removeSessionMember(
       if (!row) {
         return null;
       }
-      revokeSessionParticipationQueueInTransaction(database, {
-        sessionKey,
-        sessionId,
-        profileId: normalizedIdentityId,
-      });
+      for (const profileId of new Set([
+        normalizedIdentityId,
+        revokedProfileId ?? normalizedIdentityId,
+      ])) {
+        revokeSessionParticipationQueueInTransaction(database, {
+          sessionKey,
+          sessionId,
+          profileId,
+        });
+      }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {
         actor.hot.members = actor.hot.members.filter(
