@@ -15,6 +15,7 @@ import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -266,6 +267,49 @@ describe("prepared status", () => {
       );
     },
   );
+
+  it("uses the same alternate Opus profile default for inference and rendered status", async () => {
+    const provider = "anthropic";
+    const model = "claude-opus-5-5";
+    const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+    if (!policy?.resolveThinkingProfile) {
+      throw new Error("Missing Anthropic thinking policy artifact");
+    }
+    const row = {
+      provider,
+      id: model,
+      api: "anthropic-messages",
+      reasoning: true,
+      [PREPARED_THINKING_POLICY]: { resolve: policy.resolveThinkingProfile },
+    };
+    const preparedModelProfile = prepareThinkingProfileFixture({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      level: "high",
+    });
+    vi.spyOn(profileSelection, "prepareCandidateModelProfile").mockReturnValue(
+      preparedModelProfile,
+    );
+    expect(
+      resolveThinkingSelectionForModel({
+        provider,
+        model,
+        agentRuntime: "openclaw",
+        catalog: [row],
+        preparedModelProfile,
+      }).level,
+    ).toBe("high");
+
+    const result = await prepared({
+      provider,
+      model,
+      thinkingCatalog: [row],
+      thinkingExplicit: false,
+      resolvedThinkLevel: "medium",
+    });
+    expect(result.text).toContain("think high");
+  });
 
   it("bounds catalog identity work per status reply and renews changed provider policies", async () => {
     const entries = Array.from({ length: 24 }, (_, index) => ({

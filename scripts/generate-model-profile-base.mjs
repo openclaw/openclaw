@@ -31,6 +31,11 @@ for (const [name, exportName, sourcePath] of [
     "../extensions/google/model-profiles/gemini-3-5-flash.yml",
   ],
   ["openai-gpt-5", "OPENAI_GPT5_MODEL_PROFILE", "../extensions/openai/model-profiles/gpt-5.yml"],
+  [
+    "anthropic-opus-5-5",
+    "ANTHROPIC_OPUS_55_MODEL_PROFILE",
+    "../extensions/anthropic/model-profiles/opus-5-5.yml",
+  ],
 ]) {
   const profileSource = new URL(sourcePath, import.meta.url);
   const profileTarget = new URL(

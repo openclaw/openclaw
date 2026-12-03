@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseAnthropicModelRef } from "./claude-model-refs.js";
 import {
   applyConfigDefaults,
@@ -93,6 +93,56 @@ describe("anthropic provider policy public artifact", () => {
       nextConfig.agents?.defaults?.models?.["anthropic/claude-sonnet-4-6"]?.params?.cacheRetention,
     ).toBe("short");
   });
+
+  it.each(["https://api.anthropic.com", "https://proxy.example/v1", undefined])(
+    "uses the prepared Opus 5.5 default without changing its ladder (%s)",
+    (baseUrl) => {
+      vi.stubEnv("ANTHROPIC_BASE_URL", "https://proxy.example/v1");
+      try {
+        const input = {
+          provider: "anthropic",
+          modelId: "deployment",
+          params: { canonicalModelId: "anthropic/CLAUDE.OPUS.5.5" },
+          agentRuntime: "openclaw",
+          api: "anthropic-messages",
+          baseUrl,
+        };
+        const legacy = resolveThinkingProfile(input);
+        expect(legacy).toMatchObject({
+          defaultLevel: "medium",
+          preserveWhenCatalogReasoningFalse: true,
+        });
+        expect(
+          resolveThinkingProfile({ ...input, modelProfileDefaultThinkingLevel: "high" }),
+        ).toEqual({
+          ...legacy,
+          requestedDefaultLevel: "high",
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    ["anthropic", "openclaw", "claude-opus-5", "high"],
+    ["anthropic", "claude-cli", "claude-opus-5-5", "medium"],
+    ["anthropic", undefined, "claude-opus-5-5", "medium"],
+    ["claude-cli", "claude-cli", "claude-opus-5-5", "medium"],
+    ["amazon-bedrock", "openclaw", "us.anthropic.claude-opus-5-5-v1:0", undefined],
+  ] as const)(
+    "keeps %s/%s/%s on its existing default",
+    (provider, agentRuntime, modelId, expected) => {
+      const profile = resolveThinkingProfile({
+        provider,
+        agentRuntime,
+        modelId,
+        modelProfileDefaultThinkingLevel: "xhigh",
+      });
+      expect(profile?.defaultLevel).toBe(expected);
+      expect(profile?.requestedDefaultLevel).toBeUndefined();
+    },
+  );
 
   it("keeps the claude-sonnet-5-5 thinking profile identical across API and CLI routes", () => {
     const modelId = "claude-sonnet-5-5";
