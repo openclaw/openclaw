@@ -208,6 +208,14 @@ export async function handleWindowAct(
 ): Promise<string> {
   const input = params as CuaComputerActParams & Record<string, unknown>;
   if (
+    input.action === "mouse_move" &&
+    (input.windowRef || input.elementRef || input.observationId)
+  ) {
+    throw new Error(
+      "COMPUTER_UNSUPPORTED_ACTION: mouse_move controls the desktop pointer. Take a desktop screenshot and use its frameId and pixel coordinates without window or element references.",
+    );
+  }
+  if (
     CUA_TARGETED_ACTION_NAMES.has(input.action as never) &&
     (input.windowRef || input.elementRef)
   ) {
