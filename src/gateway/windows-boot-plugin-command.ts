@@ -53,7 +53,8 @@ export async function runWindowsBootPluginCommand(
       cwd: options.cwd,
       env: resolveCommandEnv({ argv, baseEnv: options.baseEnv }),
       exactEnv: true,
-      stdinMode: "pipe-open",
+      // A descendant must be able to open inherited stdin while the CLI is waiting for EOF.
+      stdinMode: "overlapped",
       maxCapturedOutputChars: resolveMaxOutputBytes(undefined, "stdout"),
     });
     if (signal.aborted) {

@@ -900,14 +900,15 @@ it("finishes a ready update before plugin work can be aborted", async ({ signal 
   const state = await useState("openclaw-trial-stop-");
   const release = path.join(state, "release");
   await fs.mkdir(release);
-  // Ref'd timers keep both fixture processes alive until the command scope stops them.
+  // The installer must reach its own work while the Windows boot child is reading the open pipe.
+  const installer = `if (process.platform === "win32") process.stdin.destroy();
+require("node:fs").writeFileSync("maintenance-ready", "ready");
+setInterval(() => {}, 60_000);`;
   await fs.writeFile(
     path.join(release, "openclaw.mjs"),
     `import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
-spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000);"], { stdio: "ignore" });
-setInterval(() => {}, 60_000);
-writeFileSync("maintenance-ready", "ready");`,
+if (process.platform === "win32") process.stdin.resume();
+spawn(process.execPath, ["-e", ${JSON.stringify(installer)}], { stdio: "inherit" });`,
   );
   const actualExec = await vi.importActual<typeof ProcessExec>("../process/exec.js");
   const actualWatcher = await vi.importActual<typeof watcherModule>(
@@ -932,7 +933,7 @@ writeFileSync("maintenance-ready", "ready");`,
   });
   openOpenClawStateDatabase({ env: process.env });
   const run = await createUpdateRunAsync({ trigger: "control-ui" });
-  const ready = fs.watch(release, { signal });
+  const ready = fs.watch(release, { signal })[Symbol.asyncIterator]();
   const entered = ready.next();
   try {
     await writeTrial({
