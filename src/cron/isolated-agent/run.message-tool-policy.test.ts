@@ -549,7 +549,7 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
     it.each([true])(
       "keeps a successful isolated turn at status ok when post-run delivery fails (bestEffort=%s)",
       async (bestEffort) => {
-        // #94058 / #95419: delivery failure must not overwrite execution status.
+        // Delivery failure must not overwrite execution status.
         h.runEmbeddedAgentMock.mockResolvedValueOnce({
           payloads: [
             { text: "Interim cron report" },

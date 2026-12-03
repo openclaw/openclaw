@@ -55,7 +55,7 @@ export const CRON_TOOL_LIST_MAX_LIMIT = 200;
 // Spell out job properties for the model-facing schema; runtime validation
 // still happens in normalizeCronJob* to avoid nested union schemas. One object
 // schema serves both add (full job) and update (partial patch; null clears) so
-// the near-duplicate shape ships once per prompt instead of twice (#121606).
+// the near-duplicate shape ships once per prompt instead of twice.
 
 const CRON_ACTIONS = [
   "status",
@@ -618,8 +618,6 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
   if (options?.selfRemoveOnly) {
     return Type.Pick(schema, [
       "action",
-      "gatewayUrl",
-      "gatewayToken",
       "timeoutMs",
       "includeDisabled",
       "jobId",

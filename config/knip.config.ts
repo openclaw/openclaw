@@ -36,7 +36,6 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
-  "scripts/check-update-lines-ratchet.mts!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
@@ -47,6 +46,7 @@ const repositoryScriptEntries = [
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   "scripts/build-iroh.mjs!",
+  "scripts/generate-model-profile-base.mjs!",
   // The macOS packager verifies the staged app before signing.
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
@@ -165,7 +165,7 @@ const repositoryScriptEntries = [
   "scripts/ci-adaptive-costs.mjs!",
   // The scheduled-run execution context design invokes this development replay by path.
   "scripts/dev/cron-context-replay.mts!",
-  // #183131 invokes this fresh-process cron flake workload by path.
+  // Standalone cron flake workload; invoke it by path for fresh-process samples.
   "scripts/perf/repeat-cron-test.mjs!",
   // Its header documents the paired operator-role currency-check benchmark.
   "scripts/perf/operator-role-source-policy-measure.mjs!",
@@ -226,7 +226,7 @@ const repositoryScriptEntries = [
   // scripts/README.md invokes these exact memory-search benchmarks by path.
   "scripts/bench-memory-search.mjs!",
   "scripts/bench-memory-search-sqlite.mjs!",
-  // #180983 invokes this isolated plugin-registration benchmark CLI by path.
+  // The source header documents how to invoke the isolated plugin-registration benchmark.
   "scripts/bench-plugin-registration.mts!",
   // The cold-load benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-control-ui-cold-load.ts!",
@@ -239,11 +239,11 @@ const repositoryScriptEntries = [
   "scripts/perf/hosted-doctor-measure.mts!",
   // scripts/control-ui-retention/README.md invokes this opt-in production census.
   "scripts/control-ui-retention/retention-suite.ts!",
-  // #179175 invokes this development-loop benchmark CLI by path.
+  // scripts/README.md invokes this development-loop benchmark CLI by path.
   "scripts/bench-control-ui-dev-loop.mts!",
   // The Control UI development guide invokes this watcher/dispatch diagnostic.
   "scripts/bench-control-ui-hmr.mts!",
-  // #179449 documents this document-handler benchmark CLI by path.
+  // The source header documents this document-handler benchmark CLI by path.
   "scripts/bench-control-ui-document.ts!",
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
@@ -558,7 +558,7 @@ const repositoryScriptEntries = [
   "scripts/preflight-frozen-target-contracts.mjs!",
   // The documented stable-to-candidate Goal upgrade proof runs as a standalone CLI.
   "scripts/proof-control-ui-goal-upgrade.ts!",
-  // #175328 invokes this real agent-exec streaming proof by path.
+  // The agent-exec streaming proof runs as a standalone CLI.
   "scripts/proof-final-answer-stream.mts!",
   // Generates the checked-in native protocol models from core descriptor metadata.
   "scripts/protocol-gen.ts!",
@@ -809,7 +809,7 @@ const rootEntries = [
   // OpenGrep rule tests read these as static source inputs; they are never executed.
   "security/opengrep/rules/*/*.{js,ts}!",
   "{openclaw,docker-entrypoint}.mjs!",
-  // Desktop service integration consumes this API in the staged builder/app cutover (#172569).
+  // Desktop service integration consumes this API in the staged builder/app cutover.
   // Remove this audit root after those in-tree callers land.
   "cli-invocation.mjs!",
   // update-command-node-runtime-resolution loads this package-root module by absolute URL.
@@ -820,10 +820,10 @@ const rootEntries = [
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",
   "src/config/sessions/session-actor-durable.ts!",
-  // PR #174294 stages the local credential owner without activating production consumers.
+  // The local credential owner is staged without active production consumers.
   // Remove this audit root when the client credential cutover wires those consumers.
   "src/infra/client-credential-store.ts!",
-  // PR #202654 stages the restricted writer transport ahead of its Session Share handlers.
+  // The restricted writer transport is staged ahead of its Session Share handlers.
   // Remove this audit root when they consume prepareGatewayPublicationTransportV1.
   "src/gateway/publication-reader.ts!",
   // Startup metadata renders source help through a generated child module's file-URL import.
@@ -1254,7 +1254,7 @@ const config = {
     // This worker-thread proof entry is loaded from its test with new URL(),
     // which Knip cannot discover as a static import.
     "src/worker/repro-worker-connection-closing-window.ts",
-    // Dormant host half of the durable cross-store source fence (#168018). Its real
+    // Dormant host half of the durable cross-store source fence. Its real
     // broker tests are the only importer until GitHub publication, session titles,
     // or worktree finalization adopt it; drop this entry with that first caller.
     "src/infra/sqlite-source-fence-admission.ts",
@@ -1286,7 +1286,7 @@ const config = {
     "src/infra/database-port-recovery.ts": ["exports"],
     "src/infra/sqlite-snapshot.ts": ["exports"],
     "scripts/**": ["exports", "nsExports", "types", "nsTypes", "enumMembers", "namespaceMembers"],
-    // PR2a admits physical facts now; PR2b routes state maintenance to these capabilities.
+    // Physical facts are available before state maintenance starts using them.
     // The full-tree test-aware scan still audits their boundary-test consumers.
     "src/infra/database-engine/physical-facts.ts": ["exports"],
     // Focused config-migration and exec-approval tests exercise these semantic owners directly;
@@ -1405,8 +1405,6 @@ const config = {
     "src/gateway/openclaw-id/tunnel-principal.ts": ["types"],
     "src/gateway/openclaw-id/tunnel-runtime.ts": ["exports"],
     "src/gateway/openclaw-id/tunnel-supervisor.ts": ["exports", "types"],
-    "extensions/openclaw-id-access/browser/owner-signing.ts": ["exports"],
-    "extensions/openclaw-id-access/browser/people-format.ts": ["exports"],
   },
   workspaces: {
     ".": {
@@ -1488,7 +1486,6 @@ const config = {
           "scripts/control-ui-parity/vitest.config.ts",
           "scripts/control-ui-retention/vitest.config.ts",
           "test/vitest.codex-worker-authority.config.ts",
-          "extensions/openclaw-id-access/test/member-devices.vitest.config.ts",
         ],
       },
       project: [
@@ -1536,7 +1533,7 @@ const config = {
         "vitest*.ts!",
         // The standalone Solid compiler smoke is not a production import.
         "src/solid-smoke/solid-smoke.tsx!",
-        // Solid presentation primitives (#168576) and the chat render lifecycle (#168657) land
+        // Solid presentation primitives and the chat render lifecycle land
         // before their page and chat consumers; drop each entry with its first production importer.
         "src/components/solid/*.tsx!",
         "!src/components/solid/*.test.tsx!",
@@ -1764,10 +1761,6 @@ const config = {
       "session-catalog-plugin.ts!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/opencode-go`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/openclaw-id-access`]: bundledPluginWorkspace([
-      // Opt-in member-device visual proof selects this config directly through Vitest.
-      "test/member-devices.vitest.config.ts",
-    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/openrouter`]: bundledPluginWorkspace([
       // OAuth, model, and media provider helpers are runtime/plugin surfaces.
       "image-generation-provider.ts!",

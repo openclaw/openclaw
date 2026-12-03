@@ -1170,5 +1170,3 @@ export async function evaluateShellAllowlistWithAuthorization(
     context: allowlistContext,
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

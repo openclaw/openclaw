@@ -47,7 +47,7 @@ const markdownDependencies = markdownManifest
       "micromark-extension-gfm-table",
     ]
   : [];
-// Pre-#149585 anchors contain no package manifest and need only these tooling pins.
+// Anchors without a package manifest need only these tooling pins.
 const dependencies = [
   "tsx",
   "zod",

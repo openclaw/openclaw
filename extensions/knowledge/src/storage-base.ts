@@ -114,7 +114,10 @@ export class StorageBase {
   protected checkReplay(row: Row, intent: string) {
     if (row.intent !== intent) {
       throw new Error(
-        "Request ID already belongs to a different payload. Use the original payload for retries.",
+        "Request ID already belongs to a different payload. Nothing was accepted for this call. " +
+          (row.state === "published"
+            ? `For a distinct write, use this new requestId: ${randomUUID()}. For a retry of the earlier write, use its original ID and payload.`
+            : "Inspect the original request with knowledge_mutation before proceeding."),
       );
     }
   }

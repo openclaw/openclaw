@@ -33,6 +33,7 @@ import type {
   UpdateRunStep,
 } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -41,15 +42,14 @@ import {
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import { checkRelease } from "./check-release.js";
-import { stageReleaseService } from "./convert-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
-import { writeLauncher } from "./launcher.js";
 import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -67,13 +67,11 @@ import {
   publishStaging,
   readTrial,
   resolvePrefix,
-  switchLink,
 } from "./store.js";
 import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
 
 /** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
-const CHECK_RELEASE_TIMEOUT_MS = 3 * 60_000;
 
 export type UpdateRunOutcome =
   | { status: "pending"; target: { version: string }; releaseRoot: string }
@@ -182,13 +180,14 @@ export async function prepareUpdate(params: {
           },
         });
       }
-      const handedOverRunId = serving.handedOverRunId;
+      // Settle the recorded outcome before another update can replace its only receipt.
+      await settleTrialHistory(trial, undefined, env);
       for (;;) {
         const unfinished = await listUpdateRunsAsync(
           {
             active: true,
             limit: 100,
-            excludeRunIds: handedOverRunId ? [params.runId, handedOverRunId] : [params.runId],
+            excludeRunIds: [params.runId],
           },
           { env },
           { current: true },
@@ -380,7 +379,7 @@ export async function prepareUpdate(params: {
         }
       }
       const checkStartedAtMs = Date.now();
-      const verdict = await runCheckRelease(prepared.releaseRoot, node, env);
+      const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
         await recordPhase("validating", {
           origin: {
@@ -424,37 +423,23 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const launcher = await writeLauncher(prefix);
       // Preserve the selected runtime even when a newer linked worktree invoked this update.
-      // Only a first conversion needs to attach the running tree to the launcher.
-      const slot = path.join(prefix, "openclaw");
-      let previous: string;
-      if (serving.selection) {
-        previous = serving.selection.capture.target;
-      } else {
-        const served = await fs.realpath(slot).catch(() => null);
-        if (served !== runningRoot) {
-          await switchLink(path.relative(prefix, runningRoot), prefix);
-        }
-        previous = await fs.readlink(slot);
-      }
-      if (globalPackage) {
-        const warnings: string[] = [];
-        await stageReleaseService({
-          runningRoot,
-          launcher,
-          env,
-          warn: (message) => warnings.push(message),
+      const warnings: string[] = [];
+      const { launcher, previous } = await attachLauncher({
+        prefix,
+        runningRoot,
+        selected: serving.selection?.capture.target,
+        convertService: globalPackage,
+        env,
+        warn: (message) => warnings.push(message),
+      });
+      if (warnings.length > 0) {
+        await recordStep({
+          step: "service-definition",
+          status: "completed",
+          detail: warnings.join("\n"),
         });
-        if (warnings.length > 0) {
-          await recordStep({
-            step: "service-definition",
-            status: "completed",
-            detail: warnings.join("\n"),
-          });
-        }
       }
-      await markForwarding(runningRoot, launcher, prefix);
       // Older releases lack post-ready maintenance, but a lower semver can still have
       // newer schemas. Never let that candidate migrate live state before the trial.
       if ((compareSemverStrings(serving.version, prepared.version) ?? 0) > 0) {
@@ -544,35 +529,26 @@ export async function prepareUpdate(params: {
   }
 }
 
-/**
- * Leaves the marker `release-launcher-forward.mjs` reads, so entry points written for the
- * running tree (service definitions, PATH shims) start the launcher. Never inside a release.
- */
-export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {
-  if (runningRoot.startsWith(path.join(prefix, "releases") + path.sep)) {
-    return;
-  }
-  // A main working tree keeps the marker inside `.git`; a linked worktree's `.git` is a file,
-  // so it and package trees use the root-level marker the forwarder also reads.
-  const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
-  const marker = gitDir?.isDirectory()
-    ? path.join(runningRoot, ".git", "openclaw-launcher")
-    : path.join(runningRoot, ".openclaw-launcher");
-  await fs.writeFile(marker, `${launcher}\n`);
-}
-
 function npmBesideNode(node: string): string {
   return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
-/** The new code judges itself, at the path it will serve from. */
-async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.ProcessEnv) {
+/** The candidate checks its serving path within the time left in the overall update budget. */
+export async function runCheckRelease(
+  root: string,
+  node: string,
+  env: NodeJS.ProcessEnv,
+  leftMs: number,
+) {
+  if (leftMs <= 0) {
+    return { ok: false, reason: "timed out", detail: "" };
+  }
   const result = await runReleaseCommand(
-    releaseRoot,
+    root,
     node,
     env,
-    ["check-release", "--json"],
-    CHECK_RELEASE_TIMEOUT_MS,
+    ["--timeout", String(Math.ceil(leftMs / 1000)), "check-release", "--json"],
+    leftMs,
   );
   // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
   const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
@@ -691,9 +667,7 @@ async function runReleaseCommand(
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
-  } catch {
-    parsed = undefined;
-  }
+  } catch {}
   return {
     code: result.termination === "exit" ? result.code : null,
     parsed,

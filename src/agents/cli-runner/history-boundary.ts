@@ -61,7 +61,7 @@ function resolvePreparedChildEnv(
 }
 
 /**
- * Saved history never moves from one identified CLI account to another (#140294). The session
+ * Saved history never moves from one identified CLI account to another. The session
  * records the first identified account that runs it; a later turn under a different or
  * unidentified account runs without saved history, and the session stays refused until `/new`
  * starts a new session id. Turns written by other runtimes or by an unidentified login before
