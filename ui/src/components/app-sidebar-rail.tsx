@@ -181,9 +181,8 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
   // Saved order is kept; the rail shows native sections first, then everything else.
   const sectionPins = createMemo(() => pins().filter(isRailSectionPin));
   const otherPins = createMemo(() => pins().filter((entry) => !isRailSectionPin(entry)));
-  // Home above opens the selected agent's conversation; Sessions below it opens the session list,
-  // and "more" below the sections opens a page menu. A page that brings its own sidebar list,
-  // like Systems, is not the Sessions list.
+  // Home opens the agents and their sessions, and "more" below the sections opens a page menu.
+  // A page that brings its own sidebar list, like Systems, is not the Sessions list.
   const sessionsPressed = () => sidebarSessionsListShown(host);
   // Focus returns to the open view's button, and shell chrome anchors to it.
   const registerView = (view: "sessions" | "online") =>
@@ -264,46 +263,37 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       data-tooltip-placement="right"
       onMouseDown={beginNativeWindowDragFromTopInset}
     >
-      <SidebarRailHome host={host} />
+      <SidebarRailHome
+        host={host}
+        ref={registerView("sessions")}
+        onSelect={() => {
+          const state = host.router?.getState();
+          const pending = state?.pendingMatches[0];
+          const destination = (pending ?? state?.matches[0])?.routeId ?? host.activeRouteId;
+          const returnToSession = !isMobileNavLayout() && !isSessionRouteId(destination);
+          // The visible list can still look selected while a cold page is taking over.
+          if (sessionsPressed() && !(pending && returnToSession)) {
+            return;
+          }
+          host.navigationView = "sessions";
+          if (host.onExitSettings) {
+            host.onExitSettings();
+          } else if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
+            host.onToggleSidebar?.();
+          }
+          // Off a session page, Home returns to the session last open, in its preferred
+          // face; the mobile drawer closes on navigation, so there it only opens the list.
+          if (!host.onExitSettings && returnToSession) {
+            if (host.sessionKey) {
+              host.selectSession(host.sessionKey);
+            } else {
+              host.onNavigate?.("chat");
+            }
+          }
+          host.invalidate();
+        }}
+      />
       <div class="sidebar-rail__views">
-        <openclaw-tooltip prop:content={titleForRoute("sessions")}>
-          <button
-            ref={registerView("sessions")}
-            type="button"
-            class="sidebar-rail__button"
-            data-navigation-view="sessions"
-            aria-label={titleForRoute("sessions")}
-            aria-pressed={sessionsPressed() ? "true" : "false"}
-            onClick={() => {
-              const state = host.router?.getState();
-              const pending = state?.pendingMatches[0];
-              const destination = (pending ?? state?.matches[0])?.routeId ?? host.activeRouteId;
-              const returnToSession = !isMobileNavLayout() && !isSessionRouteId(destination);
-              // The visible list can still look selected while a cold page is taking over.
-              if (sessionsPressed() && !(pending && returnToSession)) {
-                return;
-              }
-              host.navigationView = "sessions";
-              if (host.onExitSettings) {
-                host.onExitSettings();
-              } else if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
-                host.onToggleSidebar?.();
-              }
-              // Off a session page, Sessions returns to the session last open, in its preferred
-              // face; the mobile drawer closes on navigation, so there it only opens the list.
-              if (!host.onExitSettings && returnToSession) {
-                if (host.sessionKey) {
-                  host.selectSession(host.sessionKey);
-                } else {
-                  host.onNavigate?.("chat");
-                }
-              }
-              host.invalidate();
-            }}
-          >
-            <Icon name="sessions" filled={sessionsPressed()} />
-          </button>
-        </openclaw-tooltip>
         <openclaw-tooltip prop:content={t("presence.peopleTitle")}>
           <button
             ref={registerView("online")}

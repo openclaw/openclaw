@@ -3,24 +3,19 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
 import { isRouteId, pluginTabLocation, pluginTabKey } from "../app-route-paths.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
-import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import type { NativeGateway, NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
-import { isHomePanelAvailable } from "../app/panel-availability.ts";
 import { currentThemeBranding } from "../app/theme-branding.ts";
 import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
-import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { projectOwner } from "../lib/reactive/projection.ts";
 import { HoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import { renderSidebarNavLink as SidebarNavLink } from "./app-sidebar-nav-menus.tsx";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { iconData, type IconName } from "./icon-data.ts";
-import { HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import { SidebarAttention } from "./sidebar-attention.tsx";
 import { formatSidebarBuildSubtitle } from "./sidebar-build-chip-format.ts";
 import { GatewayIdentityPlaceholder } from "./solid/gateway-connection-view.tsx";
@@ -66,43 +61,29 @@ export function sidebarSessionsListShown(host: AppSidebarRenderHost): boolean {
   );
 }
 
-/** Home opens the selected agent's main conversation in the dock, in either list mode. */
-export function SidebarRailHome(props: { host: AppSidebarRenderHost }) {
+/** Home is the rail's one entry to the agents and their sessions. While the list is closed, it
+ *  carries the selected agent's main conversation activity. */
+export function SidebarRailHome(props: {
+  host: AppSidebarRenderHost;
+  ref: (element: HTMLButtonElement) => void;
+  onSelect: () => void;
+}) {
   const host = () => props.host;
-  const dock = createMemo(() => {
-    const source = host().sessionDataContext?.assistantDock;
-    return source && projectOwner(source, (owner) => owner.homeOpen);
-  });
-  const open = () => dock()?.read() ?? false;
+  const pressed = () => sidebarSessionsListShown(host());
   // The agent row carries the conversation's activity while the list is open.
-  const home = () =>
-    sidebarSessionsListShown(host()) ? null : host().visibleHomeSession(host().expandedAgentId());
+  const home = () => (pressed() ? null : host().visibleHomeSession(host().expandedAgentId()));
   return (
-    <openclaw-tooltip>
-      <span slot="content">
-        <ShortcutHint
-          label={t("assistantPanel.toggle")}
-          combo={KEYBOARD_SHORTCUT_COMBOS.homePanel}
-        />
-      </span>
+    <openclaw-tooltip prop:content={t("assistantPanel.home")}>
       <button
+        ref={props.ref}
         type="button"
         class="sidebar-rail__button sidebar-rail__home"
-        aria-label={t("assistantPanel.toggle")}
-        aria-pressed={open() ? "true" : "false"}
-        disabled={!isHomePanelAvailable(host().sessionDataContext?.gateway)}
-        onClick={(event) => {
-          window.dispatchEvent(new CustomEvent(HOME_PANEL_TOGGLE_EVENT));
-          if (
-            !isMobileNavLayout() &&
-            !host().navigationCollapsed &&
-            shouldHandleNavigationClick(event)
-          ) {
-            host().onToggleSidebar?.();
-          }
-        }}
+        data-navigation-view="sessions"
+        aria-label={t("assistantPanel.home")}
+        aria-pressed={pressed() ? "true" : "false"}
+        onClick={() => props.onSelect()}
       >
-        <Show when={home()} fallback={<Icon name="house" filled={open()} />}>
+        <Show when={home()} fallback={<Icon name="house" filled={pressed()} />}>
           {(session) => {
             const running = () =>
               (session().isRunVisuallyActive ?? session().hasActiveRun) ||
@@ -111,7 +92,7 @@ export function SidebarRailHome(props: { host: AppSidebarRenderHost }) {
               <>
                 {/* Home is navigation, not an interactive session-attention target. */}
                 <SessionGlyph
-                  content={<Icon name="house" filled={open()} />}
+                  content={<Icon name="house" filled={pressed()} />}
                   running={running()}
                   queued={session().status === "queued" && session().runningChildCount === 0}
                   badge={
