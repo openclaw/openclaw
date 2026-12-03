@@ -22,8 +22,8 @@ import {
 import { keepsCodexTurnAtGatewayStop } from "./run-attempt-turn-state.js";
 
 const gateway = vi.hoisted(() => ({ draining: false }));
-vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-runtime")>()),
+vi.mock("openclaw/plugin-sdk/agent-harness-attempt-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-attempt-runtime")>()),
   isGatewayRestartDraining: () => gateway.draining,
 }));
 

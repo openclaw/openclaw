@@ -94,7 +94,7 @@ it("keeps a resumable shutdown abort a restart abort and every other abort unmar
   expectLifecycle(undefined, { aborted: true, stopReason: "restart" }, abortedSignal(resumable));
   for (const reason of [
     createAgentRunRestartAbortError(),
-    createAgentRunDirectAbortError(true),
+    createAgentRunDirectAbortError("interrupt"),
     new GatewayDrainingError(),
   ]) {
     expect(isAgentRunResumableRestartAbortReason(reason)).toBe(false);

@@ -1,6 +1,6 @@
+import { isGatewayRestartDraining } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   inferToolMetaFromArgs,
-  isGatewayRestartDraining,
   projectAgentToolActivity,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
