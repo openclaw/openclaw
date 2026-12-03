@@ -1359,6 +1359,7 @@ describe("scheduleRestartSentinelWake", () => {
         }),
       );
       mocks.findDeliveryIntentOwner.mockResolvedValue({
+        namespace: "prepared",
         status: "failed",
         ...(settlementPending ? { settlementPending: true } : {}),
       });
