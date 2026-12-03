@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkFinalReleaseNotes } from "../../scripts/check-release-notes-range.mts";
 import {
   inspectCandidateChangelogRange,
   validateCandidateChangelog,
@@ -25,12 +26,12 @@ function createFixture(selectedVersion = version, split = true) {
   git("init", "-q", "--initial-branch=main");
   git("commit", "--allow-empty", "-qm", "seed history");
   const seed = git("rev-parse", "HEAD");
-  const record = (text: string) =>
+  const record = (text: string, auditedTarget: string) =>
     `## ${selectedVersion}\n\n### Complete contribution record\n\n` +
-    `This audited record covers the complete ${seed}..${seed} history: 1 merged PR.\n\n#### Pull requests\n\n- **PR #123** ${text}\n`;
+    `This audited record covers the complete ${seed}..${auditedTarget} history: 1 merged PR.\n\n#### Pull requests\n\n- **PR #123** ${text}\n`;
   const historical = "## 2026.7.1\n\n" + bad + "\n";
-  const writeSelected = (notes = clean, credit = clean, mirror = false) => {
-    const frozen = record(credit);
+  const writeSelected = (notes = clean, credit = clean, mirror = false, auditedTarget = seed) => {
+    const frozen = record(credit, auditedTarget);
     const marker = mirror ? "<!-- openclaw-docs-mirror-v1 -->\n\n" : "";
     const contribution = mirror ? "" : frozen.slice(frozen.indexOf("### Complete"));
     const section = `## ${selectedVersion}\n\n${marker}${notes}\n\n${contribution}`;
@@ -64,16 +65,15 @@ function createFixture(selectedVersion = version, split = true) {
 }
 
 describe("candidate publication changelog scope", () => {
-  it("describes the exact history after the recorded target and refuses a stable tag with commits the notes missed", () => {
+  it("describes the exact history after the recorded target without blocking release preparation", () => {
     const f = createFixture();
-    const { changelogPaths } = f.validate();
     const snapshot = (recordedTarget: string, targetSha: string) =>
       inspectCandidateChangelogRange({
         rootDir: f.root,
         repository: "example/project",
         recordedTarget,
         targetSha,
-        changelogPaths,
+        changelogPaths: f.validate(undefined, targetSha).changelogPaths,
       });
     expect(snapshot(f.targetSha, f.targetSha)).toMatchObject({
       commitCount: 0,
@@ -95,14 +95,6 @@ describe("candidate publication changelog scope", () => {
       latestChangeOutsideChangelog: prepared,
       compareUrl: `https://github.com/example/project/compare/${f.targetSha}...${prepared}`,
     });
-    // A stable tag publishes these notes; only a commit that carries them may follow the record.
-    f.validate(undefined, notes);
-    expect(() => f.validate(undefined, prepared)).toThrow(
-      "1 of the 3 commits after the audited contribution record do not touch the selected release notes",
-    );
-    const beta = createFixture("2026.8.1-beta.2");
-    beta.write("src/product.ts", "export const enabled = true;");
-    beta.validate("v2026.8.1-beta.2", beta.commit());
     f.write("src/product.ts", "export const enabled = true;");
     f.commit();
     f.git("revert", "--no-edit", "HEAD");
@@ -114,6 +106,29 @@ describe("candidate publication changelog scope", () => {
         `Review changes outside the selected changelog: https://github.com/example/project/compare/${prepared}...${reverted}`,
       ),
     });
+  });
+
+  it("qualifies a mixed notes and product change, but publishes only audited code or a version stamp", () => {
+    const f = createFixture();
+    const publish = (targetSha: string) =>
+      checkFinalReleaseNotes({
+        rootDir: f.root,
+        repository: "example/project",
+        tag: "v" + version,
+        targetSha,
+      });
+    f.write("package.json", JSON.stringify({ version: "2026.7.1" }));
+    const code = f.commit();
+    f.writeSelected(clean, clean, false, code);
+    f.write("package.json", JSON.stringify({ version }));
+    publish(f.commit());
+    f.writeSelected(clean + " More detail.", clean, false, code);
+    f.write("package.json", JSON.stringify({ version, main: "other.js" }));
+    const mixed = f.commit();
+    expect(f.validate(undefined, mixed).releaseNotesCheck.status).toBe("passed");
+    expect(() => publish(mixed)).toThrow("non-version changes: package.json");
+    f.writeSelected(clean, clean, false, mixed);
+    publish(f.commit());
   });
 
   it.each([true, false])("ignores archived bot credits with split=%s", (split) => {
@@ -149,7 +164,6 @@ describe("candidate publication changelog scope", () => {
   it.each(["2026.8.1-beta.2", "2026.8.1-1"])("selects dedicated %s notes", (selected) => {
     const f = createFixture(selected);
     f.write("CHANGELOG/" + version + ".md", "## " + version + "\n\n" + bad + "\n");
-    f.writeSelected(clean + " More detail.");
     const target = f.commit();
     expect(f.validate("v" + selected, target).releaseNotesCheck.status).toBe("passed");
     f.writeSelected(bad);

@@ -7,6 +7,8 @@ import {
   CHANGELOG_ATTRIBUTION_NEXT_STEP,
   findChangelogAttributionViolations,
 } from "../check-changelog-attributions.mts";
+import { classifyFinalReleaseDelta } from "../full-release-validation-policy.mjs";
+import { MACOS_INFO_PLIST, stampMacosInfoPlist } from "../release-version.ts";
 import {
   dedicatedSectionVersionForTag,
   extractChangelogSection,
@@ -236,19 +238,20 @@ function validateCandidateChangelogLints(
   return files.map((file) => file.path);
 }
 
-// Describe commits after the audited record only when assembling final candidate evidence.
 export function inspectCandidateChangelogRange({
   rootDir,
   repository,
   recordedTarget,
   targetSha,
   changelogPaths,
+  publication,
 }: StringFields<"rootDir" | "repository" | "recordedTarget" | "targetSha"> & {
   changelogPaths: string[];
+  publication?: { version: string; release: Parameters<typeof stampMacosInfoPlist>[1] };
 }) {
   const range = `${recordedTarget}..${targetSha}`;
-  const revList = (...args: string[]) =>
-    execFileSync("git", ["rev-list", ...args], { cwd: rootDir, encoding: "utf8" }).trim();
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
+  const revList = (...args: string[]) => git("rev-list", ...args).trim();
   const commitCount = recordedTarget === targetSha ? 0 : Number(revList("--count", range));
   // Walk the commits, including merged branches. A tip-to-tip diff hides reverted changes.
   const excludedPaths = ["CHANGELOG.md", ...changelogPaths].map(
@@ -257,11 +260,52 @@ export function inspectCandidateChangelogRange({
   const latestChangeOutsideChangelog = commitCount
     ? revList("--full-history", "--max-count=1", range, "--", ".", ...excludedPaths) || null
     : null;
-  // The notes commit may also stamp versions; any other commit ships without audited notes.
-  const unauditedCommitCount = commitCount
-    ? commitCount - Number(revList("--count", "--full-history", range, "--", ...changelogPaths))
-    : 0;
   const compareUrl = `https://github.com/${repository}/compare/${recordedTarget}...${targetSha}`;
+  if (publication && commitCount) {
+    const { release: finalRelease, version } = publication;
+    const entries = git("diff", "--raw", "--no-renames", "-z", recordedTarget, targetSha).split(
+      "\0",
+    );
+    const files = [];
+    const readSourceFile = (sha: string, path: string) => git("show", sha + ":" + path);
+    try {
+      for (let i = 0; i < entries.length - 1; i += 2) {
+        const [, beforeMode, afterMode, status] =
+          /^:(\d+) (\d+) \w+ \w+ (\w+)$/u.exec(entries[i]!) ?? [];
+        const path = entries[i + 1]!;
+        if (
+          afterMode !== "100644" ||
+          (status !== "A" && (status !== "M" || beforeMode !== afterMode))
+        ) {
+          throw new Error("not an added or modified regular file: " + path);
+        }
+        if (path === MACOS_INFO_PLIST) {
+          if (
+            status !== "M" ||
+            stampMacosInfoPlist(readSourceFile(recordedTarget, path), finalRelease) !==
+              readSourceFile(targetSha, path)
+          ) {
+            throw new Error("non-version change: " + path);
+          }
+        } else {
+          files.push({ filename: path, status: status === "A" ? "added" : "modified" });
+        }
+      }
+      classifyFinalReleaseDelta(files, {
+        baseSha: recordedTarget,
+        headSha: targetSha,
+        version,
+        packageVersion: finalRelease.baseVersion,
+        selectedEntry: changelogPaths[0]!,
+        readSourceFile,
+      });
+    } catch (cause) {
+      throw new Error(
+        `The release notes do not cover the final code: ${compareUrl}. Refresh the notes and contribution record at the final code SHA. ${cause instanceof Error ? cause.message : cause}`,
+        { cause },
+      );
+    }
+  }
   const count = `${commitCount} commit${commitCount === 1 ? "" : "s"} after the audited record`;
   const summary =
     commitCount === 0
@@ -269,14 +313,7 @@ export function inspectCandidateChangelogRange({
       : latestChangeOutsideChangelog
         ? `${count}. Review changes outside the selected changelog: ${compareUrl}`
         : `${count} (selected changelog paths only).`;
-  return {
-    candidate: targetSha,
-    commitCount,
-    unauditedCommitCount,
-    latestChangeOutsideChangelog,
-    compareUrl,
-    summary,
-  };
+  return { candidate: targetSha, commitCount, latestChangeOutsideChangelog, compareUrl, summary };
 }
 
 export function validateCandidateChangelog({
@@ -288,36 +325,21 @@ export function validateCandidateChangelog({
   const version = releaseNotesVersionForTag(tag);
   const releaseChangelog = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   const changelogPaths = validateCandidateChangelogLints(releaseChangelog);
-  const releaseNotesCheck = validateCandidateReleaseNotes({
-    changelog: releaseChangelog.section,
-    repository,
-    tag,
-    contributionRecordPath: releaseChangelog.recordPath ?? undefined,
-  });
-  const releaseNotesProvenance = validateCandidateChangelogProvenance({
-    changelog: releaseChangelog.record ?? releaseChangelog.section,
-    version,
-    tag,
-    targetSha,
-    rootDir,
-  });
-  const candidateRange = inspectCandidateChangelogRange({
-    rootDir,
-    repository,
-    recordedTarget: releaseNotesProvenance.target,
-    targetSha,
-    changelogPaths,
-  });
-  // Beta notes may trail the candidate; a stable tag publishes them as the record of what shipped.
-  if (!tag.includes("-beta.") && candidateRange.unauditedCommitCount > 0) {
-    throw new Error(
-      `${candidateRange.unauditedCommitCount} of the ${candidateRange.commitCount} commits after the audited contribution record do not touch the selected release notes: ${candidateRange.compareUrl}. Regenerate the notes and contribution record at the final code SHA and commit them.`,
-    );
-  }
   return {
     releaseNotesText: releaseChangelog.section,
     changelogPaths,
-    releaseNotesCheck,
-    releaseNotesProvenance,
+    releaseNotesCheck: validateCandidateReleaseNotes({
+      changelog: releaseChangelog.section,
+      repository,
+      tag,
+      contributionRecordPath: releaseChangelog.recordPath ?? undefined,
+    }),
+    releaseNotesProvenance: validateCandidateChangelogProvenance({
+      changelog: releaseChangelog.record ?? releaseChangelog.section,
+      version,
+      tag,
+      targetSha,
+      rootDir,
+    }),
   };
 }
