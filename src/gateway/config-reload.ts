@@ -41,7 +41,7 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
-import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
@@ -423,7 +423,7 @@ export function startGatewayConfigReloader(
         appliedRevision.defer(plan, nextConfigRevisionHash);
       },
     };
-    const configChangedPaths = diffGatewayReloadPaths(
+    const configPaths = diffGatewayConfigPaths(
       currentCompareConfig,
       nextCompareConfig,
       listConfigReloadRefinementPrefixes(),
@@ -435,15 +435,13 @@ export function startGatewayConfigReloader(
     await checkpoint();
     const previousPluginInstallConfig = withPluginInstallRecords({}, currentPluginInstallRecords);
     const nextPluginInstallConfig = withPluginInstallRecords({}, nextPluginInstallRecords);
-    const pluginInstallRecordChangedPaths = diffConfigPaths(
-      previousPluginInstallConfig,
-      nextPluginInstallConfig,
-    );
+    const installPaths = diffConfigPaths(previousPluginInstallConfig, nextPluginInstallConfig);
     const installMetadata = resolvePluginInstallReloadMetadata(
       previousPluginInstallConfig,
       nextPluginInstallConfig,
     );
-    const changedPaths = [...configChangedPaths, ...pluginInstallRecordChangedPaths];
+    const changedPaths = [...configPaths.changedPaths, ...installPaths];
+    const reloadPaths = [...configPaths.reloadPaths, ...installPaths];
     // Finish the previous publication before preparing the next candidate.
     await appliedRevision.flush(currentConfig);
     await checkpoint();
@@ -591,7 +589,7 @@ export function startGatewayConfigReloader(
       settleCandidateApplications(candidate, "failed");
       return completeApplication();
     }
-    const plan = buildGatewayReloadPlan(changedPaths, {
+    const plan = buildGatewayReloadPlan(reloadPaths, {
       pluginLifecycle,
       noopPaths: [...configInstallMetadata.noopPaths, ...installMetadata.noopPaths],
       forceChangedPaths: [

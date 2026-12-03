@@ -262,6 +262,22 @@ it.each([
     expectSuccess(respond, expect.objectContaining({ changedPaths: expectedPaths }));
   },
 );
+
+it("reports the saved revision and path when config.patch adds an empty section", async () => {
+  const { respond } = await invokeConfigPatch({
+    raw: { approvals: {} },
+    baseHash: "base-hash",
+  });
+  expect(storedConfig.approvals).toEqual({});
+  expect(configWriteMocks.commitGatewayConfigWrite).toHaveBeenCalledWith(
+    expect.objectContaining({ awaitRuntimeApplication: true }),
+  );
+  expectSuccess(
+    respond,
+    expect.objectContaining({ hash: "next-hash-1", changedPaths: ["approvals"] }),
+  );
+});
+
 it.each([
   { method: "config.patch", outcome: "applied-restart-required" },
   { method: "config.apply", outcome: "restart-pending" },
