@@ -17,13 +17,15 @@ export function renderPluginNpmArtworkNotice(
   }
   const lines = fs.readFileSync(ledger, "utf8").split("\n");
   const row = lines.find((line) => line.split("|")[1]?.trim() === pluginDir);
-  const [, , source, preparation] = row?.split("|") ?? [];
-  if (!source?.trim() || !preparation?.trim()) {
+  const cells = row?.split("|");
+  const source = cells?.[2]?.trim();
+  const preparation = cells?.[3]?.trim();
+  if (!source || !preparation) {
     // Older candidates and private plugins need not have a recorded tile source.
     return undefined;
   }
   // Ledger links are relative to extensions/, not the unpacked plugin directory.
-  const provenance = `${source.trim()}. ${preparation.trim()}`
+  const provenance = `${source}. ${preparation}`
     .replace(/\]\[([^\]]+)\]/gu, (_, id: string) => {
       const definition = lines.find((line) => line.startsWith(`[${id}]: `));
       if (!definition) {
