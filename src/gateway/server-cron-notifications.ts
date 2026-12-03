@@ -687,6 +687,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       const { agentId, cfg } = resolveCronAgent(job.owner?.agentId ?? job.agentId);
       const sessionKey = job.owner?.sessionKey ?? resolveCronDeliverySessionKey(job);
       if (
+        job.failureAlert === false ||
+        (!job.failureAlert && cfg.cron?.failureAlert?.enabled === false) ||
         !sessionKey ||
         params.evt.runAtMs === undefined ||
         (params.evt.status === "skipped" && params.evt.triggerFired === false)
