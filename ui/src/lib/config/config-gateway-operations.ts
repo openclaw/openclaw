@@ -71,6 +71,7 @@ export async function refreshDraft(
 export type ConfigPatchOptions = {
   raw: string | Record<string, unknown>;
   note: string;
+  requireUnusedStoreName?: string;
   /** Array paths the caller intentionally shrinks; required by the gateway's destructive-array guard. */
   replacePaths?: string[];
   /** Caller-owned lifecycle/access guard, rechecked at the final dispatch boundary. */
@@ -575,6 +576,9 @@ export async function patchConfig(
       raw: typeof options.raw === "string" ? options.raw : JSON.stringify(options.raw),
       sessionKey: state.applySessionKey,
       note: options.note,
+      ...(options.requireUnusedStoreName
+        ? { requireUnusedStoreName: options.requireUnusedStoreName }
+        : {}),
       ...(options.replacePaths?.length ? { replacePaths: options.replacePaths } : {}),
     });
     const receipt = {

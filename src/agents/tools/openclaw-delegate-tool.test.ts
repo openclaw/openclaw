@@ -87,6 +87,7 @@ it("returns the sign-in link only after the Gateway applies the committed server
     mcp: {
       servers: {
         linear: {
+          enabled: false,
           url: "https://mcp.linear.example/mcp",
           transport: "streamable-http" as const,
           auth: "oauth" as const,
@@ -121,6 +122,7 @@ it("returns the sign-in link only after the Gateway applies the committed server
   try {
     const result = await delegate({
       config: cfg,
+      sessionMcpServers: { linear: true },
       senderIsOwner: true,
       currentChatType: "direct",
     }).execute("add-and-connect", {
@@ -136,7 +138,7 @@ it("returns the sign-in link only after the Gateway applies the committed server
     });
     expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);
     expect(startOperatorLink).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ cfg: committed, serverName: "linear" }),
+      expect.objectContaining({ cfg: committed, serverName: "linear", serverEnabled: true }),
     );
   } finally {
     setRuntimeConfigAppliedHash(null);

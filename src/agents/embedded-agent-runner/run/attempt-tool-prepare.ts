@@ -453,6 +453,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         requireWorkspaceOnly: attempt.requireWorkspaceOnly,
         sessionReadScopeKey: attempt.sessionReadScopeKey,
         sessionConfigSource: attempt.oneShotCliRun ? "pinned" : "runtime",
+        sessionMcpServers: attempt.toolOverrides?.mcpServers,
         webSearchEnabled: attempt.toolOverrides?.webSearch !== false,
         onWebSearchConfiguration: (configured) => {
           webSearchUnconfigured =

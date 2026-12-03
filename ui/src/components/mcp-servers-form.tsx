@@ -1,10 +1,16 @@
-import { createSignal, For, Show } from "solid-js";
-import type { SecretStoreEntry } from "../../../packages/gateway-protocol/src/index.js";
+import { createSignal, Errored, For, Loading, Show } from "solid-js";
+import type {
+  McpAuthStatusResult,
+  SecretStoreEntry,
+} from "../../../packages/gateway-protocol/src/index.js";
+import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import { registerMcpEnglish } from "../i18n/locales/en-mcp.ts";
 import type { McpServerTransport } from "../lib/config/mcp-servers.ts";
-import { useOptionalApplication } from "../lib/reactive/context.ts";
+import { formatUiError } from "../lib/format-error.ts";
+import { useApplication, useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createInitialSecretsStoreState, loadSecretsStore } from "../lib/secrets-store/index.ts";
+import { createSettingsStatus } from "../pages/config/settings-status.ts";
 import type { McpServerForm } from "./mcp-server-form.ts";
 import { CopyButton } from "./solid/copy-button.tsx";
 import { LearnMoreLink, SettingsSegmented } from "./solid/settings-ui.tsx";
@@ -29,6 +35,38 @@ function suggestedSecretName(name: string): string {
   return `${/^[A-Z]/.test(base) ? base : "MCP"}_CLIENT_SECRET`;
 }
 
+function RedirectAddress(props: { url: string }) {
+  return (
+    <div class="mcp-server-form__redirect">
+      <code>{props.url}</code>
+      <CopyButton text={props.url} idleLabel={t("common.copy")} />
+    </div>
+  );
+}
+
+function GatewayLinkRedirectAddress() {
+  const status = createSettingsStatus<McpAuthStatusResult>(useApplication(), {
+    method: "mcp.authStatus",
+    access: hasOperatorReadAccess,
+    configHash: "appliedConfigHash",
+  });
+  const address = () => {
+    const result = status.read();
+    return result?.isCurrent() ? result.status.linkRedirectUrl : null;
+  };
+  return (
+    <Show when={status.client()} fallback={t("common.offline")}>
+      <Errored fallback={(error) => <span role="alert">{formatUiError(error())}</span>}>
+        <Loading on={status.requestKey()} fallback={t("common.loading")}>
+          <Show when={address()} fallback={t("common.loading")}>
+            {(url) => <RedirectAddress url={url()} />}
+          </Show>
+        </Loading>
+      </Errored>
+    </Show>
+  );
+}
+
 export function McpServersForm(props: {
   busy: boolean;
   disabled: boolean;
@@ -36,7 +74,8 @@ export function McpServersForm(props: {
   autofocus?: boolean;
   onNameRef?: (element: HTMLInputElement) => void;
   error?: string | null;
-  redirectUrl: string;
+  /** Settings supplies its browser callback; chat uses the connected Gateway's sign-in link. */
+  redirectUrl: string | null;
   onSubmit: (form: McpServerForm) => void;
   onCancel: () => void;
 }) {
@@ -225,10 +264,9 @@ export function McpServersForm(props: {
             </Show>
             <div class="mcp-server-form__field">
               <span>{t("mcpServers.ownAppRedirect")}</span>
-              <div class="mcp-server-form__redirect">
-                <code>{props.redirectUrl}</code>
-                <CopyButton text={props.redirectUrl} idleLabel={t("common.copy")} />
-              </div>
+              <Show when={props.redirectUrl} fallback={<GatewayLinkRedirectAddress />}>
+                {(url) => <RedirectAddress url={url()} />}
+              </Show>
             </div>
           </Show>
         </details>

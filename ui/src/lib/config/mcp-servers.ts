@@ -176,13 +176,12 @@ export function mcpServerConfigFromForm(form: McpServerAddRequest): Record<strin
 
 export async function saveMcpServerFormSecret(
   form: McpServerAddRequest,
-  getClient: () => GatewayBrowserClient | null,
+  client: GatewayBrowserClient | null,
 ): Promise<void> {
   const app = form.ownApp;
   if (!app?.newSecretValue) {
     return;
   }
-  const client = getClient();
   const store = createInitialSecretsStoreState({ client, connected: client !== null });
   const saved = await setSecretsStoreEntry(store, {
     name: app.secretName,
@@ -293,6 +292,7 @@ export async function patchMcpServers(
   options: {
     buildPatch: (servers: Readonly<Record<string, unknown>>) => McpServersPatchBuildResult;
     note: string;
+    requireUnusedStoreName?: string;
   },
 ): Promise<void> {
   await runtimeConfig.ensureLoaded();
@@ -305,6 +305,7 @@ export async function patchMcpServers(
           options: {
             raw: { mcp: { servers: built.patch } },
             note: options.note,
+            requireUnusedStoreName: options.requireUnusedStoreName,
             ...(built.replacePaths?.length ? { replacePaths: built.replacePaths } : {}),
           },
         };

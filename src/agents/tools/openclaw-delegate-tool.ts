@@ -69,6 +69,7 @@ type DelegateToolOptions = Pick<
   | "agentThreadId"
   | "config"
   | "readDelegationConfig"
+  | "sessionMcpServers"
   | "execSession"
   | "execOverrides"
   | "fsPolicy"
@@ -321,6 +322,11 @@ export function createOpenClawDelegateToolsForRun(
                 cfg,
                 metadata: options.preparedModelRuntime?.metadataSnapshot,
                 serverName: connectMcpServer,
+                serverEnabled:
+                  options.sessionMcpServers &&
+                  Object.hasOwn(options.sessionMcpServers, connectMcpServer)
+                    ? options.sessionMcpServers[connectMcpServer]
+                    : undefined,
                 assertCurrent: () => {
                   signal?.throwIfAborted();
                   options.assertInvocationCurrent?.();

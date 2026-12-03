@@ -357,15 +357,17 @@ export class ChatComposerCapabilityHost {
     const agentId = scopedAgentListParamsForSession(state, sessionKey).agentId;
     const scope = this.addScope;
     const globalConfig = scope === "session" ? { ...config, enabled: false } : config;
+    const client = context.gateway.snapshot.client;
     let stage: "config" | "secret" | "session" = "config";
     let failure: string | undefined;
     try {
       await patchMcpServers(context.runtimeConfig, {
         buildPatch: (servers) => buildAddMcpServerPatch(servers, name, globalConfig),
+        requireUnusedStoreName: form.ownApp?.newSecretValue ? form.ownApp.secretName : undefined,
         note: `composer plugins: add MCP server ${name}`,
       });
       stage = "secret";
-      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null);
+      await saveMcpServerFormSecret(form, client);
       if (scope === "session") {
         stage = "session";
         const overrides = await this.loadCurrentSessionOverrides(state, sessionKey, agentId);
@@ -397,16 +399,9 @@ export class ChatComposerCapabilityHost {
     state: ComposerCapabilityState,
     session: GatewaySessionRow | undefined,
   ) {
-    const publicOrigin = asRecord(
-      currentDisplayRuntimeConfig(context.runtimeConfig.state)?.gateway,
-    )?.publicOrigin;
-    const origin =
-      (typeof publicOrigin === "string" && URL.parse(publicOrigin)?.origin) ||
-      `http://127.0.0.1:${globalThis.location.port}`;
     return {
       open: this.addDialogOpen,
       busy: this.addBusy,
-      redirectUrl: `${origin}/oauth/mcp/callback`,
       scope: this.addScope,
       error: this.addError,
       scopeBlockedReason: this.addServerBlockedReason(context, state, session, "everywhere"),

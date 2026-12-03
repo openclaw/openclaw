@@ -323,9 +323,22 @@ function createServerMcpRuntime(
       failIfDisposed();
       const rawServer = loaded.mcpServers[serverName]!;
       const override = params.connectionOverrides?.get(serverName);
-      const transportSource = override
-        ? applyMcpConnectionOverride(rawServer, override)
-        : rawServer;
+      let transportSource = override ? applyMcpConnectionOverride(rawServer, override) : rawServer;
+      if (
+        !override &&
+        rawServer.auth === "oauth" &&
+        rawServer.enabled === false &&
+        params.cfg &&
+        rawServer === params.cfg.mcp?.servers?.[serverName]
+      ) {
+        try {
+          const { resolveMcpOAuthClientSecret } = await import("./mcp-oauth-client-secret.js");
+          transportSource = await resolveMcpOAuthClientSecret(params.cfg, serverName, rawServer);
+        } catch (error) {
+          return projectFailure(undefined, serverName, redactMcpDiagnosticError(error), error);
+        }
+        failIfDisposed();
+      }
       const resolveTransport = () =>
         resolveMcpTransport(serverName, transportSource, {
           cfg: params.cfg,

@@ -11,7 +11,7 @@ import { withSince } from "./since.js";
  */
 export const SecretsReloadParamsSchema = closedObject({});
 
-const SecretStoreNameSchema = Type.String({
+export const SecretStoreNameSchema = Type.String({
   minLength: 1,
   maxLength: 128,
   pattern: "^[A-Z][A-Z0-9_]{0,127}$",

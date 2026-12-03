@@ -1308,6 +1308,35 @@ describe("gateway noncommitting config RPCs", () => {
       expect(afterHash).toBe(current.hash);
     });
 
+    it("refuses a new secret name already reserved by a disabled MCP server", async () => {
+      const original = await getCurrentConfigObject();
+      const name = "MCP_TEST_CLIENT_SECRET";
+      const server = {
+        enabled: false,
+        url: "https://mcp.example.test",
+        auth: "oauth",
+        oauth: {
+          clientId: "docs",
+          issuer: "https://accounts.example.test",
+          clientSecret: { source: "store", provider: "default", id: name },
+        },
+      };
+      await withConfigFileFixture(original.path, async () => {
+        await writeJsonFile(original.path, {
+          ...original.config,
+          mcp: { servers: { docs: server } },
+        });
+        invalidateConfigGetResponseCache();
+        const baseHash = await getConfigHash();
+        const res = await rpcReq(requireClient(), "config.patch", {
+          ...configRawPayload({ mcp: { servers: { other: server } } }, baseHash),
+          requireUnusedStoreName: name,
+        });
+        expect(res.error?.message).toContain("already in use");
+        expect(await getConfigHash()).toBe(baseHash);
+      });
+    });
+
     it("rejects config.patch when merged SecretRefs cannot resolve", async () => {
       const missingEnvVar = `OPENCLAW_MISSING_SECRETREF_PATCH_${Date.now()}`;
       deleteTestEnvValue(missingEnvVar);

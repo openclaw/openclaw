@@ -120,7 +120,7 @@ export function createControlUiDefaultResponses(scenario: {
     // supply explicit outcomes without materializing sessions during a read.
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
-    "mcp.authStatus": { servers: [] },
+    "mcp.authStatus": { servers: [], linkRedirectUrl: "http://127.0.0.1:18789/oauth/mcp/callback" },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,
     "openclaw.setup.options": {

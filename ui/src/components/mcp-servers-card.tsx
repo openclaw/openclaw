@@ -524,9 +524,11 @@ export function McpServersCard(props: McpServersCardProps) {
       return;
     }
     setFormError(null);
+    const client = context.gateway.snapshot.client;
     if (
       await mutate({
         buildPatch: (servers) => buildAddMcpServerPatch(servers, form.name, target),
+        requireUnusedStoreName: form.ownApp?.newSecretValue ? form.ownApp.secretName : undefined,
         note: `mcp settings: add server ${form.name}`,
         successText: t("mcpServers.addedSuccess", { name: form.name }),
         onError: setFormError,
@@ -535,17 +537,16 @@ export function McpServersCard(props: McpServersCardProps) {
       setView((draft) => {
         draft.formOpen = false;
       });
-      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null).catch(
-        (error: unknown) =>
-          setView((draft) => {
-            draft.message = {
-              kind: "error",
-              text: t("mcpServers.ownAppSecretFailed", {
-                name: form.ownApp?.secretName ?? "",
-                error: formatUiError(error),
-              }),
-            };
-          }),
+      await saveMcpServerFormSecret(form, client).catch((error: unknown) =>
+        setView((draft) => {
+          draft.message = {
+            kind: "error",
+            text: t("mcpServers.ownAppSecretFailed", {
+              name: form.ownApp?.secretName ?? "",
+              error: formatUiError(error),
+            }),
+          };
+        }),
       );
     }
   };

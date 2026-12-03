@@ -435,6 +435,7 @@ export async function prepareCliBundleMcpConfig(params: {
     resolveMcpBearerBundleConfig({
       config,
       cfg: params.config,
+      sessionMcpServers: params.toolOverrides?.mcpServers,
       agentDir: params.agentDir,
       env: params.env,
       omitUnavailableOAuthServers: true,

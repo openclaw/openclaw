@@ -20,6 +20,7 @@ it.each(["form", "validation"] as const)(
           busy: false,
           disabled: false,
           blockedReason: null,
+          redirectUrl: "https://gateway.example.test/oauth/mcp/callback",
           onSubmit() {},
           onCancel() {},
         }),

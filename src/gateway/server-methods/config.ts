@@ -37,6 +37,7 @@ import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
 } from "../../secrets/runtime-degraded-state.js";
+import { collectSecretStoreRefKeysInSnapshot } from "../../secrets/runtime-source-contract.js";
 import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
@@ -628,6 +629,26 @@ export const configHandlers: GatewayRequestHandlers = {
       parsedRes.parsed as OpenClawConfig,
       modelIdNormalizationPolicies,
     );
+    if (params.requireUnusedStoreName) {
+      const name = params.requireUnusedStoreName;
+      const { listSecretStoreEntries } = await import("../../secrets/store/secret-store.js");
+      if (
+        collectSecretStoreRefKeysInSnapshot(
+          { sourceConfig: snapshot.sourceConfig, authStores: [] },
+          name,
+        ).size > 0 ||
+        (await listSecretStoreEntries({ scope: { kind: "team" } })).some(
+          (entry) => entry.name === name,
+        )
+      ) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          `The name “${name}” is already in use. Choose another name for the new secret.`,
+        );
+        return;
+      }
+    }
     if (hashlessPatch && !hasHashlessPatchLwwStructure(normalizedPatch)) {
       respondError(
         respond,

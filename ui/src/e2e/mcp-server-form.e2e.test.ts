@@ -9,6 +9,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "MCP server settings" });
 const existing = "production_documentation_search_index_for_customer_support_knowledge_base";
+const linkRedirectUrl = "http://127.0.0.1:28451/oauth/mcp/callback";
 suite.define(() => {
   it("previews the requested switch without enabling sign-in before the save", async () => {
     await suite.withPage({}, async ({ page }) => {
@@ -23,7 +24,10 @@ suite.define(() => {
         featureMethods: [...defaultControlUiFeatureMethods, "mcp.authLogin", "mcp.authStatus"],
         methodResponses: {
           "config.get": saved(false),
-          "mcp.authStatus": { servers: [{ serverName: "docs", state: "unauthenticated" }] },
+          "mcp.authStatus": {
+            servers: [{ serverName: "docs", state: "unauthenticated" }],
+            linkRedirectUrl,
+          },
         },
       });
       await page.goto(suite.server.baseUrl + "settings/mcp");
@@ -70,6 +74,8 @@ suite.define(() => {
             sessionKey,
             sessions: [{ key: sessionKey, sessionId: "docs-session" }],
             methodResponses: {
+              "mcp.authStatus": { servers: [], linkRedirectUrl },
+              "secrets.store.list": { entries: [] },
               "config.get": configSnapshot(
                 { mcp: { servers: { [existing]: { url: "https://docs.example.invalid/mcp" } } } },
                 "saved",
@@ -91,6 +97,14 @@ suite.define(() => {
             name = form.getByRole("textbox", { name: "Name", exact: true }),
             target = form.getByRole("textbox", { name: "URL or command" }),
             add = form.getByRole("button", { name: "Add server", exact: true });
+          const ownApp = form.getByText("Sign in with your own app", { exact: true });
+          await ownApp.tap();
+          const expectedRedirect =
+            entry === "composer"
+              ? linkRedirectUrl
+              : new URL("/oauth/provider/callback", page.url()).href;
+          await form.getByText(expectedRedirect, { exact: true }).waitFor();
+          await ownApp.tap();
           await name.fill(existing);
           await target.fill("https://another.example.invalid/mcp");
           await add.tap();

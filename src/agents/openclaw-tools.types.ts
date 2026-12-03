@@ -134,6 +134,8 @@ export type OpenClawToolsWithListing = OpenClawToolsOptions & {
 export type OpenClawToolsOptions = {
   /** Host-owned admission policy, separate from model and tool-listing config. */
   readDelegationConfig?: () => OpenClawConfig;
+  /** Captured session server selections for the delegate's post-setup sign-in. */
+  sessionMcpServers?: Readonly<Record<string, boolean>>;
   /** Internal listing owner pins discovery changes or renders a read-only inventory. */
   githubPublicationConfigurationAware?: true;
   /** Internal inventory projection; the resulting GitHub tool cannot execute. */

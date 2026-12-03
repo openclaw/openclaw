@@ -65,6 +65,7 @@ describe("registered mcp.authLogin shared links", () => {
       const requestCount = suite.requests.length;
       expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
         servers: [{ serverName: "docs", state: "authorized" }],
+        linkRedirectUrl: link.redirectUrl,
       });
       expect((await rpcReq(readOnly, "mcp.authStatus", { probe: true })).error?.code).toBe(
         "INVALID_REQUEST",
@@ -107,6 +108,7 @@ describe("registered mcp.authLogin shared links", () => {
     );
     expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
       servers: [{ serverName: "docs", state: "requires-authorization" }],
+      linkRedirectUrl: `http://127.0.0.1:${gateway.port}/oauth/mcp/callback`,
     });
     const started = await begin();
     try {

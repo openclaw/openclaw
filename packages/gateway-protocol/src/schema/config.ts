@@ -2,6 +2,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
+import { SecretStoreNameSchema } from "./secrets.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 import { UpdateRunRecordSchema } from "./update-runs.js";
 
@@ -48,6 +49,7 @@ export const ConfigApplyParamsSchema = closedObject(ConfigApplyLikeParamProperti
 /** Raw config patch request that may schedule a restart. */
 export const ConfigPatchParamsSchema = closedObject({
   ...ConfigApplyLikeParamProperties,
+  requireUnusedStoreName: Type.Optional(SecretStoreNameSchema),
   replacePaths: Type.Optional(Type.Array(NonEmptyString, { maxItems: 256 })),
   response: Type.Optional(Type.Literal("summary")),
 });

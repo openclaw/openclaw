@@ -159,6 +159,7 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRuntime(
   const resolvedConfig = await resolveMcpBearerBundleConfig({
     config: { mcpServers: allowedServers },
     cfg,
+    sessionMcpServers: options?.toolOverrides?.mcpServers,
     agentDir: options?.agentDir,
     tokenProjection: "literal",
     omitUnavailableOAuthServers: true,

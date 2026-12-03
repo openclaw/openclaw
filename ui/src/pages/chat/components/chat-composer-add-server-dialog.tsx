@@ -14,7 +14,6 @@ export function ComposerAddServerDialog(props: {
   scopeBlockedReason: string | null;
   submitBlockedReason: string | null;
   error: string | null;
-  redirectUrl: string;
   onScopeChange: (scope: "session" | "everywhere") => void;
   onCancel: () => void;
   onSubmit: (form: McpServerForm) => void;
@@ -70,7 +69,7 @@ export function ComposerAddServerDialog(props: {
             blockedReason={props.submitBlockedReason}
             autofocus
             error={props.error}
-            redirectUrl={props.redirectUrl}
+            redirectUrl={null}
             onSubmit={props.onSubmit}
             onCancel={props.onCancel}
           />
