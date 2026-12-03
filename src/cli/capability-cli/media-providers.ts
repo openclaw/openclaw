@@ -1,3 +1,5 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { findCapabilityProviderById } from "../../../packages/media-generation-core/src/capability-model-ref.js";
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -40,7 +42,19 @@ export async function listGenerationProviders(
     agentDir: resolveAgentDir(cfg, agentId),
     listProviders: () => providers,
   });
-  const order = [...new Set(candidates.map((candidate) => candidate.provider))];
+  // Candidates keep the configured provider id, which can be an alias; rows use canonical ids.
+  const order = [
+    ...new Set(
+      candidates.map(
+        (candidate) =>
+          findCapabilityProviderById({
+            providers,
+            providerId: candidate.provider,
+            normalizeProviderId,
+          })?.id ?? candidate.provider,
+      ),
+    ),
+  ];
   const rank = (id: string) => {
     const index = order.indexOf(id);
     return index === -1 ? order.length : index;

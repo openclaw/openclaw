@@ -1979,4 +1979,27 @@ describe("capability cli", () => {
       expect.objectContaining({ id: "alpha", available: false, selected: false }),
     ]);
   });
+
+  it("marks a media model configured through a provider alias as the selected provider", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: { defaults: { mediaModels: { image: { primary: "alias-a/fixture-model" } } } },
+    });
+    mocks.listRuntimeImageGenerationProviders.mockReturnValueOnce([
+      {
+        id: "alpha",
+        aliases: ["alias-a"],
+        defaultModel: "a-1",
+        capabilities: {},
+        isConfiguredAsync: async () => false,
+      },
+      { id: "zeta", defaultModel: "z-1", capabilities: {}, isConfiguredAsync: async () => true },
+    ] as never);
+
+    await runCap("infer", "image", "providers", "--json");
+
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "alpha", available: true, selected: true }),
+      expect.objectContaining({ id: "zeta", available: true, selected: false }),
+    ]);
+  });
 });
