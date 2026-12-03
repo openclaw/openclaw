@@ -24,12 +24,14 @@ type Contribution = {
   link: Link;
   included: boolean;
   active: boolean | undefined;
+  directActive: boolean;
   expires: number;
   volatile: boolean;
 };
 type View = {
   excluded?: ReadonlySet<string>;
   active: number;
+  directActive: number;
   keys?: string[];
   keysDirty: boolean;
   value?: SessionChildActivity;
@@ -84,7 +86,13 @@ export function createSessionRowChildActivity(
   ): Omit<Contribution, "link"> {
     const id = childId(link);
     if (path.has(id)) {
-      return { included: false, active: false, expires: Infinity, volatile: false };
+      return {
+        included: false,
+        active: false,
+        directActive: false,
+        expires: Infinity,
+        volatile: false,
+      };
     }
     path.add(id);
     let activeDescendant = false;
@@ -236,6 +244,7 @@ export function createSessionRowChildActivity(
             link,
             included: false,
             active: undefined,
+            directActive: false,
             expires: Infinity,
             volatile: false,
           };
@@ -262,6 +271,7 @@ export function createSessionRowChildActivity(
             for (const view of parent.views.values()) {
               if (child.included && child.active && !view.excluded?.has(child.link.key)) {
                 view.active--;
+                view.directActive -= Number(child.directActive);
               }
             }
           }
@@ -311,6 +321,7 @@ export function createSessionRowChildActivity(
             const {
               included,
               active: propagated,
+              directActive,
               expires: expiry,
               volatile,
             } = projectChild(
@@ -326,7 +337,11 @@ export function createSessionRowChildActivity(
                 }),
               ]),
             );
-            if (included !== child.included || propagated !== child.active) {
+            if (
+              included !== child.included ||
+              propagated !== child.active ||
+              directActive !== child.directActive
+            ) {
               parent.revision = {};
               for (const view of parent.views.values()) {
                 if (view.excluded?.has(link.key)) {
@@ -334,6 +349,8 @@ export function createSessionRowChildActivity(
                 }
                 view.active +=
                   (included && propagated ? 1 : 0) - (child.included && child.active ? 1 : 0);
+                view.directActive +=
+                  Number(included && directActive) - Number(child.included && child.directActive);
                 if (included !== child.included) {
                   view.keysDirty = true;
                 }
@@ -341,6 +358,7 @@ export function createSessionRowChildActivity(
             }
             child.included = included;
             child.active = propagated;
+            child.directActive = directActive;
             if (child.expires === parent.nextExpiry && expiry !== child.expires) {
               recomputeExpiry = true;
             }
@@ -364,10 +382,11 @@ export function createSessionRowChildActivity(
         if (parent.views.size === MAX_SESSION_ROW_AUDIENCES) {
           parent.views.delete(parent.views.keys().next().value);
         }
-        view = { excluded, active: 0, keysDirty: true };
+        view = { excluded, active: 0, directActive: 0, keysDirty: true };
         for (const child of parent.children.values()) {
           if (child.included && child.active && !excluded?.has(child.link.key)) {
             view.active++;
+            view.directActive += Number(child.directActive);
           }
         }
         parent.views.set(viewKey, view);
@@ -387,6 +406,7 @@ export function createSessionRowChildActivity(
           revision: parent.revision,
           childSessions: view.keys,
           hasActiveSubagentRun: view.active > 0,
+          hasDirectlyWorkingChild: view.directActive > 0,
         };
       }
       return view.value;

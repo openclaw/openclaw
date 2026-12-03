@@ -114,6 +114,7 @@ export type SessionListFilterParams = {
   involvingActorId?: string;
   ownerFirstActorId?: string;
   projectActiveRun?: SessionListActiveRunProjector;
+  visibleDelegatedWork?: (key: string) => boolean;
   subagentViewFor?: (
     key: string,
   ) => { view: NonNullable<SessionsListParams["subagentView"]>; expiresAt: number } | undefined;
@@ -711,8 +712,8 @@ export function projectSessionOwnerRunningCounts(
     const active = params.projectActiveRun?.(key, target.entry, target.agentId);
     if (
       (active?.active === true && active.status !== "queued") ||
-      activeRequesters.has(storeKey) ||
-      projected?.has(storeKey)
+      ((activeRequesters.has(storeKey) || projected?.has(storeKey)) &&
+        params.visibleDelegatedWork?.(key) !== false)
     ) {
       increment(key);
     }
@@ -721,10 +722,13 @@ export function projectSessionOwnerRunningCounts(
     // Active-only sentinel keys are qualified by agent; the selected rows own that mapping.
     selection.ownerSessionProfiles.forEach((_, key) => project(key));
   } else {
-    activeRequesters.forEach(increment);
+    // The registry identifies candidates. A scoped reader can only count work
+    // that is also visible through that candidate's child links.
+    const countDelegated = params.visibleDelegatedWork ? project : increment;
+    activeRequesters.forEach(countDelegated);
     projected?.forEach((key) => {
       if (!activeRequesters.has(key)) {
-        increment(key);
+        countDelegated(key);
       }
     });
     activeRunCandidateKeys?.()?.forEach((key) => {

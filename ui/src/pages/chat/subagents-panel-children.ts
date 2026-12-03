@@ -12,11 +12,13 @@ type ChildList = {
   snapshot?: SessionListSnapshot;
   observation?: ReturnType<SessionCapability["observeList"]>;
   error?: string;
-  requestedOffset?: number;
+  retryContinuation?: boolean;
 };
 type Branch = {
   key: string;
   parent?: Branch;
+  sessionId?: string;
+  initialRows?: Partial<Record<ChildView, number>>;
   windows: Partial<Record<ChildView, ChildList>>;
   refreshing?: Promise<void>;
   absence?: { confirmed: boolean };
@@ -52,9 +54,25 @@ function nextOffset(list: ChildList) {
   return page.totalCount !== undefined && page.count < page.totalCount ? 0 : null;
 }
 
+function completeWindow(list: ChildList): boolean {
+  return (
+    Boolean(list.snapshot?.result) &&
+    list.snapshot?.readSucceeded !== false &&
+    !list.snapshot?.loading &&
+    !list.error &&
+    nextOffset(list) == null
+  );
+}
+
 /** Observe working families first; each explicit continuation extends one managed window. */
 export class SubagentsPanelChildren {
   private readonly branches = new Map<string, Branch>();
+  // Only explicit page depth survives an off-page handoff; dormant rows keep no observers.
+  private readonly revealed = new Map<
+    string,
+    { sessionId?: string; limits: Partial<Record<ChildView, number>> }
+  >();
+  private presented = new Set<string>();
   private applying = false;
   private disposed = false;
   private more?: ChildList;
@@ -98,21 +116,20 @@ export class SubagentsPanelChildren {
         if (!snapshot.loading) {
           list.error = snapshot.error ?? undefined;
           if (!list.error) {
-            list.requestedOffset = undefined;
+            list.retryContinuation = false;
           }
         }
         this.publish();
       }
     });
-    void this.read(list);
+    void this.read(list, undefined, branch.initialRows?.[view]);
     return list;
   }
 
-  private async read(list: ChildList, offset?: number): Promise<void> {
-    list.requestedOffset = offset;
+  private async read(list: ChildList, offset?: number, minimumRows?: number): Promise<void> {
     try {
       if (offset === undefined) {
-        await list.observation?.refresh();
+        await list.observation?.refresh(minimumRows === undefined ? undefined : { minimumRows });
       } else {
         await this.sessions.refreshList({ ...list.query, offset, append: true });
       }
@@ -134,6 +151,7 @@ export class SubagentsPanelChildren {
       })
       .finally(() => {
         branch.refreshing = undefined;
+        this.publish();
       }));
   }
 
@@ -144,51 +162,72 @@ export class SubagentsPanelChildren {
     }
   }
 
+  parentComplete(parentKey: string): boolean {
+    const branch = this.branches.get(parentKey);
+    if (!branch?.windows.finished || !this.presented.has(parentKey)) {
+      return false;
+    }
+    return !branch.refreshing && Object.values(branch.windows).every(completeWindow);
+  }
+
+  async refreshParent(parentKey: string): Promise<void> {
+    const branch = this.branches.get(parentKey);
+    if (branch && this.current()) {
+      await this.refreshBranch(branch);
+    }
+  }
+
   async retryPage(): Promise<void> {
-    if (this.retry && this.current(this.retry)) {
-      await this.read(this.retry, this.retry.requestedOffset);
+    const list = this.retry;
+    if (list && this.current(list)) {
+      if (list.retryContinuation) {
+        await this.continuePage(list);
+      } else {
+        await this.read(list);
+      }
     }
   }
 
   async loadMore(): Promise<void> {
+    if (this.more) {
+      await this.continuePage(this.more);
+    }
+  }
+
+  private async continuePage(list: ChildList): Promise<void> {
     if (this.appending) {
       return this.appending;
     }
-    const list = this.more;
-    if (!list || !this.current(list)) {
-      return;
-    }
     this.appending = Promise.resolve()
       .then(async () => {
-        // An append during a managed replacement joins that read. Use its accepted cursor.
         if (list.snapshot?.loading) {
           await this.sessions.refreshList(list.query);
         }
         const offset = nextOffset(list);
-        if (!this.current(list) || list.error || offset == null) {
+        if (!this.current(list) || offset == null) {
           return;
         }
-        const preceding = list.snapshot?.pagination;
-        const wanted = (preceding?.count ?? offset) + list.query.limit;
-        if (offset > 0) {
-          await this.read(list, offset);
-        }
-        if (!this.current(list) || list.error) {
-          return;
-        }
-        const page = list.snapshot?.pagination;
+        const before = list.snapshot?.pagination;
+        const wanted = (before?.count ?? offset) + list.query.limit;
+        // Equal counts can mask a replacement before the cursor. Read the last
+        // requested window as one authoritative prefix before declaring it complete.
         if (
-          nextOffset(list) === 0 ||
-          (preceding?.totalCount !== undefined && page?.totalCount !== preceding.totalCount)
+          offset === 0 ||
+          (before?.totalCount !== undefined && offset + list.query.limit >= before.totalCount)
         ) {
-          // A changed total can hide a skipped row even when the distinct count
-          // happens to match. Replace the prefix once before trusting its cursor.
-          await this.read(list);
-          const next = nextOffset(list);
-          if (this.current(list) && !list.error && next != null && next > 0 && next < wanted) {
-            await this.read(list, next);
+          await this.read(list, undefined, wanted);
+        } else {
+          await this.read(list, offset);
+          const after = list.snapshot?.pagination;
+          if (
+            this.current(list) &&
+            !list.error &&
+            (after?.hasMore === false || after?.totalCount !== before?.totalCount)
+          ) {
+            await this.read(list, undefined, wanted);
           }
         }
+        list.retryContinuation = Boolean(list.error);
       })
       .finally(() => {
         this.appending = undefined;
@@ -206,10 +245,18 @@ export class SubagentsPanelChildren {
     const rows: SubagentsPanelChildrenSnapshot["rows"] = [];
     const seen = new Set([this.options.query.spawnedBy]);
     const retained = new Set<string>();
-    const visit = (query: ChildQuery, depth: number, owner?: Branch) => {
+    const visit = (query: ChildQuery, depth: number, owner?: Branch, sessionId?: string) => {
       const parent = query.spawnedBy;
       retained.add(parent);
-      const branch: Branch = this.branches.get(parent) ?? { key: parent, windows: {} };
+      const depthReceipt = this.revealed.get(parent);
+      const branch: Branch = this.branches.get(parent) ?? {
+        key: parent,
+        sessionId,
+        windows: {},
+        initialRows:
+          sessionId && depthReceipt?.sessionId === sessionId ? depthReceipt.limits : undefined,
+      };
+      this.revealed.delete(parent);
       branch.parent = owner;
       branch.absence = undefined;
       this.branches.set(parent, branch);
@@ -236,7 +283,7 @@ export class SubagentsPanelChildren {
             (session.childSessions?.length ||
               (session.hasActiveSubagentRun && !isSessionRunStateActive(session)))
           ) {
-            visit(childSessionListQuery(session.key), depth + 1, branch);
+            visit(childSessionListQuery(session.key), depth + 1, branch, session.sessionId);
           }
         }
       }
@@ -251,6 +298,7 @@ export class SubagentsPanelChildren {
     } finally {
       this.applying = false;
     }
+    this.presented = retained;
     const root = this.branches.get(this.options.query.spawnedBy)!.windows;
     const lists = [...retained].flatMap((key) => Object.values(this.branches.get(key)!.windows));
     const pageable = lists.filter((list) => !list.error && nextOffset(list) != null);
@@ -267,10 +315,11 @@ export class SubagentsPanelChildren {
       !error &&
       !pageError &&
       !this.more &&
-      lists.every(
-        (list) =>
-          list.snapshot?.result && list.snapshot.readSucceeded !== false && !list.snapshot.loading,
-      );
+      this.branches.size === retained.size &&
+      lists.every(completeWindow);
+    if (complete) {
+      this.revealed.clear();
+    }
     this.options.changed({
       rows,
       hasResult,
@@ -330,6 +379,22 @@ export class SubagentsPanelChildren {
         return;
       }
     }
+    if (
+      parent &&
+      branch.sessionId &&
+      Object.values(parent.windows).some((list) => !list.error && nextOffset(list) != null)
+    ) {
+      const limits: Partial<Record<ChildView, number>> = {};
+      for (const list of Object.values(branch.windows)) {
+        const count = list.snapshot?.pagination?.count ?? 0;
+        if (count > list.query.limit) {
+          limits[list.query.subagentView] = count;
+        }
+      }
+      if (Object.keys(limits).length) {
+        this.revealed.set(branch.key, { sessionId: branch.sessionId, limits });
+      }
+    }
     this.branches.delete(branch.key);
     for (const list of Object.values(branch.windows)) {
       list.observation?.dispose();
@@ -344,5 +409,7 @@ export class SubagentsPanelChildren {
       }
     }
     this.branches.clear();
+    this.revealed.clear();
+    this.presented.clear();
   }
 }

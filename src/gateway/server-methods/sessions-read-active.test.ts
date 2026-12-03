@@ -219,6 +219,28 @@ it("selects current work before pagination and represents an isolated cron run o
         { key: childKey, hasActiveRun: true, status: "queued" },
         { key: cronKey, hasActiveRun: true, status: "running" },
       ]);
+      // The direct capacity wait proves this coordinator is working before paging;
+      // the off-page row needs neither display materialization nor a descendant scan.
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:subagent:nested" },
+        {
+          sessionId: "nested",
+          updatedAt: recent,
+          visibility: "shared",
+          spawnedBy: childKey,
+        },
+      );
+      const projection = getSessionRowProjection(context)!;
+      const descendants = vi.spyOn(projection, "readLinkedSubagentWork");
+      const beyond = await list({
+        spawnedBy: "agent:main:parent",
+        subagentView: "working",
+        offset: 1,
+        limit: 1,
+      });
+      expect(beyond.totalCount).toBe(1);
+      expect(beyond.sessions).toEqual([]);
+      expect(descendants).not.toHaveBeenCalled();
     } finally {
       releaseWait?.();
       releaseAgentRunContext("child-run", childClaim);

@@ -600,7 +600,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             // The mounted detail alone owns the optional history lookup.
             onSettled(() => {
               const owner = data();
-              owner.inspect(selected()?.key ?? null);
+              owner.inspect(selected()?.key ?? null, selected()?.agentId);
               return () => owner.inspect(null);
             });
             return (

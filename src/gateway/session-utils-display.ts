@@ -111,6 +111,7 @@ export function resolveGatewaySessionKind(key: string, entry?: SessionEntry) {
 }
 
 type GatewaySessionRunState = {
+  directActive: boolean;
   subagent: ReturnType<SessionListRowContext["subagentRuns"]["getSessionDisplayFacts"]>;
   fields: Pick<
     GatewaySessionRow,
@@ -153,11 +154,8 @@ export function projectGatewaySessionRunState(params: {
   const subagent = subagentRuns.getSessionDisplayFacts(key, now);
   const liveSubagentRunActive = subagent?.active === true;
   // Follow-up turns retain the child session while owning a different run from its original spawn.
-  const hasActiveSubagentRun =
+  const directActive =
     liveSubagentRunActive ||
-    (params.visibleDescendantActivity ??
-      (subagentRuns.countActiveDescendantRuns(key) > 0 ||
-        rowContext?.projectedSubagentActivity?.has(key) === true)) ||
     ((subagent !== null || entry?.spawnedBy !== undefined) &&
       rowContext?.projectedAgentRuns !== undefined &&
       (params.projectRunProgress
@@ -170,6 +168,11 @@ export function projectGatewaySessionRunState(params: {
                 ?.agentId ?? "",
             index: rowContext.projectedAgentRuns,
           })) !== undefined);
+  const hasActiveSubagentRun =
+    directActive ||
+    (params.visibleDescendantActivity ??
+      (subagentRuns.countActiveDescendantRuns(key) > 0 ||
+        rowContext?.projectedSubagentActivity?.has(key) === true));
   // Clock views and live custody can change without a topology publication.
   // Compare their current facts before reusing an immutable projection.
   const previous = params.cache?.current;
@@ -179,6 +182,7 @@ export function projectGatewaySessionRunState(params: {
     previous.value.subagent?.identity === subagent?.identity &&
     previous.value.subagent?.active === subagent?.active &&
     previous.active === hasActiveSubagentRun &&
+    previous.value.directActive === directActive &&
     previous.value.subagent?.clock === subagent?.clock
   ) {
     return previous.value;
@@ -224,7 +228,7 @@ export function projectGatewaySessionRunState(params: {
       : (fields.runtimeMs ??
         (typeof fallbackEndedAt === "number" ? subagent.runtimeMs : undefined));
   }
-  const value = { subagent, fields };
+  const value = { directActive, subagent, fields };
   if (params.cache) {
     params.cache.current = {
       entry,
@@ -293,7 +297,7 @@ export function projectPreparedSessionChild(
 ) {
   // A child paused on sessions_yield still owes its parent a result. Its own row keeps
   // hasActiveSubagentRun for live work, so readers can tell paused alone from waiting.
-  const { fields } = projectGatewaySessionRunState({
+  const { directActive, fields } = projectGatewaySessionRunState({
     ...child,
     now,
     rowContext,
@@ -304,6 +308,7 @@ export function projectPreparedSessionChild(
     fields.hasActiveSubagentRun ||
     fields.subagentRunState === "paused" ||
     (visibleOnly && rowContext.subagentRuns.retainsChildRun(parentKey, child.key));
+  const propagates = active && shouldPropagateChildActivity(child.key, child.entry, parentKey);
   return {
     included: resolveSessionChildOwners({
       ...child,
@@ -311,6 +316,7 @@ export function projectPreparedSessionChild(
       subagentRuns: rowContext.subagentRuns,
       hasActiveRun: active,
     }).includes(parentKey),
-    active: active && shouldPropagateChildActivity(child.key, child.entry, parentKey),
+    active: propagates,
+    directActive: Boolean(propagates && (directActive || fields.subagentRunState === "paused")),
   };
 }

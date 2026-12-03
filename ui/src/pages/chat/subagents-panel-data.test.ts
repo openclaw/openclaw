@@ -395,6 +395,179 @@ describe("Subagents panel data ownership", () => {
     },
   );
 
+  it("repairs the two complete parent windows if they both miss a settling inspected worker", async () => {
+    const worker = runningChild("handoff", { childOwnerSessionKeys: [parentKey] });
+    const finished = { ...worker, status: "done" as const, hasActiveRun: false, activeRunIds: [] };
+    const descriptor = createDeferred<{ session: GatewaySessionRow }>();
+    const requested = createDeferred();
+    let settled = false;
+    const f = fixture(
+      (params) =>
+        page(
+          params.subagentView === "working" ? (settled ? [] : [worker]) : settled ? [finished] : [],
+        ),
+      () => history(worker),
+      (params) => {
+        if (params.key !== worker.key) {
+          return { session: null };
+        }
+        requested.resolve();
+        return descriptor.promise;
+      },
+    );
+    await ready(f, () => f.data.hasCompleteRoster && view(f)?.session.key === worker.key);
+    f.data.inspect(worker.key);
+    await f.sessions.refreshList({
+      ...childSessionListQuery(parentKey, 10),
+      subagentView: "finished",
+      force: true,
+    });
+    settled = true;
+    await f.sessions.refreshList({
+      ...childSessionListQuery(parentKey),
+      subagentView: "working",
+      force: true,
+    });
+    await requested.promise;
+    expect(f.data.rows).toEqual([]);
+    expect(f.data.hasCompleteRoster).toBe(false);
+    f.request.mockClear();
+    descriptor.resolve({ session: finished });
+    await f.when(() => f.data.hasCompleteRoster && view(f)?.session.status === "done");
+    const reads = f.request.mock.calls
+      .filter(([method]) => method === "sessions.list")
+      .map(([, params]) => asOptionalRecord(params)?.subagentView);
+    expect(reads).toHaveLength(2);
+    expect(reads).toEqual(expect.arrayContaining(["working", "finished"]));
+    f.data.inspect(null);
+    expect(f.data.rows.map((row) => row.session.key)).toEqual([worker.key]);
+  });
+
+  it("dismisses an inspected grandchild only after covering reads retire its departed coordinator", async () => {
+    const coordinator = child("departing-coordinator", { hasActiveSubagentRun: true });
+    const grandchild = runningChild("nested-worker", {
+      spawnedBy: coordinator.key,
+      childOwnerSessionKeys: [coordinator.key],
+    });
+    coordinator.childSessions = [grandchild.key];
+    const covering = createDeferred<SessionsListResult>();
+    const searched = createDeferred();
+    let moved = false;
+    const f = fixture(
+      (params) => {
+        if (params.spawnedBy === parentKey) {
+          if (moved && params.subagentView === "finished") {
+            return covering.promise;
+          }
+          return page(!moved && params.subagentView === "working" ? [coordinator] : []);
+        }
+        return page(
+          params.spawnedBy === coordinator.key && params.subagentView === "working"
+            ? [grandchild]
+            : [],
+        );
+      },
+      () => history(grandchild),
+      (params) => {
+        if (params.key === grandchild.key) {
+          searched.resolve();
+          return { session: grandchild };
+        }
+        return { session: null };
+      },
+    );
+    onTestFinished(() => covering.resolve(page([])));
+    f.data.sync({
+      sessionKey: parentKey,
+      agentId: "main",
+      presented: true,
+      includeDescendants: true,
+    });
+    await f.when(
+      () => f.data.hasCompleteRoster && f.data.rows.some((r) => r.session.key === grandchild.key),
+    );
+    f.data.inspect(grandchild.key);
+    moved = true;
+    await f.sessions.refreshList({
+      ...childSessionListQuery(parentKey),
+      subagentView: "working",
+      force: true,
+    });
+    await searched.promise;
+    expect(f.data.detailAbsent(grandchild.key)).toBe(false);
+    covering.resolve(page([]));
+    await f.when(() => f.data.hasCompleteRoster && f.data.detailAbsent(grandchild.key));
+  });
+
+  it.each([
+    { change: "archive", initiallyListed: true },
+    { change: "reparent", initiallyListed: false },
+    { change: "access loss", initiallyListed: false },
+  ])(
+    "tracks $change of an inspected off-page child (previously listed $initiallyListed)",
+    async ({ change, initiallyListed }) => {
+      const selected = child("off-page", { childOwnerSessionKeys: [parentKey] });
+      const unrelated = child("finished-page");
+      let listed = initiallyListed;
+      let descriptor: GatewaySessionRow | null = selected;
+      let reads = 0;
+      const f = fixture(
+        (params) =>
+          params.subagentView === "finished"
+            ? page(listed ? [selected, unrelated] : [unrelated], {
+                hasMore: true,
+                nextOffset: 2,
+                totalCount: 90,
+              })
+            : page([]),
+        () => history(selected),
+        (params) => {
+          if (params.key === selected.key) {
+            reads++;
+            return { session: descriptor };
+          }
+          return { session: null };
+        },
+      );
+      await ready(f, () => f.data.rows.some((r) => r.session.key === unrelated.key));
+      f.data.inspect(selected.key, selected.agentId);
+      if (initiallyListed) {
+        listed = false;
+        await f.sessions.refreshList({
+          ...childSessionListQuery(parentKey, 10),
+          subagentView: "finished",
+          force: true,
+        });
+      }
+      await vi.waitFor(() => expect(reads).toBe(1));
+      expect(f.data.detailAbsent(selected.key)).toBe(false);
+      const histories = () => f.request.mock.calls.filter(([m]) => m === "chat.history").length;
+      const previousHistories = histories();
+      f.connection.publishEvent("sessions.changed", {
+        sessionKey: unrelated.key,
+        reason: "patch",
+        ts: Date.now(),
+      });
+      expect(reads).toBe(1);
+      descriptor =
+        change === "archive"
+          ? { ...selected, archived: true }
+          : change === "reparent"
+            ? { ...selected, childOwnerSessionKeys: [otherParentKey] }
+            : null;
+      f.connection.publishEvent("sessions.changed", {
+        sessionKey: selected.key,
+        agentId: selected.agentId,
+        reason: change === "access loss" ? "owner" : "patch",
+        ts: Date.now(),
+      });
+      await f.when(() => f.data.detailAbsent(selected.key));
+      expect(reads).toBe(2);
+      expect(f.data.hasCompleteRoster).toBe(false);
+      expect(histories()).toBe(previousHistories);
+    },
+  );
+
   it("ignores an old parent's missing-child confirmation after the same key reappears", async () => {
     const first = runningChild("same-key");
     const successor = { ...first, spawnedBy: otherParentKey, sessionId: "successor" };
@@ -581,48 +754,59 @@ describe("Subagents panel data ownership", () => {
     expect(f.data.hasMore).toBe(true);
   });
 
-  it("recovers a missing finished row that moved across the next offset", async () => {
-    const finished = Array.from({ length: 11 }, (_, i) => child(`child-${i}`));
-    let ordered = finished;
-    const offsets: number[] = [];
-    const f = fixture(
-      (params) => {
-        if (params.subagentView !== "finished") {
-          return page([]);
-        }
-        const offset = Number(params.offset ?? 0);
-        const limit = Number(params.limit);
-        offsets.push(offset);
-        return page(ordered.slice(offset, offset + limit), {
-          totalCount: ordered.length,
-          offset,
-          hasMore: offset + limit < ordered.length,
-          nextOffset: offset + limit < ordered.length ? offset + limit : null,
-        });
-      },
-      () => history(finished[0]!),
-    );
-    await ready(f, () => f.data.rows.length === 10);
-    ordered = [finished[10]!, ...finished.slice(0, 10)];
-    await f.data.loadMore();
-    expect(offsets).toEqual([0, 10, 0, 10]);
-    expect(new Set(f.data.rows.map((row) => row.session.key))).toEqual(
-      new Set(finished.map((row) => row.key)),
-    );
-    expect(f.data.hasCompleteRoster).toBe(true);
-  });
+  it.each(["reorder", "remove", "replace"])(
+    "verifies every member at the end of paging after a %s",
+    async (change) => {
+      let finished = Array.from({ length: 12 }, (_, i) => child(`shifted-${i}`));
+      const reads: number[][] = [];
+      const f = fixture(
+        (params) => {
+          if (params.subagentView !== "finished") {
+            return page([]);
+          }
+          const start = Number(params.offset ?? 0),
+            limit = Number(params.limit),
+            end = start + limit;
+          reads.push([start, limit]);
+          return page(finished.slice(start, end), {
+            offset: start,
+            totalCount: finished.length,
+            hasMore: end < finished.length,
+            nextOffset: end < finished.length ? end : null,
+          });
+        },
+        () => history(finished[0]!),
+      );
+      await ready(f, () => f.data.rows.length === 10);
+      if (change === "reorder") {
+        finished = [finished[11]!, ...finished.slice(0, 11)];
+      } else if (change === "remove") {
+        finished = finished.slice(1);
+      } else {
+        finished = [child("replacement"), ...finished.slice(1)];
+      }
+      await f.data.loadMore();
+      expect(reads).toEqual([
+        [0, 10],
+        [0, 20],
+      ]);
+      expect(f.data.rows.map((row) => row.session.key)).toEqual(finished.map((row) => row.key));
+      expect(f.data.hasCompleteRoster).toBe(true);
+    },
+  );
 
   it("keeps Stop usable and retries the same working continuation after a timeout", async () => {
-    const workers = Array.from({ length: 101 }, (_, i) => runningChild(`worker-${i}`));
+    let workers = Array.from({ length: 202 }, (_, i) => runningChild(`worker-${i}`));
     let fail = true;
-    const offsets: number[] = [];
+    const reads: number[][] = [];
     const f = fixture(
       (params) => {
         if (params.subagentView !== "working") {
           return page([]);
         }
         const offset = Number(params.offset ?? 0);
-        offsets.push(offset);
+        const limit = Number(params.limit);
+        reads.push([offset, limit]);
         if (offset && fail) {
           throw new GatewayRequestError({
             code: "UNAVAILABLE",
@@ -631,11 +815,11 @@ describe("Subagents panel data ownership", () => {
             details: { method: "sessions.list" },
           });
         }
-        return page(workers.slice(offset, offset + 100), {
+        return page(workers.slice(offset, offset + limit), {
           offset,
-          totalCount: 101,
-          hasMore: !offset,
-          nextOffset: offset ? null : 100,
+          totalCount: workers.length,
+          hasMore: offset + limit < workers.length,
+          nextOffset: offset + limit < workers.length ? offset + limit : null,
         });
       },
       () => history(workers[0]!),
@@ -645,92 +829,96 @@ describe("Subagents panel data ownership", () => {
     expect(f.data.error).toBeNull();
     expect(f.data.pageError).toContain("Working page timed out");
     expect(f.data.rows[0]?.canStop).toBe(true);
+    workers = workers.slice(1, 102);
     fail = false;
     await f.data.retryPage();
-    expect(offsets).toEqual([0, 100, 100]);
+    expect(reads).toEqual([
+      [0, 100],
+      [100, 100],
+      [100, 100],
+      [0, 200],
+    ]);
+    expect(f.data.rows.map((row) => row.session.key)).toEqual(workers.map((row) => row.key));
     expect(f.data.rows.length).toBe(101);
     expect(f.data.pageError).toBeNull();
   });
 
-  it("replaces a shrinking prefix before accepting a coincidentally complete count", async () => {
-    let finished = Array.from({ length: 12 }, (_, i) => child(`shifted-${i}`));
-    const f = fixture(
-      (params) => {
-        if (params.subagentView !== "finished") {
-          return page([]);
-        }
-        const offset = Number(params.offset ?? 0);
-        const end = offset + Number(params.limit);
-        return page(finished.slice(offset, end), {
-          offset,
-          totalCount: finished.length,
-          hasMore: end < finished.length,
-          nextOffset: end < finished.length ? end : null,
-        });
-      },
-      () => history(finished[0]!),
-    );
-    await ready(f, () => f.data.rows.length === 10);
-    finished = finished.slice(1);
-    await f.data.loadMore();
-    expect(f.data.rows.map((row) => row.session.key)).toEqual(finished.map((row) => row.key));
-    expect(f.data.hasCompleteRoster).toBe(true);
-  });
-
-  it("retains an expanded descendant page while its coordinator changes groups", async () => {
-    const running = runningChild("coordinator");
-    const children = Array.from({ length: 12 }, (_, i) =>
-      child(`descendant-${i}`, { spawnedBy: running.key }),
-    );
-    const coord = { ...running, childSessions: children.map((row) => row.key) };
-    const done = { ...coord, status: "done" as const, hasActiveRun: false, activeRunIds: [] };
-    let settling = false;
-    const finishedRead = createDeferred<SessionsListResult>();
-    onTestFinished(() => finishedRead.resolve(page([done])));
-    const childOffsets: number[] = [];
-    const f = fixture(
-      (params) => {
-        if (params.spawnedBy === parentKey) {
-          if (params.subagentView === "working") {
-            return page(settling ? [] : [coord]);
+  it.each([false, true])(
+    "retains an expanded descendant page when its coordinator settles off-page: %s",
+    async (offPage) => {
+      const running = runningChild("coordinator");
+      const children = Array.from({ length: 12 }, (_, i) =>
+        child(`descendant-${i}`, { spawnedBy: running.key }),
+      );
+      const coord = { ...running, childSessions: children.map((row) => row.key) };
+      const done = { ...coord, status: "done" as const, hasActiveRun: false, activeRunIds: [] };
+      const others = offPage
+        ? Array.from({ length: 10 }, (_, i) => child(`other-family-${i}`))
+        : [];
+      let settling = false;
+      const finishedRead = createDeferred<SessionsListResult>();
+      onTestFinished(() => finishedRead.resolve(page([done])));
+      const childLimits: number[] = [];
+      const f = fixture(
+        (params) => {
+          if (params.spawnedBy === parentKey) {
+            if (params.subagentView === "working") {
+              return page(settling ? [] : [coord]);
+            }
+            if (!settling) {
+              return page([]);
+            }
+            if (Number(params.limit) > 10) {
+              return page([...others, done]);
+            }
+            return finishedRead.promise;
           }
-          return settling ? finishedRead.promise : page([]);
-        }
-        if (params.subagentView !== "finished") {
-          return page([]);
-        }
-        const offset = Number(params.offset ?? 0),
-          end = offset + Number(params.limit);
-        childOffsets.push(offset);
-        return page(children.slice(offset, end), {
-          offset,
-          hasMore: end < 12,
-          nextOffset: end < 12 ? end : null,
-          totalCount: 12,
-        });
-      },
-      () => history(coord),
-    );
-    f.data.sync({
-      sessionKey: parentKey,
-      agentId: "main",
-      presented: true,
-      includeDescendants: true,
-    });
-    await f.when(() => f.data.rows.length === 11);
-    await f.data.loadMore();
-    expect(f.data.rows.length).toBe(13);
-    settling = true;
-    await f.sessions.refreshList({
-      ...childSessionListQuery(parentKey),
-      subagentView: "working",
-      force: true,
-    });
-    expect(f.data.rows).toEqual([]);
-    finishedRead.resolve(page([done]));
-    await f.when(() => f.data.rows.length === 13);
-    expect(childOffsets).toEqual([0, 10]);
-  });
+          if (params.subagentView !== "finished") {
+            return page([]);
+          }
+          const offset = Number(params.offset ?? 0),
+            end = offset + Number(params.limit);
+          childLimits.push(Number(params.limit));
+          return page(children.slice(offset, end), {
+            offset,
+            hasMore: end < 12,
+            nextOffset: end < 12 ? end : null,
+            totalCount: 12,
+          });
+        },
+        () => history(coord),
+      );
+      f.data.sync({
+        sessionKey: parentKey,
+        agentId: "main",
+        presented: true,
+        includeDescendants: true,
+      });
+      await f.when(() => f.data.rows.length === 11);
+      await f.data.loadMore();
+      expect(f.data.rows.length).toBe(13);
+      settling = true;
+      await f.sessions.refreshList({
+        ...childSessionListQuery(parentKey),
+        subagentView: "working",
+        force: true,
+      });
+      expect(f.data.rows).toEqual([]);
+      finishedRead.resolve(
+        offPage ? page(others, { hasMore: true, nextOffset: 10, totalCount: 11 }) : page([done]),
+      );
+      if (offPage) {
+        const childQuery = {
+          ...childSessionListQuery(coord.key, 10),
+          subagentView: "finished" as const,
+        };
+        await vi.waitFor(() => expect(f.sessions.listSnapshot(childQuery).result).toBeNull());
+        await f.data.loadMore();
+      }
+      await f.when(() => f.data.rows.length === others.length + 13);
+      expect(childLimits).toEqual(offPage ? [10, 20, 12] : [10, 20]);
+    },
+  );
 
   it("keeps an inspected worker while its working and finished windows settle separately", async () => {
     const active = runningChild("settling");

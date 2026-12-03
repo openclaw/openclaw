@@ -362,6 +362,17 @@ it.each([false, true])(
   },
 );
 
+function rosterPage(rows: GatewaySessionRow[], offset: number, limit: number) {
+  const window = rows.slice(offset, offset + limit);
+  const next = offset + window.length;
+  return page(window, {
+    offset,
+    totalCount: rows.length,
+    hasMore: next < rows.length,
+    nextOffset: next < rows.length ? next : null,
+  });
+}
+
 it.each([undefined, false, true])(
   "shows working agents before finished history and pages the %s list on demand",
   async (mobile) => {
@@ -375,7 +386,7 @@ it.each([undefined, false, true])(
     }));
     const preview = createDeferred();
     const secondPage = createDeferred();
-    const offsets: number[] = [];
+    const pages: Array<{ offset: number; limit: number }> = [];
     const f = mountPanel((method, params) => {
       const values = asOptionalRecord(params);
       if (method === "sessions.list" && values?.spawnedBy === parentKey) {
@@ -384,15 +395,8 @@ it.each([undefined, false, true])(
         }
         const offset = Number(values.offset ?? 0);
         const limit = Number(values.limit);
-        offsets.push(offset);
-        const rows = finished.slice(offset, offset + limit);
-        const next = offset + rows.length;
-        const result = page(rows, {
-          offset,
-          totalCount: finished.length,
-          hasMore: next < finished.length,
-          nextOffset: next < finished.length ? next : null,
-        });
+        pages.push({ offset, limit });
+        const result = rosterPage(finished, offset, limit);
         return offset === 0
           ? preview.promise.then(() => result)
           : offset === 10
@@ -420,7 +424,7 @@ it.each([undefined, false, true])(
     await f.waitForCount(selector, 11);
     expect(f.panel.textContent).toContain("10 loaded");
     expect(more()?.textContent).toContain("Show more finished agents");
-    expect(offsets).toEqual([0]);
+    expect(pages).toEqual([{ offset: 0, limit: 10 }]);
     expect(f.request.mock.calls.some(([method]) => method === "chat.history")).toBe(false);
 
     const last = finished.at(-1)!;
@@ -435,11 +439,18 @@ it.each([undefined, false, true])(
     expect(f.panel.querySelectorAll(selector)).toHaveLength(11);
     secondPage.resolve();
     await f.waitForCount(selector, 21);
-    expect(offsets).toEqual([0, 10]);
+    expect(pages).toEqual([
+      { offset: 0, limit: 10 },
+      { offset: 10, limit: 10 },
+    ]);
     more()!.click();
     await f.waitForCount(selector, 22);
     expect(f.panel.textContent).not.toContain(" loaded");
-    expect(offsets).toEqual([0, 10, 20]);
+    expect(pages).toEqual([
+      { offset: 0, limit: 10 },
+      { offset: 10, limit: 10 },
+      { offset: 0, limit: 30 },
+    ]);
     expect(more()).toBeNull();
     expect(
       f.request.mock.calls.some(
@@ -462,8 +473,8 @@ it.each([undefined, false, true])(
 );
 
 it("identifies a working continuation without assigning its remaining rows to Done", async () => {
-  const first = child("first");
-  const second = child("second");
+  const working = Array.from({ length: 101 }, (_, index) => child(`working-${index}`));
+  const pages: Array<{ offset: number; limit: number }> = [];
   const failed = {
     ...child("failed"),
     status: "failed" as const,
@@ -471,27 +482,35 @@ it("identifies a working continuation without assigning its remaining rows to Do
     hasActiveRun: false,
   };
   const f = mountRows(() => [], false, {
-    list: (params) =>
-      params.subagentView === "finished"
-        ? page([failed])
-        : params.offset === 1
-          ? page([second], { offset: 1, totalCount: 2 })
-          : page([first], { hasMore: true, totalCount: 2, nextOffset: 1 }),
+    list: (params) => {
+      if (params.subagentView === "finished") {
+        return page([failed]);
+      }
+      const offset = Number(params.offset ?? 0);
+      const limit = Number(params.limit);
+      pages.push({ offset, limit });
+      return rosterPage(working, offset, limit);
+    },
   });
-  await f.waitForCount(openSelector(false), 2);
+  await f.waitForCount(openSelector(false), 101);
+  expect(pages).toEqual([{ offset: 0, limit: 100 }]);
   const more = f.find(".subagents-desktop__more")!;
   expect(more.textContent).toBe("Show more working agents");
   expect(
     f.panel.querySelector('[aria-label="Active"] .subagents-desktop__count')?.textContent,
-  ).toBe("1 loaded");
+  ).toBe("100 loaded");
   expect(
     f.panel.querySelector('[aria-label="Failed"] .subagents-desktop__count')?.textContent,
   ).toBe("1 loaded");
   more.click();
-  await f.waitForCount(openSelector(false), 3);
+  await f.waitForCount(openSelector(false), 102);
+  expect(pages).toEqual([
+    { offset: 0, limit: 100 },
+    { offset: 0, limit: 200 },
+  ]);
   expect(
     f.panel.querySelector('[aria-label="Active"] .subagents-desktop__count')?.textContent,
-  ).toBe("2");
+  ).toBe("101");
   expect(f.find(".subagents-desktop__more")).toBeNull();
 });
 

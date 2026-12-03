@@ -296,8 +296,11 @@ export function prepareProjectedSessionPresentation(
         )
       : undefined;
     return {
-      active: linked?.active === true,
-      visibleDescendantActivity: entryFilter ? linked?.active === true : undefined,
+      active:
+        linked?.active === true ||
+        (!entryFilter &&
+          (preparedRowContext.subagentRuns.countActiveDescendantRuns(record.key) > 0 ||
+            preparedRowContext.projectedSubagentActivity?.has(record.key) === true)),
       expiresAt: Math.min(
         preparedRowContext.subagentRuns.nextChangeAt(record.key, Boolean(entryFilter)),
         linked?.expiresAt ?? Infinity,
@@ -460,24 +463,21 @@ export function prepareProjectedSessionPresentation(
     let temporal = runState(record.key, record.materialized.source);
     if (
       entryFilter &&
+      !temporal.directActive &&
+      !childActivity.hasDirectlyWorkingChild &&
       (temporal.fields.hasActiveSubagentRun || childActivity.hasActiveSubagentRun)
     ) {
-      const own = runState(record.key, record.materialized.source, false);
-      if (!own.fields.hasActiveSubagentRun) {
-        // A direct run already proves activity. Otherwise only a readable path to work
-        // may set the published flag, including when the registry credits this ancestor.
-        temporal = own;
-        const links = record.materialized.source.childLinks;
-        const visible = subagentDescendants(
-          record,
-          Boolean(links?.length),
-          excludedChildKeys?.size
-            ? links?.filter((link) => !excludedChildKeys.has(link.key))
-            : links,
-        ).active;
-        if (childActivity.hasActiveSubagentRun !== visible) {
-          childActivity = { ...childActivity, hasActiveSubagentRun: visible };
-        }
+      const links = record.materialized.source.childLinks;
+      // A direct run or a readable child's direct run is already conclusive. Only
+      // delegated-only activity can depend on an unreadable intermediate worker.
+      const visible = subagentDescendants(
+        record,
+        Boolean(links?.length),
+        excludedChildKeys?.size ? links?.filter((link) => !excludedChildKeys.has(link.key)) : links,
+      ).active;
+      temporal = runState(record.key, record.materialized.source, visible);
+      if (childActivity.hasActiveSubagentRun !== visible) {
+        childActivity = { ...childActivity, hasActiveSubagentRun: visible };
       }
     }
     let published = publicationRows?.get(record.materialized);

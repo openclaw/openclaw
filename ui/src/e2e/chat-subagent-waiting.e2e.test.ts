@@ -291,12 +291,11 @@ suite.define(() => {
         };
         const childHistoryReads = () =>
           gateway.getRequests("chat.history", { sessionKey: child.key });
-        // Only an explicit open loads child metrics. Closed-panel observer updates
-        // must not fetch another transcript.
+        // Listing a working child leaves transcript reads with its detail.
         expect(await panel.isVisible()).toBe(false);
         await selectChatLayoutAction(activePane, "Subagents");
         await panelRow.waitFor();
-        await gateway.waitForRequest("chat.history", { match: { sessionKey: child.key } });
+        expect(await childHistoryReads()).toHaveLength(0);
         await closePanel();
         const childReadsAfterClose = (await childHistoryReads()).length;
         await observeChild(1, 1, "Verifying the API response");
@@ -342,6 +341,7 @@ suite.define(() => {
         await expect.poll(countHasFocus).toBe(true);
         // A subagent opened there keeps its own header, with the way back to the list.
         await panelRow.locator(".chat-subagents-mobile__open").click();
+        await gateway.waitForRequest("chat.history", { match: { sessionKey: child.key } });
         const backToList = panel.getByRole("button", { name: "Back to Subagents", exact: true });
         await backToList.click();
         await panelRow.waitFor();

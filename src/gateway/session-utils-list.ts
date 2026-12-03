@@ -476,18 +476,18 @@ export function prepareProjectedSessionList(params: {
     restrictProfileReferences: client !== undefined,
     viewerProfileId: identity,
     projectActiveRun: context ? (key) => presentation.active(prepared.getTarget(key)!)! : undefined,
+    visibleDelegatedWork:
+      opts.includeOwnerSessionCounts && client !== undefined && presentation.sharing.entryFilter
+        ? (key) => presentation.subagentDescendants(prepared.getTarget(key)!, true).active
+        : undefined,
     subagentViewFor: opts.subagentView
       ? (key) => {
           const target = prepared.getTarget(key)!;
           if (!isSubagentSessionKey(target.key)) {
             return undefined;
           }
-          const work = presentation.subagentDescendants(
-            target,
-            projection.hasLogicalChildEntries(target),
-          );
           const { fields } = projectGatewaySessionRunState({
-            visibleDescendantActivity: work.visibleDescendantActivity,
+            visibleDescendantActivity: false,
             key: target.key,
             entry: target.entry,
             now,
@@ -497,13 +497,18 @@ export function prepareProjectedSessionList(params: {
             ...fields,
             ...projectGatewaySessionActiveRun(presentation.active(target), fields.status),
           };
-          return {
-            view:
-              state.status === "queued" || isUnfinishedSubagent(state) || work.active
-                ? "working"
-                : "finished",
-            expiresAt: work.expiresAt,
-          };
+          if (state.status === "queued" || isUnfinishedSubagent(state)) {
+            // Until this worker's own state changes, descendant deadlines cannot change its group.
+            return {
+              view: "working",
+              expiresAt: presentation.rowContext.subagentRuns.nextChangeAt(target.key, true),
+            };
+          }
+          const work = presentation.subagentDescendants(
+            target,
+            projection.hasLogicalChildEntries(target),
+          );
+          return { view: work.active ? "working" : "finished", expiresAt: work.expiresAt };
         }
       : undefined,
     entryFilter:

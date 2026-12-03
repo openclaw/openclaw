@@ -246,6 +246,50 @@ it("counts caller-visible conversations once through direct and delegated work b
     }
   }));
 
+it("counts delegated work only through readable children, including in the filtered panel", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = ensureProfileForEmail("count-owner@example.test").id;
+    const other = ensureProfileForEmail("private-worker@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const parent = mainScope("dashboard:parent").sessionKey;
+    const coordinator = mainScope("subagent:coordinator");
+    const worker = mainScope("subagent:private");
+    const now = Date.now();
+    replaceSessionEntrySync(coordinator, {
+      ...profileEntry("coordinator", now, owner),
+      spawnedBy: parent,
+    });
+    replaceSessionEntrySync(worker, {
+      ...profileEntry("worker", now, other),
+      spawnedBy: coordinator.sessionKey,
+      visibility: "draft",
+    });
+    const run = createSubagentRunRecord({
+      runId: "private-count-run",
+      childSessionKey: worker.sessionKey,
+      requesterSessionKey: coordinator.sessionKey,
+      startedAt: now,
+    });
+    retainRun(run);
+    try {
+      const read = (viewer: string, subagentView?: SessionsListParams["subagentView"]) =>
+        listSessions({
+          context,
+          client: identifiedClient(viewer),
+          request: { spawnedBy: parent, includeOwnerSessionCounts: true, subagentView },
+        });
+      const finished = await read(owner, "finished");
+      expect(finished.sessions.map((row) => row.key)).toEqual([coordinator.sessionKey]);
+      expect(finished.sessions[0]?.hasActiveSubagentRun === true).toBe(false);
+      expect(finished.ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(other, "working")).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+    } finally {
+      subagentRuns.delete(run.runId);
+    }
+  }));
+
 it("keeps owner-count goldens through deep descendant termination and re-parenting", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const context = requestContext({ agents: { entries: { main: {} } } });
@@ -289,10 +333,20 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
         );
       }
     };
+    const publishLink = (run: (typeof chain)[number]) => {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: run.childSessionKey },
+        { ...profileEntry(run.runId, now, ada), spawnedBy: run.requesterSessionKey },
+      );
+      retainRun(run);
+    };
     try {
       chain.forEach(retainRun);
+      // Registrations alone do not make the child chain readable by this viewer.
+      await read(0, 0);
+      chain.forEach(publishLink);
       await read(1, 0);
-      retainRun({ ...chain[50]!, requesterSessionKey: mainScope("deep-bob").sessionKey });
+      publishLink({ ...chain[50]!, requesterSessionKey: mainScope("deep-bob").sessionKey });
       await read(0, 1);
       // Running descendant facts survive archival; only open conversations enter the facet.
       await patchSessionEntryCore(mainScope("deep-bob"), () => ({ archivedAt: now }));
@@ -310,7 +364,7 @@ it("keeps owner-count goldens through deep descendant termination and re-parenti
       await read(0, 0);
       retainRun(chain[99]!);
       await read(0, 1);
-      retainRun(chain[50]!);
+      publishLink(chain[50]!);
       await read(1, 0);
     } finally {
       for (const run of chain) {
