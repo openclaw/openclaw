@@ -642,6 +642,58 @@ describe("renderPluginCatalogResults", () => {
     expect(cardIds(tools)).toEqual(["pin", ...items.slice(0, 7).map((item) => item.id)]);
   });
 
+  it("keeps installed channel pins on their shelf and in View all, but not unrelated shelves", async () => {
+    const channels = ["channels", "tools"];
+    const installed = {
+      present: true,
+      installed: true,
+      enabled: false,
+      state: "disabled",
+      action: "manage",
+    } as const;
+    const first = plugin("pinned-first", {
+      catalog: { categories: channels, categoryRanks: { channels: 0 } },
+      local: installed,
+    });
+    const second = plugin("pinned-second", {
+      catalog: { categories: channels, categoryRanks: { channels: 1 } },
+    });
+    const tail = plugin("popular", { catalog: { categories: channels, downloads: 100_000 } });
+    const hidden = plugin("unpinned", { catalog: { categories: channels }, local: installed });
+    const props = baseProps({
+      result: { items: [tail, hidden, second, first] },
+      inventory: [
+        {
+          id: "second",
+          name: "Second",
+          catalogId: second.id,
+          kind: ["channel"],
+          origin: "bundled",
+          installed: true,
+          enabled: true,
+          state: "enabled",
+        },
+      ],
+      trending: [first, tail],
+    });
+    const { container } = await mount(props);
+    const section = (id: string) => container.querySelector(`[data-catalog-section="${id}"]`)!;
+    expect(cardIds(section("channels"))).toEqual([first.id, second.id, tail.id]);
+    expect(cardIds(section("tools"))).toEqual([tail.id]);
+    expect(cardIds(section("trending"))).toEqual([tail.id]);
+    update(container, {
+      ...props,
+      category: "channels",
+      result: { items: [first, second, tail, hidden] },
+    });
+    await waitForSolid(() => {
+      expect(cardIds(container)).toEqual([first.id, second.id, tail.id]);
+      expect(
+        [...container.querySelectorAll("[data-plugin-state]")].map((status) => status.textContent),
+      ).toEqual(["Installed", "Installed"]);
+    });
+  });
+
   it("keeps the curated Featured lineup while other browse shelves omit installed plugins", async () => {
     const local = { present: true, installed: true, enabled: true, state: "enabled" } as const;
     const installed = plugin("installed", { local: { ...local, action: "manage" } });

@@ -207,15 +207,18 @@ it("continues only sparse shelves without blocking the overview or replacing a f
   const disabled = entry(0, { categories: ["models"] });
   disabled.local = { ...disabled.local, installed: true, state: "disabled", action: "manage" };
   const healthy = Array.from({ length: 8 }, (_, index) =>
-    entry(index + 1, { categories: ["tools"] }),
+    entry(index + 1, { categories: ["channels"] }),
   );
+  // A visible installed channel pin occupies a preview slot; no continuation is needed.
+  healthy[0]!.catalog.categoryRanks = { channels: 0 };
+  healthy[0]!.local = { ...disabled.local };
   const extra = entry(9, { categories: ["models"], featured: true });
   const reserve = Array.from({ length: 9 }, (_, index) =>
     entry(10 + index, { categories: ["models"] }),
   );
   const later = createDeferred<PluginDiscoveryResult>();
   const { discovery, request, read } = setup([
-    { items: [disabled, ...healthy], categories: [category("models", 0), category("tools", 1)] },
+    { items: [disabled, ...healthy], categories: [category("models", 0), category("channels", 1)] },
     later.promise,
     { items: healthy },
   ]);
@@ -225,7 +228,7 @@ it("continues only sparse shelves without blocking the overview or replacing a f
     { intent: "all", pageSize: 100 },
     { intent: "all", category: "models", cursor: "models-more", pageSize: 100 },
   ]);
-  await discovery.selectCategory("tools");
+  await discovery.selectCategory("channels");
   later.resolve({ items: [extra, ...reserve] });
   await setImmediate();
   expect(read().result?.items).toEqual(healthy);

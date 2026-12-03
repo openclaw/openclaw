@@ -38,6 +38,7 @@ import type { PluginDiscoveryIntent, PluginDiscoveryState } from "./plugin-disco
 import {
   indexInstalledCatalog,
   installedState,
+  isPinnedChannel,
   PLUGIN_PREVIEW_SIZE,
 } from "./plugin-overview-previews.ts";
 import { renderPluginRowMessage, type PluginRowMessage } from "./plugin-row-message.tsx";
@@ -294,7 +295,9 @@ function CatalogSection(params: {
                   <CatalogCard
                     plugin={plugin()}
                     state={params.state}
-                    showInstalledLabel={params.id === "featured"}
+                    showInstalledLabel={
+                      params.id === "featured" || isPinnedChannel(plugin(), params.id)
+                    }
                   />
                 )}
               </For>
@@ -476,7 +479,9 @@ function RawResults(props: CatalogResultsState): JSX.Element {
                   plugin={plugin()}
                   state={props}
                   contentRef={contentRef}
-                  showInstalledLabel={props.intent === "featured"}
+                  showInstalledLabel={
+                    props.intent === "featured" || isPinnedChannel(plugin(), props.category)
+                  }
                 />
               )}
             </PluginCatalogGrid>
@@ -488,11 +493,13 @@ function RawResults(props: CatalogResultsState): JSX.Element {
   );
 }
 
-function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX.Element {
-  const items = createMemo(() => props.listed);
+function GroupedCatalog(
+  props: CatalogResultsState & { loading?: boolean; channelItems: readonly PluginDiscoveryEntry[] },
+): JSX.Element {
+  const itemsFor = (slug: string) => (slug === "channels" ? props.channelItems : props.listed);
   const hasCategoryItems = createMemo(() =>
-    items().some((plugin) =>
-      props.categories.some((category) => plugin.catalog.categories.includes(category.slug)),
+    props.categories.some((category) =>
+      itemsFor(category.slug).some((plugin) => plugin.catalog.categories.includes(category.slug)),
     ),
   );
   const hasAnySection = () =>
@@ -503,7 +510,7 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
   return (
     <>
       {!hasAnySection() && !props.loading && !props.error && !props.remoteError ? (
-        renderCatalogEmptyState(items().length < (props.result?.items.length ?? 0))
+        renderCatalogEmptyState(props.listed.length < (props.result?.items.length ?? 0))
       ) : (
         <>
           <For each={PROMOTED_SECTIONS}>
@@ -524,7 +531,7 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
                 id={category().slug}
                 title={category().label}
                 hasPreviewCursor={Boolean(category().previewCursor)}
-                items={items()
+                items={itemsFor(category().slug)
                   .filter((plugin) => plugin.catalog.categories.includes(category().slug))
                   .toSorted((left, right) =>
                     comparePluginCatalogEntries(left, right, category().slug),
@@ -578,17 +585,27 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         left.selection === right.selection && left.ids.size === right.ids.size,
     },
   );
-  const listable = (plugin: PluginDiscoveryEntry) =>
-    installedState(plugin, installedByCatalogId()) === null || installedHere().ids.has(plugin.id);
+  const listable = (plugin: PluginDiscoveryEntry, shelf: string | null) =>
+    isPinnedChannel(plugin, shelf) ||
+    installedState(plugin, installedByCatalogId()) === null ||
+    installedHere().ids.has(plugin.id);
   const listed = createMemo(
     () => {
       const items = props.result?.items ?? NO_ENTRIES;
-      return query() || intent() === "featured" ? items : items.filter(listable);
+      return query() || intent() === "featured"
+        ? items
+        : items.filter((plugin) => listable(plugin, category()));
     },
     { equals: sameEntries },
   );
+  const channelItems = createMemo(
+    () => (props.result?.items ?? NO_ENTRIES).filter((plugin) => listable(plugin, "channels")),
+    { equals: sameEntries },
+  );
   // Featured always keeps its curated lineup; Trending fills its preview with plugins to add.
-  const trending = createMemo(() => props.trending.filter(listable), { equals: sameEntries });
+  const trending = createMemo(() => props.trending.filter((plugin) => listable(plugin, null)), {
+    equals: sameEntries,
+  });
   const grouped = () => !query() && intent() === "all" && category() === null;
   // Publisher headers must not repeat the virtualizer's scroll compensation.
   const windowed = () => !grouped() && listed().length > 60;
@@ -642,6 +659,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
                   categories={visibleCategories()}
                   installedByCatalogId={installedByCatalogId()}
                   listed={listed()}
+                  channelItems={channelItems()}
                   trending={trending()}
                   loading={true}
                 />
@@ -679,6 +697,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
                 categories={visibleCategories()}
                 installedByCatalogId={installedByCatalogId()}
                 listed={listed()}
+                channelItems={channelItems()}
                 trending={trending()}
               />
             ) : props.hasCurrentResult || !recordedError() ? (

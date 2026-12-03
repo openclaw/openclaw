@@ -376,7 +376,9 @@ The **Featured** shelf and its **View all** list keep ClawHub’s curated order.
 Plugins already on this Gateway show **Installed** instead of **Install**, even
 when disabled. Within each category,
 ClawHub's selected priorities appear first, followed by remaining plugins in
-download order. **View all** preserves that order. Computer use groups interactive
+download order. The **Channels** shelf and its **View all** list keep pinned channels
+visible even when they are already installed or disabled. Other installed channels
+remain available through search. **View all** preserves the shelf order. Computer use groups interactive
 desktop and browser control. Other and uncategorized plugins remain available
 through search and installed-plugin management instead of homepage sections.
 Search queries
