@@ -2579,3 +2579,30 @@ it.each([
     expect(draftStream.forceNewMessage).toHaveBeenCalled();
   },
 );
+
+it.each([
+  { turn: "explicit mention", mention: { MentionSource: "explicit_bot" }, records: true },
+  { turn: "passive room turn", mention: { MentionSource: "none" }, records: false },
+])(
+  "records thread participation while a failing $turn runs only when addressed",
+  async ({ mention, records }) => {
+    let recordedWhileRunning: unknown[][] = [];
+    mockedReplyOptionEvents = [
+      {
+        kind: "checkpoint",
+        run: async () => {
+          recordedWhileRunning = [...recordSlackThreadParticipationMock.mock.calls];
+        },
+      },
+    ];
+    mockedDispatchError = new Error("agent dispatch failed");
+    await expect(dispatch({ ctxPayload: { ChatType: "channel", ...mention } })).rejects.toThrow(
+      "agent dispatch failed",
+    );
+    const expected = records
+      ? [["default", "C123", THREAD_TS, { agentId: "agent-1", teamId: undefined }]]
+      : [];
+    expect(recordedWhileRunning).toEqual(expected);
+    expect(recordSlackThreadParticipationMock.mock.calls).toEqual(expected);
+  },
+);
