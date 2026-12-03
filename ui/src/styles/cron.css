@@ -187,10 +187,10 @@
 }
 
 .cron-detail-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-1) var(--space-4);
 }
 
 .cron-detail-header__copy {
@@ -234,6 +234,8 @@
 
 /* The description reads as the title's subtitle, without a label. */
 .cron-detail-description {
+  /* The saved description keeps its measure when the action buttons arrive. */
+  grid-column: 1 / -1;
   max-width: 72ch;
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
@@ -257,6 +259,7 @@
 }
 
 .cron-detail-actions {
+  grid-area: 1 / 2;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1321,7 +1324,12 @@
   }
 
   .cron-detail-header {
+    display: flex;
     flex-direction: column;
+  }
+
+  .cron-detail-actions {
+    margin-block-start: calc(var(--space-4) - var(--space-1));
   }
 
   .cron-detail-title,

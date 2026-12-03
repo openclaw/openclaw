@@ -194,12 +194,12 @@ function DetailHeader(
             {editStatus()}
           </div>
         ) : undefined}
-        {description() ? (
-          <div class="cron-detail-description" data-test-id="cron-detail-description">
-            {description()}
-          </div>
-        ) : undefined}
       </div>
+      {description() ? (
+        <div class="cron-detail-description" data-test-id="cron-detail-description">
+          {description()}
+        </div>
+      ) : undefined}
       <Show
         fallback={
           props.previewJob ? <div class="cron-detail-actions" aria-hidden="true" /> : undefined

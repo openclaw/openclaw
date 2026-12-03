@@ -42,11 +42,13 @@ suite.define(() => {
   it("opens a listed automation read-only until its exact definition arrives", async () => {
     const museum = cronJob("museum", "Museum reminder", {
       enabled: false,
-      description: "A reminder to check the afternoon museum program.",
+      description:
+        "Check the afternoon museum program and confirm when the next guided tour of the sculpture gallery begins.",
       payload: { kind: "systemEvent", text: "Review the museum program" },
     });
     const garden = cronJob("garden", "Garden reminders");
     await suite.withPage(pageOptions, async ({ page }) => {
+      await page.setViewportSize({ width: 1024, height: 800 });
       const gateway = await installMockGateway(page, {
         featureMethods: cronSidebarFeatureMethods,
         methodResponses: durationResponses([museum, garden]),
