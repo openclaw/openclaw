@@ -67,6 +67,30 @@ describe("createDeepSeekTextFilter", () => {
       ],
       expected: "abc",
     },
+    {
+      // The reported leak: the recoverer consumed the opening block, and the
+      // parameter close tag with its stray space reached visible text.
+      name: "orphan closing parameter tag",
+      chunks: ["…folded.</｜｜DSML｜｜ parameter>"],
+      expected: "…folded.",
+    },
+    {
+      name: "orphan closing parameter tag split across chunks",
+      chunks: ["text</｜｜DSM", "L｜｜ parameter>"],
+      expected: "text",
+    },
+    {
+      name: "orphan opening parameter tag",
+      chunks: [
+        'before <｜DSML｜parameter name="command" string="true">value</｜DSML｜parameter> after',
+      ],
+      expected: "before value after",
+    },
+    {
+      name: "truncated delimiter at stream end",
+      chunks: ["visible </｜｜DSML｜｜ param"],
+      expected: "visible ",
+    },
   ])("drops DSML: $name", ({ chunks, expected }) => {
     const text = filteredText(chunks);
     expect(text).toBe(expected);
