@@ -182,6 +182,21 @@ tool argument and result masking. Remove its import and pass arguments unchanged
 There is no replacement or compatibility masking path. Logging and diagnostic
 redaction helpers remain available.
 
+### Gateway tool call connection options
+
+The `gatewayUrl` and `gatewayToken` options were removed from the options
+argument of `callGatewayTool` and `listNodes` in
+`openclaw/plugin-sdk/agent-harness-runtime`. The options now accept only
+`timeoutMs`. Every call uses the run's configured
+Gateway connection: the hosting Gateway for an agent run it admitted, otherwise
+`gateway.mode`, `gateway.remote.*`, and the Gateway environment variables.
+There is no per-call URL or credential.
+
+Drop both fields from the options you pass. A JavaScript caller that still
+passes them is not rejected; the fields are ignored. TypeScript callers that
+pass them in an object literal get a type error until they are removed. To
+reach another Gateway, configure `gateway.remote.url` and its credentials.
+
 ### Process-global API-provider publication
 
 `registerApiProvider(...)` and `unregisterApiProviders(...)` were removed from

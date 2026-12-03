@@ -17,7 +17,6 @@ vi.mock("../../gateway/call.js", () => ({ callGateway }));
 vi.mock("../../gateway/server-methods.js", () => ({ handleGatewayRequest }));
 
 const snapshot = { hash: "revision", config: { gateway: { mode: "local" } } };
-const localToken = "synthetic-local-gateway-token";
 const configReads = ["config.get", "config.schema.lookup"] as const;
 
 describe("gateway config tool routing", () => {
@@ -42,9 +41,7 @@ describe("gateway config tool routing", () => {
   ) => createGatewayTool().execute("config-read", { action, path: "gateway", ...extra }, signal);
 
   beforeEach(() => {
-    setRuntimeConfigSnapshot({
-      gateway: { mode: "local", port: 18789, auth: { mode: "token", token: localToken } },
-    });
+    setRuntimeConfigSnapshot({ gateway: { mode: "local", port: 18789 } });
     context = {
       trackExecution: (run) => run(),
       getRuntimeConfig: () => ({ gateway: { mode: "local" } }),
@@ -79,25 +76,23 @@ describe("gateway config tool routing", () => {
     },
   );
 
-  it.each([
-    { gatewayUrl: "ws://127.0.0.1:18789" },
-    { gatewayToken: "synthetic-explicit-gateway-token" },
-  ])(
-    "preserves explicit config read transport options without requesting admin scope %j",
-    async (overrides) => {
-      await runAsCaller(() => read("config.get", { ...overrides, timeoutMs: 2345 }));
+  it("keeps config reads on the hosted Gateway when arguments name another Gateway", async () => {
+    await runAsCaller(() =>
+      read("config.get", {
+        gatewayUrl: "ws://127.0.0.1:18789",
+        gatewayToken: "model-supplied-token",
+        timeoutMs: 2345,
+      }),
+    );
 
-      expect(callGateway).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          url: overrides.gatewayUrl,
-          token: overrides.gatewayToken ?? localToken,
-          timeoutMs: 2345,
-          scopes: ["operator.read"],
-        }),
-      );
-      expect(handleGatewayRequest).not.toHaveBeenCalled();
-    },
-  );
+    expect(handleGatewayRequest).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        req: expect.objectContaining({ method: "config.get" }),
+        context,
+      }),
+    );
+    expect(callGateway).not.toHaveBeenCalled();
+  });
 
   it("preserves schema misses from the in-process router", async () => {
     handleGatewayRequest.mockImplementationOnce(async ({ respond }) => {

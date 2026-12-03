@@ -156,7 +156,6 @@ function messageFixture(overrides: Partial<TurnInput> = {}) {
     ...overrides,
   };
   const params = {
-    opts: {},
     target: "local" as const,
     runId: input.runId,
     sessionId: input.sessionId,
@@ -477,7 +476,7 @@ describe("Gateway tool identity and hosted routing", () => {
       await expectRefusal({ turnCapability: sourceLess }, "source-turn correlation");
       await expect(resolve({ target: "remote" })).resolves.toBeUndefined();
       await expect(
-        resolveMessageActionAgentRuntimeIdentityToken({ opts: {}, target: "local" }),
+        resolveMessageActionAgentRuntimeIdentityToken({ target: "local" }),
       ).resolves.toBeUndefined();
     });
     await expectRefusal({}, "trusted agent runtime identity");
@@ -600,16 +599,6 @@ describe("Gateway tool identity and hosted routing", () => {
     await expect(
       callGatewayTool("exec.approval.request", {}, { command: "echo unsigned" }, requiredIdentity),
     ).rejects.toThrow("trusted agent runtime identity required");
-    await withCaller({}, async () => {
-      await expect(
-        callGatewayTool(
-          "exec.approval.request",
-          { gatewayToken: "remote-override" },
-          { command: "echo remote" },
-          requiredIdentity,
-        ),
-      ).rejects.toThrow("trusted local gateway context");
-    });
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 
