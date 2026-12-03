@@ -546,7 +546,7 @@ describe("channel refresh sequencing", () => {
   );
 
   it("shows the read-access denial without asking the Gateway for channel status", async () => {
-    const request = vi.fn(async () => createChannelsSnapshot("refused"));
+    const request = vi.fn(async (_method: string) => createChannelsSnapshot("refused"));
     const { channels } = createHarness(request, ["operator.sessions.read", "operator.pairing"]);
 
     await channels.refresh();
