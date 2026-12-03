@@ -248,7 +248,7 @@ describe("worker launch descriptor", () => {
 
     const invalidEndpoints: unknown[] = [
       { kind: "unix", socketPath: "gateway.sock" },
-      { kind: "unix", socketPath: "/tmp/gateway:sock" },
+      { kind: "unix", socketPath: "/tmp/gateway\0sock" },
       { kind: "websocket", url: "https://gateway.example/__openclaw__/worker" },
       { kind: "websocket", url: "ws://user@gateway.example/__openclaw__/worker" },
       { kind: "websocket", url: "wss://gateway.example/other" },
