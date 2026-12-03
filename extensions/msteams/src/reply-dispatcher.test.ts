@@ -780,7 +780,7 @@ describe("createMSTeamsReplyDispatcher", () => {
       {},
       {
         cfg: {
-          agents: { list: [{ id: "agent", workspace }] },
+          agents: { entries: { agent: { workspace } } },
           channels: { msteams: { streaming: { block: { enabled: false } } } },
         },
       },
