@@ -5,8 +5,10 @@ import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { MAX_SESSION_ROW_AUDIENCES } from "../shared/session-list-limits.js";
 import { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import {
+  hasEntry,
   identity,
   present,
+  type EntryRow,
   type MaterializedRow,
   type Row,
   type Query,
@@ -450,11 +452,18 @@ export function createSessionRowChildActivity(
   };
 }
 
+/** Resolve a row's indexed physical parents without scanning children or hydrating a display row. */
+export function createSessionRowWorkParentReader(
+  referenced: (reference: string) => Row | undefined,
+) {
+  return (row: EntryRow) => Array.from(row.parents, referenced).filter(hasEntry);
+}
+
 /** Bind derived child facts to the resident projection's publications and disposal. */
 export function createSessionRowChildProjection(params: {
   context(): SessionListRowContext;
-  matching(query: Query, kind?: string): Row[];
-  referenced(reference: string): Row | undefined;
+  matching(this: void, query: Query, kind?: string): Row[];
+  referenced(this: void, reference: string): Row | undefined;
   readChildLinks(row: Row): readonly SessionChildLink[];
 }) {
   const readChildren = (link: ChildIdentity) =>
@@ -555,6 +564,7 @@ export function createSessionRowChildProjection(params: {
       }
     },
     readers: {
+      readLinkedWorkParents: createSessionRowWorkParentReader(params.referenced),
       readLinkedSubagentWork: activity.readLinkedSubagentWork,
       readChildVisibility: (...args: Parameters<typeof visibility.read>) => {
         const owner = args[0].privateSource ? createSessionRowChildVisibility() : visibility;

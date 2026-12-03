@@ -32,6 +32,7 @@ import {
   createReplyOperation,
   markReplyOperationExecutionStarted,
 } from "../../sessions/session-controller.js";
+import * as controllerState from "../../sessions/session-controller.state.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -255,9 +256,10 @@ it("pages working child agents ahead of newer finished sessions within the paren
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
     setRuntimeConfigSnapshot(config);
-    const { list } = sessionReader(config);
+    const { context, list } = sessionReader(config);
     const parent = "agent:main:dashboard:parent";
     const other = "agent:main:dashboard:other";
+    const unrelated = "agent:main:subagent:unrelated";
     const coordinator = "agent:work:subagent:coordinator";
     const leaf = "agent:work:subagent:leaf";
     const paused = "agent:main:subagent:paused";
@@ -270,7 +272,8 @@ it("pages working child agents ahead of newer finished sessions within the paren
       [finished, parent, 100, "done"],
       [failed, parent, 101, "failed"],
       ["agent:main:dashboard:persistent", parent, 102, "done"],
-      ["agent:main:subagent:unrelated", other, 103, "done"],
+      [unrelated, other, 103, "done"],
+      ["agent:main:subagent:idle-leaf", unrelated, 103, "done"],
     ] as const) {
       const agentId = key.startsWith("agent:work:") ? "work" : "main";
       await upsertSessionEntryCore(
@@ -303,7 +306,13 @@ it("pages working child agents ahead of newer finished sessions within the paren
     });
     try {
       markReplyOperationExecutionStarted(reply);
+      using lookups = vi.spyOn(controllerState, "findSessionControllerEntries");
       const open = await list({ ...query, subagentView: "working", limit: 5 });
+      expect(lookups.mock.calls.map(([key]) => key)).not.toContain(finished);
+      using walks = vi.spyOn(getSessionRowProjection(context)!, "readLinkedSubagentWork");
+      const idle = await list({ spawnedBy: other, rowMode: "sidebar", limit: 1 });
+      expect(idle.sessions.map((row) => row.key)).toEqual([unrelated]);
+      expect(walks.mock.calls.map(([parent]) => parent.key)).not.toContain(unrelated);
       expect(open.sessions.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(true);
       const plain = await list({ ...query, limit: 5 });
       expect(plain.sessions.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(

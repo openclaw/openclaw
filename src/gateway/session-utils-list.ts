@@ -491,7 +491,7 @@ export function prepareProjectedSessionList(params: {
           });
           const state = {
             ...fields,
-            ...projectGatewaySessionActiveRun(presentation.active(target), fields.status),
+            ...projectGatewaySessionActiveRun(presentation.activeCandidate(target), fields.status),
           };
           const working = state.status === "queued" || isUnfinishedSubagent(state);
           if (working && (!includeDisplayDeadline || directActive)) {
