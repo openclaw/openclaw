@@ -42,6 +42,7 @@ import { sqliteReadOnlyOperations } from "./sqlite-readonly-operation-registry.j
 import {
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   SQLITE_INSPECTION_CONTENTION_PREFIX,
+  SQLITE_READONLY_SESSION_READY_ARG,
   SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX,
   SQLITE_SNAPSHOT_CAPACITY_PREFIX,
   isSqliteSnapshotStagingMode,
@@ -551,6 +552,17 @@ function runSession(): void {
       .catch((error: unknown) => fail(id, error))
       .finally(scheduleOpenClawCompileCacheFlush);
   });
+  if (process.argv[4] === SQLITE_READONLY_SESSION_READY_ARG) {
+    try {
+      process.send?.("ready", (error) => {
+        if (error) {
+          stop(true);
+        }
+      });
+    } catch {
+      stop(true);
+    }
+  }
 }
 
 async function runOneShot(args: string[]): Promise<void> {
