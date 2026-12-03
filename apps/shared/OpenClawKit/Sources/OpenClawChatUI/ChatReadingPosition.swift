@@ -536,7 +536,9 @@ final class ChatReadingPosition {
     private var room = UIEdgeInsets.zero
     private var writtenInsets: UIEdgeInsets?
     private var entrance: Entrance?
-    private var fieldAtSend: (time: CFTimeInterval, text: CGRect)?
+    private var fieldAtSend: (time: CFTimeInterval, text: CGRect, offsetY: CGFloat)?
+    private var keyboardSendOrigin: CGFloat?
+    private var keyboardSendAnimation: (duration: TimeInterval, options: UIView.AnimationOptions)?
     /// The run's live cell shows only the working row, no words.
     var workingRowOnly = false
 
@@ -652,6 +654,22 @@ final class ChatReadingPosition {
 
     /// Keyboard avoidance may move only the safe area; measure after it.
     func keyboardFrameChanged() {
+        if self.follow?.isKeyboardTransitioning == false {
+            self.keyboardSendOrigin = nil
+            self.keyboardSendAnimation = nil
+        }
+        self.sentinel?.setNeedsLayout()
+    }
+
+    func keyboardWillHide(_ note: Notification) {
+        guard self.keyboardSendOrigin != nil,
+              let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double,
+              let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt else { return }
+        self.keyboardSendAnimation = (duration, [
+            .beginFromCurrentState,
+            .allowUserInteraction,
+            UIView.AnimationOptions(rawValue: curve << 16),
+        ])
         self.sentinel?.setNeedsLayout()
     }
 
@@ -664,6 +682,8 @@ final class ChatReadingPosition {
         self.finishEntrance()
         self.policy = ChatReadingPolicy()
         self.fieldAtSend = nil
+        self.keyboardSendOrigin = nil
+        self.keyboardSendAnimation = nil
         self.setRoom(.zero)
         self.prependSignpost.end()
         self.sentinel?.setNeedsLayout()
@@ -687,9 +707,11 @@ final class ChatReadingPosition {
         let glides = !reduceMotion && !dismissingKeyboard
         self.policy.turnSent(id, glides: glides)
         self.follow?.isGlidingToSentTurn = glides
-        let field = self.fieldAtSend.flatMap { CACurrentMediaTime() - $0.time < 5 ? $0.text : nil }
+        let touch = self.fieldAtSend.flatMap { CACurrentMediaTime() - $0.time < 5 ? $0 : nil }
+        self.keyboardSendOrigin = dismissingKeyboard && !reduceMotion ? touch?.offsetY : nil
+        self.keyboardSendAnimation = nil
         self.fieldAtSend = nil
-        self.entrance = glides ? Entrance(key: .cell(.row(id)), field: field) : nil
+        self.entrance = glides ? Entrance(key: .cell(.row(id)), field: touch?.text) : nil
         self.sentinel?.setNeedsLayout()
     }
 
@@ -795,7 +817,7 @@ final class ChatReadingPosition {
             y: box.minY + inset.top,
             width: box.width,
             height: max(0, box.height - inset.top - inset.bottom))
-        self.fieldAtSend = (CACurrentMediaTime(), text)
+        self.fieldAtSend = (CACurrentMediaTime(), text, collection.contentOffset.y)
     }
 
     private static func travelStart(of cell: UICollectionViewCell, from text: CGRect) -> CGPoint? {
@@ -1063,6 +1085,20 @@ final class ChatReadingPosition {
                 interacting: interacting,
                 row: { self.row($0, in: collection) },
                 topRow: { self.topRow(in: collection, geometry) }) else { return }
+            // The keyboard was heading for the old end. Include the newly laid-out turn in
+            // that motion instead of applying its full height in the first rendered frame.
+            if write.reason == .follow, let origin = self.keyboardSendOrigin,
+               let motion = self.keyboardSendAnimation, self.policy.sentTurn?.missingPasses == nil
+            {
+                self.keyboardSendOrigin = nil
+                self.keyboardSendAnimation = nil
+                let x = collection.contentOffset.x
+                UIView.performWithoutAnimation { collection.contentOffset = CGPoint(x: x, y: origin) }
+                UIView.animate(withDuration: motion.duration, delay: 0, options: motion.options) {
+                    collection.contentOffset = CGPoint(x: x, y: write.y)
+                }
+                return
+            }
             if write.reason == .follow, self.policy.glide == nil, self.entrance == nil,
                self.follow?.isKeyboardTransitioning != true, !UIAccessibility.isReduceMotionEnabled,
                let previous, previous.viewportHeight == geometry.viewportHeight,

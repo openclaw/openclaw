@@ -623,7 +623,8 @@ extension OpenClawChatView {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             self.isKeyboardVisible = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+            self.scroll.readingPosition.keyboardWillHide(note)
             self.isKeyboardVisible = false
         }
         #endif
@@ -904,11 +905,7 @@ extension OpenClawChatView {
                     .onGeometryChange(for: CGFloat.self) { geometry in
                         self.hasVisibleStreamingAssistantText ? geometry.size.height : 0
                     } action: { height in
-                        // At completion the claw disappears, not the space below the last word.
-                        // Its inspection padding already came from the live cell’s outside margin.
-                        if let run, height > 0 {
-                            self.answerStatusRoom = (run, max(0, height - ChatTypingIndicatorBubble.inspectionPadding))
-                        }
+                        if let run, height > 0 { self.answerStatusRoom = (run, height) }
                     }
                     .id(self.viewModel.workingIndicatorIdentity)
                 #else

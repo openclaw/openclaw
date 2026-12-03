@@ -2,6 +2,7 @@ import SwiftUI
 
 extension OpenClawChatView {
     enum Layout {
+        static let runContentSpacing: CGFloat = 8
         #if os(iOS)
         /// Ignore the clear footer below the last transcript row.
         static let liveEdgeThreshold = messageListPaddingBottom + 1
@@ -88,7 +89,11 @@ struct ChatNativeTranscriptFooter: View {
                                case let .message(answer)? = self.last,
                                answer.isCompletedReply, answer.workRunID == room.run
         {
-            room.height
+            // The stack's gap disappears with the indicator. Its hit padding already
+            // came from the bottom margin and does not need to be held twice.
+            max(
+                0,
+                room.height + OpenClawChatView.Layout.runContentSpacing - ChatTypingIndicatorBubble.inspectionPadding)
         } else { 0 }
         Color.clear
             .frame(height: OpenClawChatView.Layout.messageListPaddingBottom + 1 + held)
