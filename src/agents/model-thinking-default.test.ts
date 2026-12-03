@@ -253,3 +253,114 @@ describe("Gemini 3.5 Flash profile default", () => {
     expect(profile.modelProfile.resolved.context.wireModelId).toBe(id);
   });
 });
+
+describe("GLM 5.3 profile default", () => {
+  const modelId = "glm-5.3";
+  const resolveThinkingProfile =
+    resolveDirectBundledProviderPolicySurface("zai")?.resolveThinkingProfile;
+  if (!resolveThinkingProfile) {
+    throw new Error("Missing Z.AI thinking policy");
+  }
+  const providerPolicySource = {
+    providers: [{ provider: { id: "zai", resolveThinkingProfile } }],
+  };
+  const cases: Array<{
+    name: string;
+    row?: Partial<ModelCatalogEntry>;
+    cfg?: OpenClawConfig;
+    level?: ThinkLevel;
+    wireModelId?: string;
+    expected: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+    withoutProfile?: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+    accepted?: true;
+  }> = [
+    {
+      name: "implicit max",
+      expected: { requestedLevel: "max", level: "max", supported: true },
+      accepted: true,
+    },
+    {
+      name: "explicit low",
+      level: "low",
+      expected: { requestedLevel: "low", level: "low", supported: true },
+    },
+    {
+      name: "explicit off still lowers to low",
+      level: "off",
+      expected: { requestedLevel: "off", level: "low", supported: false },
+    },
+    {
+      name: "configured thinking false",
+      cfg: config({ models: modelThinking("zai/glm-5.3", false) }),
+      expected: { requestedLevel: "off", level: "low", supported: false },
+    },
+    {
+      name: "reasoning disabled",
+      row: { reasoning: false },
+      expected: { requestedLevel: "off", level: "off", supported: true },
+    },
+    {
+      name: "reasoning unreported",
+      row: { reasoning: undefined },
+      expected: { requestedLevel: "max", level: "max", supported: true },
+      accepted: true,
+    },
+    {
+      name: "max unavailable",
+      row: { thinkingLevelMap: { max: null } },
+      expected: { requestedLevel: "max", level: "high", supported: false },
+      withoutProfile: { requestedLevel: "low", level: "low", supported: true },
+      accepted: true,
+    },
+    {
+      name: "catalog-owned ladder and default",
+      row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "high", "max"] } },
+      expected: { requestedLevel: "low", level: "low", supported: true },
+    },
+    {
+      name: "different wire identity",
+      wireModelId: "glm-5.3-other",
+      expected: { requestedLevel: "max", level: "max", supported: true },
+    },
+    {
+      name: "different backing identity",
+      row: { params: { canonicalModelId: "other-model" } },
+      expected: { requestedLevel: "max", level: "max", supported: true },
+    },
+  ];
+
+  it.each(cases)(
+    "resolves $name",
+    ({ row, cfg = {}, level, wireModelId, expected, withoutProfile, accepted }) => {
+      const model: ModelCatalogEntry = {
+        provider: "zai",
+        id: modelId,
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/paas/v4",
+        reasoning: true,
+        ...row,
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: "zai",
+        modelId,
+        wireModelId: wireModelId ?? model.id,
+        runtime: "openclaw",
+      });
+      const input = {
+        cfg,
+        provider: "zai",
+        model: modelId,
+        catalog: [model],
+        agentRuntime: "openclaw",
+        providerPolicySource,
+        level,
+      };
+      expect(resolveThinkingSelection(input)).toEqual(withoutProfile ?? expected);
+      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toEqual({
+        ...expected,
+        ...(accepted ? { requestedProfileDefault: true } : {}),
+      });
+    },
+  );
+});

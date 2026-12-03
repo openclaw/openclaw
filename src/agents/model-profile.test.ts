@@ -167,6 +167,38 @@ describe("OpenClaw model profiles", () => {
     },
   );
 
+  it("binds the authored GLM 5.3 default only to its exact Z.AI model", () => {
+    const profileId = "openclaw/zai-glm-5-3";
+    const context = {
+      ...selectedContext,
+      providerId: "zai",
+      canonicalModelId: "glm-5.3",
+      wireModelId: "glm-5.3",
+    };
+    const { resolved } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "max" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    for (const other of [
+      { ...context, canonicalModelId: "glm-5.3-flash" },
+      { ...context, canonicalModelId: "glm-5.3-preview" },
+      { ...context, canonicalModelId: "glm-5.4" },
+      { ...context, providerId: "openrouter" },
+      { ...context, runtime: "native-fixture" },
+    ]) {
+      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+    }
+  });
+
   it("keeps explicit agent precedence and inherits untouched owner defaults with base origin", () => {
     const leaf = fixtureProfile("leaf", toolSearchOwner({ searchDefaultLimit: 3 }), {
       appliesTo: { modelIds: [{ prefix: "scoped/Model-" }] },
