@@ -28,7 +28,7 @@ export const OPENCLAW_AGENT_SCHEMA_VERSION = 45;
 /** The highest agent schema whose migration step older readers cannot read; additive steps keep it. */
 export const AGENT_STRICT_READER_FLOOR = 43;
 /** Floor of an agent store with no floor-aware history: a fresh store, or one upgraded from below v43. */
-export const AGENT_SCHEMA_READER_FLOOR = 45;
+const AGENT_SCHEMA_READER_FLOOR = 45;
 
 /**
  * The floor an agent store publishes when it reaches `targetVersion`. A store from v43 on keeps

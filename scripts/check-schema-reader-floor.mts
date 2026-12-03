@@ -64,7 +64,8 @@ function gitShow(ref: string, file: string): string | undefined {
 }
 
 function readConstant(source: string, name: string): number | undefined {
-  const pattern = new RegExp(`^export const ${name} = (\\d+);\\s*$`, "gmu");
+  // Module-private constants (the fresh-store floor) are read the same way as exported ones.
+  const pattern = new RegExp(`^(?:export )?const ${name} = (\\d+);\\s*$`, "gmu");
   const matches = [...source.matchAll(pattern)];
   if (matches.length > 1) {
     throw new Error(`Expected one ${name} declaration in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`);
