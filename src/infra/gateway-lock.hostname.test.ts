@@ -46,7 +46,7 @@ function renamedHost(kind: string) {
     local: localMachine,
     oldBoot: kind === "different boot",
     legacy: true,
-    dead: darwin && (kind === "exited" || kind === "reused"),
+    dead: (darwin || process.platform === "linux") && (kind === "exited" || kind === "reused"),
   };
 }
 
