@@ -364,12 +364,15 @@ it("routes a thread URL's cache key per account from the startup prewarm handsha
   }));
   const forwarded = await upstreamFixture(final);
   const proxy = await createCodexInferenceProxy({
-    upstream: new URL("https://api.openai.com/v1"),
+    upstream: new URL("https://chatgpt.com/backend-api/codex"),
+    preserveCodexBackendRoutes: true,
     assertCurrent: () => {},
   });
   proxies.push(proxy);
   const controller = new AbortController();
   const cron = withCacheRoute(proxy.baseUrl, "openclaw-cron-job");
+  // Codex gates its ChatGPT backend features on this suffix; the cache route never displaces it.
+  expect(cron.endsWith("/backend-api/codex")).toBe(true);
   const turn = async (threadId: string) => ({
     model: "synthetic",
     input: [],
@@ -401,7 +404,7 @@ it("routes a thread URL's cache key per account from the startup prewarm handsha
   await once(socket, "open");
   const first = (transport.wsHeaders[0] as Record<string, string>)["session-id"];
   expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect(transport.dials[0]).toMatch(/\/v1\/responses$/);
+  expect(transport.dials[0]).toMatch(/^wss:\/\/chatgpt\.com\/backend-api\/codex\/responses$/);
   const answered = once(socket, "message");
   socket.send(JSON.stringify({ ...(await turn("cron-run-1")), type: "response.create" }));
   expect(String((await answered)[0])).toBe(final);
@@ -421,7 +424,9 @@ it("routes a thread URL's cache key per account from the startup prewarm handsha
   expect(await routedHttp(otherAgent, "cron-run-3")).not.toBe(first);
   expect(await routedHttp(proxy.baseUrl, "chat")).toBe("chat");
   expect(await routedHttp(cron, "cron-run-2", "")).toBe("cron-run-2");
-  expect(transport.fetch.mock.lastCall?.[0].url).toMatch(/\/v1\/responses$/);
+  expect(transport.fetch.mock.lastCall?.[0].url).toMatch(
+    /^https:\/\/chatgpt\.com\/backend-api\/codex\/responses$/,
+  );
   controller.abort();
 });
 

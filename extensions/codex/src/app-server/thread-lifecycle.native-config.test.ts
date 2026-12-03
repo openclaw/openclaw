@@ -545,8 +545,9 @@ describe("Codex native configuration lifecycle", () => {
         const url =
           (start as { config?: { openai_base_url?: string } } | undefined)?.config
             ?.openai_base_url ?? "";
-        expect(url.startsWith(handle)).toBe(true);
-        return url.slice(handle.length);
+        const segment = /\/c-[0-9a-f]{32}/.exec(url)?.[0] ?? "";
+        expect(url.replace(segment, "")).toBe(handle);
+        return segment;
       } finally {
         fixture.client.close();
       }

@@ -180,15 +180,12 @@ export async function createCodexInferenceProxy(
   });
   const resolveTarget = (request: IncomingMessage) => {
     assertCurrent();
-    if (
-      request.headers.origin ||
-      !request.url?.startsWith(pathPrefix + "/") ||
-      isBlockedHostnameOrIp(upstream.hostname)
-    ) {
+    // Raw prefix comparison authenticates the private route; URL normalization never broadens it.
+    const route = request.url ? splitCacheRoute(request.url, pathPrefix) : undefined;
+    if (request.headers.origin || !route || isBlockedHostnameOrIp(upstream.hostname)) {
       throw new Error(FAILURE);
     }
-    // Raw prefix comparison authenticates the private route; URL normalization never broadens it.
-    const { suffix, cacheRoute } = splitCacheRoute(request.url.slice(pathPrefix.length));
+    const { suffix, cacheRoute } = route;
     const rawPath = suffix.split("?", 1)[0] ?? suffix;
     if (
       rawPath.startsWith("//") ||
