@@ -448,7 +448,11 @@ describe("applyNonInteractiveAuthChoice", () => {
     );
     const request = authenticateDiscovery();
     const result = await applyCustom(
-      { customProviderId: "local", customNoAuth: !persisted },
+      {
+        customProviderId: "local",
+        customNoAuth: !persisted,
+        customBaseUrl: `${customBaseUrl}/`,
+      },
       localConfig({ apiKey, ...(persisted ? { auth: "none" } : {}) }),
     );
     expect(
@@ -459,8 +463,14 @@ describe("applyNonInteractiveAuthChoice", () => {
       models: [expect.objectContaining({ id: "discovered-chat" })],
     });
     expect(provider(result, "local")?.apiKey).toEqual(persisted ? apiKey : undefined);
+    expect(provider(result, "local")?.baseUrl).toBe(customBaseUrl);
+    expect(Object.keys(result?.models?.providers ?? {})).toEqual(["local"]);
+    expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+      "local/discovered-chat",
+    );
     expect(resolveApiKey).not.toHaveBeenCalled();
     expect(runtime.error).not.toHaveBeenCalled();
+    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("different base URL"));
   });
 
   const existingRef = { source: "exec", provider: "vault", id: "custom-provider" } as const;

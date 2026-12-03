@@ -390,7 +390,7 @@ export function resolveCustomProviderId(params: {
   providerId?: string;
 }): { providerId: string; providerIdRenamedFrom?: string } {
   const providers = params.config.models?.providers ?? {};
-  const baseUrl = params.baseUrl.trim();
+  const baseUrl = params.baseUrl.trim().replace(/\/+$/, "");
   const explicitProviderId = params.providerId?.trim();
   assertValidCustomProviderId(explicitProviderId);
   const requestedId =
@@ -400,7 +400,7 @@ export function resolveCustomProviderId(params: {
   // the existing provider id across deployment-path and /openai/v1 variants.
   if (
     !existing?.baseUrl ||
-    existing.baseUrl === baseUrl ||
+    existing.baseUrl.replace(/\/+$/, "") === baseUrl ||
     (isAzureUrl(baseUrl) && hasSameHost(existing.baseUrl, baseUrl))
   ) {
     return { providerId: requestedId };
@@ -570,7 +570,7 @@ export function parseNonInteractiveCustomApiFlags(params: ParseNonInteractiveCus
 
 /** Applies custom provider config and optionally makes its model the primary model. */
 export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
-  const baseUrl = normalizeOptionalString(params.baseUrl) ?? "";
+  const baseUrl = (normalizeOptionalString(params.baseUrl) ?? "").replace(/\/+$/, "");
   if (!isHttpUrl(baseUrl)) {
     throw new CustomApiError(
       "invalid_base_url",
