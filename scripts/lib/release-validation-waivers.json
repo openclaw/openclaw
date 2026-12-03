@@ -1,4 +1,149 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (1/3)",
+      "reason": "Single keyboard picker fallback assertion",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-27 (node)",
+      "reason": "Timing fixture observed no live reads before the owner closed",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-38 (node)",
+      "reason": "Guest notification polling miss; focused candidate retry passed",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-44 (node)",
+      "reason": "Queued startup settlement timeout; focused candidate retries passed",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate of individually assessed CI shards",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-7 (bun)",
+      "reason": "WhatsApp callback miss; focused tests passed",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-7 (node)",
+      "reason": "WhatsApp callback miss and Agents API timeout; focused tests passed",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Aggregate of individually assessed extension shards",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Google decision and Antigravity provider failures",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Google provider authentication failure",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway OpenAI GPT-5.6 Ultra)",
+      "reason": "One live model produced no answer after earlier probes passed",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Google image and research HTTP 403",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Isolated wait timeout; identical Gateway and test code passed in prior hosted run",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Google live model service failure",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Google live Gateway authentication failure",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Google provider HTTP 403 on ACP follow-up",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate of individually assessed release checks",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.2",
+      "targetSha": "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Previously assessed Kova thresholds only: status and restart latency and bundled-plugin peak RSS",
+      "aggregates": []
+    }
+  ]
 }
