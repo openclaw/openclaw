@@ -341,7 +341,6 @@ suite.define(() => {
         await expect.poll(countHasFocus).toBe(true);
         // A subagent opened there keeps its own header, with the way back to the list.
         await panelRow.locator(".chat-subagents-mobile__open").click();
-        await gateway.waitForRequest("chat.history", { match: { sessionKey: child.key } });
         const backToList = panel.getByRole("button", { name: "Back to Subagents", exact: true });
         await backToList.click();
         await panelRow.waitFor();

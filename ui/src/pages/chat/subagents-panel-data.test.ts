@@ -167,6 +167,7 @@ function fixture(
   };
   return {
     data,
+    context,
     when,
     open,
     request,
@@ -297,7 +298,7 @@ describe("Subagents panel data ownership", () => {
   it("subscribes the inspected worker outside the background limit and retries its failed history on refresh", async () => {
     const rows = Array.from({ length: 7 }, (_, i) => runningChild(`worker-${i}`));
     const reads: string[] = [];
-    let callCount = 2;
+    let snapshot: number | unknown[] = 2;
     const f = fixture(
       (params) => page(params.spawnedBy ? rows : []),
       (params) => {
@@ -306,7 +307,7 @@ describe("Subagents panel data ownership", () => {
         if (reads.length === 1) {
           throw new Error("Optional history unavailable");
         }
-        return history(row, callCount);
+        return history(row, snapshot);
       },
     );
     f.open();
@@ -324,18 +325,131 @@ describe("Subagents panel data ownership", () => {
     expect(reads).toEqual([inspected.key, inspected.key]);
     expect(f.subscriptions.has(inspected.key)).toBe(true);
 
+    f.publish(inspected, readItem({ toolCallId: "call-1", progressText: "Old step" }));
+    const inspectedView = () => f.data.rows.find((entry) => entry.session.key === inspected.key);
+    expect(inspectedView()?.activity).toBe("Old step");
     f.data.inspect(null);
     await vi.waitFor(() => expect(f.subscriptions.has(inspected.key)).toBe(false));
+    inspected.observerDigest = {
+      runId: "run-1",
+      headline: "New observer headline",
+      revision: 1,
+      updatedAt: 2,
+      health: "on-track",
+    };
+    await f.data.refresh();
+    expect(inspectedView()?.activity).toBe("New observer headline");
     const inspectedCount = () =>
       f.data.rows.find((entry) => entry.session.key === inspected.key)?.callCount;
     expect(inspectedCount()).toEqual({ count: 2, exact: false });
-    callCount = 3;
+    snapshot = [
+      {
+        role: "assistant",
+        runId: "run-1",
+        content: [],
+        activity: [
+          readItem({ itemId: "item-0", toolCallId: "call-0", phase: "end", status: "completed" }),
+          readItem({ itemId: "item-2", toolCallId: "call-2", phase: "end", status: "completed" }),
+          readItem({ toolCallId: "call-1", progressText: "Fresh inspected step" }),
+        ],
+      },
+    ];
     await f.data.refresh();
     expect(reads).toHaveLength(2);
     f.data.inspect(inspected.key);
     await f.when(() => inspectedCount()?.exact === true);
     expect(inspectedCount()).toEqual({ count: 3, exact: true });
+    expect(inspectedView()?.activity).toBe("Fresh inspected step");
     expect(reads).toEqual([inspected.key, inspected.key, inspected.key]);
+  });
+
+  it("retries a failed finished child only when inspected again", async () => {
+    const row = child("retry");
+    const unavailable = createDeferred<ChatHistoryResult>();
+    const requested = createDeferred();
+    let reads = 0;
+    const f = fixture(
+      (params) => page(params.spawnedBy ? [row] : []),
+      () => {
+        if (++reads === 1) {
+          requested.resolve();
+          return unavailable.promise;
+        }
+        return history(row, 2);
+      },
+    );
+    onTestFinished(() => unavailable.resolve(history(row)));
+    await ready(f);
+    await f.data.refresh();
+    f.data.inspect(row.key);
+    await requested.promise;
+    const publications = f.changed.mock.calls.length;
+    unavailable.reject(new Error("History not available"));
+    await f.when(() => f.changed.mock.calls.length > publications);
+    f.data.inspect(null);
+    await f.data.refresh();
+    expect(reads).toBe(1);
+    f.data.inspect(row.key);
+    await vi.waitFor(() => expect(view(f)?.callCount).toEqual({ count: 2, exact: true }));
+    expect(reads).toBe(2);
+  });
+
+  it("shares a fresh post-compaction history between two inspecting panels", async () => {
+    const row = child("compacted");
+    const before = createDeferred<ChatHistoryResult>();
+    const after = createDeferred<ChatHistoryResult>();
+    let reads = 0;
+    const f = fixture(
+      (params) => page(params.spawnedBy ? [row] : []),
+      () => (++reads === 1 ? before.promise : after.promise),
+    );
+    const sibling = new SubagentsPanelData(f.context, () => {});
+    onTestFinished(() => sibling.dispose());
+    onTestFinished(() => {
+      before.resolve(history(row, 1));
+      after.resolve(history(row, 0));
+    });
+    await ready(f);
+    sibling.sync({ sessionKey: parentKey, agentId: "main", presented: true });
+    await vi.waitFor(() => expect(sibling.rows).toHaveLength(1));
+    f.data.inspect(row.key);
+    sibling.inspect(row.key);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    f.connection.publishEvent("sessions.changed", {
+      sessionKey: row.key,
+      agentId: row.agentId,
+      reason: "compact",
+      ts: 1,
+      session: row,
+    });
+    before.resolve(history(row, 1));
+    after.resolve(history(row, 0));
+    await vi.waitFor(() =>
+      expect([view(f)?.callCount, sibling.rows[0]?.callCount]).toEqual([
+        { count: 0, exact: true },
+        { count: 0, exact: true },
+      ]),
+    );
+    expect(reads).toBe(2);
+  });
+
+  it("retains observed calls when the inspected run settles after returning to the list", async () => {
+    let row = runningChild("settling", { lastRunId: "run-1" });
+    let reads = 0;
+    const f = rowFixture(
+      () => row,
+      () => {
+        reads++;
+        return history(row, 2);
+      },
+    );
+    await inspectMetrics(f, row, () => view(f)?.callCount?.exact === true);
+    f.data.inspect(null);
+    row = { ...row, status: "done", hasActiveRun: false, activeRunIds: [] };
+    await f.data.refresh();
+    expect(view(f)?.session.status).toBe("done");
+    expect(view(f)?.callCount).toEqual({ count: 2, exact: false });
+    expect(reads).toBe(1);
   });
 
   it.each(["parent", "connection"])(

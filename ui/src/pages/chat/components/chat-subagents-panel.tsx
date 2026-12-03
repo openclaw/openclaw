@@ -3,11 +3,11 @@ import {
   Errored,
   Loading,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   isPending,
   latest,
-  onSettled,
 } from "solid-js";
 import type { ChatInputRegion } from "../../../app/chat-input-owner.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
@@ -546,11 +546,14 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           }
         >
           {(identity) => {
-            onSettled(() => {
-              const owner = data();
-              owner.inspect(selected()?.key ?? null);
-              return () => owner.inspect(null);
-            });
+            createEffect(
+              () => (props.mobile === true ? null : (selected()?.key ?? null)),
+              (key) => {
+                const owner = data();
+                owner.inspect(key);
+                return () => owner.inspect(null);
+              },
+            );
             return (
               <openclaw-chat-pane
                 class="chat-subagents__detail-pane"
