@@ -200,11 +200,14 @@ it("fails queued input before any model work when publication fails, without ret
   fixture.mocks.configuredAgentIdsError = new Error("publication failed");
   await expect(publish(BETA)).rejects.toThrow("publication failed");
   const failures: unknown[] = [];
-  await drain(queued, (error) => failures.push(error));
-  // Longer than the drain's 250 ms pre-execution retry yield: a retained item would have rerun.
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 600);
-  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await drain(queued, (error) => failures.push(error));
+    // Past the drain's 250 ms pre-execution retry yield: a retained item would have rerun.
+    await vi.advanceTimersByTimeAsync(1_000);
+  } finally {
+    vi.useRealTimers();
+  }
   expect(failures).toHaveLength(1);
   // Never on a stale or missing generation.
   expect(state.execute).not.toHaveBeenCalled();
