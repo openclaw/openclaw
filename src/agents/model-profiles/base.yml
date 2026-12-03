@@ -6,12 +6,6 @@ metadata:
   sources:
     - uri: https://github.com/openclaw/openclaw/blob/821e5c206fb7775ce25ff4e34dc3c7e8a435958e/src/agents/tool-search-config.ts
       revision: 821e5c206fb7775ce25ff4e34dc3c7e8a435958e
-requiredOwners:
-  - namespace: openclaw.ai
-    schemaVersion: 1
-appliesTo:
-  runtimes: [embedded]
-  tasks: [chat]
 spec:
   openclaw.ai:
     schemaVersion: 1

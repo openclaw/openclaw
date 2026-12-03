@@ -3,6 +3,7 @@ import {
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
   type AgentProfileV2Requirements,
+  type AgentProfileV2Resolved,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
@@ -37,6 +38,17 @@ type ToolSearchProjection = Readonly<{
   defaults: Readonly<Partial<ModelProfileToolSearchDefaults>>;
   origins: Readonly<Partial<Record<keyof ModelProfileToolSearchDefaults, AgentProfileV2Origin>>>;
 }>;
+
+type ChatProfileContext = AgentProfileV2Context & { runtime: string; task: "chat" };
+type ProfileSelection = {
+  agent?: string;
+  defaults?: string;
+  supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
+};
+type ResolvedChatProfile = {
+  resolved: AgentProfileV2Resolved;
+  toolSearch?: ToolSearchProjection;
+};
 
 function resolveExplicitProfile(
   agent: string | undefined,
@@ -82,14 +94,18 @@ export function prepareOpenClawModelProfiles(
     }
   }
 
-  return function resolveOpenClawModelProfile(
-    context: AgentProfileV2Context & { runtime: "embedded"; task: "chat" },
-    selection?: {
-      agent?: string;
-      defaults?: string;
-      supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
-    },
-  ) {
+  function resolveOpenClawModelProfile(
+    context: ChatProfileContext & { runtime: "embedded" },
+    selection?: ProfileSelection,
+  ): ResolvedChatProfile & { toolSearch: ToolSearchProjection };
+  function resolveOpenClawModelProfile(
+    context: ChatProfileContext,
+    selection?: ProfileSelection,
+  ): ResolvedChatProfile;
+  function resolveOpenClawModelProfile(
+    context: ChatProfileContext,
+    selection?: ProfileSelection,
+  ): ResolvedChatProfile {
     const resolved = resolveAgentProfileV2(prepared, context, {
       fallbackProfileId,
       baseProfileIds,
@@ -97,7 +113,13 @@ export function prepareOpenClawModelProfiles(
     });
 
     for (const owner of resolved.requiredOwners) {
-      if (owner.namespace !== PROFILE_OWNER_NAMESPACE || owner.schemaVersion !== 1) {
+      // Optional embedded settings can travel with a portable profile. Requiring
+      // that owner still requires a consumer that implements its settings.
+      if (
+        owner.namespace !== PROFILE_OWNER_NAMESPACE ||
+        owner.schemaVersion !== 1 ||
+        context.runtime !== "embedded"
+      ) {
         throw new Error(
           "Model profile " +
             resolved.profileId +
@@ -118,6 +140,10 @@ export function prepareOpenClawModelProfiles(
           resolved.profileId +
           " requirements.",
       );
+    }
+
+    if (context.runtime !== "embedded") {
+      return { resolved };
     }
 
     const defaults: Partial<ModelProfileToolSearchDefaults> = {};
@@ -142,5 +168,7 @@ export function prepareOpenClawModelProfiles(
       origins: Object.freeze(origins),
     };
     return { resolved, toolSearch: Object.freeze(toolSearch) };
-  };
+  }
+
+  return resolveOpenClawModelProfile;
 }
