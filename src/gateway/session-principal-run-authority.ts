@@ -44,7 +44,7 @@ export function resolveParticipantRunTarget(
     method: string;
     requestParams: unknown;
   },
-  target: { agentId: string; canonicalKey: string; entry?: SessionEntry } | null,
+  target: { agentId: string; canonicalKey: string; entry: SessionEntry } | null,
 ): "source" | "child" | "publication" | undefined {
   const authority = params.participantRunAuthority;
   authority?.signal?.throwIfAborted();
