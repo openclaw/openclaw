@@ -368,7 +368,9 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     });
   }
   consuming.sharing = undefined;
-  const targetChanged = (key: string) => sessionMutationTargetChanged(params.method, key);
+  // Diagnostic only: `cause` names which collapsed check refused on this path too.
+  const targetChanged = (key: string, cause?: string) =>
+    sessionMutationTargetChanged(params.method, key, cause);
   const assertTalkTargetCurrent = captureSessionSharingTalkAuthority({
     request: params,
     input: talkInput,
@@ -394,7 +396,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
     if (!prepared && !consuming.sharing && params.preparedTargets) {
       const retained = findPreparedSharingTarget(params, targetRef);
       if (!retained) {
-        throw targetChanged(targetRef.sessionKey);
+        throw targetChanged(targetRef.sessionKey, "prepared target not retained");
       }
       return consumeSharing(retained.read, () => {
         const read = consuming.sharing!;
@@ -422,11 +424,11 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
         currentRoute.canonicalKey !== expected.absentTarget.canonicalKey ||
         currentRoute.storePath !== expected.absentTarget.storePath
       ) {
-        throw targetChanged(targetRef.sessionKey);
+        throw targetChanged(targetRef.sessionKey, "absent target write route changed");
       }
     }
     assertSessionMutationProjectionCurrent(expected, params.context, () =>
-      targetChanged(targetRef.sessionKey),
+      targetChanged(targetRef.sessionKey, "session row projection replaced"),
     );
     const currentProjection = expected?.projection ?? getSessionRowProjection(params.context);
     const projected =
@@ -434,7 +436,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
         ? readProjectedSessionMutationTarget(targetRef, currentCfg, currentProjection, admission)
         : undefined;
     if (expected?.projection && projected?.status === "unavailable") {
-      throw targetChanged(targetRef.sessionKey);
+      throw targetChanged(targetRef.sessionKey, "session row projection unavailable");
     }
     const current = prepared
       ? prepared.target
@@ -449,7 +451,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
                 agentId: targetRef.agentId,
               })
             : (() => {
-                throw targetChanged(targetRef.sessionKey);
+                throw targetChanged(targetRef.sessionKey, "session target is not resolvable");
               })();
     params.assertPrincipalTargetCurrent?.(current);
     // Ensure may mint an absent row/id, never replace an admitted session.
@@ -479,7 +481,7 @@ export function resolveSessionMutationAuthorization(request: SessionMutationAuth
           (!(bindsLifecycle || expected.created) ||
             current.entry.lifecycleRevision === expected.lifecycleRevision));
     if (!sameResolvedTarget) {
-      throw targetChanged(targetRef.sessionKey);
+      throw sessionMutationTargetChanged(params.method, targetRef.sessionKey, "target mismatch");
     }
     // Each boundary revalidates authority; unchanged facts retain the prepared policy.
     const policyConfig = params.context.getCommittedRuntimeConfig?.() ?? currentCfg;
