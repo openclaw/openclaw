@@ -1,2 +1,0 @@
-# Exact net regression-test lines: pnpm package updates keep a working launcher and Gateway across every quoting form, ownership check and layout.
-24

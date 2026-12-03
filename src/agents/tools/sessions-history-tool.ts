@@ -463,11 +463,12 @@ export function createSessionsHistoryTool(opts?: {
         });
       }
 
+      const historySessionId = pageCursor?.sessionId ?? sessionId;
       if (
         visibility === "channel" &&
         (targetAgentId !== requesterAgentId || resolvedKey !== effectiveRequesterKey) &&
-        sessionId &&
-        sessionId !== access.expectedSessionId
+        historySessionId &&
+        historySessionId !== access.expectedSessionId
       ) {
         // A retained incarnation has no immutable channel-route facts to authorize here.
         return jsonResult({

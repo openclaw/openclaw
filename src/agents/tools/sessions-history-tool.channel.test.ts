@@ -5,6 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { requestContext } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../../gateway/session-row-projection.test-support.js";
@@ -108,9 +109,14 @@ describe("sessions_history channel disclosure", () => {
     },
   );
 
-  it.each(["target", "archived-target"] as const)(
-    "binds explicit history anchors to the admitted channel incarnation (%s)",
-    async (requestedSessionId) => {
+  it.each([
+    ["anchor", "target"],
+    ["anchor", "archived-target"],
+    ["page", "target"],
+    ["page", "archived-target"],
+  ] as const)(
+    "binds a %s read to the admitted channel incarnation (%s)",
+    async (selector, requestedSessionId) => {
       const requester = "agent:main:slack:channel:c111:thread:201.001";
       const target = "agent:main:slack:channel:c111:thread:201.002";
       const storePath = path.join(tempDirs.make("history-channel-anchor-"), "sessions.json");
@@ -154,11 +160,7 @@ describe("sessions_history channel disclosure", () => {
         content: "current channel context",
         __openclaw: { id: "anchor-message", seq: 1 },
       };
-      const archivedMessage = {
-        role: "user",
-        content: "ARCHIVED OTHER ACCOUNT SECRET",
-        __openclaw: { id: "anchor-message", seq: 1 },
-      };
+      let historyReads = 0;
       const tool = createSessionsHistoryTool({
         config: cfg,
         agentSessionKey: requester,
@@ -184,27 +186,36 @@ describe("sessions_history channel disclosure", () => {
             } as T;
           }
           expect(request.method).toBe("chat.history");
-          // The Gateway can reopen a retained anchor from a prior incarnation of this key.
-          const { sessionId } = request.params as { sessionId: string };
-          return {
-            messages: [sessionId === "archived-target" ? archivedMessage : currentMessage],
-          } as T;
+          historyReads++;
+          return { messages: [currentMessage] } as T;
         },
       });
+      const input =
+        selector === "anchor"
+          ? { sessionId: requestedSessionId, messageId: "anchor-message" }
+          : {
+              cursor: resolveChatHistoryPageCursors(
+                {
+                  sessionId: requestedSessionId,
+                  source: "transcript",
+                  hasOlder: true,
+                  hasNewer: false,
+                  oldestMessageId: "anchor-message",
+                },
+                [],
+                [],
+              ).olderCursor,
+            };
       const result = await withPluginRuntimeGatewayRequestScope(
         { context, isWebchatConnect: () => false },
-        () =>
-          tool.execute("history-channel-anchor", {
-            sessionKey: target,
-            sessionId: requestedSessionId,
-            messageId: "anchor-message",
-          }),
+        () => tool.execute("history-channel-anchor", { sessionKey: target, ...input }),
       );
 
       if (requestedSessionId === "archived-target") {
         expect(result.details).toMatchObject({ status: "forbidden" });
-        expect(JSON.stringify(result)).not.toContain("ARCHIVED OTHER ACCOUNT SECRET");
+        expect(historyReads).toBe(0);
       } else {
+        expect(historyReads).toBe(1);
         expect(result.details).toMatchObject({ sessionKey: target, messages: [currentMessage] });
       }
     },
