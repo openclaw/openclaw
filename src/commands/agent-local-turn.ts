@@ -62,15 +62,14 @@ export function markAgentRunExitCode(status: unknown): void {
  * owner `agent.wait` reads, in this process.
  */
 export async function runLocalAgentCliTurn(
-  opts: EmbeddedAgentCommandOpts & { abortSignal: AbortSignal },
+  opts: EmbeddedAgentCommandOpts & { abortSignal: AbortSignal; runId: string },
   runtime: RuntimeEnv,
 ) {
   const runTurn = async () => await runEmbeddedAgentCommand(opts, runtime);
-  const { onAgentEvent } = await import("../infra/agent-events.js");
+  const { onAgentEvent, onAgentEventForRun } = await import("../infra/agent-events.js");
   if (!opts.json) {
-    const stopEvents = onAgentEvent((event) => {
+    const stopEvents = onAgentEventForRun(opts.runId, (event) => {
       if (
-        event.runId === opts.runId &&
         event.stream === "run_status" &&
         event.data.phase === "retrying" &&
         event.data.reason === "route_unavailable" &&

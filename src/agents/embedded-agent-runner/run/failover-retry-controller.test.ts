@@ -101,6 +101,13 @@ it("reports the one output-limit continuation independently of transient attempt
   expect(await controller.maybeRetryTransient({ reason: "output_limit" })).toBe(false);
 });
 
+it("does not retry a refused route unless its owner marks it retryable", async () => {
+  const route = { reason: "route_unavailable", code: "ECONNREFUSED", onRetry } as const;
+  await checkRetry(route, false);
+  expectNoRetry();
+  await checkRetry({ ...route, sameModelRetry: true });
+});
+
 it("omits provider and credential metadata from retry decisions", async () => {
   const emit = vi.spyOn(diagnosticsTimeline, "emitDiagnosticsTimelineEvent");
   await checkRetry({ reason: "auth", message: "private-error", retryAfterMs: 1000 }, false);

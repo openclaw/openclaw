@@ -35,12 +35,19 @@ const validationError = {
 };
 
 describe("failover classification", () => {
-  it("keeps a confirmed refused Ollama route retryable without calling it a timeout", () => {
-    const signal = { provider: "ollama", code: "ECONNREFUSED" };
+  it("keeps a provider-confirmed retryable route refusal distinct from a timeout", () => {
+    const signal = { provider: "local-test", code: "ECONNREFUSED" };
     const classification = classifyFailoverSignal(signal, {
-      providerPlugin: { id: "ollama", classifyFailoverReason: () => "route_unavailable" },
+      providerPlugin: {
+        id: signal.provider,
+        classifyFailoverReason: () => ({ reason: "route_unavailable", sameModelRetry: true }),
+      },
     });
-    expect(classification).toEqual({ kind: "reason", reason: "route_unavailable" });
+    expect(classification).toEqual({
+      kind: "reason",
+      reason: "route_unavailable",
+      sameModelRetry: true,
+    });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
     expect(classifyFailoverSignal(signal, noPlugin)).toEqual({ kind: "reason", reason: "timeout" });
   });

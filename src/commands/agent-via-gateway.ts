@@ -792,9 +792,10 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   }
   const dispatchOpts = await normalizeSessionKeyOptsForDispatch({ ...rest, message });
   validateExplicitSessionKeyForDispatch(dispatchOpts);
-  const gatewayDispatchOpts = dispatchOpts.runId
-    ? dispatchOpts
-    : { ...dispatchOpts, runId: randomIdempotencyKey() };
+  const gatewayDispatchOpts = {
+    ...dispatchOpts,
+    runId: normalizeOptionalString(dispatchOpts.runId) || randomIdempotencyKey(),
+  };
   const signalBridge = createProcessSignalBridge();
   try {
     if (dispatchOpts.local === true) {

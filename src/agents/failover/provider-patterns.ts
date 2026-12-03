@@ -1,7 +1,7 @@
 import { classifyProviderFailoverSignalWithPlugin } from "../../plugins/provider-failover.js";
 import type { ProviderPlugin } from "../../plugins/provider-plugin.types.js";
 import type { ProviderFailoverErrorContext } from "../../plugins/provider-transport.types.js";
-import type { FailoverReason } from "./signal.js";
+import { readProviderFailoverDecision, type ProviderFailoverDecision } from "./signal.js";
 type ProviderSpecificErrorContext = ProviderFailoverErrorContext & {
   providerPlugin?: PreparedProviderFailoverOwner | null;
 };
@@ -16,7 +16,7 @@ export type PreparedProviderFailoverOwner = Pick<
 
 export function classifyProviderPluginError(
   context: ProviderSpecificErrorContext,
-): FailoverReason | null {
+): ProviderFailoverDecision | null {
   const { providerPlugin, ...providerContext } = context;
   // Presentation has no provider owner; explicit absence must not trigger discovery.
   if (providerPlugin === null) {
@@ -34,7 +34,9 @@ export function classifyProviderPluginError(
     if (providerPlugin.matchesContextOverflowError?.(ownedContext)) {
       return "context_overflow";
     }
-    return providerPlugin.classifyFailoverReason?.(ownedContext) ?? null;
+    return (
+      readProviderFailoverDecision(providerPlugin.classifyFailoverReason?.(ownedContext)) ?? null
+    );
   }
   return (
     classifyProviderFailoverSignalWithPlugin({

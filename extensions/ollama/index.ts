@@ -614,7 +614,7 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       matchesOllamaContextOverflowError(errorMessage),
     classifyFailoverReason: (error) =>
       isOllamaLocalRefusal(error)
-        ? "route_unavailable"
+        ? { reason: "route_unavailable", sameModelRetry: true }
         : error.errorMessage.trim() === OLLAMA_INCOMPLETE_STREAM_ERROR
           ? "server_error"
           : undefined,
