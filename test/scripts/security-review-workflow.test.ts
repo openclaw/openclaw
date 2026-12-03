@@ -549,8 +549,12 @@ describe("security review workflow trust boundaries", () => {
     const membershipSteps = steps.filter((step) =>
       ["membership-token", "membership-token-fallback"].includes(step.id ?? ""),
     );
-    expect(membershipSteps.map((step) => step.with?.["app-id"])).toEqual(["2729701", "2971289"]);
+    expect(membershipSteps.map((step) => step.with?.["client-id"])).toEqual([
+      "Iv23liqHwxPRQvijJgQH",
+      "Iv23ligq9c5OOL43NyqQ",
+    ]);
     for (const step of membershipSteps) {
+      expect(step.with).not.toHaveProperty("app-id");
       expect(step.uses).toMatch(/^actions\/create-github-app-token@[a-f0-9]{40}$/u);
       expect(Object.entries(step.with!).filter(([key]) => key.startsWith("permission-"))).toEqual([
         ["permission-members", "read"],
