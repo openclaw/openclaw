@@ -386,7 +386,7 @@ async function initSessionStateAttemptLocked(
   admitOperatorSessionTarget(params.operatorAuthority, {
     agentId,
     sessionKey,
-    sessionId: entry?.sessionId,
+    entry,
     sandbox: entry?.sandbox ?? creationSandbox,
   });
   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);

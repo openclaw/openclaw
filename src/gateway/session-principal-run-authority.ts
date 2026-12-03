@@ -30,7 +30,10 @@ export function resolveParticipantRunTarget(
     SessionMutationAuthorizationParams,
     "participantRunAuthority" | "method" | "requestParams"
   >,
-  target: import("./session-sharing-policy.js").SessionSharingTarget | null,
+  target: Pick<
+    import("./session-sharing-policy.js").SessionSharingTarget,
+    "agentId" | "canonicalKey" | "entry"
+  > | null,
 ): "source" | "child" | "publication" | undefined {
   const authority = params.participantRunAuthority;
   authority?.signal?.throwIfAborted();

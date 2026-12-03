@@ -29,17 +29,14 @@ export type Owed = {
 };
 
 /** Opens the owed row's store at the chat's current transcript and reads the row by its id. */
-async function openOwed(item: Owed, expectedSessionId?: string, assertCurrent = () => {}) {
-  const entry = await readSessionEntryReadOnlyInWorker({ ...item.to }, assertCurrent);
-  if (expectedSessionId !== undefined && entry?.sessionId !== expectedSessionId) {
-    throw new Error("Owed result lost its original conversation");
-  }
+async function openOwed(item: Owed) {
+  const entry = await readSessionEntryReadOnlyInWorker({ ...item.to });
   if (!entry) {
     return undefined;
   }
   const store = await preparePendingInputStore(
     { ...item.to, sessionId: entry.sessionId },
-    assertCurrent,
+    () => {},
   );
   try {
     const identity = {
@@ -148,14 +145,11 @@ export async function retireOwedOutput(
   sessionId: string,
   assertCurrent: () => void,
 ): Promise<void> {
-  const opened = await openOwed(item, sessionId, assertCurrent);
-  try {
-    if (opened?.pending) {
-      await retireLegacyOwedOutput({ ...item.to, sessionId }, opened.pending, assertCurrent);
-    }
-  } finally {
-    await opened?.store.release();
-  }
+  await retireLegacyOwedOutput(
+    { ...item.to, sessionId },
+    { idempotencyKey: item.id },
+    assertCurrent,
+  );
 }
 
 /**

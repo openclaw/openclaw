@@ -6,7 +6,7 @@ import type { SessionPendingInputRow } from "./session-pending-input.types.js";
 /** Retire only this durable input; never turn its bytes into model input or borrow an operator. */
 export async function retireLegacyOwedOutput(
   target: PendingInputScope & { storePath: string },
-  row: SessionPendingInputRow,
+  input: SessionPendingInputRow | { idempotencyKey: string },
   assertCurrent: () => void,
 ): Promise<void> {
   const entry = await readSessionEntryReadOnlyInWorker(target, assertCurrent);
@@ -18,6 +18,25 @@ export async function retireLegacyOwedOutput(
   try {
     if (store.sessionActor) {
       throw new Error("Restart output requires a durable session");
+    }
+    let row: SessionPendingInputRow;
+    if ("idempotencyKey" in input) {
+      const snapshot = await store.read({
+        kind: "stage",
+        sessionKey: store.sessionKey,
+        sessionId: target.sessionId,
+        idempotencyKey: input.idempotencyKey,
+        trackCompletion: false,
+      });
+      if (snapshot.kind !== "stage" || !snapshot.current) {
+        throw new Error("Owed result lost its original conversation");
+      }
+      if (snapshot.existing?.state !== "queued" || snapshot.existing.consumed_event_id != null) {
+        return;
+      }
+      row = snapshot.existing;
+    } else {
+      row = input;
     }
     const receipt = await store.mutate(
       {

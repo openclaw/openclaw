@@ -448,7 +448,11 @@ async function notifyOnExit(
               return false;
             },
           );
-          if (stored && isMissingOwedExecRequester(operatorSource)) {
+          if (
+            stored &&
+            session.operatorSource &&
+            isMissingOwedExecRequester(session.operatorSource)
+          ) {
             await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
             return;
           }

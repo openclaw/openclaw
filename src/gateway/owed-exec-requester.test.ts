@@ -7,6 +7,7 @@ import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
+import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
@@ -116,6 +117,7 @@ describe("restored process exit after a restart", () => {
             definitions: {
               invited: {
                 agents: ["main"],
+                sandbox: "required",
                 scopes: ["operator.sessions.read"],
                 sessions: {
                   others: "invited",
@@ -210,12 +212,37 @@ describe("restored process exit after a restart", () => {
         text: "Exec completed.",
         originFacts: { operatorSource: source },
       });
-      using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+      let admittedCompletion: ReturnType<typeof admitReplyTurn> | undefined;
+      using wake = vi
+        .spyOn(execNotify, "wakeOwedExec")
+        .mockImplementation(async (_owed, options) => {
+          const completionTarget = options?.expectedTarget;
+          if (!completionTarget) {
+            throw new Error("Missing recovered completion target");
+          }
+          admittedCompletion = admitReplyTurn({
+            ...child,
+            operatorAuthority: readSessionEventTargetOperatorAuthority(completionTarget),
+            kind: "queued_followup",
+            resetTriggered: false,
+            resolveGatewayContext: exec.context.resolveGatewayContext,
+          });
+          await admittedCompletion.then(
+            (admission) => {
+              if (admission.status === "owned") {
+                admission.operation.complete();
+              }
+            },
+            () => {},
+          );
+        });
       await continueSessionQueuedInputs(exec.context, child, {
         signal: new AbortController().signal,
         assertCurrent() {},
       });
       expect(wake).toHaveBeenCalledTimes(1);
+      await wake.mock.results[0]?.value;
+      expect((await admittedCompletion)?.status).toBe("owned");
       const wakeTarget = wake.mock.calls[0]?.[1]?.expectedTarget;
       expect(
         wakeTarget && readSessionEventTargetOperatorAuthority(wakeTarget)?.participationCeiling,

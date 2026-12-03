@@ -304,28 +304,27 @@ export async function admitReplyTurn(
                 signal.throwIfAborted();
                 assertCurrent();
                 const currentEntry = current.entry;
-                admitOperatorSessionTarget(params.operatorAuthority, {
-                  agentId:
-                    params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
-                  sessionKey: params.sessionKey,
-                  sessionId: currentEntry?.sessionId,
-                  // A fresh visible turn's session initialization persists this frozen
-                  // requirement. Existing rows must already satisfy it.
-                  sandbox:
-                    currentEntry?.sandbox ??
-                    (!currentEntry &&
-                    !expectedSessionId &&
-                    params.kind === "visible" &&
-                    params.operatorAuthority?.rolePolicy?.sandboxRequired
-                      ? "required"
-                      : undefined),
-                });
                 admittedSessionEntry = currentEntry;
                 if (expectedSessionId && !currentEntry) {
                   rejectSessionChange(
                     `Session "${params.sessionKey}" was deleted while starting work. Retry.`,
                   );
                 }
+                admitOperatorSessionTarget(params.operatorAuthority, {
+                  agentId:
+                    params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
+                  sessionKey: params.sessionKey,
+                  entry: currentEntry,
+                  // A fresh visible turn's session initialization persists this frozen
+                  // requirement. Existing rows must already satisfy it.
+                  sandbox:
+                    currentEntry?.sandbox ??
+                    (!currentEntry &&
+                    params.kind === "visible" &&
+                    params.operatorAuthority?.rolePolicy?.sandboxRequired
+                      ? "required"
+                      : undefined),
+                });
                 rotationObservation?.recordCompletions();
                 const activeOperationRotatedExpectedSession = rotations.hasExpectedSessionRotation({
                   expectedSessionId,
