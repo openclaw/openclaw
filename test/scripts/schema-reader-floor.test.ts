@@ -351,7 +351,15 @@ it("requires the port descriptor to publish floors through the guarded owner", a
 it("reads the base catalog from the base SQL, not the head's generated catalogs", () => {
   // Regenerated head catalogs drop the base SQL hash; the base keeps a column the head assets lack.
   const baseSql = addColumn(current.agent.sql, "session_windows", "floor_base TEXT");
-  const sides = (sql: string) => ({ agent: { ...current.agent, sql }, state: current.state });
+  const sides = (sql: string) => ({
+    agent: {
+      ...current.agent,
+      sql,
+      migrationSchema: (version: number) =>
+        version === current.agent.version ? sql : current.agent.migrationSchema!(version),
+    },
+    state: current.state,
+  });
   expect(
     evaluateSchemaReaderFloor({
       base: sides(baseSql),

@@ -60,8 +60,8 @@ Schema changes are additive by default. The `schema-reader-floor` CI check
 - A new compatibility allowance for an existing table, column, or index.
 - An edit to a guarded classifier, publisher, or check file, except verified ordinary comments in the agent schema helper.
 - A fresh PostgreSQL agent floor (`agentEngineSchema.minReader`) other than the policy's.
-- Agent PostgreSQL step SQL that names `min_reader` or writes `openclaw_schema_meta`, or a
-  released step whose SQL changes.
+- Agent PostgreSQL step SQL that writes `openclaw_schema_meta` (where the PostgreSQL floor lives),
+  or a released step whose SQL changes.
 - A `getOpenClawAgentMigrationSchema` result that changes for a released version, or a current
   version that differs from `openclaw-agent-schema.sql`.
 - An agent port descriptor that does not publish floors through `readAgentPortMinReader` and

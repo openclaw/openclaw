@@ -175,9 +175,12 @@ function findAllowlistBypasses(
   return found;
 }
 
-/** Names the floor column, or writes the engine metadata row that holds it. */
+/**
+ * Writes PostgreSQL engine metadata, which holds the store floor (`openclaw_schema_meta.min_reader`).
+ * PostgreSQL never reads a floor from the agent's own `schema_meta`.
+ */
 const FLOOR_WRITE =
-  /\bmin_reader\b|\b(?:INSERT\s+INTO|UPDATE|ALTER\s+TABLE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?)\s+(?:[\w"]+\.)?"?openclaw_schema_meta\b/iu;
+  /\b(?:INSERT\s+INTO|UPDATE|ALTER\s+TABLE|DELETE\s+FROM|DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?)\s+(?:IF\s+EXISTS\s+)?(?:[\w"]+\.)?"?openclaw_schema_meta\b/iu;
 
 function migrationSchemaOrError(schema: (version: number) => string, version: number): string {
   try {
