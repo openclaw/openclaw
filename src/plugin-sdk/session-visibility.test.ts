@@ -18,7 +18,7 @@ const defaults = {
 } as const;
 const denied = (error: string) => ({ allowed: false, status: "forbidden", error });
 const historyRestricted =
-  "Session history visibility is restricted. Set tools.sessions.visibility=all to allow cross-agent access; use tools.agentToAgent to restrict permitted agent pairs.";
+  "Session history visibility is restricted. Set agents.entries.<id>.tools.sessions.visibility=all for the requesting agent, or tools.sessions.visibility=all if that agent has no override. Use tools.agentToAgent to restrict permitted agent pairs.";
 const workAgent = {
   requesterAgentId: "work",
   visibility: "agent",
@@ -167,7 +167,7 @@ describe("scoped session access providers", () => {
       "configured default without row metadata",
       "send",
       undefined,
-      "Session send visibility is restricted. Configure agents.entries.<id>.tools.agentToAgent.send for explicit send-only destinations, or tools.sessions.visibility=all for shared access. Global agent-to-agent and sandbox limits still apply.",
+      "Session send visibility is restricted. Configure agents.entries.<id>.tools.agentToAgent.send for send-only destinations, or agents.entries.<id>.tools.sessions.visibility=all for shared access. Without an agent override, tools.sessions.visibility sets the default. Global agent-to-agent and sandbox limits still apply.",
     ],
   ] as const)("honors %s for bare requester aliases", (_name, action, agentId, error) => {
     const checker = rowChecker({ ...workAgent, action, requesterSessionKey: "main" });
