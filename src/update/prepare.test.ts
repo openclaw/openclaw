@@ -720,8 +720,9 @@ if (!(await forwardToReleaseLauncher(new URL('${relative}', import.meta.url)))) 
       await fs.writeFile(
         path.join(packedRoot, "openclaw.mjs"),
         `import fs from 'node:fs';
-fs.appendFileSync(${JSON.stringify(path.join(root, "release-commands"))}, process.argv[3] + ':' + (process.env.FIXTURE_RUNTIME ?? 'node') + '\\n');
-console.log(JSON.stringify(process.argv[3] === 'check-release'
+const command = process.argv.includes('check-release') ? 'check-release' : 'plugins';
+fs.appendFileSync(${JSON.stringify(path.join(root, "release-commands"))}, command + ':' + (process.env.FIXTURE_RUNTIME ?? 'node') + '\\n');
+console.log(JSON.stringify(command === 'check-release'
   ? {ok:true,surfaces:[],warnings:[{code:'configured-plugin-path-unavailable',message:'Fixture plugin path is unavailable'}]}
   : {status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));`,
       );

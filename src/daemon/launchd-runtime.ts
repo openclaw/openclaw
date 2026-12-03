@@ -141,7 +141,7 @@ const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
 // Job lookup and plist conversion each had one command timeout before sharing a deadline.
 const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
 
-/** kickstart retains the registered executable, arguments and inline environment. */
+/** kickstart retains the registered executable, arguments, working directory and inline environment. */
 export function launchAgentNeedsReloadSync(
   env: GatewayServiceEnv,
   timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
@@ -178,7 +178,7 @@ export function launchAgentNeedsReloadSync(
     if (definition?.Label !== label) {
       return false;
     }
-    const { args, inlineEnvironment } = readLaunchAgentCommandFields(definition);
+    const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(definition);
     // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
     if (
       !args.length ||
@@ -197,7 +197,10 @@ export function launchAgentNeedsReloadSync(
     ) {
       return true;
     }
-    if (!isDeepStrictEqual(args, job.arguments)) {
+    if (
+      !isDeepStrictEqual(args, job.arguments) ||
+      (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
+    ) {
       return true;
     }
     return (

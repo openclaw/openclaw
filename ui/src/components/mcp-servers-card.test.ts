@@ -304,6 +304,32 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
   await waitForFast(() => expect(card.querySelector("openclaw-modal-dialog")).toBeNull());
   await waitForFast(() => expect(actionButton(card, "Sign in").disabled).toBe(false));
 });
+it("offers sign-in on the open card after a saved grant is cleared elsewhere", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
+  const request = vi.spyOn(client, "request").mockResolvedValue({
+    servers: [{ serverName: "docs", state: "authorized" }],
+  });
+  const { card } = await mountCard({
+    client,
+    methods: ["mcp.authLogin", "mcp.authStatus"],
+    servers: { docs: oauthServer },
+  });
+  openRow(card, "docs");
+  await waitForFast(() => expect(card.textContent).toContain("Signed in"));
+  request.mockResolvedValue({ servers: [{ serverName: "docs", state: "unauthenticated" }] });
+  await vi.advanceTimersByTimeAsync(15_000);
+  await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
+  expect(card.textContent).not.toContain("Signed in");
+  request.mockClear();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(request).not.toHaveBeenCalled();
+});
 it("shows a failed grant read and the saved sign-in on retry", async () => {
   const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
   vi.spyOn(client, "request")

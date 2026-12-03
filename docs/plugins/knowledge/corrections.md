@@ -40,7 +40,7 @@ never supersedes anything automatically.
 The original keeps its content and evidence and gets a new revision with
 `lifecycle: superseded`, `superseded_by`, and `lifecycle_change: {reason, at,
 actor, request_id}`. The replacement is a new record at revision 1 with
-`supersedes`. Both changes publish in one journal entry with one receipt.
+`supersedes`. Both changes publish in one journal entry with one receipt. For example, when you explicitly lift a saved hold, the agent should correct that task’s hold using your all-clear as evidence. If the lift is already saved, supersede the hold by the existing lift instead. Other tasks’ holds stay active.
 
 Pages are not corrected this way. Edit page prose with a revision-fenced
 `knowledge_save_page` or `knowledge_edit_body`.
@@ -67,7 +67,7 @@ written:
 - `knowledge_supersede` takes `requestId`, a nonblank `reason`, an optional
   `expectedVaultId`, `by: {id, expectedRevision, expectedHash}` (the claim that
   replaces them), and `superseded`: 1 to 25 `{id, expectedRevision,
-  expectedHash}` fences of the earlier claims.
+  expectedHash}` fences of the earlier claims. Use the lift receipt’s record ID for `by.id`, not its `requestId`. Supersession is a new write and needs its own request ID.
 - `by` must be a current claim in the caller's scope: active, not expired, and
   not hidden by an unavailable dependency. Each earlier claim must be an active
   claim, listed once, other than `by`, and share at least one linked page

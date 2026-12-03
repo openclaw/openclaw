@@ -12,6 +12,18 @@ The agent, session, transcript, and sandbox surfaces of `api.runtime`, plus the 
 
 ## Plugin command runtime helpers
 
+Authenticated commands bound to an admitted conversation may use
+`ctx.runtimeContext.setPermissionModeV1({ permissionMode })`.
+The host binds the requester, exact session ID, and captured lifecycle revision;
+the callback accepts no replacement target or revision. It uses the ordinary Gateway `sessions.patch` authority and
+permission-change owner, including administrator requirements for Full access and
+retirement of a captured native run. The callback expires with the invocation.
+Declare `activeRunSafe: true` on a control command whose handler can run beside
+an active session turn, or use an argument predicate to select only its safe
+subcommands. This lets authorized text invocations reach the same
+control owner as native commands; a result that continues agent work still
+acquires an ordinary turn.
+
 Plugin command handlers receive request-bound capabilities through
 `ctx.runtimeContext`. When the command is bound to a current session,
 `ctx.runtimeContext.compactCurrent()` runs the same manual compaction

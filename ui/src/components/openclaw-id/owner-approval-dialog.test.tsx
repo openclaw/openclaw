@@ -18,6 +18,7 @@ afterEach(() => endFeature());
 const fixture = vi.hoisted(() => ({
   code: undefined as string | undefined,
   expired: false,
+  mailboxError: null as string | null,
   uncertain: false,
   tools: undefined as OwnerApprovalRequest["tools"],
   member: undefined as OwnerApprovalRequest["member"],
@@ -29,7 +30,7 @@ vi.mock("../../lib/openclaw-id/owner-approval-lifetime.ts", () => ({
   ownerApprovalFor: () => ({
     read: () => ({
       ready: true,
-      error: null,
+      error: fixture.mailboxError,
       requests: [
         {
           id: "request",
@@ -67,6 +68,7 @@ afterEach(async () => {
   fixture.listeners.clear();
   fixture.code = undefined;
   fixture.expired = false;
+  fixture.mailboxError = null;
   fixture.uncertain = false;
   fixture.tools = undefined;
   fixture.member = undefined;
@@ -136,7 +138,7 @@ describe("local owner matching-number dialog", () => {
       );
       const link = document.querySelector<HTMLAnchorElement>("a.btn.primary")!;
       expect(link.getAttribute("href")).toBe(
-        `${basePath}/plugin?plugin=openclaw-id-access&id=access&p.member=member%2Bexample&p.device=iroh%3Aexample`,
+        `${basePath}/access?member=member%2Bexample&device=iroh%3Aexample`,
       );
       expect(link.textContent).toBe("Member devices in Access");
       link.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
@@ -160,6 +162,14 @@ describe("local owner matching-number dialog", () => {
       onDevices: () => void showOwnerDevicesDialog({ client }),
     });
     await vi.waitFor(() => expect(document.body.textContent).toContain("482 917"));
+    fixture.mailboxError = "Owner-device mail failed (HTTP 504).";
+    fixture.listeners.forEach((listener) => listener());
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        "Could not reach OpenClaw ID. Try again shortly.",
+      ),
+    );
+    fixture.mailboxError = null;
     fixture.expired = true;
     fixture.listeners.forEach((listener) => listener());
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("The numbers match"));

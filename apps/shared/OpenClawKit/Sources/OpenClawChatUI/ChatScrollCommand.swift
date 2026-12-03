@@ -45,7 +45,7 @@ func chatReaderHasNewerContent(
 /// `hasNewerContentBelow` is derived structurally (a later message or streaming text exists),
 /// which is true from the first Writing tick of a turn even when the whole transcript is on
 /// screen. Gating on the live-edge geometry keeps the jump affordance hidden until content is
-/// actually below the viewport; without it the button flashes during every reply (#108693).
+/// actually below the viewport; without it the button flashes during every reply.
 func chatReaderShowsJumpToLatest(
     hasNewerContentBelow: Bool,
     isAtLiveEdge: Bool,

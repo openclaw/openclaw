@@ -1,6 +1,9 @@
 import { measureElement, type Virtualizer } from "@tanstack/virtual-core";
-import { captureChatSessionScrollPosition, type ChatSessionScrollPosition } from "../scroll.ts";
-import type { TranscriptViewportMeasurement } from "./chat-transcript-scroll-events.ts";
+import {
+  captureChatSessionScrollPosition,
+  type ChatSessionScrollPosition,
+  type TranscriptViewportMeasurement,
+} from "./chat-transcript-scroll-events.ts";
 
 export const POSITION_RAIL_MARKER_HEIGHT = 10;
 const POSITION_RAIL_MARKER_OVERSCAN = 6;

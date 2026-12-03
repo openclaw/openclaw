@@ -8,7 +8,7 @@ import {
 } from "./compaction-runtime.js";
 import { createRunRecoveryDiagId } from "./helpers.js";
 
-const MAX_TIMEOUT_COMPACTION_ATTEMPTS = 2;
+export const MAX_TIMEOUT_COMPACTION_ATTEMPTS = 2;
 
 export async function recoverEmbeddedRunTimeout(
   input: EmbeddedRunCompactionRecoveryInput & {
