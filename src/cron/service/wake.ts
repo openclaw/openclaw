@@ -89,7 +89,7 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
-    ...(alertSession?.storedConversation ? { requireExactSessionKey: true as const } : {}),
+    ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
     ...(sessionKey ? {} : { createIfMissing: true as const }),
     ...(deliveryContext ? { deliveryContext } : {}),

@@ -125,17 +125,7 @@ export function resolveCronFailureAlertSessionRoute(
     return {
       sessionKey: sourceKey,
       conversationKey: sourceKey,
-      storedConversation: true,
       sourceConversation: source,
-    };
-  }
-  if (job.sessionTarget === "current" && sessionKey) {
-    return {
-      sessionKey,
-      conversationKey: sessionKey,
-      storedConversation: Boolean(
-        parseAgentSessionKey(sessionKey) || sessionKey === "global" || sessionKey === "unknown",
-      ),
     };
   }
   if (
@@ -143,7 +133,7 @@ export function resolveCronFailureAlertSessionRoute(
     sameAgentOwner &&
     (!sessionKey || sessionKey === ownerKey)
   ) {
-    return { sessionKey: ownerKey, conversationKey: ownerKey, storedConversation: true };
+    return { sessionKey: ownerKey, conversationKey: ownerKey };
   }
   return { sessionKey };
 }

@@ -13,6 +13,8 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { createOutboundTestPlugin } from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { makeCronJob } from "../delivery.test-helpers.js";
+import { resolveCronFailureAlertSessionRoute } from "../service/notification-intents.js";
 
 const { extractDeliveryInfoMock, sessionEntries } = vi.hoisted(() => ({
   extractDeliveryInfoMock: vi.fn(),
@@ -228,6 +230,22 @@ describe("resolveDeliveryTarget", () => {
     const result = await resolveTarget({ channel: "last" }, cfg, { dryRun: true });
 
     expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
+  });
+
+  it("retains native allowFrom recovery for current alerts without a captured source", async () => {
+    const sessionKey = `agent:${AGENT_ID}:conversation`;
+    setSessionEntry(sessionKey, { channel: "alpha", to: "room-denied" });
+    const alert = { channel: "last" } as const;
+    const job = makeCronJob({ agentId: AGENT_ID, sessionTarget: "current", sessionKey });
+    const session = resolveCronFailureAlertSessionRoute(job, AGENT_ID, alert);
+    const cfg = makeCfg({ channels: { alpha: { allowFrom: ["room-allowed"] } } });
+    expect(
+      await resolveTarget(
+        { ...alert, sessionKey: session.sessionKey, sessionTarget: "current" },
+        cfg,
+        { boundConversationKey: session.conversationKey },
+      ),
+    ).toMatchObject({ ok: true, to: "room-allowed" });
   });
 
   it.each(["reject", "replace"] as const)(

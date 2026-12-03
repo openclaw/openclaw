@@ -45,7 +45,6 @@ import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
-import { resolveSessionStoreKey } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const CRON_WEBHOOK_TIMEOUT_MS = 10_000;
@@ -512,14 +511,9 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           threadId: params.threadId,
         };
         const session = resolveCronFailureAlertSessionRoute(params.job, agentId, route);
-        let conversationKey = session.conversationKey;
-        if (conversationKey && !session.storedConversation) {
-          conversationKey = resolveSessionStoreKey({
-            cfg: runtimeConfig,
-            sessionKey: conversationKey,
-            storeAgentId: agentId,
-          });
-        }
+        const conversationKey =
+          session.conversationKey ??
+          (params.job.sessionTarget === "current" ? session.sessionKey : undefined);
         const resolved = await resolveDeliveryTarget(
           runtimeConfig,
           agentId,
@@ -531,7 +525,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           },
           {
             inheritSessionThread: params.inheritSessionThread,
-            boundConversationKey: conversationKey,
+            boundConversationKey: session.conversationKey,
           },
         );
         if (!resolved.ok) {

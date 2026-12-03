@@ -277,7 +277,6 @@ it("inherits the named recipient for an explicit channel even if the source conv
 
 it.each([
   "captured",
-  "legacy current",
   "owner thread",
   "wrong parent peer",
   "matching parent",
@@ -291,7 +290,7 @@ it.each([
       const store = { agentId: "main", storePath: cfg.session.store };
       const groupTopic = binding === "channel DM topic";
       const parentKey = groupTopic ? "agent:main:telegram:group:-100123" : "agent:main:main";
-      const thread = binding !== "captured" && binding !== "legacy current";
+      const thread = binding !== "captured";
       const captured = {
         sessionKey: groupTopic
           ? `${parentKey}:direct-topic:99`
@@ -340,12 +339,10 @@ it.each([
           config,
           binding === "captured"
             ? { sessionTarget: "current", sourceConversation: captured }
-            : thread
-              ? {
-                  sessionTarget: "isolated",
-                  owner: { agentId: "main", sessionKey: captured.sessionKey },
-                }
-              : { sessionTarget: "current", sessionKey: captured.sessionKey },
+            : {
+                sessionTarget: "isolated",
+                owner: { agentId: "main", sessionKey: captured.sessionKey },
+              },
           // A channel:last failure alert with primary delivery disabled is an alternate route.
           { channel: "last", inheritSessionThread: false },
         );
