@@ -122,18 +122,27 @@ export function validateStableCarry({
         return (
           !facts.isTestOnly &&
           !/^(?:qa|CHANGELOG)\/|\/Tests\//u.test(path) &&
-          facts.surface !== "docs" &&
-          (packaged.has(path) ||
-            !["rootTest", "testFixture", "rootTooling"].includes(facts.surface))
+          ((/^(?:custodian-skills|skills)\//u.test(path) &&
+            packaged.has(path.split("/")[0] + "/")) ||
+            (facts.surface !== "docs" &&
+              (packaged.has(path) ||
+                ["source", "package", "ui", "extension", "app", "legacyRootAsset"].includes(
+                  facts.surface,
+                ) ||
+                /^(?:crates|patches)\/|^(?:Dockerfile|package\.json|pnpm-lock\.yaml)$/u.test(
+                  path,
+                ))))
         );
       });
-      if (
-        !paths.length ||
-        named.has(id) ||
+      if (!paths.length || named.has(id) || named.has(entry.hash)) {
+        continue;
+      }
+      const matched =
         (number && numbers.has(number)) ||
         cherryPickOrigins(entry.body).some((origin) => origins.has(origin)) ||
-        canonicalMainCommitMatches(entry, targets).length
-      ) {
+        canonicalMainCommitMatches(entry, targets).length;
+      // A later edit can restore the entire pre-fix tree without a Git revert trailer.
+      if (matched && git(["diff", "--name-only", entry.hash + "^", targetSha, "--", ...paths])) {
         continue;
       }
       const diff = (to: string) =>
