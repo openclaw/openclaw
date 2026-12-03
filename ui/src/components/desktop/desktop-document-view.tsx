@@ -57,7 +57,7 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
               {props.audioControl}
               {props.pictureInPictureControl}
               <button
-                class="desktop-touch-action"
+                class="desktop-touch-action desktop-touch-action--control"
                 type="button"
                 aria-label={t(
                   props.controlling ? "desktop.switchToViewOnly" : "desktop.takeControl",
@@ -70,7 +70,7 @@ export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
                   <Icon name={props.controlling ? "hand" : "eye"} />
                 </span>
                 <span class="desktop-touch-action__label">
-                  {t(props.controlling ? "desktop.control" : "desktop.viewOnly")}
+                  {t(props.controlling ? "desktop.control" : "desktop.takeControl")}
                 </span>
               </button>
               <button
