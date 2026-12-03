@@ -94,7 +94,10 @@ import {
   scriptFailure,
   type CronScriptPayloadExecutionResult,
 } from "./trigger-script-result.js";
-import { createCronTriggerRuntimeLifetime } from "./trigger-script-runtime-lifetime.js";
+import {
+  createCronTriggerRuntimeLifetime,
+  watchCronTriggerPreparation,
+} from "./trigger-script-runtime-lifetime.js";
 import type {
   CronToolsAllowExecTarget,
   CronTriggerEvaluationResult,
@@ -105,7 +108,6 @@ const MAX_CONCURRENT_TRIGGER_EVALS = 3;
 const MAX_CACHED_TRIGGER_RUNTIMES = 128;
 const HEADLESS_TRIGGER_WALL_CLOCK_MS = 30_000;
 const HEADLESS_TRIGGER_TOOL_BUDGET = 5;
-const MIN_TRIGGER_PREPARATION_TIMEOUT_MS = 120_000;
 // Holds a finished evaluation for MCP teardown at most this long; a hung connect or shutdown
 // keeps retiring as tracked work instead of holding the result and trigger slot.
 const CRON_SCRIPT_MCP_CLEANUP_GRACE_MS = 1_000;
@@ -382,19 +384,6 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     entry.lifetime.retire();
   };
 
-  const retainRuntime = async (
-    entry: TriggerRuntimeCacheEntry,
-    scope: ReturnType<typeof createHeadlessDeadlineScope>,
-  ) => {
-    const release = entry.lifetime.retain();
-    try {
-      return { runtime: await scope.wait(entry.promise), release };
-    } catch (error) {
-      release();
-      throw error;
-    }
-  };
-
   const resolveCachedRuntime = async (
     request: Parameters<PrepareTriggerRuntime>[0],
     scope: ReturnType<typeof createHeadlessDeadlineScope>,
@@ -416,7 +405,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       runtimeCache.delete(request.jobId);
       runtimeCache.set(request.jobId, cached);
       try {
-        return await retainRuntime(cached, scope);
+        return await cached.lifetime.borrow(cached.promise, scope);
       } catch (error) {
         const ownerCanceled =
           error instanceof CodeModeHeadlessAbortError ||
@@ -461,31 +450,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     if (runtimeCache.size > MAX_CACHED_TRIGGER_RUNTIMES && oldest) {
       retireRuntime(...oldest);
     }
-    const { cancelSignal } = limits;
-    const cancel = () => {
-      preparation.abort(new CodeModeHeadlessAbortError());
-      retireRuntime(request.jobId, entry);
-    };
-    const timer = setTimeout(
-      () => {
-        preparation.abort(new CodeModeHeadlessTimeoutError("cron script preparation timed out"));
-        retireRuntime(request.jobId, entry);
-      },
-      Math.max(MIN_TRIGGER_PREPARATION_TIMEOUT_MS, limits.wallClockMs),
+    watchCronTriggerPreparation(preparation, promise, limits, () =>
+      retireRuntime(request.jobId, entry),
     );
-    timer.unref();
-    cancelSignal?.addEventListener("abort", cancel, { once: true });
-    if (cancelSignal?.aborted) {
-      cancel();
-    }
-    // An evaluation deadline releases only that borrow; preparation owns its own expiry.
-    void promise
-      .catch(() => retireRuntime(request.jobId, entry))
-      .finally(() => {
-        clearTimeout(timer);
-        cancelSignal?.removeEventListener("abort", cancel);
-      });
-    return await retainRuntime(entry, scope);
+    return await entry.lifetime.borrow(promise, scope);
   };
 
   return async function runCronCodeModeScript(
