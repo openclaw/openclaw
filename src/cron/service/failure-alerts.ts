@@ -289,7 +289,7 @@ function deliveryOutcomeLine(state: CronJob["state"]): string[] {
       return ["The run's reply was delivered."];
     case "not-delivered":
       return [
-        state.deliverySuppressionReason
+        state.deliverySuppressionReason === "silent"
           ? "The run chose to send no reply."
           : "The run's reply was not delivered.",
       ];

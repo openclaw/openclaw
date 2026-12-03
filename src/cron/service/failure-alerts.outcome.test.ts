@@ -14,7 +14,7 @@ import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
-import type { CronJob, CronRunOutcome } from "../types.js";
+import type { CronJob, CronResolvedDeliveryState, CronRunOutcome } from "../types.js";
 import {
   createAlertJob,
   createAlertState,
@@ -31,6 +31,12 @@ import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.j
 import { applyTriggerNoFireResult } from "./timer-outcomes.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-failure-alert-outcome-" });
+
+function withNotification(
+  state: Omit<CronResolvedDeliveryState, "failureNotification">,
+): CronResolvedDeliveryState {
+  return { ...state, failureNotification: { delivered: false, status: "not-requested" } };
+}
 
 describe("cron failure alert outcome write-back", () => {
   const dueAt = Date.parse("2026-08-01T15:00:00.000Z");
@@ -59,26 +65,35 @@ describe("cron failure alert outcome write-back", () => {
   it.each([
     {
       name: "a delivered reply",
-      deliveryState: { delivered: true, status: "delivered" },
+      deliveryState: withNotification({ delivered: true, status: "delivered" }),
       line: "The run's reply was delivered.",
     },
     {
       name: "an undelivered reply",
-      deliveryState: { delivered: false, status: "not-delivered" },
+      deliveryState: withNotification({ delivered: false, status: "not-delivered" }),
+      line: "The run's reply was not delivered.",
+    },
+    {
+      name: "a reply blocked by delivery policy",
+      deliveryState: withNotification({
+        delivered: false,
+        status: "not-delivered",
+        deliverySuppressionReason: "channel_transform",
+      }),
       line: "The run's reply was not delivered.",
     },
     {
       name: "an intentionally silent run",
-      deliveryState: {
+      deliveryState: withNotification({
         delivered: false,
         status: "not-delivered",
-        deliverySuppressionReason: "no-reply",
-      },
+        deliverySuppressionReason: "silent",
+      }),
       line: "The run chose to send no reply.",
     },
     {
       name: "an unknown delivery",
-      deliveryState: { delivered: false, status: "unknown" },
+      deliveryState: withNotification({ delivered: false, status: "unknown" }),
       line: "Whether the run's reply was delivered is unknown.",
     },
   ] as const)("names the delivery outcome in the execution failure alert for $name", async (c) => {
@@ -121,7 +136,7 @@ describe("cron failure alert outcome write-back", () => {
       job,
       status: "error",
       error: "provider unavailable",
-      deliveryState: { delivered: false, status: "not-requested" },
+      deliveryState: withNotification({ delivered: false, status: "not-requested" }),
       startedAt: dueAt,
       endedAt,
     });
