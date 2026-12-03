@@ -11,6 +11,8 @@ const enMemoryImport = {
     alreadyImported: "Conflicts: {count}",
     ready: "Ready",
     existing: "Conflict",
+    destinationExists: "An item with this name already exists at the destination.",
+    destinationNotFile: "The destination is not a regular file and cannot be replaced.",
     importComplete: "Import complete",
     importIncomplete: "Import incomplete",
     importedCount: "{count} files imported",

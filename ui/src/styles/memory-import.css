@@ -160,6 +160,14 @@
   color: var(--warn);
 }
 
+.memory-import__file-reason {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
 .memory-import__result.settings-row {
   display: flex;
   align-items: flex-start;
