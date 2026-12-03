@@ -91,7 +91,6 @@
     "task.suggestion": "Android does not handle task suggestions.",
     "terminal.data": "Embedded terminal is a web/desktop surface; Android has no terminal client.",
     "terminal.exit": "Embedded terminal is a web/desktop surface; Android has no terminal client.",
-    "ui.command": "Web Control UI-only layout commands; Android does not consume them.",
     "update.run.changed": "Gateway update-run progress is an operator surface; Android has no update-run history view.",
     "voicewake.routing.changed": "Android reads voicewake state on demand via voicewake.get; no push consumer yet.",
     "worktrees.branches.changed": "Branch picker refreshes target the requesting Control UI connection; this client does not call worktrees.branches."

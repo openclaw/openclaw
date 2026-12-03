@@ -145,6 +145,7 @@ class ConnectionManager internal constructor(
       scopes = scopes,
       caps =
         buildList {
+          add("ui-desktop-commands")
           add(AGENT_KIND_CLIENT_CAPABILITY)
           if (inlineWidgetsAvailable()) add(INLINE_WIDGETS_CLIENT_CAPABILITY)
           add(USAGE_REFRESHING_CLIENT_CAPABILITY)
