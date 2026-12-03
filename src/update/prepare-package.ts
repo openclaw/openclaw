@@ -2,9 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
-import { extractArchive } from "../infra/archive.js";
+import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { npmInstallScriptsAllowArgs, resolveNpmLifecyclePolicy } from "../infra/update-global.js";
+import {
+  readPackageManagerProbeValue,
+  resolveNpmGlobalPrefixLayoutFromPrefix,
+} from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import type { PrepareResult } from "./prepare-git.js";
 
@@ -37,24 +42,40 @@ export async function preparePackage(params: {
   };
   // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
+  if (!bun) {
+    // Workspace selectors and Node's loaders belong to the invoking project, not the candidate.
+    for (const key of Object.keys(env)) {
+      if (
+        /^(?:node_path|node_options|npm_config_(?:workspace|workspaces|include_workspace_root|node_options))$/i.test(
+          key,
+        )
+      ) {
+        delete env[key];
+      }
+    }
+  }
+  const run = async (argv: string[], cwd: string) => {
+    const result = await runCommandWithTimeout(argv, {
+      cwd,
+      baseEnv: env,
+      timeoutMs: Math.max(1, deadline - Date.now()),
+      killProcessTree: true,
+    });
+    if (result.code !== 0 || result.killed || result.signal) {
+      throw new Error(result.stderr || result.stdout || `${argv[0]} exited ${result.code}`);
+    }
+    return result.stdout;
+  };
   let reason = "package-install-failed";
   try {
     await fs.mkdir(params.staging, { recursive: true });
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {
-      const packed = await runCommandWithTimeout(
+      await run(
         [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
-        {
-          cwd: params.staging,
-          baseEnv: env,
-          timeoutMs: Math.max(1, deadline - Date.now()),
-          killProcessTree: true,
-        },
+        params.staging,
       );
-      if (packed.code !== 0 || packed.killed || packed.signal) {
-        throw new Error(packed.stderr || packed.stdout || `npm pack exited ${packed.code}`);
-      }
       // The owned staging directory, not npm's potentially large/truncated stdout, owns the archive.
       const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
@@ -65,19 +86,34 @@ export async function preparePackage(params: {
       }
       archivePath = path.join(params.staging, archive.name);
     }
-    await fs.mkdir(releaseRoot);
-    await extractArchive({
-      archivePath,
-      destDir: releaseRoot,
-      kind: "tar",
-      stripComponents: 1,
-      timeoutMs: Math.max(1, deadline - Date.now()),
-      tarGzip: true,
-      durable: false,
-    });
-    await fs.rm(archivePath);
-    await params.onStep?.("pack", "completed");
     const manifestPath = path.join(releaseRoot, "package.json");
+    let manifestBytes: Buffer;
+    const archive = { archivePath, timeoutMs: Math.max(1, deadline - Date.now()) };
+    if (bun) {
+      await fs.mkdir(releaseRoot);
+      await extractArchive({
+        ...archive,
+        destDir: releaseRoot,
+        kind: "tar",
+        stripComponents: 1,
+        tarGzip: true,
+        durable: false,
+      });
+      manifestBytes = await fs.readFile(manifestPath);
+      await fs.rm(archivePath);
+    } else {
+      // Admit the whole archive before npm can run any package's install scripts.
+      // npm strips the first component, so all admitted entries must share the manifest's root.
+      await inspectTarArchive({
+        ...archive,
+        entryFilter: ({ path: entry }) =>
+          entry === "package" || entry.startsWith("package/") ? "extract" : "skip",
+      });
+      manifestBytes = await readArchiveEntry(archivePath, "package/package.json", {
+        maxBytes: 1024 * 1024,
+      });
+    }
+    await params.onStep?.("pack", "completed");
     const manifest: {
       name?: string;
       version?: string;
@@ -85,7 +121,7 @@ export async function preparePackage(params: {
       devDependencies?: unknown;
       workspaces?: unknown;
       scripts?: Record<string, string>;
-    } = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    } = JSON.parse(manifestBytes.toString("utf8"));
     if (manifest.name !== "openclaw") {
       throw new Error("Prepared archive is not the openclaw package.");
     }
@@ -112,47 +148,60 @@ export async function preparePackage(params: {
         );
       }
     }
-    // Root dev peers and checkout workspaces do not belong to the published runtime.
-    // Preserve runtime install scripts, but not development/prepare hooks.
-    let changed =
-      Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
-    delete manifest.devDependencies;
-    delete manifest.workspaces;
-    for (const name of PROJECT_ONLY_INSTALL_SCRIPTS) {
-      if (manifest.scripts && Object.hasOwn(manifest.scripts, name)) {
-        delete manifest.scripts[name];
-        changed = true;
-      }
-    }
-    if (changed) {
-      await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    }
-    // Bun also imports checkout workspaces from pnpm's configuration.
-    await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
     await params.onStep?.("install", "in_progress");
-    // Bun rejects --production with --trust; this manifest already has no development dependencies.
-    const result = await runCommandWithTimeout(
-      bun
-        ? [params.node, "install", "--trust"]
-        : [
-            ...params.npm,
-            "install",
-            "--omit=dev",
-            "--no-fund",
-            "--no-audit",
-            "--ignore-scripts=false",
-          ],
-      {
-        cwd: releaseRoot,
-        baseEnv: env,
-        timeoutMs: Math.max(1, deadline - Date.now()),
-        killProcessTree: true,
-      },
-    );
-    if (result.code !== 0 || result.killed || result.signal) {
-      throw new Error(
-        result.stderr || result.stdout || `${bun ? "bun" : "npm"} exited ${result.code}`,
+    if (bun) {
+      // Root dev peers and checkout workspaces do not belong to the published runtime.
+      // Preserve runtime install scripts, but not development/prepare hooks.
+      let changed =
+        Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
+      delete manifest.devDependencies;
+      delete manifest.workspaces;
+      for (const name of PROJECT_ONLY_INSTALL_SCRIPTS) {
+        if (manifest.scripts && Object.hasOwn(manifest.scripts, name)) {
+          delete manifest.scripts[name];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      }
+      // Bun also imports checkout workspaces from pnpm's configuration.
+      await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
+      // Bun rejects --production with --trust.
+      await run([params.node, "install", "--trust"], releaseRoot);
+    } else {
+      // A global install in our private prefix keeps all dependencies under the package.
+      // Installing in the extracted project instead lets npm replace its bundled bytes.
+      const prefix = path.join(params.staging, "npm-prefix");
+      await fs.mkdir(prefix);
+      const npmVersion = readPackageManagerProbeValue(
+        await run([...params.npm, "--version"], prefix),
       );
+      const policy = resolveNpmLifecyclePolicy(npmVersion);
+      if (!policy) {
+        throw new Error("Unable to determine the npm version for package installation.");
+      }
+      const spec = path.resolve(archivePath);
+      await run(
+        [
+          ...params.npm,
+          "install",
+          "--global",
+          "--prefix",
+          prefix,
+          "--omit=dev",
+          "--no-fund",
+          "--no-audit",
+          "--ignore-scripts=false",
+          ...npmInstallScriptsAllowArgs(spec, prefix, policy),
+          spec,
+        ],
+        prefix,
+      );
+      const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
+      await fs.rename(path.join(globalRoot, "openclaw"), releaseRoot);
+      await fs.rm(prefix, { recursive: true });
+      await fs.rm(archivePath);
     }
     await params.onStep?.("install", "completed");
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
