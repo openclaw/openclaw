@@ -447,14 +447,14 @@ it.each([
     }),
 );
 
-it.each([true, false])(
-  "readmits the interrupted writer through current access policy (%s)",
-  (allowed) =>
+it.each(["current", "revoked", "replaced"] as const)(
+  "readmits the interrupted writer only through its original access grant (%s)",
+  (state) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const original = { pluginId: "restart-access", grantId: "accepted-original" };
       let acceptNew = true;
       const grant = {
-        grantId: "newly-admitted",
+        grantId: original.grantId,
         signal: new AbortController().signal,
         assertCurrent() {},
       };
@@ -491,7 +491,11 @@ it.each([true, false])(
           gatewayAccessGrant: original,
           scopes: ["operator.write"],
         });
-        acceptNew = allowed;
+        const allowed = state === "current";
+        acceptNew = state !== "revoked";
+        if (state === "replaced") {
+          grant.grantId = "newly-admitted";
+        }
         const effect = vi.fn();
         const restart = async () => {
           const restored = expectDefined(

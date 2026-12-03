@@ -62,6 +62,7 @@ export async function prepareCronStreamSourceAuthority(params: {
     };
     const { restoreScheduledAutomationOperator } = await import("./operator-run-recovery.js");
     restored = await restoreScheduledAutomationOperator({
+      hostCommand: true,
       agentId: tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId()),
       source: { kind: "gateway", snapshot },
       context,

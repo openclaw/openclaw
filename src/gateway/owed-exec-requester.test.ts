@@ -12,9 +12,11 @@ import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/ses
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe } from "../sessions/owed.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { decideChannelOwnerPrincipal, readCommandSenderAdmission } from "./operator-admission.js";
@@ -91,6 +93,58 @@ async function exitAfterRestart(
 }
 
 describe("restored process exit after a restart", () => {
+  it("admits recovered exec work only in a target allowed by the requester's sandbox policy", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const config: OpenClawConfig = {
+        gateway: {
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: {
+                scopes: ["operator.write"],
+                agents: "*",
+                sessions: { others: "none" },
+                sandbox: "required",
+              },
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const requester = ensureProfileForEmail("sandbox-exec@example.test");
+      setUserProfileRole(requester.id, "writer");
+      const exec = await recoveryFixture(stateDir, requester.id, {
+        config,
+        device: pairedOperator(),
+        scopes: ["operator.write"],
+      });
+      const source = captureQueuedOperatorRecoverySource(exec.sourceAuthority);
+      expect(await exitAfterRestart(exec, source)).toEqual([]);
+      const sandboxed = await recoveryFixture(stateDir, requester.id, {
+        config,
+        device: pairedOperator(),
+        scopes: ["operator.write"],
+        sessionKey: "agent:main:sandboxed-recovery",
+        sandbox: "required",
+      });
+      expect(await exitAfterRestart(sandboxed, source)).toEqual([
+        { profileId: requester.id, owner: false },
+      ]);
+    }));
+
+  it("keeps missing and explicitly unavailable requester custody from becoming the session owner", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      setRuntimeConfigSnapshot({});
+      const requester = ensureProfileForEmail("unknown-exec@example.test");
+      const exec = await recoveryFixture(stateDir, requester.id, { device: pairedOperator() });
+      for (const source of [undefined, { kind: "unavailable", reason: "decode-failed" } as const]) {
+        expect(await exitAfterRestart(exec, source)).toEqual([]);
+      }
+      expect((await listSessionPendingInputs(exec.target)).items.map((row) => row.state)).toEqual([
+        "cancelled",
+        "cancelled",
+      ]);
+    }));
   it.each([
     // (a) A member's job in the owner's session wakes as the member, not the owner.
     {
@@ -179,14 +233,13 @@ describe("configured channel owner's saved work after a restart", () => {
 
   // (c) The owner's result keeps the owner grant; (e) a member's result in the same guild
   // session never borrows it: nothing is recorded on the session.
-  it("wakes the owner's result as the owner and a member's result without the owner grant", () =>
+  it("wakes the owner's result as the owner and withholds a result without requester custody", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const { exec, source, oweExec, replay } = await ownerFixture(stateDir);
       await oweExec("exec:owner-job", source);
       await oweExec("exec:member-job");
       expect(await replay()).toEqual([
         ["exec:owner-job", { profileId: GATEWAY_OWNER_PROFILE_ID, owner: true }],
-        ["exec:member-job", undefined],
       ]);
       const restarted = await exitAfterRestart(exec, source);
       expect(restarted).toEqual([{ profileId: GATEWAY_OWNER_PROFILE_ID, owner: true }]);
