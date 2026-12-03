@@ -247,7 +247,7 @@ describe("configured channel owner's saved work after a restart", () => {
       expect((await listSessionPendingInputs(exec.target)).items).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            idempotencyKey: "exec:member-job",
+            message: expect.objectContaining({ idempotencyKey: "exec:member-job" }),
             state: "cancelled",
             endCause: "restart-unrecoverable",
           }),
