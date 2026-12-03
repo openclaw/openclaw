@@ -35,7 +35,7 @@ export type CodexThreadConfigurationOptions = {
   modelProvider?: string | null;
   /** Supervised threads have no outer runtime plan; this provider owns their prompt guidance. */
   nativeModelProvider?: string;
-  /** Attempt-owned prompt/profile prepared from the selected native identity. */
+  /** Selected native profile and, when owned, prepared provider prompt. */
   preparedRuntimePrompt?: PreparedCodexThreadPrompt;
   hostSystemAgentActive?: boolean;
   restrictedToolSurfaceInheritedMcpServerNames?: readonly string[];

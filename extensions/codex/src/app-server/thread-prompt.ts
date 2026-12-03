@@ -24,7 +24,8 @@ import {
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
 
 export type PreparedCodexThreadPrompt = Readonly<
-  Pick<ReturnType<typeof buildAgentRuntimePlan>, "modelProfile" | "prompt">
+  Pick<ReturnType<typeof buildAgentRuntimePlan>, "modelProfile"> &
+    Partial<Pick<ReturnType<typeof buildAgentRuntimePlan>, "prompt">>
 >;
 
 /** Native selection owns the profile; an existing host prompt retains its provider policy. */
@@ -135,25 +136,26 @@ function buildCodexBaseInstructions(
   ];
   // Supervision strips the outer plan because auth and routing stay native. Only this prompt
   // resolver is used here, so the thread's provider owns its guidance as a regular run's does.
-  const promptPlan = Object.hasOwn(options, "preparedRuntimePrompt")
-    ? options.preparedRuntimePrompt
-    : (params.runtimePlan ??
-      (options.nativeModelProvider
-        ? buildAgentRuntimePlan({
-            config: params.config,
-            workspaceDir: params.workspaceDir,
-            provider: options.nativeModelProvider,
-            modelId: params.modelId,
-            // This provisional/standalone render cannot attest to native selection.
-            modelProfile: undefined,
-          })
-        : undefined));
+  const promptPlan =
+    options.preparedRuntimePrompt && Object.hasOwn(options.preparedRuntimePrompt, "prompt")
+      ? options.preparedRuntimePrompt
+      : (params.runtimePlan ??
+        (options.nativeModelProvider
+          ? buildAgentRuntimePlan({
+              config: params.config,
+              workspaceDir: params.workspaceDir,
+              provider: options.nativeModelProvider,
+              modelId: params.modelId,
+              // This provisional/standalone render cannot attest to native selection.
+              modelProfile: undefined,
+            })
+          : undefined));
   return joinPresentSections(
     buildAgentHarnessBasePrompt({
       config: params.config,
       toolNames,
       promptMode,
-      promptContribution: promptPlan?.prompt.resolveSystemPromptContribution({
+      promptContribution: promptPlan?.prompt?.resolveSystemPromptContribution({
         config: params.config,
         provider: promptPlan.prompt.provider,
         modelId: params.modelId,

@@ -62,7 +62,7 @@ function render(
 }
 
 describe("buildDeveloperInstructions deferred tool discovery", () => {
-  it("reuses native preparation across renders and leaves an unknown selection unprepared", () => {
+  it("reuses native preparation across renders without changing prompt ownership", () => {
     const params = { config: {}, agentId: "main", modelId: "gpt-5.5" };
     const expected = resolveCodexOpenClawBaseInstructions(params, {
       nativeModelProvider: "custom-native",
@@ -91,7 +91,12 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
       expect(
         resolveCodexOpenClawBaseInstructions(params, {
           nativeModelProvider: "openai",
-          preparedRuntimePrompt: undefined,
+          preparedRuntimePrompt: { prompt: undefined },
+        }),
+      ).toBe(resolveCodexOpenClawBaseInstructions(params, {}));
+      expect(
+        resolveCodexOpenClawBaseInstructions(params, {
+          preparedRuntimePrompt: { modelProfile: prepared.modelProfile },
         }),
       ).toBe(resolveCodexOpenClawBaseInstructions(params, {}));
       expect(build).toHaveBeenCalledTimes(1);

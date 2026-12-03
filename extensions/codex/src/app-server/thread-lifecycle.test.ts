@@ -1429,10 +1429,11 @@ describe("Codex app-server supervised branch lifecycle", () => {
     const preparePrompt = vi.spyOn(threadPrompt, "prepareCodexThreadPrompt");
     const materialized = await startOrResumeThread(commonParams);
     expect(preparePrompt).toHaveBeenCalledTimes(1);
-    expect(preparePrompt).toHaveBeenLastCalledWith(
-      expect.objectContaining({ modelId: "native-effective" }),
-      { provider: "native-provider", modelId: "native-effective" },
-    );
+    expect(preparePrompt.mock.results.at(-1)?.value.modelProfile?.resolved.context).toMatchObject({
+      providerId: "native-provider",
+      canonicalModelId: "native-effective",
+      runtime: "codex",
+    });
 
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "config/read",
@@ -1549,10 +1550,11 @@ describe("Codex app-server supervised branch lifecycle", () => {
       "thread/inject_items",
     ]);
     expect(preparePrompt).toHaveBeenCalledTimes(2);
-    expect(preparePrompt).toHaveBeenLastCalledWith(
-      expect.objectContaining({ modelId: "native-effective" }),
-      { provider: "native-provider", modelId: "native-effective" },
-    );
+    expect(preparePrompt.mock.results.at(-1)?.value.modelProfile?.resolved.context).toMatchObject({
+      providerId: "native-provider",
+      canonicalModelId: "native-effective",
+      runtime: "codex",
+    });
     expect(request.mock.calls[0]?.[1]).toEqual({ threadId: finalThreadId, includeTurns: false });
     expect(request.mock.calls[4]?.[1]).not.toHaveProperty("model");
     expect(request.mock.calls[4]?.[1]).not.toHaveProperty("modelProvider");

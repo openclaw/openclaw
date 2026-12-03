@@ -259,22 +259,19 @@ export async function prepareCodexThreadRequestContext(
   const preparedPrompt = (binding?: CodexAppServerThreadBinding) => {
     const attempt = binding ? resumeAttempt(binding) : params.params;
     const selectedBinding = binding ?? options.selectionBinding;
+    const preservesNativeModel =
+      selectedBinding?.preserveNativeModel || selectedBinding?.connectionScope === "supervision";
     if (
-      attempt.provider === "codex" &&
-      (selectedBinding?.connectionScope !== "supervision" ||
-        selectedBinding.pendingSupervisionBranch)
+      selectedBinding?.pendingSupervisionBranch ||
+      (attempt.provider === "codex" && !preservesNativeModel)
     ) {
       // A fresh supervised branch learns its identity from its native probe response.
       return undefined;
     }
-    const provider =
-      selectedBinding?.connectionScope === "supervision"
-        ? selectedBinding.modelProvider
-        : (startModelProvider ?? (typeof nativeProvider === "string" ? nativeProvider : undefined));
-    const modelId =
-      selectedBinding?.connectionScope === "supervision"
-        ? selectedBinding.model
-        : startModelSelection.model;
+    const provider = preservesNativeModel
+      ? selectedBinding.modelProvider
+      : (startModelProvider ?? (typeof nativeProvider === "string" ? nativeProvider : undefined));
+    const modelId = preservesNativeModel ? selectedBinding.model : startModelSelection.model;
     if (!provider || !modelId) {
       return attempt.runtimePlan
         ? Object.freeze({
@@ -287,6 +284,10 @@ export async function prepareCodexThreadRequestContext(
     let prepared = preparedPrompts.get(key);
     if (!prepared) {
       prepared = prepareCodexThreadPrompt(attempt, { provider, modelId });
+      if (!attempt.runtimePlan && selectedBinding?.connectionScope !== "supervision") {
+        // A model profile does not grant prompt ownership to an adopted native thread.
+        prepared = Object.freeze({ modelProfile: prepared.modelProfile });
+      }
       preparedPrompts.set(key, prepared);
     }
     return prepared;
