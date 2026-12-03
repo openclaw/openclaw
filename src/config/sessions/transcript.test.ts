@@ -1016,13 +1016,15 @@ describe("appendAssistantMessageToSessionTranscript", () => {
       }),
     });
 
+    // Stored legacy entries can carry visibility metadata outside the assistant message type.
+    const hiddenMessage = {
+      ...createExactAssistantMessage({ text: "Hidden internal completion" }),
+      display: false,
+    };
     await appendExactAssistantMessageToSessionTranscript({
       sessionKey,
       storePath: fixture.storePath(),
-      message: {
-        ...createExactAssistantMessage({ text: "Hidden internal completion" }),
-        display: false,
-      },
+      message: hiddenMessage,
     });
 
     const latestAssistantText = await readLatestAssistantTextFromSessionTranscript({
