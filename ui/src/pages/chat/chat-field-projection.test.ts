@@ -1,5 +1,6 @@
-import { createEffect, createRoot, flush } from "solid-js";
+import { createEffect, createMemo, createRoot, flush } from "solid-js";
 import { expect, it, onTestFinished } from "vitest";
+import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
@@ -20,6 +21,19 @@ function published<T>(actual: T, expected: T) {
   flush();
   expect(actual).toEqual(expected);
 }
+
+it("does not retain a disposed first reader through a live host field", async () => {
+  const owner = projectChatFields({ value: "owned" });
+  const retained = createRoot((dispose) => {
+    const read = createMemo(() => ({ value: owner.value }));
+    const reference = new WeakRef(read());
+    dispose();
+    return reference;
+  });
+  await collectGarbageForTest();
+  expect(owner.value).toBe("owned");
+  expect(retained.deref()).toBeUndefined();
+});
 
 it("publishes fields independently while owner reads and array identity stay synchronous", () => {
   const owner = { loading: false, messages: ["first"], unrelated: 0 };

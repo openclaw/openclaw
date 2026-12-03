@@ -29,6 +29,7 @@ import {
   createRelocatedHistorySource,
   type CapacityHistoryRequest,
   createNativeShowEarlierPane,
+  createHistoryPane,
   createRefreshChatPane,
   createStagedPrefetchPane,
   createTestChatPane,
@@ -54,14 +55,6 @@ import { handleAgentEvent } from "./tool-stream.ts";
 
 function testPane(request = vi.fn()) {
   return createTestChatPane({ client: { request } as unknown as GatewayBrowserClient });
-}
-
-function historyPane(...pages: unknown[]) {
-  const request = vi.fn();
-  for (const page of pages.length ? pages : [historyPage()]) {
-    request.mockResolvedValueOnce(page);
-  }
-  return { ...createNativeShowEarlierPane(request), request };
 }
 
 function expectOlderRequest(
@@ -275,7 +268,7 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
 });
 
 it("publishes older history with its own cursor after a sibling advances", async () => {
-  const { pane, state } = historyPane(historyPage([1, 2], { sessionId: "session-id" }));
+  const { pane, state } = createHistoryPane(historyPage([1, 2], { sessionId: "session-id" }));
   state.chatMessagesBySession = new Map();
   const snapshot = {
     deltaCursor: "delta-cursor",
@@ -300,7 +293,7 @@ it("publishes older history with its own cursor after a sibling advances", async
 
 it("preserves terminal ownership when custody retires during an older-page load", async () => {
   const older = createDeferred<ChatHistoryResult>();
-  const { pane, state } = historyPane(older.promise);
+  const { pane, state } = createHistoryPane(older.promise);
   state.currentSessionId = "session-id";
   state.chatMessagesBySession = new Map();
   const tail = [...state.chatMessages];
@@ -366,7 +359,9 @@ it("reveals a final catalog page even when its cursor is exhausted", async () =>
 });
 
 it("keeps a failed older load blocked across a layout-induced scroll", async () => {
-  const { pane, thread, request } = historyPane(Promise.reject(new Error("history unavailable")));
+  const { pane, thread, request } = createHistoryPane(
+    Promise.reject(new Error("history unavailable")),
+  );
 
   await pane.loadOlderMessages();
   pane.handleTranscriptScroll(transcriptScrollFact(pane, thread, 0));
@@ -381,7 +376,7 @@ it.each(["strictly older", "joined", "empty", "overlapping"])(
     const held = createDeferred<ChatHistoryResult>();
     const sparse = kind === "empty" || kind === "overlapping";
     const totalMessages = sparse ? 6 : 4;
-    const { pane, state, request, scrollToOffset } = historyPane(
+    const { pane, state, request, scrollToOffset } = createHistoryPane(
       held.promise,
       historyPage([1, 2], { totalMessages }),
     );
@@ -409,7 +404,7 @@ it.each(["strictly older", "joined", "empty", "overlapping"])(
 
 it("keeps a retry outcome when a tail refresh retires an earlier-history action", async () => {
   const held = createDeferred<ChatHistoryResult>();
-  const { pane, state } = historyPane(
+  const { pane, state } = createHistoryPane(
     held.promise,
     historyPage([3, 4], { sessionId: "current", ...pagination(4, 2) }),
   );
@@ -427,7 +422,7 @@ it.each(["resolved", "rejected"])(
   "does not apply a %s older read to a replacement session",
   async (outcome) => {
     const older = createDeferred<ChatHistoryResult>();
-    const { pane, state, scrollToOffset } = historyPane(older.promise);
+    const { pane, state, scrollToOffset } = createHistoryPane(older.promise);
     const loading = pane.loadOlderMessages();
     state.sessionKey = "agent:main:replacement";
     state.chatMessages = [];
@@ -444,7 +439,7 @@ it.each(["resolved", "rejected"])(
 );
 
 it("fills a visible history tail once the viewport can fit it", async () => {
-  const { pane, state, request } = historyPane();
+  const { pane, state, request } = createHistoryPane();
   const thread = document.createElement("div");
   thread.className = "chat-thread";
   Object.defineProperty(thread, "scrollHeight", { value: 400 });
@@ -463,7 +458,7 @@ it("fills a visible history tail once the viewport can fit it", async () => {
   await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
 });
 
-function scrollTo(pane: ReturnType<typeof historyPane>["pane"], thread: HTMLElement) {
+function scrollTo(pane: ReturnType<typeof createHistoryPane>["pane"], thread: HTMLElement) {
   return (top: number) => {
     const delta = top - thread.scrollTop;
     thread.scrollTop = top;
@@ -472,7 +467,7 @@ function scrollTo(pane: ReturnType<typeof historyPane>["pane"], thread: HTMLElem
 }
 
 it("starts exactly one load per upward reader intent on a short page", () => {
-  const { pane, state } = historyPane();
+  const { pane, state } = createHistoryPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 900, clientHeight: 600, scrollTop: 300 });
   const load = vi.spyOn(pane, "loadOlderMessages").mockResolvedValue(true);
@@ -493,7 +488,7 @@ it("starts exactly one load per upward reader intent on a short page", () => {
 });
 
 it("keeps the short-viewport fill one-shot", () => {
-  const { pane } = historyPane();
+  const { pane } = createHistoryPane();
   appendChatThread(pane, { scrollHeight: 400, clientHeight: 600 });
   const load = vi.spyOn(pane, "loadOlderMessages").mockResolvedValue(true);
   for (let commit = 0; commit < 4; commit += 1) {
@@ -519,7 +514,7 @@ it.each(["initial placement", "programmatic reveal"])(
 );
 
 it("prefetches older history from upward intent well before the top edge", async () => {
-  const { pane, state, request } = historyPane();
+  const { pane, state, request } = createHistoryPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, {
     scrollHeight: 4_000,
@@ -535,7 +530,7 @@ it("prefetches older history from upward intent well before the top edge", async
 });
 
 it("loads when a layout correction, not the reader, lands a Home press at the edge", async () => {
-  const { pane, state, request } = historyPane();
+  const { pane, state, request } = createHistoryPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, {
     scrollHeight: 12_000,
@@ -662,7 +657,7 @@ it("updates cached source groups during authoritative hydration without losing l
   };
   const unchanged = nativeHistoryMessage(4);
   const live = nativeHistoryMessage(5);
-  const { state, request } = historyPane({
+  const { state, request } = createHistoryPane({
     ...historyPage(undefined, { sessionId: "session-current" }),
     messages: [nativeHistoryMessage(2), changed, sibling, { ...unchanged }],
   });
@@ -691,7 +686,7 @@ it.each([false, true])(
         roleless && seq === 2 ? { role: undefined, type: "compaction" } : {},
       ),
     );
-    const { pane, state, request } = historyPane(
+    const { pane, state, request } = createHistoryPane(
       { messages: [held[0]], olderCursor: "before-two", sessionId: "current" },
       { messages: [nativeHistoryMessage(1)], sessionId: "current" },
     );
@@ -796,7 +791,7 @@ it.each(["disk", "memory"] as const)(
 );
 
 it("keeps a cursor reset across failed hydration until authoritative retry commits", async () => {
-  const { pane, state, request } = historyPane();
+  const { pane, state, request } = createHistoryPane();
   request.mockReset();
   request.mockResolvedValueOnce({ messages: [], windowReset: true });
   request.mockRejectedValueOnce(new Error("gateway unavailable"));
@@ -838,7 +833,7 @@ it.each([
       nextOffset: 2,
       totalMessages: 6,
     };
-    const { pane, state } = historyPane(
+    const { pane, state } = createHistoryPane(
       tail,
       { messages: [], sessionId: "current", ...(exhausted ? {} : { olderCursor: "older-B" }) },
       tail,
@@ -884,7 +879,7 @@ it.each([
 );
 
 it.each([false, true])("silently stops unanchored history (trimmed=%s)", async (trimmed) => {
-  const { pane, state, request } = historyPane();
+  const { pane, state, request } = createHistoryPane();
   state.chatMessages = [{ role: "toolResult", content: "Synthetic activity" }];
   state.chatHistoryPagination = { hasMore: true, ...(trimmed ? { needsBoundary: true } : {}) };
 
@@ -906,7 +901,7 @@ it.each([false, true])("recovers an unavailable older edge (held prefix=%s)", as
     nextOffset: held.length,
     totalMessages: 6,
   };
-  const { pane, state, request } = historyPane(
+  const { pane, state, request } = createHistoryPane(
     tail,
     { ...tail, messages: held.slice(-2), nextOffset: 2, olderCursor: "older-A" },
     ...(prefix ? [{ messages: [held[0]], sessionId: "current", olderCursor: "before-held" }] : []),
@@ -958,7 +953,7 @@ it.each([
     nextOffset: 2,
     totalMessages: 6,
   };
-  const { pane, state } = historyPane(
+  const { pane, state } = createHistoryPane(
     tail,
     { messages: [], sessionId: "current", olderCursor: "older-B" },
     { ...tail, ...replacement },
@@ -979,7 +974,7 @@ it.each([
 
 it.each([false, true])("adopts authoritative full exhaustion (empty=%s)", async (empty) => {
   const messages = empty ? [] : [nativeHistoryMessage(5), nativeHistoryMessage(6)];
-  const { pane, state } = historyPane(
+  const { pane, state } = createHistoryPane(
     {
       messages,
       sessionId: "current",
@@ -1025,7 +1020,7 @@ it.each([
       sessionInfo,
     };
     const response = reset ? { ...page, windowReset: true, deltaCursor: "cursor-current" } : page;
-    const { pane, state, request } = historyPane(
+    const { pane, state, request } = createHistoryPane(
       ...(kind === "replacement" ? [historyPage([1, 2], { totalMessages: 2, sessionInfo })] : []),
       response,
       ...(older && reset ? [{ ...page, deltaCursor: "cursor-current" }] : []),

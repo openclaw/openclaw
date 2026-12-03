@@ -1,6 +1,5 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
 import type { ChatReadingBookmark, ChatScrollToEndOptions } from "../scroll.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./chat-transcript-scroll-events.ts";
 import type { ChatMessageReveal } from "./chat-message-reveal.ts";
 import type { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import {
@@ -12,6 +11,7 @@ import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx"
 import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import type { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./chat-transcript-scroll-events.ts";
 import {
   type TranscriptCallbacks,
   type createTranscriptPresentation,

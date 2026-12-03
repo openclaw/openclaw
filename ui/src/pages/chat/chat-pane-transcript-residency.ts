@@ -9,7 +9,8 @@ import type { ChatState } from "./chat-state-contract.ts";
 import { buildMessageItems } from "./chat-thread-items.ts";
 import { retireChatThreadSources } from "./chat-thread.ts";
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
-import { captureChatSessionScrollPosition, saveChatSessionScrollPosition } from "./scroll.ts";
+import { captureChatSessionScrollPosition } from "./components/chat-transcript-scroll-events.ts";
+import { saveChatSessionScrollPosition } from "./scroll.ts";
 
 export function retireChatTranscriptSources(
   presentationId: string,

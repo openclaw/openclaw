@@ -153,6 +153,7 @@ export type TestChatPane = HTMLElement &
       | import("./chat-history-pagination.ts").ChatTranscriptReaderSnapshot
       | null;
     retireTranscriptMessageSources: (messages: readonly unknown[]) => void;
+    registerAttachmentCatalogRetirement: (retire: () => void) => () => void;
     retireTranscriptReads: (keepLiveTools?: boolean) => void;
     resetOlderMessagesViewport: () => void;
     readReplyMessage: (messageId: string) => unknown;

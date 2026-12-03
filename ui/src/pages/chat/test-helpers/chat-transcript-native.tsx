@@ -146,7 +146,8 @@ export class TranscriptTestHost extends HTMLElement {
   }
 }
 
-export async function mountTestTranscript(
+/** Expose the mounted view while an intentionally held restore still owns initial placement. */
+export function startTestTranscript(
   paneId: string,
   initialRows: readonly TestContentRow[],
   transcript: ChatTranscript = createTestTranscript(paneId),
@@ -206,11 +207,16 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
+  return mounted;
+}
+
+export async function mountTestTranscript(...args: Parameters<typeof startTestTranscript>) {
+  const mounted = startTestTranscript(...args);
   // Fake-timer callers advance this zero-delay task right after starting the mount.
   const pruned = flushDeferredRowPrune();
   const { session } = mounted;
   // Without rows, placement starts with the first rendered row instead.
-  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
+  if (args[1].length && session instanceof ChatSessionVirtualizerHost) {
     // A cold tail fills the viewport one posted task at a time; timers do not order with them.
     while (session.initialRange.pending) {
       await yieldChatTask();

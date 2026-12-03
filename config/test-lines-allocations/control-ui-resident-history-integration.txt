@@ -19,4 +19,11 @@
 # 7432 + 118 = 7550.
 # Add 8 LF for guarded native preparation under an aliased temporary parent:
 # 7550 + 8 = 7558.
-7558
+# Frozen ce3 integration needs 78 additional LF after the existing default and credits:
+# 16732 - 400 - 16254 = 78; 7558 + 78 = 7636. No general allowance changes.
+# Add 86 net LF for host-signal and header callback retention, Files retirement,
+# and updated canonical history fixtures: 7636 + 86 = 7722.
+# Add 14 LF for canonical navigation/catalog fixtures and independently mounted
+# held-history test views: 7722 + 14 = 7736.
+# Bound catalog cleanup removes 1 LF from the fixture: 7736 - 1 = 7735.
+7735

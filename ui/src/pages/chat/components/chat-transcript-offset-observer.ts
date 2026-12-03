@@ -282,9 +282,8 @@ export function observeTranscriptOffset(
       publishTranscriptScroll(element, event);
     }
   };
-  const publishInput = (event: Event) => {
+  const publishInput = (event: Event) =>
     publish({ type: "input", event, touching: owner.state.touching });
-  };
   // Reconnection can reuse both viewport and virtualizer. The installed write
   // hook prevents old callbacks from retiring a successor or capturing its tail.
   const publishReaderIntent = (towardEnd?: boolean) => {

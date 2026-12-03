@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
@@ -26,6 +27,60 @@ import {
   setSidebarOpen,
   isSidebarSlotVisible,
 } from "./sidebar-layout.ts";
+
+it("cached panel actions release old definitions and use current controls", async () => {
+  const { pane, state } = createTestChatPane({
+    client: createGatewayBrowserClientFixture(),
+    sessions: createSessionCapabilityFixture(),
+  });
+  const workspace = createPaneHeaderWorkspaceFixture(state);
+  const row = { key: state.sessionKey, kind: "direct" as const, updatedAt: 0 };
+  const firstControls = { openPanelSlot: vi.fn(), closePanelSlot: vi.fn() };
+  const currentControls = { openPanelSlot: vi.fn(), closePanelSlot: vi.fn() };
+  const definitions = (): SidebarPanelDefinition[] => [
+    {
+      slot: "plugin:fixture/activity",
+      label: "Activity",
+      icon: "activity",
+      available: true,
+      content: null,
+      loading: { variant: "files", label: "Loading activity" },
+      empty: { description: "No activity" },
+    },
+  ];
+  const render = (items: SidebarPanelDefinition[], controls: typeof firstControls) =>
+    pane.renderPaneHeader(
+      workspace,
+      row,
+      false,
+      undefined,
+      false,
+      null,
+      state.sidebarLayout,
+      items,
+      undefined,
+      undefined,
+      controls,
+    ).header.panelMenuActions!;
+  const { retained, actions } = (() => {
+    const items = definitions();
+    return { retained: new WeakRef(items), actions: render(items, firstControls) };
+  })();
+  expect(render(definitions(), currentControls)).toBe(actions);
+  await collectGarbageForTest();
+  expect(retained.deref()).toBeUndefined();
+  const action = actions.find((entry) => entry.id === "panel-plugin:fixture/activity");
+  if (!action || action.kind === "status") {
+    throw new Error("expected the plugin panel action");
+  }
+  await action.onActivate();
+  expect(currentControls.openPanelSlot).toHaveBeenCalledExactlyOnceWith("plugin:fixture/activity");
+  state.sidebarLayout = openSlot(state.sidebarLayout, "plugin:fixture/activity");
+  await action.onActivate();
+  expect(currentControls.closePanelSlot).toHaveBeenCalledExactlyOnceWith("plugin:fixture/activity");
+  expect(firstControls.openPanelSlot).not.toHaveBeenCalled();
+  expect(firstControls.closePanelSlot).not.toHaveBeenCalled();
+});
 
 it("refreshes a plugin Layout-menu icon without changing its label or layout", () => {
   const { pane, state } = createTestChatPane({

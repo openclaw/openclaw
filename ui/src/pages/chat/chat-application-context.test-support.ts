@@ -142,6 +142,7 @@ export function createInitializationContext(client?: GatewayBrowserClient): Appl
       subscribe: () => () => {},
     },
     navigate: () => undefined,
+    replace: () => undefined,
     chatSubmissions: createChatSubmissions(),
   } as unknown as Omit<ApplicationContext, FixtureContextServices>);
 }
@@ -203,6 +204,7 @@ export function createSessionContext(
     },
     runtimeConfig: createRuntimeConfigFixture(),
     chatSubmissions: createChatSubmissions(),
+    replace: () => undefined,
     nativeChatDrafts: { subscribe: () => () => undefined },
     placementStartup: {
       get: vi.fn(() => null),

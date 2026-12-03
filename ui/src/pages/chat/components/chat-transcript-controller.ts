@@ -5,8 +5,8 @@ import {
   saveChatSessionScrollPosition,
   type ChatScrollToEndOptions,
 } from "../scroll.ts";
-import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import { pruneTranscriptRecovery } from "./chat-transcript-recovery.ts";
+import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type {
   ChatTranscriptSession,
   TranscriptCallbacks,

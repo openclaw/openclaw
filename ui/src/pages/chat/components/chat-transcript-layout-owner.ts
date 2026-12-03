@@ -134,7 +134,7 @@ export class TranscriptLayoutOwner {
   }
 
   readonly measureRow: typeof measureTranscriptRow = (element, entry, instance) => {
-    const size = measureTranscriptRow(element, entry, instance, this.rowHeights);
+    const size = measureTranscriptRow(element, entry, instance);
     return Math.max(size, this.rowMinimum(instance.indexFromElement(element)));
   };
 

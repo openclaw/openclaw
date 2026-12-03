@@ -17,7 +17,7 @@ import {
   type ChatReadingBookmark,
 } from "../scroll.ts";
 import {
-  mountTestTranscript,
+  startTestTranscript,
   numberedContentRows,
 } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
@@ -77,7 +77,7 @@ async function mountHeldBookmark(paneId: string, state: ChatHost) {
   state.chatScrollToEnd = (options) => transcript.scrollToEnd(options);
   state.chatIsProgrammaticScroll = () => transcript.isProgrammaticScroll;
   state.chatIsMaintenanceScroll = () => transcript.isMaintenanceScroll;
-  const view = await mountTestTranscript(paneId, numberedContentRows(20), transcript);
+  const view = startTestTranscript(paneId, numberedContentRows(20), transcript);
   state.chatScrollElement = () => view.container;
   view.session.layout.ready = true;
   transcript.update();

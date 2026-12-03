@@ -375,7 +375,11 @@ it("keeps a new predecessor stable after another row's owned measurement", async
   );
   prependAnchor.messageKeys = new Set(["2"]);
   const layout = new TranscriptLayoutOwner(() => {});
-  const anchor = readerAnchor(virtualizer, { viewport, content, column }, { prependAnchor, layout });
+  const anchor = readerAnchor(
+    virtualizer,
+    { viewport, content, column },
+    { prependAnchor, layout },
+  );
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = anchor.landSize;
   const rows = [owned, retained];
   onTestFinished(() => {

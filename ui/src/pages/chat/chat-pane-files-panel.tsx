@@ -1,4 +1,4 @@
-import { createMemo, onSettled } from "solid-js";
+import { createMemo, onSettled, refresh } from "solid-js";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../lib/solid/presentation.ts";
@@ -23,7 +23,18 @@ export function WorkspacePanel(
   props: SidebarPanelData & { registerPanelHost?: SidebarPanelHostRegistration },
 ) {
   const catalog = new PaneAttachmentCatalog();
-  onSettled(() => () => catalog.dispose());
+  onSettled(() => {
+    const unregister = props.registerAttachmentCatalogRetirement?.(() => {
+      catalog.dispose();
+      // The hidden panel can retain an unobserved memo's refresh closure.
+      // Force native re-projection so it releases retired message bodies too.
+      void refresh(workspace);
+    });
+    return () => {
+      unregister?.();
+      catalog.dispose();
+    };
+  });
   const workspace = createMemo(() => {
     if (!props.workspace) {
       return undefined;

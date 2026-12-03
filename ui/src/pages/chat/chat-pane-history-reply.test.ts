@@ -313,3 +313,49 @@ it("makes a reply lookup superseded by same-session history visibly retryable", 
   await navigation;
   expect(state.lastError).toBe("History refreshed before this page loaded. Try again.");
 });
+
+it.each([true, false])(
+  "keeps only a current search passage after a held source read (%s)",
+  async (sameEntry) => {
+    const deferred = createDeferred<ReturnType<typeof page> & { sessionId: string }>();
+    const request = vi.fn(() => deferred.promise);
+    const { pane } = fixture(request);
+    pane.active = true;
+    pane.presented = true;
+    pane.routeMessageId = sourceId;
+    const previousUrl = window.location.href;
+    const route = new URL(previousUrl);
+    route.searchParams.set("message", sourceId);
+    route.searchParams.set("transcript", "reply-session");
+    route.hash = "hit=first&line=1";
+    window.history.replaceState(null, "", route);
+    onTestFinished(() => window.history.replaceState(null, "", previousUrl));
+    vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
+    const reveal = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
+    const replace = vi.spyOn(pane.context, "replace");
+    const navigation = pane.openReplyMessage(sourceId, route);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const next = new URL(route);
+    next.hash = "hit=second&line=2";
+    if (!sameEntry) {
+      next.searchParams.set("message", "other-entry");
+    }
+    window.history.replaceState(null, "", next);
+    deferred.resolve({
+      ...page([{ ...nativeHistoryMessage(1), __openclaw: { id: sourceId, seq: 1 } }]),
+      sessionId: "reply-session",
+    });
+    await navigation;
+    expect(request).toHaveBeenCalledOnce();
+    if (sameEntry) {
+      expect(reveal).toHaveBeenCalledOnce();
+      expect(replace).toHaveBeenCalledWith("chat", expect.any(URL));
+      expect(route.searchParams.has("message")).toBe(false);
+      expect(route.hash).toBe("");
+    } else {
+      expect(reveal).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
+      expect(window.location.href).toBe(next.href);
+    }
+  },
+);

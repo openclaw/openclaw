@@ -1,4 +1,5 @@
-import { createSignal, getObserver, type Signal } from "@solidjs/signals";
+import { getObserver, type Signal } from "@solidjs/signals";
+import { createDetachedSignal } from "../../lib/reactive/detached-root.ts";
 
 /**
  * Track pane-owned fields without changing their synchronous read/write contract.
@@ -24,7 +25,9 @@ export function projectChatFields(
         if (getObserver()) {
           // Unobserved pane features need neither signals nor queued publications.
           // Wrapping the value keeps callbacks from becoming signal derivations.
-          publication ??= createSignal({ value }, { ownedWrite: true });
+          // The host owns publication; a transient first reader must not pin
+          // its disposed memo and message bodies through the signal's owner.
+          publication ??= createDetachedSignal({ value }, { ownedWrite: true });
           publication[0]();
         }
         return value;

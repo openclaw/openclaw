@@ -1,13 +1,13 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import "./chat-pane.tsx";
 import { readChatTranscriptAttachmentSource } from "./chat-history-state.ts";
 import { loadChatHistory, reloadChatHistoryWindow } from "./chat-history.ts";
-import type { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
+import { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import {
   createTestChatPane,
   nativeHistorySeq,
@@ -109,7 +109,7 @@ it("rebuilds visible and unfiltered search views without resurrecting retired so
       if (!searchOpen) {
         expect(items).toContain("body-81");
       }
-      expect(input.searchQuery).toBe("body-601");
+      expect(input.searchQuery?.query).toBe("body-601");
     }
   }
 });
@@ -650,7 +650,11 @@ it("collects retired concrete bodies and dormant projections while the pane and 
       onFocusComposer,
     });
     const actions = createTranscriptActions(actionContext, actionProps).actions;
-    const catalog = Reflect.get(pane, "attachmentCatalog") as PaneAttachmentCatalog;
+    const catalog = new PaneAttachmentCatalog();
+    const dispose = catalog.dispose.bind(catalog);
+    const unregister = pane.registerAttachmentCatalogRetirement(dispose);
+    onTestFinished(unregister);
+    onTestFinished(dispose);
     const chatProps = {
       paneId: pane.presentationId,
       sessionKey: state.sessionKey,

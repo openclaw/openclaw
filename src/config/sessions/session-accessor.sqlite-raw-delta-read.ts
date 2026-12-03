@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import type { SessionTranscriptDisplayDeltaResult } from "../../gateway/session-transcript-read.types.js";
 import {
   getNodeSqliteKysely,
   executeSqliteQuerySync,
@@ -10,10 +11,17 @@ import type {
   SessionTranscriptRawDeltaLimits,
   SessionTranscriptRawDeltaResult,
 } from "./session-accessor.sqlite-contract.js";
+import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
 import {
+  resolveHistoryMessageSequence,
+  resolveVisibleHistoryProjection,
+} from "./session-accessor.sqlite-history-projection.js";
+import {
+  getActiveTranscriptKysely,
   readProjectionTranscriptPayload,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { resolveVisibleMessagePositions } from "./session-accessor.sqlite-reset-window.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import { readSessionTranscriptHotWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 import {
@@ -51,6 +59,57 @@ export function readTranscriptRawDeltaFromProjection(
       readColdPayload: projection.readColdPayload,
     },
   );
+}
+
+/** Raw cursor progress carries the same reset-relative ordinals as pages and live messages. */
+export function readTranscriptDisplayDeltaFromProjection(
+  projection: CurrentTranscriptProjection,
+  readLimits: SessionTranscriptRawDeltaLimits = {},
+): SessionTranscriptDisplayDeltaResult {
+  const result = readTranscriptRawDeltaFromProjection(projection, readLimits);
+  if (result.kind !== "page") {
+    return result;
+  }
+  if (result.events.length === 0) {
+    return { ...result, activeLeafEntryId: projection.state.leafEventId };
+  }
+  const history = resolveVisibleHistoryProjection(projection);
+  const visible = resolveVisibleMessagePositions(projection);
+  const firstSeq = result.events[0]!.seq;
+  const lastSeq = result.events.at(-1)!.seq;
+  const db = getActiveTranscriptKysely(projection.database);
+  const sequences = new Map(
+    executeSqliteQuerySync(
+      projection.database.db,
+      db
+        .selectFrom("session_transcript_active_events")
+        .select(["event_seq", "message_position"])
+        .where("session_id", "=", projection.resolved.sessionId)
+        .where("event_seq", ">=", firstSeq)
+        .where("event_seq", "<=", lastSeq)
+        .where("message_position", "is not", null),
+    ).rows.map((row) => [
+      row.event_seq,
+      row.message_position === null
+        ? undefined
+        : resolveHistoryMessageSequence(visible, history, row.message_position),
+    ]),
+  );
+  for (const event of result.events) {
+    const boundary = history.boundariesBySeq.get(event.seq);
+    if (boundary) {
+      sequences.set(boundary.eventSeq, boundary.displayPosition + 1);
+    }
+  }
+  const events = positionTranscriptDisplayEvents(
+    projection,
+    history.displaySource,
+    result.events.map((row) => {
+      const messageSeq = sequences.get(row.seq);
+      return { ...row, eventSeq: row.seq, ...(messageSeq === undefined ? {} : { messageSeq }) };
+    }),
+  );
+  return { ...result, activeLeafEntryId: projection.state.leafEventId, events };
 }
 
 /** The caller owns this synchronous snapshot and any already-captured frontier. */

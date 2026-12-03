@@ -29,7 +29,7 @@ import {
 } from "./components/chat-transcript.test-support.ts";
 import { saveChatSessionScrollPosition, type ChatReadingBookmark } from "./scroll.ts";
 import {
-  mountTestTranscript,
+  startTestTranscript,
   numberedContentRows,
 } from "./test-helpers/chat-transcript-native.tsx";
 
@@ -90,7 +90,7 @@ async function coldBookmark(paneId: string) {
     canRestoreBookmark: () => presented,
     restoreBookmark: restore,
   });
-  const view = await mountTestTranscript(paneId, numberedContentRows(20), transcript);
+  const view = startTestTranscript(paneId, numberedContentRows(20), transcript);
   view.session.layout.ready = true;
   transcript.update();
   await waitForSolid(() => expect(restore).toHaveBeenCalledOnce());

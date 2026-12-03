@@ -4,6 +4,7 @@ import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import type { AutomationProjection } from "./chat-automation-projection-loader.ts";
 import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
 import type { ChatInputPlacementProps } from "./chat-thread-inputs.ts";
+import type { TranscriptSearchQuery } from "./chat-transcript-query.ts";
 import type { ChatReasoning, CompactionStatus } from "./tool-stream-contract.ts";
 
 export type ChatThreadDisplayProps = {
@@ -14,7 +15,7 @@ export type ChatThreadDisplayProps = {
   streamStartedAt: number | null;
   showToolCalls: boolean;
   searchOpen?: boolean;
-  searchQuery?: string;
+  searchQuery?: TranscriptSearchQuery;
   skillCommands?: readonly SlashCommandDef[];
   /** True while the agent is visibly working (isChatRunWorking). */
   runWorking?: boolean;

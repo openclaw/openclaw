@@ -147,6 +147,11 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
         () => import("./reveal-original-message.ts"),
         signal,
       );
+      // A lazy module wait may span a new passage in the same entry. Exact URL
+      // equality below still rejects another route, session, or navigation owner.
+      if (route && window.location.hash.startsWith("#hit=")) {
+        route.hash = window.location.hash;
+      }
       if (isCurrent()) {
         await revealOriginalMessage(this, state, messageId, route, isCurrent, signal);
       }

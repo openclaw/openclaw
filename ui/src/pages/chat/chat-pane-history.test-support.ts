@@ -121,6 +121,14 @@ export function createNativeShowEarlierPane(request: ReturnType<typeof vi.fn>, f
   return { ...result, scrollToOffset, thread };
 }
 
+export function createHistoryPane(...pages: unknown[]) {
+  const request = vi.fn();
+  for (const page of pages.length ? pages : [historyPage()]) {
+    request.mockResolvedValueOnce(page);
+  }
+  return { ...createNativeShowEarlierPane(request), request };
+}
+
 type HistoryPageFactory = () => ChatHistoryResult | Promise<ChatHistoryResult>;
 
 export function stagedPagesRequest(overrides: Record<number, HistoryPageFactory> = {}) {

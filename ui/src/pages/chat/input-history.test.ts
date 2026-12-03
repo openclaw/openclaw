@@ -1,12 +1,12 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, vi } from "vitest";
-import { loadChatHistory } from "./chat-history.ts";
 import {
   CHAT_HISTORY_REQUEST_LIMIT,
   CHAT_HISTORY_REQUEST_MAX_BYTES,
   CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
 } from "./chat-history-request-params.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,

@@ -128,6 +128,49 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
   };
   private readonly onHeaderBoardSelect = (value: string) => this.headerBoardMenu?.onSelect(value);
 
+  // Cached actions bind only the pane and scalar targets, never a render scope
+  // containing message-bearing panel definitions.
+  private isHeaderPanelVisible(slot: SidebarSlotId): boolean {
+    const layout = this.state?.sidebarLayout;
+    return Boolean(
+      layout &&
+      (this.usesMobileHost ? this.isSlotShown(layout, slot) : isSidebarSlotVisible(layout, slot)),
+    );
+  }
+
+  private toggleHeaderPanel(slot: SidebarSlotId): void {
+    if (this.isHeaderPanelVisible(slot)) {
+      this.headerPanelControls?.closePanelSlot(slot);
+    } else {
+      this.headerPanelControls?.openPanelSlot(slot);
+    }
+  }
+
+  private async readHeaderMachineName(deviceId: string, agentRuntimeId: string | undefined) {
+    const scope = this.captureConnectionScope();
+    if (
+      !scope ||
+      !readSessionMethodAccess(scope.context.gateway.snapshot, {
+        method: "environments.list",
+        requiredScope: "operator.read",
+      }).allowed
+    ) {
+      return undefined;
+    }
+    try {
+      const { requestPlaceCatalog } = await import("../new-session/cloud-target.ts");
+      const placeCatalog = await requestPlaceCatalog(scope.client, agentRuntimeId);
+      if (!this.ownsHeaderOutcomeScope(scope)) {
+        return undefined;
+      }
+      return placeCatalog.environments.find((environment) => environment.id === `node:${deviceId}`)
+        ?.label;
+    } catch (error) {
+      this.publishHeaderError(error, scope.headerOutcomeOwner);
+      return undefined;
+    }
+  }
+
   protected renderPaneHeader(
     sessionWorkspace: ReturnType<typeof createChatPaneRails>["sessionWorkspace"],
     row: GatewaySessionRow | undefined,
@@ -184,20 +227,13 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const desktopPanelAvailable =
       resolveChatPaneDesktopTarget(row) !== null &&
       isDesktopPanelAvailable(this.context.gateway.snapshot);
-    const isPanelVisible = (slot: SidebarSlotId) => {
-      const layout = this.state?.sidebarLayout;
-      return Boolean(
-        layout &&
-        (this.usesMobileHost ? this.isSlotShown(layout, slot) : isSidebarSlotVisible(layout, slot)),
-      );
-    };
     const nativeDiscussion = this.resolveSessionDiscussionAction();
     const discussion =
       nativeDiscussion && this.usesMobileHost
         ? {
-            active: isPanelVisible("discussion"),
+            active: this.isHeaderPanelVisible("discussion"),
             label: t(
-              isPanelVisible("discussion")
+              this.isHeaderPanelVisible("discussion")
                 ? "chat.sessionDiscussion.hide"
                 : "chat.sessionDiscussion.show",
             ),
@@ -206,9 +242,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const currentLayout = sidebarLayout ?? this.state?.sidebarLayout;
     const sidePanelOpen = currentLayout?.open === true && !currentLayout.expanded;
     const toggleSidePanel = () => this.setChatSidePanelOpen(!sidePanelOpen, sidebarLayout);
-    const sessionRailVisible = isPanelVisible("companion");
-    const subagentsVisible = isPanelVisible("subagents");
-    const processesVisible = isPanelVisible("processes");
+    const sessionRailVisible = this.isHeaderPanelVisible("companion");
+    const subagentsVisible = this.isHeaderPanelVisible("subagents");
+    const processesVisible = this.isHeaderPanelVisible("processes");
     const panelMenuActions = this.headerPanelsMemo.read(
       [
         Boolean(sessionWorkspace.onToggleTerminal),
@@ -320,7 +356,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
               label: t(subagents ? "chat.subagentsPanel.title" : "chat.processesPanel.title"),
               icon: subagents ? "bot" : "listTree",
               active: subagents ? subagentsVisible : processesVisible,
-              onActivate: () => this.requestBackgroundPanel(slot, "toggle"),
+              onActivate: this.requestBackgroundPanel.bind(this, slot, "toggle"),
             });
           }
         }
@@ -339,13 +375,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
             label: definition.label,
             icon: definition.icon,
             active: Boolean(currentLayout && isSidebarSlotVisible(currentLayout, slot)),
-            onActivate: () => {
-              if (isPanelVisible(slot)) {
-                this.headerPanelControls?.closePanelSlot(slot);
-              } else {
-                this.headerPanelControls?.openPanelSlot(slot);
-              }
-            },
+            onActivate: this.toggleHeaderPanel.bind(this, slot),
           });
         }
         return actions;
@@ -431,31 +461,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       ],
       () =>
         runner?.deviceId && this.context.gateway.snapshot.client
-          ? async () => {
-              const scope = this.captureConnectionScope();
-              if (
-                !scope ||
-                !readSessionMethodAccess(scope.context.gateway.snapshot, {
-                  method: "environments.list",
-                  requiredScope: "operator.read",
-                }).allowed
-              ) {
-                return undefined;
-              }
-              try {
-                const { requestPlaceCatalog } = await import("../new-session/cloud-target.ts");
-                const placeCatalog = await requestPlaceCatalog(scope.client, row?.agentRuntime?.id);
-                if (!this.ownsHeaderOutcomeScope(scope)) {
-                  return undefined;
-                }
-                return placeCatalog.environments.find(
-                  (environment) => environment.id === `node:${runner.deviceId}`,
-                )?.label;
-              } catch (error) {
-                this.publishHeaderError(error, scope.headerOutcomeOwner);
-                return undefined;
-              }
-            }
+          ? this.readHeaderMachineName.bind(this, runner.deviceId, row?.agentRuntime?.id)
           : undefined,
     );
     const title =

@@ -672,7 +672,10 @@ describe("pending input read boundary", () => {
       const receipt = await inputs.stage("oversized-run", {
         content: "Pending input ".repeat(20_000),
       });
-      const page = await readChatPendingInputs(scope, { limit: 1, maxChars: 300_000 });
+      const page = await pendingHistory.readChatPendingInputs(scope, {
+        limit: 1,
+        maxChars: 300_000,
+      });
       expect(page).toMatchObject({
         total: 1,
         items: [

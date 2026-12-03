@@ -50,6 +50,7 @@ it("publishes native scroll policy and row position in one Solid update", async 
           prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
           canFollowEnd: () => false,
           isProgrammaticScroll: () => false,
+          isMaintenanceScroll: () => false,
           cancelScroll: vi.fn(),
           onLayoutCorrection: vi.fn(),
           invalidate: vi.fn(),

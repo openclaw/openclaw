@@ -99,6 +99,7 @@ export type SidebarPanelDefinitionParams = {
   dashboard: ChatBoardPanelSource | null;
   workspace: ReturnType<typeof prepareSessionWorkspace> | undefined;
   workspaceAttachmentSource?: () => Parameters<PaneAttachmentCatalog["read"]>[0];
+  registerAttachmentCatalogRetirement?: (retire: () => void) => () => void;
   workspacePresented?: PresentationValue;
   detail: Omit<ChatDetailSlotProps, "content">;
   digest: SessionObserverDigest | null;

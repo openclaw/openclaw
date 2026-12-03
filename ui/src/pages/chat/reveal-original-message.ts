@@ -155,7 +155,9 @@ export async function revealOriginalMessage(
       }
       return;
     }
-    if (!pane.transcript.revealMessage(firstKey ? { messageKey: firstKey, matchedKeys } : messageId)) {
+    if (
+      !pane.transcript.revealMessage(firstKey ? { messageKey: firstKey, matchedKeys } : messageId)
+    ) {
       state.lastError = t("chat.messages.originalUnavailable");
     }
   } catch (error) {
