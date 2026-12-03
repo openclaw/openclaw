@@ -373,7 +373,7 @@ describe("cron handler inference binding persistence", () => {
         { OPENAI_API_KEY: source === "environment" ? key : undefined },
         async () => {
           await expect(fixture.resolveAuth(original.inferenceBinding!)).rejects.toThrow(
-            "which was removed or signed out",
+            "The recorded account was removed, signed out or signed in again.",
           );
           await fixture.invoke("cron.update", { id: original.id, patch: { name: "Recover me" } });
           await fixture.invoke("cron.update", {

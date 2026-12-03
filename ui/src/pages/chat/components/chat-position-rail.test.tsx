@@ -4,6 +4,7 @@ import { createMemo, createSignal } from "solid-js";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createTestTranscript, stubSettledAnimationFrames } from "../chat-view.test-helpers.ts";
 import {
   mountChatThread as mountThread,
@@ -609,10 +610,10 @@ describe("conversation position rail", () => {
     expect(preview()).toBeUndefined();
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("Checkpoint 5");
+    state.search.setQuery(compileTranscriptSearch("Checkpoint 5"));
     rerender();
     expect(markers()).toHaveLength(1);
-    state.search.setQuery("not present");
+    state.search.setQuery(compileTranscriptSearch("not present"));
     rerender();
     expect(markers()).toHaveLength(0);
   });

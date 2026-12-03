@@ -29,10 +29,6 @@ vi.mock("../commands/onboard-helpers.js", () => ({
   applyWizardMetadata: (config: unknown) => config,
 }));
 
-vi.mock("../config/logging.js", () => ({
-  logConfigUpdated() {},
-}));
-
 vi.mock("../commands/doctor/shared/config-flow-steps.js", () => ({
   restoreDoctorConfigEnvRefs: (config: unknown) => config,
 }));

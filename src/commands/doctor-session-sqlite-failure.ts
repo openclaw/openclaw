@@ -334,7 +334,7 @@ function shortenFailureReportPath(filePath: string, home: string | undefined): s
 /**
  * Resolves a target's path rewrites once. A target can carry one move per legacy file
  * (tens of thousands), so rewriting every path inside every issue message was
- * quadratic and could hold doctor recovery for hours (#194621). A plain home-prefix
+ * quadratic and could hold doctor recovery for hours. A plain home-prefix
  * rewrite equals what redactAbsoluteHomePaths applies to every message anyway, so only
  * rewrites that also normalize the path need a per-message pass.
  */

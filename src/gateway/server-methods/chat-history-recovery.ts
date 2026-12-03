@@ -55,7 +55,7 @@ export function selectEmbeddedAgentRecoveryRun(
     registration && source?.input.claim?.operation === operation
       ? registration.clientRunId
       : owner.runId;
-  return { runId, startedAtMs: owner.startedAtMs, sessionAbortable: true };
+  return { runId, startedAtMs: owner.startedAtMs };
 }
 
 /** Retry a history read only when ownership of its live text changed. */

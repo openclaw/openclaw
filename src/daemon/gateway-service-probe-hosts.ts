@@ -20,6 +20,7 @@ export async function resolveGatewayServiceProbeHosts(params: {
     )
       .createConfigIO({
         env: mergedEnv,
+        observe: false,
         pluginValidation: "skip",
         suppressFutureVersionWarning: true,
       })
