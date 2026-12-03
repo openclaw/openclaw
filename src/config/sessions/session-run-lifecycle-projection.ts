@@ -486,7 +486,7 @@ export function projectSessionLifecyclePatch(
         status: "paused",
         note: stopped
           ? "Paused after an interruption. Resume to continue."
-          : `Paused after an error. Resume to continue. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
+          : `Paused after an error. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
       },
       endedAt,
     );

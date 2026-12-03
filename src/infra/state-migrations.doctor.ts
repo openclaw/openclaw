@@ -1037,7 +1037,6 @@ type LegacyStateMigrationExecutionPlan = {
   skipAgentScopedMigrations?: boolean;
   pluginStateMigrationInventory?: PluginDoctorStateMigrationInventory;
   deferPostSessionPluginMigrations?: boolean;
-  allowRetainedExecApprovals?: boolean;
   legacySessionSurfaces: PreparedLegacySessionSurfaces;
   beforeWorkspaceStateMigration?: (config: OpenClawConfig) => Promise<void>;
 };
@@ -1359,16 +1358,9 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
           { source: pathEndpoints(detected.managedOutgoingImages.sourceDir) },
         ),
         ownerStep("apns-registrations", detected.apns, migrateLegacyApnsRegistrations),
-        ownerStep(
-          "exec-approvals",
-          detected.execApprovals,
-          (options) =>
-            migrateLegacyExecApprovals({
-              ...options,
-              allowRetainedConflict: params.allowRetainedExecApprovals,
-            }),
-          { source: [...pathEndpoints(detected.execApprovals.sourcePath), stateDatabase] },
-        ),
+        ownerStep("exec-approvals", detected.execApprovals, migrateLegacyExecApprovals, {
+          source: [...pathEndpoints(detected.execApprovals.sourcePath), stateDatabase],
+        }),
         ownerStep("mcp-oauth", detected.mcpOauth, migrateLegacyMcpOAuthStores, {
           source: pathEndpoints(detected.mcpOauth.sourceDir, ...detected.mcpOauth.sourcePaths),
         }),
@@ -2425,7 +2417,6 @@ async function executeLegacyStateMigrations(
       pluginStateMigrationInventory,
       legacySessionSurfaces,
       beforeWorkspaceStateMigration: params.beforeWorkspaceStateMigration,
-      allowRetainedExecApprovals: params.allowRetainedExecApprovals,
     }).remaining;
   };
   const finishBlockedPlan = (blocked: {
@@ -2887,4 +2878,3 @@ async function executeLegacyStateMigrations(
     ...(notices.length > 0 ? { notices } : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

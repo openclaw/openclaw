@@ -67,6 +67,7 @@ data class ChatMessage(
   /** Derived from current history; not retained by the offline transcript cache. */
   val sourceTools: List<ChatSourceTool> = emptyList(),
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
+  @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
 ) {
   // Synthetic mirrors and commentary borrow a transcript ID, not its canonical text.
   // Keep the ID for timeline actions, but never use it to recover or retain full text.
@@ -614,6 +615,21 @@ data class ChatInFlightRun(
   val text: String,
 )
 
+/** Gateway placement for nested task activity; the physical cursor never uses display order. */
+@Serializable
+data class ChatHistoryActivityPosition(
+  val afterRawSeq: Long?,
+  val scopeId: String,
+  val startOrder: Long,
+)
+
+@Serializable
+data class ChatHistoryPosition(
+  val source: String,
+  val rawSeq: Long,
+  val activity: ChatHistoryActivityPosition? = null,
+)
+
 /**
  * Snapshot of one chat session, including optional thinking level selected on the gateway.
  */
@@ -632,7 +648,16 @@ data class ChatHistory(
   val hasActiveLeafEntryId: Boolean = false,
   val isDelta: Boolean = false,
   val olderComplete: Boolean = false,
-)
+  // Local paging evidence belongs to the accepted rows, not to the session ID.
+  internal val loadedOlder: Boolean = false,
+) {
+  internal fun oldestPagingRow(): ChatMessage? {
+    val first = messages.firstOrNull() ?: return null
+    val source = first.displayPosition?.source ?: return first
+    // Activity can move within a same-source segment, but never across an imported row.
+    return messages.asSequence().takeWhile { it.displayPosition?.source == source }.minBy { checkNotNull(it.displayPosition).rawSeq }
+  }
+}
 
 /** Paging is independent of initial hydration and never blocks the composer. */
 internal data class ChatHistoryPaging(

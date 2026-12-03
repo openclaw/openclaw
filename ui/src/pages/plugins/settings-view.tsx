@@ -114,7 +114,7 @@ export type DetailProps = SharedProps &
       saving: boolean;
       set: (name: string, blocked: boolean) => void;
     };
-    onOpenTool?: (name: string) => void;
+    onOpenTool?: (tool: PluginToolPreview) => void;
     settingsHref?: string;
     inspection: PluginsInspectResult | null;
     inspectionRead: PluginDetailRead;
@@ -361,19 +361,24 @@ function PluginOverview(props: DetailProps): JSX.Element {
   const tools = createMemo<PluginToolPreview[]>(
     () =>
       props.tools ??
-      (props.inspection?.declared.tools ?? catalog()?.detail.contracts?.tools ?? []).map(
-        (name) => ({ name }),
-      ),
+      (props.inspection?.declared.tools ?? catalog()?.detail.contracts?.tools ?? []).map((id) => ({
+        id,
+        label: id,
+      })),
   );
-  function toolRow({ name, description, parameters }: PluginToolPreview) {
+  const toolsByLabel = createMemo(() => Map.groupBy(tools(), (tool) => tool.label));
+  function toolRow(tool: PluginToolPreview) {
+    const { label, description, parameters } = tool;
+    const disambiguate = label !== tool.id && toolsByLabel().get(label)!.length > 1;
+    const name = disambiguate ? `${label} (${tool.id})` : label;
     const openTool = props.onOpenTool;
     const onOpen =
-      openTool && (description?.trim() || parameters?.length) ? () => openTool(name) : undefined;
-    const id = normalizeToolPolicyName(name);
+      openTool && (description?.trim() || parameters?.length) ? () => openTool(tool) : undefined;
+    const id = normalizeToolPolicyName(tool.id);
     // A plugin id is a group selector. Never let one row edit a wildcard, core alias or plugin-wide block.
     if (
       !props.toolBlocks ||
-      !/^[a-z0-9_-]+$/iu.test(name) ||
+      !/^[a-z0-9_-]+$/iu.test(tool.id) ||
       isKnownCoreToolId(id) ||
       props.result?.plugins.some((p) => p.id.toLowerCase() === id)
     ) {
@@ -489,7 +494,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
                 settingsHref={props.settingsHref ?? "#configuration"}
                 onSettings={() => props.onTabChange("configuration")}
                 plugin={plugin()}
-                enabled={props.presentedEnabled?.(plugin().id) ?? plugin().enabled}
               />
             }
           >

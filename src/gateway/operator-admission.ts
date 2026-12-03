@@ -22,6 +22,7 @@ import {
   prepareCommandOwnerAuthority,
 } from "../auto-reply/command-owner-facts.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import {
@@ -80,6 +81,7 @@ import { getGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host
 import { restoreIngressPrincipalRecovery } from "./remote-ingress-principal-recovery.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 import type { GatewayAuthenticatedUserProfile } from "./server/client-identity-types.js";
+import { resolveParticipantRunTarget } from "./session-principal-run-authority.js";
 
 export type OperatorAdmissionContext = Pick<
   GatewayRequestContext,
@@ -88,6 +90,30 @@ export type OperatorAdmissionContext = Pick<
   | "resolveGatewayContext"
   | "sharedGatewaySessionGenerationState"
 >;
+
+/** Finish start admission against the selected row, using only the frozen requester facts. */
+export function admitOperatorSessionTarget(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  target: { agentId: string; sessionKey: string; entry?: SessionEntry; sandbox?: "required" },
+): void {
+  const policy = authority?.rolePolicy;
+  const invited = Boolean(
+    resolveParticipantRunTarget(
+      { participantRunAuthority: authority, method: "chat.send", requestParams: {} },
+      target.entry
+        ? { agentId: target.agentId, canonicalKey: target.sessionKey, entry: target.entry }
+        : null,
+    ),
+  );
+  const agents = policy?.agents;
+  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+  // Source admission already binds the invitation and any independently restricted child.
+  if (policy?.sandboxRequired && !invited && target.sandbox !== "required") {
+    throw new OperatorRefusalError("sandbox-required");
+  }
+}
 
 type Facts = (
   | Extract<QueuedOperatorRecoverySource, { kind: "gateway" }>
@@ -102,7 +128,7 @@ type Facts = (
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
   // A session's person with no recorded source: a background turn admits only their role.
   | { kind: "person"; snapshot: { profileId: string } }
-) & { agentId?: string };
+) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
   context: OperatorAdmissionContext;
@@ -167,13 +193,14 @@ export async function prepareOperatorAdmission(
           })
         : undefined;
     const channelIdentity = native?.linked.identity;
-    const channel =
+    const link =
       native && channelIdentity
         ? await prepareChannelOperatorAuthority(readConfig(), {
             identity: channelIdentity,
             prepared: native,
           })
         : undefined;
+    const channel = link?.state === "linked" ? link : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
         captureResidentUserProfileAccess(snapshot.profileId).assertCurrent();
@@ -640,6 +667,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           : undefined,
       channelOwner: live?.channelOwner,
       grant: decideTurnGrant(scopes),
+      originStartGrant: facts.originStartGrant,
       modelPolicy,
       rolePolicy: role
         ? {

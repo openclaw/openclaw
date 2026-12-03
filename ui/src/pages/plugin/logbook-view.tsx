@@ -343,7 +343,9 @@ function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
         />
         <ActionButton
           type="submit"
-          disabled={props.actions.askPending() || props.model.state.askLoading}
+          disabled={
+            !question().trim() || props.actions.askPending() || props.model.state.askLoading
+          }
         >
           {props.actions.askPending() || props.model.state.askLoading
             ? t("common.loading")
@@ -420,7 +422,7 @@ export function Logbook(props: LogbookProps) {
             {(status) => (
               <ActionButton
                 disabled={
-                  actions.actionPending() || state().actionPending || !status().captureEnabled
+                  actions.capturePending() || state().capturePending || !status().captureEnabled
                 }
                 title={t("logbook.actions.captureHint")}
                 onClick={() => void actions.setCapturePaused(!actions.status()?.capturePaused)}
@@ -429,10 +431,7 @@ export function Logbook(props: LogbookProps) {
               </ActionButton>
             )}
           </Show>
-          <ActionButton
-            onClick={() => void actions.analyze()}
-            disabled={actions.actionPending() || state().actionPending}
-          >
+          <ActionButton onClick={() => void model.analyze()} disabled={state().analysisPending}>
             {t("logbook.actions.analyzeNow")}
           </ActionButton>
           <RefreshButton
@@ -466,16 +465,10 @@ export function Logbook(props: LogbookProps) {
           >
             <Loading on={day()} fallback={<div class="card-sub">{t("common.loading")}</div>}>
               {readTimeline()}
-              <Show when={isPending(timelineRead) && (state().timeline?.cards.length ?? 0) === 0}>
+              <Show when={isPending(timelineRead) && state().timeline === null}>
                 <div class="card-sub">{t("common.loading")}</div>
               </Show>
-              <Show
-                when={
-                  !isPending(timelineRead) &&
-                  (state().timeline?.cards.length ?? 0) === 0 &&
-                  !state().error
-                }
-              >
+              <Show when={state().timeline?.cards.length === 0 && !state().error}>
                 <div class="logbook__empty">
                   <div class="logbook__empty-title">{t("logbook.empty.title")}</div>
                   <div class="logbook__empty-sub">{t("logbook.empty.subtitle")}</div>

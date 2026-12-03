@@ -504,51 +504,65 @@ it("publishes committed relocation before fallible post-commit observers", async
   expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
 });
 
-it("stages repeated relocation through savepoints and restores it on rollback", async () => {
-  const receipt = await stage("relocation-savepoints");
-  await promote(receipt);
-  const options = databaseOptions();
-  await waitForSessionTranscriptIndexReconcile(options);
-  const { copy: appendCopy, move } = createRelocation(receipt);
+it.each([false, true])(
+  "stages repeated relocation through savepoints and restores it on rollback (collected: %s)",
+  async (collected) => {
+    const first = await stage("relocation-savepoints");
+    const receipt = collected
+      ? bind([first, await stage("relocation-second")], "relocation-aggregate")
+      : first;
+    await promote(receipt);
+    const options = databaseOptions();
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { copy: appendCopy, move } = createRelocation(receipt);
 
-  await runExclusiveSqliteSessionWrite(
-    resolveSqliteScope(scope()),
-    async () => {
-      expect(() =>
+    await runExclusiveSqliteSessionWrite(
+      resolveSqliteScope(scope()),
+      async () => {
+        expect(() =>
+          writeTransaction(() => {
+            move(receipt.inputId, "rolled-back-outer");
+            throw new Error("outer rollback");
+          }, options),
+        ).toThrow("outer rollback");
+
         writeTransaction(() => {
-          move(receipt.inputId, "rolled-back-outer");
-          throw new Error("outer rollback");
-        }, options),
-      ).toThrow("outer rollback");
+          receipt.run(() => {
+            expect(appendCopy(receipt.inputId, "first-savepoint-copy")).toMatchObject(
+              nativeResult("first-savepoint-copy"),
+            );
+            expect(() =>
+              writeTransaction(() => {
+                appendCopy("first-savepoint-copy", "rolled-back-savepoint");
+                throw new Error("savepoint rollback");
+              }, options),
+            ).toThrow("savepoint rollback");
+            expect(appendCopy("first-savepoint-copy", "final-savepoint-copy")).toMatchObject(
+              nativeResult("final-savepoint-copy"),
+            );
+          });
+        }, options);
+      },
+      "session.pending-input.stage",
+    );
 
-      writeTransaction(() => {
-        receipt.run(() => {
-          expect(appendCopy(receipt.inputId, "first-savepoint-copy")).toMatchObject(
-            nativeResult("first-savepoint-copy"),
-          );
-          expect(() =>
-            writeTransaction(() => {
-              appendCopy("first-savepoint-copy", "rolled-back-savepoint");
-              throw new Error("savepoint rollback");
-            }, options),
-          ).toThrow("savepoint rollback");
-          expect(appendCopy("first-savepoint-copy", "final-savepoint-copy")).toMatchObject(
-            nativeResult("final-savepoint-copy"),
-          );
-        });
-      }, options);
-    },
-    "session.pending-input.stage",
-  );
-
-  for (const eventId of ["rolled-back-outer", "rolled-back-savepoint"]) {
-    expect(await readTranscript()).not.toContainEqual(expect.objectContaining({ id: eventId }));
-  }
-  await withWriteAdmission(options, () => {
-    expect(() => move("first-savepoint-copy", "stale-savepoint-source")).toThrow("does not match");
-    expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
-  });
-});
+    if (collected) {
+      expect(storedInputs().map((row) => row.consumed_event_id)).toEqual([
+        "final-savepoint-copy",
+        "final-savepoint-copy",
+      ]);
+    }
+    for (const eventId of ["rolled-back-outer", "rolled-back-savepoint"]) {
+      expect(await readTranscript()).not.toContainEqual(expect.objectContaining({ id: eventId }));
+    }
+    await withWriteAdmission(options, () => {
+      expect(() => move("first-savepoint-copy", "stale-savepoint-source")).toThrow(
+        "does not match",
+      );
+      expect(promoteSync(receipt)).toMatchObject({ ok: true, value: { appended: false } });
+    });
+  },
+);
 
 it("rejects a split-cursor replay before and after projection reconciliation", async () => {
   const visible = await append(message("visible", "Visible history"));

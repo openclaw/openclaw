@@ -356,7 +356,6 @@ export class DiscordVoiceSessions {
       voiceSessionKey: voiceRoute.sessionKey,
       route,
       audio,
-      playbackQueue: Promise.resolve(),
       processingQueue: Promise.resolve(),
       conversations: new DiscordVoiceConversationQueue(),
       readAudioInputBudget,

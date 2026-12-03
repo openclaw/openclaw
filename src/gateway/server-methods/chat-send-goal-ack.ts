@@ -1,4 +1,5 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import type { SessionGoalOperationError } from "../../config/sessions/goals-operations.types.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
@@ -13,7 +14,7 @@ export async function acknowledgeRuntimeGoal(params: {
   ackPayload: { runId: string; status: "started" };
   respond: RespondFn;
 }): Promise<void> {
-  const { context, session, request, client, userTurn } = params.dispatch;
+  const { context, session, request, client, userTurn, admission } = params.dispatch;
   let rejection: SessionGoalOperationError | undefined;
   try {
     await Promise.race([params.committed, params.dispatched]);
@@ -26,6 +27,13 @@ export async function acknowledgeRuntimeGoal(params: {
     const result = persisted?.sessionTurnMutationResult?.result;
     if (!result || !persisted?.sessionEntry || !request.goalOperation) {
       throw new Error("Goal input was not committed; inspect the run before retrying.");
+    }
+    if (
+      request.goalOperation.action === "start" &&
+      !persisted.sessionTurnMutationResult?.replayed
+    ) {
+      const starter = admission.sourceRef.adapter.initiatingPersonalOperator;
+      recordGoalStarter({ sessionKey: session.sessionKey, goalId: result.goalId }, starter);
     }
     await publishCommittedSessionGoalChange(context, {
       sessionKey: session.sessionKey,

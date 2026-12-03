@@ -35,6 +35,11 @@ For product hotfixes:
 - **Beta:** allow a broader P2 set when fixes are reasonably small, portable,
   and low risk.
 
+These thresholds choose which `needed` fixes are picked. They never limit
+which fixes in the [last-two-release review set](hotfix-ledger-management.md#scoped-ledger-review)
+need a decision. Record qualifying discoveries before selection, including
+sibling release-only fixes flagged by that review rule.
+
 Assess actual impact, dependency closure, and maintenance risk, not just labels.
 These are selection defaults, not permission to expand frozen intake, bypass
 approval, or weaken validation. Record exceptions and rationale in the ledger.
@@ -232,9 +237,10 @@ proposed set for maintainer approval unless selection authority was explicitly
 delegated. During open preparation, a maintainer may instead approve an exact,
 dependency-closed group while independent discovery continues. Record that
 approval and the unfinished audit scope; do not call the full inventory complete
-or advance its scan cursor until every entry is accounted for. Freezing with an
-unfinished inventory is the operator's call; say how much is still unreviewed
-first. Follow the
+or advance its scan cursor until every entry is accounted for. Freezing requires a
+complete [last-two-release ledger review](hotfix-ledger-management.md#scoped-ledger-review);
+only operator waivers recorded on each named hotfix row allow an exception.
+Follow the
 [owner intake procedure](release-owner.md#prepare-and-admit-hotfixes) to integrate
 ready approved groups without waiting for unrelated audit lanes.
 

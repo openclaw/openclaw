@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -43,11 +44,14 @@ const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
 
 type ErrorPayload = Record<string, unknown>;
 
+// One sentence for every surface: the Control UI has Reset chat, channels have /reset.
 const PROVIDER_PRECAUTION_NOTICE =
-  "Chat stopped as a precaution. Review the findings in chat before continuing.";
+  "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
 // Older transcripts retain only the error code, so this copy is a live producer too.
 const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";
+export const PROVIDER_CYBER_POLICY_NOTICE =
+  "The provider stopped this reply under its cybersecurity policy. Check any tool results first.";
 const PROVIDER_REFUSAL_NOTICE_RE =
   /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
 
@@ -56,16 +60,51 @@ export function isProviderRefusalNoticeText(text: string): boolean {
   const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
   const notice = text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
   return (
+    text === PROVIDER_CYBER_POLICY_NOTICE ||
     notice === PROVIDER_PRECAUTION_NOTICE ||
     notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
     PROVIDER_REFUSAL_NOTICE_RE.test(notice)
   );
 }
 
+/** User-facing copy for the exact provider code; never use it for retry decisions. */
+export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
+  return errorCode === "cyber_policy" ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+}
+
+/** Public lifecycle projections must not replace a sender-facing title with its private diagnostic. */
+export function resolvePublicLifecycleErrorNotice(
+  data:
+    | {
+        errorNotice?: unknown;
+        errorObservation?: unknown;
+        summaryAsTitle?: unknown;
+        providerAuthoredErrorNotice?: unknown;
+      }
+    | undefined,
+): { text: string; source: "policy" | "provider" | "host" } | undefined {
+  const policy = formatProviderCyberPolicyText(
+    asOptionalRecord(data?.errorObservation)?.providerErrorCode,
+  );
+  if (policy) {
+    return { text: policy, source: "policy" };
+  }
+  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+    ? {
+        text: data.errorNotice,
+        source: data.providerAuthoredErrorNotice === true ? "provider" : "host",
+      }
+    : undefined;
+}
+
 export function formatProviderRefusalText(message: {
   diagnostics?: unknown;
   errorCode?: unknown;
 }): string | undefined {
+  const cyberPolicy = formatProviderCyberPolicyText(message.errorCode);
+  if (cyberPolicy) {
+    return cyberPolicy;
+  }
   const refusal = Array.isArray(message.diagnostics)
     ? message.diagnostics.find(
         (diagnostic) => asOptionalRecord(diagnostic)?.type === "provider_refusal",
@@ -186,6 +225,32 @@ export function isGenericProviderInternalError(raw: string): boolean {
   );
 }
 
+/** Reads a direct bad-request envelope only, not proxy attempts or diagnostic details. */
+export function readPrimaryApiErrorCode(raw?: string): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const response = extractErrorHttpStatus(raw);
+  if (response && response.code !== 400) {
+    return undefined;
+  }
+  const candidate = response?.rest ?? raw.trim();
+  // The transport may append this presentation suffix after projecting the body.
+  const body = candidate.replace(
+    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
+    "",
+  );
+  if (!body.startsWith("{") || !body.endsWith("}")) {
+    return undefined;
+  }
+  const code = asOptionalRecord(safeParseJsonRecord(body)?.error)?.code;
+  return typeof code === "number" && Number.isSafeInteger(code)
+    ? String(code)
+    : typeof code === "string"
+      ? code
+      : undefined;
+}
+
 export function parseApiErrorInfo(raw?: string) {
   const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
@@ -299,6 +364,7 @@ const TRANSPORT_ERRORS = [
 
 export function isKnownTransportErrorCode(value: string): boolean {
   return (
+    value === "UND_ERR_BODY_TIMEOUT" ||
     TRANSPORT_ERRORS.some(({ code }) => code.exec(value)?.[0] === value) ||
     inspectTlsCertificateError({ code: value })?.code === value
   );

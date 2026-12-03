@@ -15,7 +15,10 @@ import {
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import {
+  resolveCronOperatorExecutionRevision,
+  resolveCronScriptCopyEditRevision,
+} from "../../cron/service/jobs-tool-policy.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -37,7 +40,6 @@ import {
   assertCronModelJobAllowed,
   cronCreateMatchesCallerScope,
   cronJobMatchesCallerScope,
-  cronPatchSessionRefsMatchCaller,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
   resolveCronStreamExecPolicy,
@@ -73,6 +75,7 @@ import {
   respondInvalidCronParams,
   respondMissingCronJobId,
   respondCronJobNotFound,
+  respondCronPatchOutsideCallerScope,
   respondRefusedCronAgent,
   resolveCronScopedToolEditRefusal,
   scopedCronJobHandler,
@@ -204,12 +207,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let streamExecPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
     const requiresStreamExec = cronUpdateRequiresStreamExecAuthority(patch, currentJob);
     let creatorSessionId: string | undefined;
-    if (callerScope && !callerScope.manageAll && "agentId" in patch) {
-      respondInvalidCronParams(respond, "cron.update", "agentId cannot be changed by caller scope");
-      return;
-    }
-    if (!cronPatchSessionRefsMatchCaller(patch, callerScope)) {
-      respondInvalidCronParams(respond, "cron.update", "session target outside caller scope");
+    if (respondCronPatchOutsideCallerScope(patch, callerScope, respond)) {
       return;
     }
     if (
@@ -293,11 +291,13 @@ export const cronHandlers: GatewayRequestHandlers = {
     };
     try {
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = resolveCronCreatorAuthorityCapture(creatorScope);
+      capture = currentJob.requiresOperatorSource
+        ? undefined
+        : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       const nextJob = await validateUpdate(currentJob);
-      const nextSourceRevision = resolveCronOperatorExecutionRevision(nextJob);
+      operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sealed = currentJob.operatorSource;
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||
@@ -306,18 +306,21 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
-      if (
-        creatorScope ||
-        // Explicit UI enable also reauthorizes historical jobs that predate source capture.
-        // The capture owner still validates the live direct-device authority.
-        (!sealed && patch.enabled === true && client?.internal?.authenticatedControlUi === true) ||
-        (sourceBound &&
-          (requiresStreamExec ||
-            patch.enabled === true ||
-            sealed?.executionRevision !== nextSourceRevision ||
-            accountOnly))
-      ) {
-        operatorSourceExecutionRevision = nextSourceRevision;
+      const captureSource = currentJob.requiresOperatorSource
+        ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+          resolveCronOperatorExecutionRevision(currentJob)
+        : creatorScope ||
+          // Explicit UI enable also reauthorizes historical jobs that predate source capture.
+          // The capture owner still validates the live direct-device authority.
+          (!sealed &&
+            patch.enabled === true &&
+            client?.internal?.authenticatedControlUi === true) ||
+          (sourceBound &&
+            (requiresStreamExec ||
+              patch.enabled === true ||
+              sealed?.executionRevision !== operatorSourceExecutionRevision ||
+              accountOnly));
+      if (captureSource) {
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -498,10 +501,9 @@ export const cronHandlers: GatewayRequestHandlers = {
                 updateOptions.execPolicy = execPolicy;
                 // Approval resumes in the resolver's async context. Keep the
                 // admitted requester's provenance; commitGuard still checks liveness.
-                updateOptions.toolsAllowProvenance = resolveCronRequesterProvenanceForJob(
-                  lockedJob,
-                  callerScope,
-                );
+                updateOptions.toolsAllowProvenance = currentJob.requiresOperatorSource
+                  ? undefined
+                  : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
               }
             },
             updateOptions,

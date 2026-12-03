@@ -18,9 +18,6 @@ import {
   tryResolveAgentOperationAgentId,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope-config.js";
-import { measureAgentStartup } from "../agents/startup-timing.js";
-import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
-import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { readCliGatewayRunFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
@@ -46,10 +43,6 @@ import { READ_SCOPE } from "../gateway/operator-scopes.js";
 import { createProcessSignalBridge, type ProcessSignal } from "../infra/process-signal-bridge.js";
 import { routeLogsToStderr } from "../logging/console.js";
 import {
-  startOneShotDiagnosticsExporters,
-  type OneShotDiagnosticsHandle,
-} from "../plugins/one-shot-diagnostics.js";
-import {
   buildAgentMainSessionKey,
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
@@ -63,9 +56,12 @@ import { sleep } from "../utils/sleep.js";
 import { resolveAgentGatewayIdentity } from "./agent-gateway-identity.js";
 import {
   createYieldFollower,
+  formatGatewayAgentJsonEnvelope,
+  printGatewayAgentReply,
   readAcceptedRunContext,
   type GatewayAgentResponse,
 } from "./agent-gateway-reply.js";
+import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.js";
 import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
@@ -140,43 +136,6 @@ const AGENT_CLI_SIGNAL_EXIT_CODES: Record<ProcessSignal, number> = {
   SIGTERM: 143,
 };
 
-type EmbeddedAgentCommandOpts = Parameters<typeof import("./agent.js").agentCommand>[0];
-
-/**
- * Run the embedded agent command with OTel diagnostics export for this
- * one-shot process: the Gateway only starts diagnostics exporters in its own
- * process, so embedded runs start one here and flush it before the CLI exits
- * (including signal exits, which happen after this returns).
- */
-async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: RuntimeEnv) {
-  const { agentCommand } = await measureAgentStartup("command-import", () => import("./agent.js"));
-  const config = await loadRuntimeConfig();
-  let diagnostics: OneShotDiagnosticsHandle | null = null;
-  try {
-    diagnostics = await startOneShotDiagnosticsExporters({
-      config,
-      suppressStdoutDiagnosticLogs: opts.json === true,
-    });
-  } catch (err) {
-    // Exporter startup must never break the agent run itself.
-    runtime.error?.(`diagnostics exporter startup failed for embedded run: ${String(err)}`);
-  }
-  let stopLocalAuditWriter: (() => Promise<void>) | undefined;
-  if (isExecutionIdentityCollectionEnabled(config)) {
-    try {
-      const { startAgentLocalAuditWriter } = await import("./agent-local-audit.js");
-      stopLocalAuditWriter = startAgentLocalAuditWriter(config);
-    } catch {
-      // Admission emits one bounded warning if evidence cannot be queued.
-    }
-  }
-  try {
-    return await agentCommand(opts, runtime);
-  } finally {
-    await Promise.all([diagnostics?.stop(), stopLocalAuditWriter?.().catch(() => undefined)]);
-  }
-}
-
 async function loadRuntimeConfig(): Promise<OpenClawConfig> {
   const { captureRuntimeConfigAsyncReader } = await import("../config/io.js");
   return await captureRuntimeConfigAsyncReader()();
@@ -228,11 +187,12 @@ async function loadRemoteGatewayRosterWithShellEnvFallback(
   }
 }
 
-function parseTimeoutSeconds(opts: { cfg: OpenClawConfig; timeout?: string }) {
-  const raw =
-    opts.timeout !== undefined
-      ? parseStrictNonNegativeInteger(opts.timeout)
-      : (opts.cfg.agents?.defaults?.timeoutSeconds ?? 600);
+/** Only an explicit --timeout travels; the Gateway resolves the run's default deadline. */
+function parseTimeoutSeconds(timeout: string | undefined) {
+  if (timeout === undefined) {
+    return undefined;
+  }
+  const raw = parseStrictNonNegativeInteger(timeout);
   if (raw === undefined) {
     throwExpectedCliError(
       `Invalid --timeout. Use seconds as a non-negative integer, for example --timeout 600. Use --timeout 0 to disable the timeout.`,
@@ -459,14 +419,6 @@ function returnAfterSignalExit<T>(
   return exitForReceivedSignal(signal, runtime) ? undefined : value;
 }
 
-function markAgentRunExitCode(status: unknown): void {
-  if (status === undefined || status === null || status === "") {
-    return;
-  }
-  // Unknown reported statuses fail closed; let Node drain stdout before exiting.
-  process.exitCode = status === "ok" || status === "completed" ? 0 : 1;
-}
-
 async function agentViaGatewayCommand(
   opts: AgentDispatchOpts,
   runtime: RuntimeEnv,
@@ -516,7 +468,7 @@ async function agentViaGatewayCommand(
       );
     }
   }
-  const timeoutSeconds = parseTimeoutSeconds({ cfg, timeout: opts.timeout });
+  const timeoutSeconds = parseTimeoutSeconds(opts.timeout);
   const channel = normalizeMessageChannel(opts.channel);
   const deferExplicitRecipientSession = Boolean(
     !explicitSessionKey &&
@@ -624,6 +576,7 @@ async function agentViaGatewayCommand(
     return false;
   };
   const follower = createYieldFollower({ json: opts.json, timeoutSeconds, runtime });
+  let followedResponse: GatewayAgentResponse | undefined;
   const dispatchGatewayAgentCall = async (activeCfg: OpenClawConfig) =>
     await withProgress(
       {
@@ -675,15 +628,23 @@ async function agentViaGatewayCommand(
             activeConnectionAbortAttempted = true;
             activeConnectionAbortSucceeded = await abortGatewayRun(request, false);
           },
-          onEvent: (event) => follower.onEvent(event),
-          onResponse: async (_request, connection, result) =>
+          onEvent: (event) => follower.onEvent(event, runContext.accepted?.runId),
+          onResponse: async (request, connection, result) => {
+            // SAFETY: the same final `agent` response this call returns as `response` below.
+            const turn = result as GatewayAgentResponse;
+            followedResponse = turn;
             await follower.follow({
-              // SAFETY: the same final `agent` response this call returns as `response` below.
-              response: result as GatewayAgentResponse,
+              turn: turn.result ?? {},
+              envelope: formatGatewayAgentJsonEnvelope(turn),
+              gatewayRunId: turn.runId,
               sessionKey: runContext.accepted?.sessionKey,
               connection,
+              // agent.wait owns the deadline; a Stop probe reads only the committed snapshot.
+              readRun: async (params) => await request("agent.wait", params, { timeoutMs: null }),
+              printTurnReply: async () => await printGatewayAgentReply(turn, {}, runtime),
               progress,
-            }),
+            });
+          },
           ...gatewayIdentity,
         }),
     );
@@ -697,7 +658,7 @@ async function agentViaGatewayCommand(
     } catch (err) {
       // The turn already answered; only the wait for its subagents ended early.
       if (follower.following) {
-        response = follower.following;
+        response = followedResponse;
         break;
       }
       if (
@@ -748,7 +709,11 @@ async function agentViaGatewayCommand(
     throw new Error("gateway agent call did not return a response");
   }
   markAgentRunExitCode(response.status);
-  await follower.finish(response, runContext.accepted?.sessionKey);
+  if (follower.following) {
+    follower.finish(runContext.accepted?.sessionKey);
+  } else {
+    await printGatewayAgentReply(response, { json: opts.json }, runtime);
+  }
   return response;
 }
 
@@ -818,7 +783,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   }
   // `/compact` cannot run as a plain CLI agent turn: the slash-command handler
   // rejects CLI-originated senders, so the message would fall through to a
-  // normal turn and exit 0 without compacting anything (issue #90640 Gap B).
+  // normal turn and exit 0 without compacting anything.
   // Fail loudly and point at the first-class command instead of no-opping.
   if (isCompactControlCommand(message)) {
     throwExpectedCliError(
@@ -842,7 +807,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
         onlineAlternative: "Omit --local to run it through the Gateway.",
         signal: signalBridge.signal,
         runLocal: () =>
-          runEmbeddedAgentCommand(
+          runLocalAgentCliTurn(
             {
               ...gatewayDispatchOpts,
               agentId:
@@ -856,7 +821,6 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
             runtime,
           ),
       });
-      markAgentRunExitCode(readAgentRunTerminalOutcome(result));
       return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
     }
 
@@ -876,13 +840,7 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
         // finish this turn. Recommending a blind retry or --local here could
         // double-execute the message, so point at verification first.
         const acceptedRun = readCliGatewayRunFailure(err);
-        const acceptedNote = acceptedRun
-          ? ` (accepted run ${acceptedRun.runId}` +
-            (failureHint === "timed out"
-              ? "; use --timeout <seconds> to extend the CLI wait"
-              : "") +
-            ")"
-          : "";
+        const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
         const diagnosticMessage =
           `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
           "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.";
@@ -899,4 +857,3 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
     signalBridge.dispose();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -214,7 +214,7 @@ export async function persistSessionTranscriptTurn(
   // rejection. Use the caller's session id (target.sessionId). Mirror-only
   // entries (from scope.sessionStore/scope.sessionEntry) and transcript-only
   // scopes (no entry) keep the legacy append — the guarded transaction
-  // requires a persisted row to validate. (#119221)
+  // requires a persisted row to validate.
   if (
     (target.resolveRuntimeTarget || target.selectedSessionId != null) &&
     target.storePath &&

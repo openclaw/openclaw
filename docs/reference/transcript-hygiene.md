@@ -64,8 +64,12 @@ Canonical `openclaw` / `automation-result` rows stay assistant rows in the
 transcript and in chat history. Model context gets each one as a labelled user
 message instead: an `[OpenClaw background result]` line says the agent sent the
 text to the user from a separate background run, the user saw it, and it is a
-record, not a new request. The original text follows the label. The label is
-constant, so the projection is the same for a row on every request.
+record, not a new request. The original text follows the label. When the row
+records its source, the label names it as quoted data: the scheduled job id, a
+subagent, or the session whose turn sent the message (for example a `message`
+tool send from an isolated session). Rows without a recorded source keep the
+generic label. The label uses only facts stored on the row, so the projection is
+the same for a row on every request.
 
 The model never produced these rows in this conversation, and nothing in the
 conversation prompted them. Replayed as assistant turns, a run of consecutive

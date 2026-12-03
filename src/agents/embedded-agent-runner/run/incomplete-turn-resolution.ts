@@ -2,7 +2,10 @@ import { hasOnlyAssistantReasoningContent } from "@openclaw/ai/internal/shared";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../../shared/assistant-error-format.js";
+import {
+  formatProviderCyberPolicyText,
+  POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
+} from "../../../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -12,7 +15,6 @@ import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
-import type { MessagingToolSend } from "../../embedded-agent-messaging.types.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
@@ -92,7 +94,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   const hasTerminalOutput = hasAttemptTerminalState(completionAttempt);
   // Tool-use expects a post-tool continuation, so partial visible text completes
   // nothing. A length stop that did produce visible text is a partial answer and
-  // is delivered with a truncation notice instead. (#76477)
+  // is delivered with a truncation notice instead.
   const incompleteTerminalAssistant = isIncompleteTerminalAssistantTurn({
     hasAssistantVisibleText: payloadCount > 0,
     hasTerminalOutput,
@@ -100,7 +102,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   });
   // Thinking payloads can count toward payloadCount but carry no user-visible
   // content; bypass the visible-text guard when thinking was the only output
-  // so that incomplete-turn stall detection fires below. (#89787, #91953)
+  // so that incomplete-turn stall detection fires below.
   const thinkingOnlyTerminal =
     payloadCount !== 0 &&
     params.attempt.keptAnswer === undefined &&
@@ -169,6 +171,13 @@ export function resolveIncompleteTurnPayloadText(params: {
   }
 
   const { promptError } = projectAgentRunAttemptTerminal(params.attempt.terminal);
+  if (!promptError && assistant?.stopReason === "error") {
+    const cyberPolicy = formatProviderCyberPolicyText(assistant.errorCode);
+    if (cyberPolicy) {
+      // This notice already tells the user how to handle possible tool side effects.
+      return cyberPolicy;
+    }
+  }
   if (
     !promptError &&
     assistant?.stopReason === "error" &&
@@ -275,26 +284,19 @@ export function shouldRetryMissingAssistantTurn(params: {
   );
 }
 
-/** Fields needed to determine whether a yielded turn already delivered or can continue. */
+/** Same-attempt evidence that unfinished work can still resume or complete. */
 interface YieldContinuationAttempt {
   clientToolCalls?: readonly unknown[];
   didSendDeterministicApprovalPrompt?: boolean;
-  successfulCronAdds?: number;
   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
   runtimeContinuationStarted?: boolean;
   yieldMessageWaitRegistered?: boolean;
   yieldExecWakeArmed?: boolean;
-  messagingToolSentTexts?: readonly string[];
-  messagingToolSentMediaUrls?: readonly string[];
-  messagingToolSentTargets?: readonly MessagingToolSend[];
   toolMetas?: readonly { asyncStarted?: boolean }[];
-  yieldAcknowledgment?: string;
 }
 
 /** Same-attempt work that can resume execution or deliver its completion. */
 export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): boolean {
-  // Only same-attempt evidence is causal here. Session-wide active descendants may be
-  // stale or unrelated and must not suppress the diagnostic for this yielded turn.
   return (
     (attempt.clientToolCalls?.length ?? 0) > 0 ||
     attempt.didSendDeterministicApprovalPrompt === true ||
@@ -306,23 +308,6 @@ export function hasRunContinuationEvidence(attempt: YieldContinuationAttempt): b
     hasAsyncActivity(attempt.toolMetas)
   );
 }
-
-/**
- * A deliberate yield can also leave accepted work or already-sent output. A waiting
- * acknowledgment is kept only for an armed completion, so that wake is its continuation.
- */
-export function hasYieldContinuationEvidence(attempt: YieldContinuationAttempt): boolean {
-  return (
-    Boolean(attempt.yieldAcknowledgment?.trim()) ||
-    hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
-    hasCommittedMessagingToolDeliveryEvidence(attempt) ||
-    (attempt.successfulCronAdds ?? 0) > 0 ||
-    hasRunContinuationEvidence(attempt)
-  );
-}
-
-export const YIELD_DIAGNOSTIC_TEXT =
-  "⚠️ Turn yielded without a continuation source. Send a message to resume.";
 
 export const TRUNCATED_REPLY_NOTICE_TEXT =
   "⚠️ Reply truncated at the model's output token limit. The text above is partial — ask to continue it.";

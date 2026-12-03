@@ -200,7 +200,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         methodResponses: {
           "worktrees.list": {
-            worktrees: [{ ...restorableWorktree, removedAt: undefined, cleanup }],
+            worktrees: [{ ...restorableWorktree, removedAt: undefined }],
           },
           "worktrees.remove": { removed: false, preserved: cleanup },
         },
@@ -210,7 +210,7 @@ suite.define(() => {
       const dialog = page.getByRole("dialog");
       await dialog.getByRole("button", { name: "Delete", exact: true }).click();
       await gateway.waitForRequest("worktrees.remove");
-      await dialog.getByRole("heading", { name: "Retry", exact: true }).waitFor();
+      await dialog.getByRole("heading", { name: "Retry cleanup", exact: true }).waitFor();
       const action = dialog.getByRole("button", { name: /^(Delete|Retry)$/ });
       const frame = await takeControlUiScreenshotFrame(page, dialog, [action], {
         elements: [action],

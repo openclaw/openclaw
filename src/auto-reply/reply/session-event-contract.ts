@@ -205,6 +205,8 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  /** Live completion originated in a scheduled run; never confers its authority. */
+  scheduledOrigin?: true;
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */
@@ -213,6 +215,11 @@ export type SessionEventExecution = {
   execRequestOwners?: readonly ExecRequestOwner[];
   /** Background producers inherit this turn's automatic-delivery restriction. */
   deliver?: false;
+  /**
+   * Set only on a restart continuation admitted on the interrupted requester's saved route,
+   * with that request's reply anchor; its shell calls may keep the route for a later restart.
+   */
+  restartRequester?: { replyToId?: string };
   /** Captured producer and current session policy remain authoritative at final tool I/O. */
   assertCurrent?: () => void;
   /** Bind the original absent target to the normal session writer before its first commit. */

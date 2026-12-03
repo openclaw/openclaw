@@ -14,6 +14,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import * as sessionIdentity from "../config/sessions/session-accessor.sqlite-identity.js";
 import type { SessionGoal } from "../config/sessions/types.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { initializeGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { sessionGoalStateKey } from "../shared/session-goal-display.js";
@@ -415,5 +416,51 @@ export function registerGoalChatSpawnCases(fixture: {
     expect(loadSessionEntry(scope())?.goal).toBeUndefined();
     expect(userMessages()).toEqual([]);
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+}
+
+export function registerGoalChatRejectedStartCases({
+  scope,
+  runEmbeddedAgent,
+  rpc,
+}: {
+  scope: () => GoalChatScope;
+  runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>;
+  rpc: (method: "chat.send", params: Record<string, unknown>) => Promise<Mock<RespondFn>>;
+}) {
+  it.each([
+    { caseName: "the existing session is busy", busy: true, entry: {} },
+    {
+      caseName: "the session used the native Codex harness",
+      entry: { agentHarnessId: "codex" },
+    },
+  ])("leaves no Goal or turn when $caseName", async ({ entry, busy }) => {
+    const { sessionKey, sessionId } = scope();
+    await patchSessionEntryCore(scope(), () => entry);
+    const runId = "existing-goal-session-run";
+    if (busy) {
+      registerAgentRunContext(runId, {
+        sessionKey,
+        sessionId,
+        agentId: "main",
+        projectSessionActive: true,
+      });
+    }
+    try {
+      const result = await rpc(
+        "chat.send",
+        createGoalChatStartRequest(scope(), "Finish the release checklist", randomUUID()),
+      );
+      expect(result).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "INVALID_REQUEST" }),
+      );
+      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
+      expect(readGoalChatUserMessages(scope())).toEqual([]);
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    } finally {
+      clearAgentRunContext(runId);
+    }
   });
 }
