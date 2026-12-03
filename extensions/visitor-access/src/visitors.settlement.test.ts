@@ -12,6 +12,7 @@ describe("Visitor grant termination outcomes", () => {
 
   it("commits revocation with an unconfirmed Stop and never revives the ended grant", async () => {
     const original = visitorGrant("outcome@example.com");
+    assert(original.grantId);
     const fixture = visitorFixture({ grants: [original], emails: [original.email] });
     await fixture.service.initialize();
     const authority = fixture.authorize([original.email]);
