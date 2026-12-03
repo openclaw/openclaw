@@ -38,18 +38,16 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - **Never rerun or re-push just for green.** Fix real failures; read available
   CI failure classification before attributing red.
 
-- Prove changed contract, complete required gates, finish. Broaden/repeat only for
-  changed inputs, failures, or named unresolved risk.
+- Reuse valid proof; complete required gates within user/host limits. Broaden
+  or repeat for changed inputs, failures or named risks. Report gaps.
 - Follow scoped `AGENTS.md`; authoring/reviewing tests: use
   [boundary guide](../../../docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary)
   and [test-audit](../test-audit/SKILL.md).
 
 ## Select the proof
 
-- Select proof for touched contract; reuse valid proof (rerun for changed inputs or missing coverage); finish workflow's required gates within user/host limits; report unrun checks and gaps. Prove user-visible behavior through real flow when feasible; external APIs need live contract proof; isolated mock-Gateway harness = valid channel boundary proof. Docs-only: docs sanity and `git diff --check`.
-
 - Runtime defect: reproduce real entry point; rerun it + relevant siblings.
-- Trusted source: `pnpm changed:lanes --json`, focused tests + targeted typecheck/lint/format; `pnpm check:changed` = optional smart local check.
+- Trusted source: use `pnpm changed:lanes --json` to select lanes; `pnpm check:changed` is optional.
 - Public SDK/plugin contract: representative consumers, not all-plugin sweep.
 - Build output, lazy imports, package boundaries: include `pnpm build` or the
   repository CI build that covers the changed contract. Record uncovered
@@ -86,7 +84,7 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 - Concurrent test/check commands: separate `OPENCLAW_VITEST_FS_MODULE_CACHE_PATH`
   values or run serially; checks can run Vitest too. Repository wrappers only,
   never raw Vitest. Prepared linked worktrees: `node scripts/run-vitest.mjs <file>
-  --maxWorkers=1` avoids pnpm reconciliation; PR CI runs the broad checks.
+  --maxWorkers=1` avoids pnpm reconciliation.
 
 ## CI failures
 
@@ -110,8 +108,7 @@ stays exact). Never mask a real regression or user-data change. Blanket or
 unverified exceptions need approval. Exact shrink-only ratchet updates are
 maintenance. A PR may add up to 400 net test lines without a record. Above
 that, add a `config/test-lines-allocations/<change>.txt` record that covers the
-excess and state the reason in the squash body. Required regression tests no
-longer need ledger records. See the
+excess and state the reason in the squash body. See the
 [cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
 
 For module mocks, follow the
