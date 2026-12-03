@@ -97,7 +97,14 @@ function sourceProse(value: unknown, name: WebToolName): string | undefined {
   }
   const source = name === "web_search" ? "Web Search" : "Web Fetch";
   const frame = SOURCE_FRAME.exec(value);
-  const text = frame ? (frame[2] === source ? frame[3] : undefined) : value;
+  // An opening marker without its frame is a clipped envelope, not prose.
+  const text = frame
+    ? frame[2] === source
+      ? frame[3]
+      : undefined
+    : value.includes("<<<EXTERNAL_UNTRUSTED_CONTENT")
+      ? undefined
+      : value;
   return truncateUtf16Safe(text?.trim() ?? "", MAX_TEXT_CHARS) || undefined;
 }
 
@@ -172,13 +179,18 @@ function readSourceCandidates(
     if (!keys.some((key) => cited.has(key))) {
       return [];
     }
+    // A spilled result's unframed text can be only the producer's spill notice.
+    const prose = (value: unknown) =>
+      payload.spill === undefined || (typeof value === "string" && SOURCE_FRAME.test(value))
+        ? value
+        : undefined;
     return [
       {
         candidate: {
           url,
           name,
-          title: row.title,
-          excerpt: excerptField ? row[excerptField] : undefined,
+          title: prose(row.title),
+          excerpt: excerptField ? prose(row[excerptField]) : undefined,
         },
         keys,
       },

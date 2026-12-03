@@ -357,6 +357,11 @@ struct ChatSourcePreviewTests {
             timestamp: 2, transcriptRunID: self.runID, toolName: "web_search")
         var wholeFrame = ChatSourcePreviewProjector()
         #expect(wholeFrame.project([framedText, answer])[answer.id]?.first?.title == "Unwrapped title")
+        let clippedSnippet = self.wrap("Recorded snippet", name: "web_search")
+            .components(separatedBy: "\n<<<END_")[0]
+        let clipped = self.search([["url": self.first, "title": "Guide", "snippet": clippedSnippet]])
+        var clippedProjector = ChatSourcePreviewProjector()
+        #expect(clippedProjector.project([clipped, answer])[answer.id]?.first?.excerpt == nil)
     }
 
     @Test func `bare cited URLs retain reading order without using URLs inside code`() {

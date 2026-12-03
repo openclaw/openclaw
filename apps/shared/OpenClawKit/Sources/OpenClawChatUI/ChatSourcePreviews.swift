@@ -272,6 +272,10 @@ struct ChatSourcePreviewProjector {
             callID: ChatPayloadDecoding.trimmedNonEmptyString(callID),
             name: ChatPayloadDecoding.trimmedNonEmptyString(name),
             candidates: []) }
+        // A spilled result's unframed text can be only the producer's spill notice.
+        let prose: (String?) -> String? = { value in
+            payload["spill"] == nil || value.flatMap(Self.frameBody) != nil ? value : nil
+        }
         var candidates: [Candidate] = []
         if source == "web_search" {
             let isResults = payload["kind"]?.stringValue == "results"
@@ -283,8 +287,8 @@ struct ChatSourcePreviewProjector {
                     url: url,
                     keys: [Self.key(url)],
                     name: source,
-                    title: row["title"]?.stringValue,
-                    excerpt: isResults ? row["snippet"]?.stringValue : nil)
+                    title: prose(row["title"]?.stringValue),
+                    excerpt: isResults ? prose(row["snippet"]?.stringValue) : nil)
             }
         } else if source == "web_fetch", let status = payload["status"]?.doubleValue,
                   status >= 200, status < 300,
@@ -295,8 +299,8 @@ struct ChatSourcePreviewProjector {
                 url: final,
                 keys: [Self.key(requested), Self.key(final)],
                 name: source,
-                title: payload["title"]?.stringValue,
-                excerpt: payload["text"]?.stringValue)]
+                title: prose(payload["title"]?.stringValue),
+                excerpt: prose(payload["text"]?.stringValue))]
         }
         return Result(
             callID: ChatPayloadDecoding.trimmedNonEmptyString(callID),
@@ -340,6 +344,9 @@ struct ChatSourcePreviewProjector {
                   let bodyRange = Range(match.range(at: 3), in: value)
             else { return nil }
             text = value[bodyRange]
+        } else if value.contains("<<<EXTERNAL_UNTRUSTED_CONTENT") {
+            // An opening marker without its frame is a clipped envelope, not prose.
+            return nil
         } else {
             text = value[...]
         }

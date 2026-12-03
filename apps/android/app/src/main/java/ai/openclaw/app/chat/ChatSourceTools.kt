@@ -98,6 +98,8 @@ private fun parseRecordedSources(
   val external = payload["externalContent"] as? JsonObject ?: return emptyList()
   val tool = external.sourceString("source")
   if (external["untrusted"] != JsonPrimitive(true) || external["wrapped"] != JsonPrimitive(true)) return emptyList()
+  // A spilled result's unframed text can be only the producer's spill notice.
+  val framedOnly = payload.containsKey("spill")
 
   fun source(
     row: JsonObject,
@@ -108,8 +110,8 @@ private fun parseRecordedSources(
     url = url,
     requestedUrl = requestedUrl,
     toolName = checkNotNull(tool),
-    title = sourceProse(row.sourceString("title"), tool),
-    prose = proseField?.let { sourceProse(row.sourceString(it), tool) },
+    title = sourceProse(row.sourceString("title"), tool, framedOnly),
+    prose = proseField?.let { sourceProse(row.sourceString(it), tool, framedOnly) },
   )
   return when (tool) {
     "web_search" -> {
@@ -144,15 +146,22 @@ private fun parseRecordedSources(
 
 private fun parseJsonObject(text: String): JsonObject? = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
 
-// A framed field keeps its source check; an unframed field is the text itself.
+// A framed field keeps its source check; an unframed field is the text itself, unless it holds a
+// clipped envelope (an opening marker without its frame).
 private fun sourceProse(
   value: String?,
   tool: String,
+  framedOnly: Boolean,
 ): String? {
   if (value == null || value.length > 100_000) return null
   val frame = sourceFrame.find(value)
   val expected = if (tool == "web_search") "Web Search" else "Web Fetch"
-  val text = if (frame == null) value else frame.groupValues[3].takeIf { frame.groupValues[2] == expected }
+  val text =
+    when {
+      frame != null -> frame.groupValues[3].takeIf { frame.groupValues[2] == expected }
+      framedOnly || value.contains("<<<EXTERNAL_UNTRUSTED_CONTENT") -> null
+      else -> value
+    }
   return text
     ?.trim()
     ?.takeUtf16Safe(30_000)
