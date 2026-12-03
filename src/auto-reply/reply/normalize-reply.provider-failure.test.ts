@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import {
   createOutboundPayloadPlan,
@@ -78,7 +79,7 @@ it("uses the published config for both failure labels on the normal reply path",
           router: {
             baseUrl: "https://example.test",
             name: "Example Router",
-            models: [{ id: "model-id", name: "Example Model" }],
+            models: [modelDefinition("model-id", { name: "Example Model" })],
           },
         },
       },
