@@ -435,6 +435,7 @@ describe("runGatewayLoop", () => {
         expect(secondAgentEventGeneration).not.toBe(firstAgentEventGeneration);
 
         testLoop.expectRestartCloseCall(closeFirst);
+        expect(closeFirst.mock.lastCall?.[0]).not.toHaveProperty("updateRunId");
         await startedThird.promise;
         expect(secondRestartDrainSignal?.aborted).toBe(true);
         const thirdAgentEventGeneration = agentEventsActual.getAgentEventLifecycleGeneration();

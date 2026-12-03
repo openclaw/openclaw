@@ -113,6 +113,8 @@ every agent is ready for writes; honor each RPC's recovery response.
 Before an orderly close, the Gateway broadcasts a `shutdown` event with `reason`
 and optional `restartExpectedMs`. A numeric `restartExpectedMs` means an in-process
 or supervised restart is expected; an absent or null value means a terminal shutdown.
+When the restart applies an update, the event also carries `updateRunId`, the ID of
+that update run (the `runId` that `update.run` returns); ordinary restarts omit it.
 
 The subsequent WebSocket close code is `1012` for both cases. The ordinary client
 close reason is also `service restart` in both cases, so neither the close code nor
