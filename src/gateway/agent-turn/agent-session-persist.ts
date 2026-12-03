@@ -277,6 +277,28 @@ export async function persistAgentSessionPhase(
           afterEntryMutation: ({ nextEntry }) => params.onSessionCommitted?.(nextEntry),
         });
         persisted = reset.nextEntry;
+        if (persisted?.sessionId) {
+          commitGuard.onSessionResetCommitted?.(
+            {
+              ...(reset.previousEntry?.sessionId
+                ? {
+                    previous: {
+                      sessionId: reset.previousEntry.sessionId,
+                      lifecycleRevision: reset.previousEntry.lifecycleRevision,
+                    },
+                  }
+                : {}),
+              current: {
+                sessionId: persisted.sessionId,
+                lifecycleRevision: persisted.lifecycleRevision,
+              },
+            },
+            persisted,
+          );
+          if (params.expectedSession?.sessionId === persisted.sessionId) {
+            params.expectedSession.lifecycleRevision = persisted.lifecycleRevision ?? null;
+          }
+        }
         const cleanup = () =>
           clearCommittedSessionResetRuntimeState({
             previousSessionEntry: reset.previousEntry,

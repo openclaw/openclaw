@@ -43,6 +43,8 @@ export async function buildAgentSessionPatch(params: {
   canonicalSessionKey: string;
   storePath: string;
   expectedExistingSessionId?: string;
+  /** New input from another session (sessions_send), as opposed to an exact-session continuation. */
+  peerInput?: boolean;
   resetPolicy: ReturnType<typeof import("../../config/sessions.js").resolveSessionResetPolicy>;
   now: number;
   requestedSessionId?: string;
@@ -66,13 +68,14 @@ export async function buildAgentSessionPatch(params: {
         sessionKey: params.canonicalSessionKey,
       })
     : undefined;
-  // The expected session id fences a concurrent rotation. A configured daily
-  // or idle reset still runs. sessions_send always sends the current id.
+  // The expected session id fences a concurrent rotation and keeps exact-session
+  // continuations on their session. New peer input (sessions_send) also pins the
+  // current id, but a configured daily or idle reset still applies to it.
   const skipImplicitExpiry =
     params.freshEntry?.modelSelectionLocked === true ||
-    (params.resetPolicy.configured !== true &&
-      (params.expectedExistingSessionId !== undefined ||
-        hasProviderOwnedSession(params.freshEntry)));
+    (params.expectedExistingSessionId !== undefined &&
+      !(params.peerInput === true && params.resetPolicy.configured === true)) ||
+    (params.resetPolicy.configured !== true && hasProviderOwnedSession(params.freshEntry));
   const freshness: SessionFreshness | undefined = params.freshEntry
     ? skipImplicitExpiry
       ? ({ fresh: true } satisfies SessionFreshness)

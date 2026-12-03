@@ -5,6 +5,7 @@ import * as runtimeConfig from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { runSessionRegistryMaintenanceForStore } from "../../config/sessions/session-registry-maintenance.js";
+import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSubagentResume } from "../../gateway/in-process-subagent-resume.js";
@@ -197,6 +198,51 @@ describe("sessions_send communication boundary", () => {
     using gate = await openGate({ ...input, inputProvenance });
     await gate.callGateway(agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }));
     expect(input.callGateway).toHaveBeenCalledOnce();
+  });
+
+  it("admits the triggering peer after a same-session reset and fences a different session", async () => {
+    const target = endpoint("target", { lifecycleRevision: "before" });
+    const input = operation(endpoint("source"), target);
+    input.callGateway.mockImplementation(async (request) => {
+      const guard = request.sessionMutationCommitGuard as SessionSourceAssertion;
+      const previous = target.entry!;
+      const rolled: SessionEntry = { ...previous, lifecycleRevision: "rolled" };
+      changed(input, {
+        storePath: target.storePath,
+        facts: {
+          kind: "entry",
+          previousSessionId: previous.previousSessionId,
+          sessionId: previous.sessionId ?? "target",
+          category: null,
+          clearMembers: false,
+          communicationBinding: communicationEntryBinding(rolled),
+          lifecycleChanged: true,
+        },
+      });
+      expect(() => guard()).toThrow("Session communication state changed before admission.");
+      guard.onSessionResetCommitted?.(
+        {
+          previous: {
+            sessionId: previous.sessionId ?? "target",
+            lifecycleRevision: previous.lifecycleRevision,
+          },
+          current: { sessionId: rolled.sessionId ?? "target", lifecycleRevision: "rolled" },
+        },
+        rolled,
+      );
+      expect(() => guard()).not.toThrow();
+      expect(() =>
+        guard.onSessionResetCommitted?.(
+          {
+            previous: { sessionId: rolled.sessionId ?? "target", lifecycleRevision: "rolled" },
+            current: { sessionId: "other", lifecycleRevision: "other" },
+          },
+          { ...rolled, sessionId: "other", lifecycleRevision: "other" },
+        ),
+      ).toThrow("Reset no longer names the admitted communication target.");
+    });
+    using gate = await openGate(input);
+    await gate.callGateway(agentRequest(input));
   });
 
   it.each([
