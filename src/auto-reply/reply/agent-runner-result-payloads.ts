@@ -53,6 +53,7 @@ import {
   resolveSourceReplyPolicy,
   resolveTerminalReplyDelivery,
 } from "./agent-runner-core.js";
+import { shouldDowngradeOperatorFailureCopyForSender } from "./agent-runner-failure-reply.js";
 import { signalTypingIfNeeded } from "./agent-runner-helpers.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
 import {
@@ -331,11 +332,13 @@ export async function prepareReplyAgentPayloads(state: {
       ? payload
       : applyDeliveredReplyToMode(payload);
   };
+  const downgradeOperatorFailureCopy = shouldDowngradeOperatorFailureCopyForSender(sessionCtx, cfg);
   const buildFinalPayloads = async (payloads: ReplyPayload[]) => {
     const result = await buildReplyPayloads({
       config: cfg,
       payloads,
       conversationContext: sessionCtx.agentText ?? sessionCtx.BodyForAgent,
+      downgradeOperatorFailureCopy,
       silentExpected: followupRun.run.silentExpected,
       blockStreamingEnabled,
       blockReplyPipeline,

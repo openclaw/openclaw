@@ -46,6 +46,7 @@ import type {
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
+  createOperatorFailureCopyDowngrader,
 } from "./agent-runner-failure-reply.js";
 import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import type { BlockReplyPipeline } from "./block-reply-pipeline.js";
@@ -375,6 +376,7 @@ export async function handleReplyAgentRunError(
       isError: true,
     });
   }
+  const downgradeFailureCopy = createOperatorFailureCopyDowngrader(sessionCtx, context.config);
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({
     err: error,
     config: context.config,
@@ -383,13 +385,15 @@ export async function handleReplyAgentRunError(
   });
   if (knownFailurePayload) {
     replyOperation.fail("run_failed", error);
-    return returnWithQueuedFollowupDrain(knownFailurePayload);
+    return returnWithQueuedFollowupDrain(downgradeFailureCopy(knownFailurePayload));
   }
   const visibleReplyDelivered = await resolveVisibleReplyDelivery();
   if ((visibleReplyDelivered || context.userTurnAccepted) && !replyOperation.abortSignal.aborted) {
     replyOperation.fail("run_failed", error);
     return returnWithQueuedFollowupDrain(
-      buildTerminalAgentRunFailureReplyPayload({ replyExpectation, visibleReplyDelivered }),
+      downgradeFailureCopy(
+        buildTerminalAgentRunFailureReplyPayload({ replyExpectation, visibleReplyDelivered }),
+      ),
     );
   }
   replyOperation.fail("run_failed", error);

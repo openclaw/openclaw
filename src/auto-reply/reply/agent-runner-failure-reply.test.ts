@@ -3,7 +3,10 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import {
+  AUTH_INVALID_TOKEN_USER_TEXT,
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { throwFallbackFailureSummary } from "../../agents/model-fallback-attempt.js";
 import {
@@ -20,6 +23,8 @@ import {
   setProfileCooldown,
 } from "../../agents/runtime-plan/auth-fixtures.test-support.js";
 import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/resolve-auth.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
@@ -28,7 +33,9 @@ import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
   buildPreflightCompactionFailureText,
+  downgradeOperatorFailureCopyText,
   resolveReplyFailureSummary,
+  shouldDowngradeOperatorFailureCopyForSender,
 } from "./agent-runner-failure-reply.js";
 
 const genericFailure = { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isGenericRunnerFailure: true };
@@ -482,4 +489,86 @@ it("keeps a single provider's own billing copy", () => {
       { failoverFacts, failureSummary },
     ).text,
   ).toBe(copy);
+});
+
+it.each([
+  [AUTH_INVALID_TOKEN_USER_TEXT, "Couldn't sign in to the AI service."],
+  [
+    "⚠️ Couldn't connect to OpenAI. Run `openclaw doctor --fix`, then try again. If it still fails, open Models in the OpenClaw app or run `openclaw configure`.",
+    "⚠️ Couldn't connect to OpenAI.",
+  ],
+  [
+    "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
+    "Couldn't connect securely to the AI service.",
+  ],
+  [
+    "⚠️ This model was not found. Choose another model in the OpenClaw app or run `openclaw configure`.",
+    "⚠️ This model was not found.",
+  ],
+  [
+    GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+    "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again.",
+  ],
+  [
+    "⚠️ The AI service is having trouble. Please try again in a moment.",
+    "⚠️ The AI service is having trouble. Please try again in a moment.",
+  ],
+  [
+    "Run `openclaw configure` to sign in.",
+    "⚠️ The AI service couldn't complete this request. Please try again later.",
+  ],
+])("downgrades operator failure copy to plain sender-safe text: %s", (text, expected) => {
+  expect(downgradeOperatorFailureCopyText(text)).toBe(expected);
+});
+
+const ownerCfg: OpenClawConfig = { commands: { ownerAllowFrom: ["telegram:111"] } };
+
+it.each([
+  {
+    name: "configured owners with a non-owner sender",
+    ctx: { Provider: "telegram", Surface: "telegram", ChatType: "direct", SenderId: "999" },
+    cfg: ownerCfg,
+    expected: true,
+  },
+  {
+    name: "configured owner sender",
+    ctx: { Provider: "telegram", Surface: "telegram", ChatType: "direct", SenderId: "111" },
+    cfg: ownerCfg,
+    expected: false,
+  },
+  {
+    name: "external sender without owner facts",
+    ctx: { Provider: "telegram", Surface: "telegram", ChatType: "direct", SenderId: "999" },
+    cfg: undefined,
+    expected: false,
+  },
+  {
+    name: "internal turn granted owner",
+    ctx: {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      TurnGrant: decideTurnGrant(["operator.admin"]),
+    },
+    cfg: undefined,
+    expected: false,
+  },
+  {
+    name: "internal turn without owner",
+    ctx: {
+      Provider: "webchat",
+      Surface: "webchat",
+      ChatType: "direct",
+      TurnGrant: decideTurnGrant([]),
+    },
+    cfg: undefined,
+    expected: true,
+  },
+] as Array<{
+  name: string;
+  ctx: TemplateContext;
+  cfg: OpenClawConfig | undefined;
+  expected: boolean;
+}>)("decides operator failure copy downgrade for $name", ({ ctx, cfg, expected }) => {
+  expect(shouldDowngradeOperatorFailureCopyForSender(ctx, cfg)).toBe(expected);
 });

@@ -27,6 +27,7 @@ import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-ex
 import {
   buildAuthProfileFailoverFailureText,
   buildExternalRunFailureReply,
+  createOperatorFailureCopyDowngrader,
   isNonDirectConversationContext,
   isVerboseFailureDetailEnabled,
   markAgentRunFailureReplyPayload,
@@ -62,6 +63,14 @@ export async function handleAgentExecutionError(params: {
 }): Promise<ErrorAction> {
   const turn = params.turn;
   const err = params.error;
+  // Provider failures reach channels through this handler's rejected outcome, which bypasses
+  // finalizeReplyAgentRun and its payload filter. Apply the sender audience rule here so every
+  // terminal failure copy, not only the settled and outer-catch paths, is downgraded.
+  // The persisted lifecycle notice keeps the operator diagnostic; only the delivered copy changes.
+  const downgradeDeliveredFailureCopy = createOperatorFailureCopyDowngrader(
+    turn.sessionCtx,
+    params.runtimeConfig,
+  );
   // A failed candidate leaves its backstop pending; settlement takes it before later work.
   // This keeps session-override failures from being mislabeled as model failures.
   const postCompactionModelFailure =
@@ -128,7 +137,7 @@ export async function handleAgentExecutionError(params: {
     });
     return {
       kind: "final",
-      payload: markAgentRunFailureReplyPayload(payload),
+      payload: downgradeDeliveredFailureCopy(markAgentRunFailureReplyPayload(payload)),
       postCompactionModelFailure,
     };
   };
@@ -163,7 +172,7 @@ export async function handleAgentExecutionError(params: {
   };
   const finalFailure = (text: string) => ({
     kind: "final" as const,
-    payload: markAgentRunFailureReplyPayload({ text }),
+    payload: downgradeDeliveredFailureCopy(markAgentRunFailureReplyPayload({ text })),
   });
   const replyOperationAbortAction = resolveReplyOperationAbortAction(err);
   if (replyOperationAbortAction) {

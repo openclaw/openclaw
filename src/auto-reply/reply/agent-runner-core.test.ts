@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from "vitest";
+import { FailoverError } from "../../agents/failover-error.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
@@ -73,6 +74,39 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  {
+    name: "non-owner sender",
+    senderId: "999",
+    expected: "⚠️ Couldn't sign in to the AI service.",
+  },
+  {
+    name: "owner sender",
+    senderId: "111",
+    expected:
+      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+  },
+])("downgrades operator failure copy for the $name", async ({ senderId, expected }) => {
+  const payload = await runError(
+    new FailoverError("401 Incorrect API key provided", {
+      reason: "auth",
+      provider: "openai",
+      model: "gpt-5.2",
+      status: 401,
+    }),
+    {
+      sessionCtx: {
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "direct",
+        SenderId: senderId,
+      },
+      config: { commands: { ownerAllowFrom: ["telegram:111"] } },
+    },
+  );
+  expect(payload).toMatchObject({ isError: true, text: expected });
+});
 
 it.each([
   { name: "string message topic", messageThreadId: "99", threadId: "99" },

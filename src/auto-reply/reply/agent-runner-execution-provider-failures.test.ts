@@ -291,26 +291,55 @@ describe("executeAgentTurn: provider failures", () => {
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
 
-  it("surfaces provider authentication failures in non-direct chats", async () => {
-    const rawError =
-      "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
-    const payload = await rejectedPayload(
-      new FailoverError("LLM request unauthorized.", {
-        reason: "auth",
-        provider: "openai",
-        model: "gpt-5.5",
-        status: 401,
-        rawError,
-      }),
-      0,
-    );
-    expect(payload).toMatchObject({
-      isError: true,
-      text: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
-    });
-    expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload.text).not.toContain(rawError);
-  });
+  it.each([
+    {
+      name: "a configured non-owner sender",
+      senderId: "999",
+      ownerAllowFrom: ["discord:111"],
+      expected: "⚠️ Couldn't sign in to the AI service.",
+    },
+    {
+      name: "a configured owner sender",
+      senderId: "111",
+      ownerAllowFrom: ["discord:111"],
+      expected: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
+    },
+    {
+      name: "a sender with no configured owner facts",
+      senderId: "999",
+      ownerAllowFrom: undefined,
+      expected: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
+    },
+  ] as const)(
+    "surfaces provider authentication failures to $name through the rejected execution path",
+    async ({ senderId, ownerAllowFrom, expected }) => {
+      const rawError =
+        "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
+      state.runEmbeddedAgentMock.mockRejectedValueOnce(
+        new FailoverError("LLM request unauthorized.", {
+          reason: "auth",
+          provider: "openai",
+          model: "gpt-5.5",
+          status: 401,
+          rawError,
+        }),
+      );
+      const payload = finalPayload(
+        await executeTestTurn({
+          followupRun: createFollowupRun({
+            config: ownerAllowFrom ? { commands: { ownerAllowFrom: [...ownerAllowFrom] } } : {},
+          }),
+          sessionCtx: {
+            ...createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+            SenderId: senderId,
+          } as TemplateContext,
+        }),
+      );
+      expect(payload).toMatchObject({ isError: true, text: expected });
+      expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
+      expect(payload.text).not.toContain(rawError);
+    },
+  );
 
   it("surfaces provider quota guidance for generic HTTP 429 failures before reply", async () => {
     const error = new Error(

@@ -9,11 +9,18 @@ import type { ReplyPayload } from "../types.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 
-function buildTestReplyPayloads({ payloads }: { payloads: ReplyPayload[] }) {
+function buildTestReplyPayloads({
+  payloads,
+  downgradeOperatorFailureCopy,
+}: {
+  payloads: ReplyPayload[];
+  downgradeOperatorFailureCopy?: boolean;
+}) {
   return buildReplyPayloads({
     blockStreamingEnabled: false,
     blockReplyPipeline: null,
     replyToMode: "off",
+    downgradeOperatorFailureCopy,
     payloads,
   });
 }
@@ -60,5 +67,44 @@ describe("tool failure reply delivery", () => {
         isError: true,
       }),
     ).toBeNull();
+  });
+});
+
+describe("non-operator failure copy downgrade", () => {
+  const authFailureText =
+    "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
+
+  it.each([
+    {
+      name: "error payload with operator CLI copy is downgraded",
+      payload: { text: authFailureText, isError: true },
+      downgradeOperatorFailureCopy: true,
+      expected: "Couldn't sign in to the AI service.",
+    },
+    {
+      name: "non-error payload keeps its text",
+      payload: { text: authFailureText },
+      downgradeOperatorFailureCopy: true,
+      expected: authFailureText,
+    },
+    {
+      name: "error payload without the flag keeps operator copy",
+      payload: { text: authFailureText, isError: true },
+      downgradeOperatorFailureCopy: undefined,
+      expected: authFailureText,
+    },
+    {
+      name: "rewritten socket failure copy is downgraded after the rewrite",
+      payload: { text: "fetch failed: socket connection was closed unexpectedly", isError: true },
+      downgradeOperatorFailureCopy: true,
+      expected:
+        "⚠️ Lost the connection to the AI service. Check the conversation before trying again.",
+    },
+  ])("$name", async ({ payload, downgradeOperatorFailureCopy, expected }) => {
+    const { replyPayloads } = await buildTestReplyPayloads({
+      payloads: [payload],
+      downgradeOperatorFailureCopy,
+    });
+    expect(replyPayloads).toEqual([expect.objectContaining({ text: expected })]);
   });
 });

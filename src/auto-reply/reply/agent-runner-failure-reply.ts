@@ -56,6 +56,7 @@ import {
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readCommandSenderAdmission } from "../../gateway/operator-admission.js";
 import {
   collectErrorGraphCandidates,
   formatErrorMessage,
@@ -65,6 +66,11 @@ import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js"
 import { isProviderRefusalNoticeText } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import {
+  isConfiguredCommandOwner,
+  resolveConfiguredCommandOwners,
+} from "../command-owner-facts.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
   copyReplyPayloadMetadata,
@@ -622,4 +628,72 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
       ? { presentation: externalRunFailureReply.presentation }
       : {}),
   });
+}
+
+const OPERATOR_FAILURE_COPY_CLI_RE = /`openclaw\s[^`]*`/u;
+const OPERATOR_FAILURE_COPY_GUIDANCE_RE = /`openclaw\s|OpenClaw app/u;
+const NON_OPERATOR_FAILURE_COPY_FALLBACK_TEXT =
+  "⚠️ The AI service couldn't complete this request. Please try again later.";
+
+/**
+ * Non-operator channel senders cannot run operator CLI commands or use the OpenClaw app,
+ * so failure copy that names them must be downgraded before delivery. Owner facts reuse
+ * command admission: configured owners, the internal turn grant, and ingress owner
+ * authority. Without any owner fact (no configured owners and no internal turn grant)
+ * the original copy is kept so single-user deployments do not regress.
+ */
+export function shouldDowngradeOperatorFailureCopyForSender(
+  ctx: TemplateContext,
+  cfg?: OpenClawConfig,
+): boolean {
+  const channel = ctx.Provider ?? ctx.Surface;
+  const owners = cfg
+    ? resolveConfiguredCommandOwners(cfg, { channel, accountId: ctx.AccountId })
+    : [];
+  const turn = isInternalMessageChannel(ctx.Provider) ? ctx.TurnGrant : undefined;
+  if (owners.length === 0 && !turn) {
+    return false;
+  }
+  if (
+    cfg &&
+    isConfiguredCommandOwner(cfg, {
+      channel,
+      accountId: ctx.AccountId,
+      senderId: ctx.SenderId,
+      senderE164: ctx.SenderE164,
+    })
+  ) {
+    return false;
+  }
+  return !readCommandSenderAdmission(ctx, [], []).grant.owner;
+}
+
+/** Drop whole sentences that tell the sender to run operator CLI commands or open the app. */
+export function downgradeOperatorFailureCopyText(text: string): string {
+  if (!OPERATOR_FAILURE_COPY_CLI_RE.test(text)) {
+    return text;
+  }
+  const downgraded = text
+    .split(/(?<=[.!?])\s+/u)
+    .filter((sentence) => !OPERATOR_FAILURE_COPY_GUIDANCE_RE.test(sentence))
+    .join(" ")
+    .trim();
+  return downgraded || NON_OPERATOR_FAILURE_COPY_FALLBACK_TEXT;
+}
+
+/** Binds the sender audience decision once; every failure boundary rewrites through it. */
+export function createOperatorFailureCopyDowngrader(
+  ctx: TemplateContext,
+  cfg?: OpenClawConfig,
+): (payload: ReplyPayload) => ReplyPayload {
+  if (!shouldDowngradeOperatorFailureCopyForSender(ctx, cfg)) {
+    return (payload) => payload;
+  }
+  return (payload) =>
+    payload.text
+      ? copyReplyPayloadMetadata(payload, {
+          ...payload,
+          text: downgradeOperatorFailureCopyText(payload.text),
+        })
+      : payload;
 }

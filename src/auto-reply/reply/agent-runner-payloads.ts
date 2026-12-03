@@ -20,6 +20,7 @@ import {
 } from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
+import { downgradeOperatorFailureCopyText } from "./agent-runner-failure-reply.js";
 import { createBlockReplyContentKey, type BlockReplyPipeline } from "./block-reply-pipeline.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -83,6 +84,8 @@ export async function buildReplyPayloads(params: {
   payloads: ReplyPayload[];
   /** Exact prompt bytes from this turn's finalized inbound owner. */
   conversationContext?: string;
+  /** Non-operator senders must not receive failure copy naming operator CLI commands. */
+  downgradeOperatorFailureCopy?: boolean;
   silentExpected?: boolean;
   blockStreamingEnabled: boolean;
   blockReplyPipeline: BlockReplyPipeline | null;
@@ -112,6 +115,9 @@ export async function buildReplyPayloads(params: {
     if (payload.isError && text && BUN_FETCH_SOCKET_ERROR_RE.test(text)) {
       text =
         "⚠️ Lost the connection to the AI service. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
+    }
+    if (params.downgradeOperatorFailureCopy && payload.isError && text) {
+      text = downgradeOperatorFailureCopyText(text);
     }
     if (text?.includes("HEARTBEAT_OK")) {
       const stripped = stripHeartbeatToken(text, { mode: "message" });
