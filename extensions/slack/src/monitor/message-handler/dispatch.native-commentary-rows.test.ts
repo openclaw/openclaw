@@ -6,6 +6,7 @@ import {
   expectStreamMessages,
   type NativeStreamCall,
   planTitlesOf,
+  rejectAppendAndRolloverStop,
   settle,
   taskRowsOf,
 } from "./dispatch.native-stream.test-support.js";
@@ -156,6 +157,26 @@ it("keeps every commentary row once when a turn writes more notes than the draft
 
   const rows = [...lastRowStates(expectStreamMessages(1)).values()];
   expect(rows.map((row) => row.title)).toEqual(notes);
+});
+
+it("shows the first commentary row on the continuation when Slack rejected it on the summary row", async () => {
+  const { checkpoint } = rejectAppendAndRolloverStop();
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    events: [
+      toolStart({ command: "pnpm build" }, { itemId: "tool-1" }),
+      settle,
+      { kind: "checkpoint", run: () => vi.advanceTimersByTimeAsync(2_000) },
+      checkpoint,
+      preamble("The build passed; running the tests next.", "p-1"),
+      settle,
+    ],
+  });
+
+  const messages = expectStreamMessages();
+  expect(messages.length).toBeGreaterThanOrEqual(2);
+  const later = taskUpdates(messages.slice(1)).map((chunk) => String(chunk.title));
+  expect(later).toContain("The build passed; running the tests next.");
 });
 
 it("keeps today's tool rows when toolProgress is explicitly true", async () => {

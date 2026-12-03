@@ -314,7 +314,9 @@ export function createSlackNativeProgressStream(params: {
     for (const id of plan.retiredTaskIds) {
       rolledTaskIds.add(id);
     }
-    if (summaryAliasTaskId) {
+    // The commentary row holding the summary row's id is on the message
+    // only when its closeout landed; otherwise the continuation shows it.
+    if (summaryAliasTaskId && !retire.chunksRejected) {
       rolledTaskIds.add(summaryAliasTaskId);
     }
     planSteps.retire((retire.chunksRejected ? retire.previous : retire.finished).tasks);
