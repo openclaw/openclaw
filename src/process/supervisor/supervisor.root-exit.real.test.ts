@@ -5,14 +5,13 @@ import { createProcessSupervisor } from "./supervisor.js";
 it.skipIf(process.platform === "win32").each([false, true])(
   "completes after the root exits while a background child retains stdio (service relay=%s)",
   async (serviceRelay) => {
-    vi.stubEnv("OPENCLAW_SERVICE_MARKER", "");
+    vi.stubEnv("OPENCLAW_SERVICE_MARKER", serviceRelay ? "openclaw" : "");
     const supervisor = createProcessSupervisor();
     const run = await supervisor.spawn({
       mode: "child",
       argv: ["sh", "-c", "sleep 30 & echo done"],
       boundRootExitDrain: true,
       stdinMode: "pipe-closed",
-      ...(serviceRelay ? { memoryLimitBytes: 1024 ** 3 } : {}),
     });
     const deadline = new AbortController();
     let extinct = false;
