@@ -45,6 +45,7 @@ const fixture = (count = 1): ScanResult => ({
   ontology: null,
   sources: [],
   issues: [],
+  verifiedOccurrenceExcerpts: new Map(),
   checkedAt: "",
 });
 const checked = (r: any) => {

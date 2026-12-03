@@ -10,6 +10,7 @@ import { GatewaySessionRowEvents } from "../api/gateway-session-row-events.ts";
 import type { SessionsListResult } from "../api/types.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
 import {
@@ -63,15 +64,27 @@ let provider: Awaited<ReturnType<typeof startProvider>>;
 async function startProvider() {
   const completion = createDeferred();
   const handlers = new Set<Promise<void>>();
+  const origin = performance.now();
+  const dispatchMs: Partial<
+    Record<"send" | "started" | "headers" | "body" | "waitEnded" | "closed", number>
+  > = {};
+  const mark = (phase: keyof typeof dispatchMs) => {
+    dispatchMs[phase] ??= Math.round(performance.now() - origin);
+  };
   let requests = 0;
   let stopping = false;
   const server = createServer((request, response) => {
     const handler = (async () => {
+      const isResponsesPost = request.method === "POST" && request.url === "/v1/responses";
+      if (isResponsesPost) {
+        mark("headers");
+      }
       await finished(request.resume());
-      if (request.method !== "POST" || request.url !== "/v1/responses") {
+      if (!isResponsesPost) {
         response.writeHead(404).end();
         return;
       }
+      mark("body");
       requests += 1;
       await completion.promise;
       if (stopping || response.destroyed) {
@@ -102,6 +115,8 @@ async function startProvider() {
     throw new Error("Provider did not bind a TCP port");
   }
   return {
+    dispatchMs,
+    mark,
     port: address.port,
     requests: () => requests,
     release() {
@@ -116,6 +131,8 @@ async function startProvider() {
       server.closeAllConnections();
       await Promise.all(handlers);
       await closed;
+      mark("closed");
+      console.info("[stop-finished-run] dispatchMs", JSON.stringify(dispatchMs));
     },
   };
 }
@@ -245,6 +262,7 @@ suite.define(() => {
         await suite.withPage(
           { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
           async ({ page }) => {
+            recordControlUiE2eFailureFacts(page, { dispatchMs: provider.dispatchMs });
             await page.addInitScript(() => {
               localStorage.setItem(
                 "openclaw:control-ui:community-invite:v2",
@@ -276,6 +294,7 @@ suite.define(() => {
                         "UNQUALIFIED: unexpected additional chat send or missing exact run identity",
                       );
                     }
+                    provider.mark("send");
                     runId = captured;
                     capturedSessionId = requestedSessionId;
                     knownRunIds.add(captured);
@@ -299,6 +318,13 @@ suite.define(() => {
                 const forwarded = projected ? JSON.stringify(frame) : message;
                 const request = frame.id ? pending.get(frame.id) : undefined;
                 if (frame.type === "res") {
+                  if (
+                    request?.method === "chat.send" &&
+                    frame.ok &&
+                    frame.payload?.status === "started"
+                  ) {
+                    provider.mark("started");
+                  }
                   received.push(frame);
                 }
                 if (shouldWithholdNotification(frame)) {
@@ -388,7 +414,11 @@ suite.define(() => {
             await expect
               .poll(() => received.find((frame) => frame.id === send.id), { timeout: 15_000 })
               .toMatchObject({ ok: true, payload: { runId, status: "started" } });
-            await expect.poll(() => provider.requests(), { timeout: 15_000 }).toBe(1);
+            try {
+              await expect.poll(() => provider.requests(), { timeout: 15_000 }).toBe(1);
+            } finally {
+              provider.mark("waitEnded");
+            }
             await expect.poll(browserState, { timeout: 15_000 }).toMatchObject({
               sessionKey,
               runId,

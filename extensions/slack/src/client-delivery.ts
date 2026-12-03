@@ -243,6 +243,7 @@ export async function postSlackMessageBestEffort(params: {
   text: string;
   threadTs?: string;
   replyBroadcast?: boolean;
+  sourceMarkdown?: string;
   identity?: SlackPostMessageIdentity;
   blocks?: (Block | KnownBlock)[];
   metadata?: MessageMetadata;
@@ -319,9 +320,16 @@ export async function postSlackMessageBestEffort(params: {
     }
   })();
   const timestamp = requireSlackPostMessageTimestamp(posted.response);
+  const acceptedText = posted.response.message?.text ?? basePayload.text;
   return {
     ...posted,
-    acceptedText: posted.response.message?.text ?? basePayload.text,
+    // Finals are Markdown. Use the source only when Slack accepted its exact rendering.
+    comparisonText:
+      params.replyBroadcast &&
+      params.sourceMarkdown !== undefined &&
+      acceptedText === basePayload.text
+        ? params.sourceMarkdown
+        : acceptedText,
     response: { ...posted.response, ts: timestamp },
   };
 }

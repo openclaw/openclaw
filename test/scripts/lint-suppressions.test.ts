@@ -2,10 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import {
-  collectLintDisableDirectives,
-  isMaxLinesRule,
-} from "../../scripts/check-max-lines-ratchet.mts";
+import { collectLintDisableDirectives } from "../../scripts/check-lint-disables.mts";
 import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
 import { expectNoReaddirSyncDuring } from "../../src/test-utils/fs-scan-assertions.js";
 import { listGitTrackedFiles, toRepoRelativePath } from "../../src/test-utils/repo-files.js";
@@ -28,8 +25,8 @@ type SuppressionEntry = {
 let productionCodeFilesCache: string[] | null = null;
 
 function collectFileSuppressions(file: string, source: string): SuppressionEntry[] {
-  return collectLintDisableDirectives(source, file, parser.parseSourceFile(file, source)).flatMap(
-    (rules) => rules.filter((rule) => !isMaxLinesRule(rule)).map((rule) => ({ file, rule })),
+  return collectLintDisableDirectives(source, parser.parseSourceFile(file, source)).flatMap(
+    (rules) => rules.map((rule) => ({ file, rule })),
   );
 }
 
@@ -113,8 +110,11 @@ describe("production lint suppressions", () => {
   });
 
   it.each([
-    ["/* oxlint-disable\nmax-lines, no-console\n-- TODO: split this file. */", ["no-console"]],
-    ["/* oxlint-disable eslint/max-lines, no-debugger */", ["no-debugger"]],
+    [
+      "/* oxlint-disable\nno-eval, no-console\n-- documented rationale */",
+      ["no-eval", "no-console"],
+    ],
+    ["/* oxlint-disable eslint/no-alert, no-debugger */", ["eslint/no-alert", "no-debugger"]],
     ["/* oxlint-disable - reason */", []],
   ] as const)("keeps companion rules visible in %s", (source, rules) => {
     const file = "src/example.ts";
