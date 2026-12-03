@@ -6,6 +6,7 @@ import {
   resolveProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import {
   resolveProviderFollowupFallbackRoute,
@@ -116,20 +117,31 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   const modelApi = params.modelApi ?? params.model?.api ?? undefined;
   const transport = params.resolvedTransport;
   const harness = params.harnessRuntime ?? params.harnessId ?? "openclaw";
-  const modelProfile = Object.hasOwn(params, "modelProfile")
-    ? params.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.provider,
-        canonicalModelId: params.modelId,
-        wireModelId: params.model?.id,
-        runtime: harness === "openclaw" ? "embedded" : harness,
-        task: "chat",
-      });
   const toolPlanningMetadataSnapshot = resolvePreparedMetadataSnapshot(params);
   const preparedPlanning = toolPlanningMetadataSnapshot
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
+  const profilePolicy =
+    Object.hasOwn(params, "modelProfile") && params.modelProfile === undefined
+      ? undefined
+      : resolveProviderModelProfilePolicy({
+          provider: params.provider,
+          runtimeHandle: providerRuntimeHandleForPlugins,
+        });
+  const modelProfile = Object.hasOwn(params, "modelProfile")
+    ? params.modelProfile
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.provider,
+          canonicalModelId: params.modelId,
+          wireModelId: params.model?.id,
+          runtime: harness === "openclaw" ? "embedded" : harness,
+          task: "chat",
+        },
+        undefined,
+        profilePolicy,
+      );
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -201,6 +213,8 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       model: asProviderRuntimeModel(overrides.model) ?? model,
       resolvedTransport: overrides.resolvedTransport ?? transport,
       providerRuntimeHandle: providerRuntimeHandleForPlugins,
+      modelProfile,
+      profilePolicy,
       auth: auth.selectedAuthMode
         ? { mode: auth.selectedAuthMode, authFlow: auth.selectedAuthFlow }
         : undefined,
