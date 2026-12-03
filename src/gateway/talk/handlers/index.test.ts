@@ -141,7 +141,9 @@ const mocks = vi.hoisted(() => ({
   resolveClientVoiceAgentSessionId: vi
     .fn<() => Promise<string | undefined>>()
     .mockResolvedValue("session-main"),
-  assertClientVoiceSessionOpen: vi.fn(),
+  assertClientVoiceSessionOpen: vi.fn<
+    typeof import("../../../talk/client-voice-session-read.js").assertClientVoiceSessionOpen
+  >(async () => "client"),
   registerClientVoiceConsultRun: vi.fn(
     ({ onRegistered }: { onRegistered?: (release: () => void) => void }) => {
       const release = () => {};
@@ -1892,7 +1894,7 @@ describe("talk.client.toolCall handler", () => {
         return respond;
       };
       await mocks.assertClientVoiceSessionOpen.withImplementation(
-        ({ voiceSessionId }: { voiceSessionId: string }) => {
+        async ({ voiceSessionId }) => {
           if (voiceSessionId !== rejectedVoiceSessionId) {
             return "client";
           }
@@ -2760,7 +2762,7 @@ describe("talk.client.create handler", () => {
       name: "direct tools",
       params: { sessionKey: "main" },
       config: realtimeConfig({ brain: "direct-tools" }),
-      message: 'talk.client.create only supports brain="agent-consult"',
+      message: 'talk.client.create requires brain="agent-consult" or "none"',
     },
   ])("rejects unsupported browser launch: $name", async ({ params, config, message }) => {
     const respond = await invokeTalkHandler("talk.client.create", { params, config });

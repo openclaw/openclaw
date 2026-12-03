@@ -55,7 +55,7 @@ export function createTalkRunCancel(params: {
 }
 
 export function createTalkRealtimeRunControlOwner(params: {
-  controlSource?: "delegation" | "transcript";
+  controlSource?: "none" | "delegation" | "transcript";
   supportsToolCalls?: boolean;
   hasActiveRun: () => boolean;
   prepare: (args: unknown) => () => Promise<RealtimeVoiceAgentControlResult>;
@@ -147,7 +147,8 @@ export function createTalkRealtimeRunControlOwner(params: {
     enqueue,
     handleDelegationInput: params.controlSource === "delegation" ? handleInput : undefined,
     handleSpoken: (text: string, ready?: () => Promise<void>): boolean =>
-      params.controlSource !== "delegation" && handleInput(text, params.speak, ready) === "control",
+      (params.controlSource ?? "transcript") === "transcript" &&
+      handleInput(text, params.speak, ready) === "control",
     close: () => {
       queue.seal();
       return queue.flush();
