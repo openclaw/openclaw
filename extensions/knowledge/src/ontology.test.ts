@@ -382,10 +382,20 @@ it("loads the bundled vocabulary from a hardlinked package file", async () => {
   const previous = pluginFilesLocation();
   await mkdir(path.join(root, "ontologies"));
   await sourceWrite(root, "store-entry", manifest("installed"));
-  await link(path.join(root, "store-entry"), path.join(root, "ontologies/knowledge-default.yaml"));
+  const bundled = path.join(root, "ontologies/knowledge-default.yaml");
+  await link(path.join(root, "store-entry"), bundled);
   try {
     usePluginFilesLocation({ ...previous, root });
     expect((await vault.scan()).ontology?.name).toBe("installed");
+    await rm(bundled);
+    await symlink(path.join(root, "store-entry"), bundled);
+    const scan = await vault.scan();
+    expect(scan.ontology).toBeNull();
+    expect(scan.issues).toContainEqual({
+      path: "bundled:knowledge-default.yaml",
+      code: "invalid-ontology",
+      message: expect.stringContaining("symlink"),
+    });
   } finally {
     usePluginFilesLocation(previous);
   }
