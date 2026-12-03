@@ -34,6 +34,8 @@ it("names every provider a bundled plugin declares", () => {
         ...(manifest.cliBackends ?? []),
         ...Object.keys(manifest.modelCatalog?.providers ?? {}),
         ...(manifest.contracts?.decisionProviders ?? []),
+        ...(manifest.contracts?.mediaUnderstandingProviders ?? []),
+        ...(manifest.contracts?.realtimeTranscriptionProviders ?? []),
       ]),
     ]
       .filter(

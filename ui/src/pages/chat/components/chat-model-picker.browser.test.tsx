@@ -718,8 +718,8 @@ it("moves a provider to the destination of a native drag", async () => {
   const { open } = mountPicker();
   await open();
   const tabs = page.getByRole("tab");
-  await page.getByRole("tab", { name: "Other" }).dropTo(page.getByRole("tab", { name: "Example" }));
-  await expect.element(tabs.first()).toHaveAccessibleName("Other");
+  await page.getByRole("tab", { name: "other" }).dropTo(page.getByRole("tab", { name: "example" }));
+  await expect.element(tabs.first()).toHaveAccessibleName("other");
 });
 
 it.each(["cancel", "drop"])(

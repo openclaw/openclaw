@@ -27,6 +27,8 @@ try {
         ...(manifest.cliBackends ?? []),
         ...Object.keys(manifest.modelCatalog?.providers ?? {}),
         ...(manifest.contracts?.decisionProviders ?? []),
+        ...(manifest.contracts?.mediaUnderstandingProviders ?? []),
+        ...(manifest.contracts?.realtimeTranscriptionProviders ?? []),
       ].map((id: string) => id.trim().toLowerCase()),
     );
     for (const [rawId, name] of Object.entries(manifest.providerNames ?? {})) {

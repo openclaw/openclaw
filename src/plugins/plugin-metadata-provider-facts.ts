@@ -176,6 +176,8 @@ export function buildPluginMetadataProviderFacts(
         ...plugin.cliBackends,
         ...Object.keys(plugin.modelCatalog?.providers ?? {}),
         ...(plugin.contracts?.decisionProviders ?? []),
+        ...(plugin.contracts?.mediaUnderstandingProviders ?? []),
+        ...(plugin.contracts?.realtimeTranscriptionProviders ?? []),
       ].map(normalizeProviderId),
     );
     for (const [rawProvider, name] of Object.entries(plugin.providerNames ?? {})) {
