@@ -30,6 +30,7 @@ import { persistInlineAuthFailure } from "./inline-usage.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
+import { serializeAuthProfileCredential } from "./persisted-credential.js";
 import { preparePersonalAuthProfileUsage } from "./personal-usage.js";
 import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
@@ -126,10 +127,11 @@ export function prepareAuthProfileModelProbe(params: {
   const { store, profileId, modelId, agentDir } = params;
   const stats = store.usageStats?.[profileId];
   const recovered = projectVerifiedModelCooldownRecovery(stats, modelId);
-  if (!recovered || !stats) {
+  const profile = store.profiles[profileId];
+  if (!recovered || !stats || !profile) {
     return { authStore: store };
   }
-  const credential = store.profiles[profileId];
+  const credential = serializeAuthProfileCredential(profile);
   return {
     authStore: { ...store, usageStats: { ...store.usageStats, [profileId]: recovered } },
     async settle() {

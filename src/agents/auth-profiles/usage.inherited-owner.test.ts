@@ -210,16 +210,36 @@ describe("inherited auth-profile usage persistence", () => {
       rateLimitReset: { model: "checked", at: until },
     };
     const usageStats = { [PRIMARY_ID]: { ...cooldown, ...history }, [BACKUP_ID]: cooldown };
-    writeMainStore({ ...createMainStore(), usageStats });
+    // The persisted SecretRef contains no bearer; the Gateway snapshot materializes it for the request.
+    const token = {
+      type: "token",
+      provider: "openai",
+      tokenRef: { source: "env", provider: "default", id: "FIXTURE_TOKEN" },
+    } as const;
+    const store = createMainStore();
+    store.profiles[PRIMARY_ID] = token;
+    writeMainStore({ ...store, usageStats });
+    const runtime = ensureAuthProfileStore(childAgentDir);
+    runtime.profiles[PRIMARY_ID] = { ...token, token: "synthetic-resolved-value" };
     const probe = prepareAuthProfileModelProbe({
-      store: ensureAuthProfileStore(childAgentDir),
+      store: runtime,
       agentDir: childAgentDir,
       profileId: PRIMARY_ID,
       modelId: "checked",
     });
     expect(probe.authStore.usageStats?.[PRIMARY_ID]).toEqual(history);
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
+    const replaced = { ...token, tokenRef: { ...token.tokenRef, id: "REPLACEMENT_TOKEN" } };
+    writeMainStore({
+      ...store,
+      profiles: { ...store.profiles, [PRIMARY_ID]: replaced },
+      usageStats,
+    });
+    await expect(probe.settle?.()).rejects.toThrow("changed during the check");
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
+    writeMainStore({ ...store, usageStats });
     await probe.settle?.();
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.profiles[PRIMARY_ID]).toEqual(token);
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual({
       [PRIMARY_ID]: history,
       [BACKUP_ID]: cooldown,
