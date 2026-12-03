@@ -848,21 +848,37 @@ it.each([
 });
 
 it.each([
-  { groupPolicy: "allowlist", channels: { "*": {}, "#hr-private": { enabled: false } } },
-  { groupPolicy: "open", channels: { "#hr-private": { enabled: false } } },
-])(
-  "refuses reads of a channel disabled by a resolved name key under $groupPolicy",
-  async (overrides) => {
-    cfg = slackConfig(overrides);
-    setSlackChannelPolicyBindings("default", new Map([["#hr-private", "C0HRPRIV001"]]));
-    for (const channelId of ["C0HRPRIV001", "c0hrpriv001"]) {
-      await expect(act({ action: "readMessages", channelId }, trustedContext)).rejects.toThrow(
-        "Slack read target channel is not allowed.",
-      );
-    }
-    expect(readSlackMessages).not.toHaveBeenCalled();
+  {
+    name: "a name key under a wildcard",
+    overrides: {
+      groupPolicy: "allowlist",
+      channels: { "*": {}, "#hr-private": { enabled: false } },
+    },
   },
-);
+  {
+    name: "a name key under open policy",
+    overrides: { groupPolicy: "open", channels: { "#hr-private": { enabled: false } } },
+  },
+  {
+    name: "a lowercase ID key listed after an allowing name key",
+    overrides: {
+      groupPolicy: "allowlist",
+      channels: { "#hr-private": { enabled: true }, c0hrpriv001: { enabled: false } },
+    },
+  },
+])("refuses reads of a channel disabled by $name", async ({ overrides }) => {
+  cfg = slackConfig(overrides);
+  const bindings = Object.keys(overrides.channels)
+    .filter((key) => key !== "*")
+    .map((key): [string, string] => [key, "C0HRPRIV001"]);
+  setSlackChannelPolicyBindings("default", new Map(bindings));
+  for (const channelId of ["C0HRPRIV001", "c0hrpriv001"]) {
+    await expect(act({ action: "readMessages", channelId }, trustedContext)).rejects.toThrow(
+      "Slack read target channel is not allowed.",
+    );
+  }
+  expect(readSlackMessages).not.toHaveBeenCalled();
+});
 
 it("admits a channel through a resolved name key only while that key is configured", async () => {
   readSlackMessages.mockResolvedValueOnce({ messages: [], hasMore: false });

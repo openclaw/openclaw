@@ -27,8 +27,9 @@ export function getSlackChannelPolicyKeys(accountId: string, channelId?: string 
 }
 
 /**
- * Effective channel entries: each resolved name key is merged under its channel ID.
- * The channel-ID entry wins field by field, then bound keys in config order.
+ * Effective channel entries: each resolved key is merged under its channel ID.
+ * Keys spelling the ID itself (any case, `channel:`/`slack:` prefix) win field by field over
+ * name keys, whatever the config order; name keys then apply in config order.
  */
 export function mergeSlackBoundChannelEntries<T extends object>(
   channels: Record<string, T> | undefined,
@@ -37,14 +38,21 @@ export function mergeSlackBoundChannelEntries<T extends object>(
   if (!channels) {
     return channels;
   }
+  // Stable sort: ID keys first, so the first entry merged for a channel has precedence.
+  const ordered = [...(bindings ?? [])]
+    .map(([key, id]) => {
+      const channelId = id.toUpperCase();
+      const idKey = key.replace(/^(slack:|channel:)/i, "").toUpperCase() === channelId;
+      return { key, channelId, idKey };
+    })
+    .toSorted((a, b) => Number(b.idKey) - Number(a.idKey));
   let merged = channels;
-  for (const [key, id] of bindings ?? []) {
+  for (const { key, channelId } of ordered) {
     // A binding whose key left the config must not create an empty, allowing entry.
     if (!Object.hasOwn(channels, key)) {
       continue;
     }
     merged = merged === channels ? { ...channels } : merged;
-    const channelId = id.toUpperCase();
     merged[channelId] = Object.assign({}, channels[key], merged[channelId]);
   }
   return merged;
