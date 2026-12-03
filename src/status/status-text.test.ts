@@ -5,6 +5,9 @@ import {
   completePromptCacheObservation,
 } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { prepareProviderPrompt } from "../agents/embedded-agent-runner/provider-prompt-serialization.js";
+import * as profileSelection from "../agents/model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
+import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
 import * as preparedCatalog from "../agents/prepared-model-catalog.js";
@@ -38,6 +41,10 @@ import * as transcriptTail from "../gateway/session-transcript-readers.js";
 import * as transcriptUsage from "../gateway/session-transcript-usage.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import * as providerPolicySurface from "../plugins/provider-policy-surface.js";
+import {
+  PREPARED_THINKING_POLICY,
+  type PreparedThinkingPolicy,
+} from "../plugins/provider-thinking-catalog.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -206,6 +213,59 @@ describe("prepared status", () => {
       expect(result.text).not.toMatch(/text (low|medium|high)/);
     }
   });
+
+  it.each([
+    [false, undefined, false, "high"],
+    [false, undefined, true, "medium"],
+    [undefined, undefined, false, "medium"],
+    [false, "low", true, "low"],
+  ] as const)(
+    "projects effective profile thinking for derived status (%s, %s, %s)",
+    async (thinkingExplicit, configured, disablesHigh, expected) => {
+      const provider = "fixture-provider";
+      const model = "fixture-model";
+      const catalogCanonicalModelId = "fixture-backing";
+      const owner: PreparedThinkingPolicy = {
+        resolve: (context) => ({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+          requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const row = {
+        provider,
+        id: model,
+        name: "Fixture",
+        reasoning: true,
+        params: { canonicalModelId: catalogCanonicalModelId },
+        thinkingLevelMap: disablesHigh ? { high: null } : undefined,
+        [PREPARED_THINKING_POLICY]: owner,
+      };
+      vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockReturnValue(true);
+      const prepare = vi.spyOn(profileSelection, "prepareCandidateModelProfile").mockReturnValue(
+        prepareThinkingProfileFixture({
+          provider,
+          modelId: model,
+          wireModelId: model,
+          catalogCanonicalModelId,
+          level: "high",
+        }),
+      );
+      const result = await prepared({
+        provider,
+        model,
+        thinkingCatalog: [row],
+        thinkingExplicit,
+        cfg:
+          configured === undefined ? {} : { agents: { defaults: { thinkingDefault: configured } } },
+        resolvedThinkLevel: configured ?? "medium",
+      });
+      expect(result.text).toContain(`think ${expected}`);
+      expect(prepare).toHaveBeenCalledTimes(
+        thinkingExplicit === false && configured === undefined ? 1 : 0,
+      );
+    },
+  );
 
   it("bounds catalog identity work per status reply and renews changed provider policies", async () => {
     const entries = Array.from({ length: 24 }, (_, index) => ({

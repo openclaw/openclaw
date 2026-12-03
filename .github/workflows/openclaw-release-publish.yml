@@ -563,7 +563,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_SHA: ${{ steps.ref.outputs.sha }}
-        run: node .release-validation-tooling/scripts/check-release-notes-range.mts "$RELEASE_TAG" "$RELEASE_SHA" "$GITHUB_REPOSITORY"
+        run: node .release-validation-tooling/scripts/check-release-notes-range.mts "$RELEASE_TAG" "$RELEASE_SHA" "$GITHUB_REPOSITORY" .release-validation-tooling
 
       - name: Acquire authenticated publication manifest
         if: ${{ inputs.release_evidence_mode == 'full-release-validation' && (inputs.publish_openclaw_npm || inputs.plugin_publish_scope == 'all-publishable' || inputs.preflight_run_id != '' || inputs.full_release_validation_run_id != '') }}
@@ -945,7 +945,7 @@ jobs:
           fi
           if [[ "$PUBLISH_OPENCLAW_NPM" == true && "$RELEASE_NPM_DIST_TAG" == latest ]]; then
             node .release-validation-tooling/scripts/check-release-stable-carry.mts \
-              "$RUNNER_TEMP/full-release-validation-manifest/full-release-validation-manifest.json" "$RELEASE_TAG" "$EXPECTED_SHA" "$current_selector_ref"
+              "$RUNNER_TEMP/full-release-validation-manifest/full-release-validation-manifest.json" "$RELEASE_TAG" "$EXPECTED_SHA" "$current_selector_ref" "$GITHUB_WORKSPACE" .release-validation-tooling
           fi
           extended_stable_preflight=false
           expected_extended_stable_branch=""

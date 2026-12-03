@@ -406,24 +406,19 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
   });
 
   describe("delivery instruction", () => {
-    it("composes unattended guidance after the safe external-hook wrapper", async () => {
+    it("composes unattended guidance after the framed external-hook content", async () => {
       h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
-      h.buildSafeExternalPromptMock.mockReturnValue("<safe-external>wrapped hook</safe-external>");
       await runCronIsolatedAgentTurn({
         ...makeParams(makeJob({ mode: "none" }, { externalContentSource: "webhook" })),
         sessionKey: "hook:webhook:message-tool-policy",
       });
       const prompt = runPrompt(embedded());
-      expect(prompt).toContain("<safe-external>wrapped hook</safe-external>");
-      expect(prompt).toContain("This is an unattended scheduled run.");
-      expect(prompt.indexOf("<safe-external>")).toBeLessThan(
-        prompt.indexOf("This is an unattended scheduled run"),
-      );
+      const frameEnd = prompt.indexOf("<<<END_EXTERNAL_UNTRUSTED_CONTENT");
+      expect(prompt).toContain("Source: Webhook\nTask: Message Tool Policy\n---\nsend a message\n");
+      expect(frameEnd).toBeGreaterThan(prompt.indexOf("send a message"));
+      expect(frameEnd).toBeLessThan(prompt.indexOf("This is an unattended scheduled run"));
       expect(prompt).not.toContain("If this job is no longer needed");
       expect(prompt).not.toContain("the job's instructions win");
-      expect(h.buildSafeExternalPromptMock).toHaveBeenCalledWith(
-        expect.objectContaining({ content: "send a message", jobName: "Message Tool Policy" }),
-      );
     });
 
     it("wraps injection-shaped delivery targets as untrusted prompt data", async () => {

@@ -11,7 +11,7 @@ import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version
 import { findTypecheckInertSources } from "./lib/typecheck-inert.mts";
 import { MACOS_INFO_PLIST, stampMacosInfoPlist } from "./release-version.ts";
 import {
-  loadReleaseNotesForTag,
+  loadPublicationReleaseNotes,
   parseContributionRecordProvenance,
 } from "./render-github-release-notes.mts";
 
@@ -20,7 +20,8 @@ export function checkFinalReleaseNotes({
   repository,
   tag,
   targetSha,
-}: Record<"rootDir" | "repository" | "tag" | "targetSha", string>) {
+  toolingRoot,
+}: Record<"rootDir" | "repository" | "tag" | "targetSha", string> & { toolingRoot?: string }) {
   const release = parseReleaseVersion(tag.slice(1));
   if (!release) {
     throw new Error("Invalid release tag: " + tag);
@@ -28,7 +29,7 @@ export function checkFinalReleaseNotes({
   if (classifyReleaseTrain(release) !== "stable") {
     return;
   }
-  const notes = loadReleaseNotesForTag({ rootDir, ref: targetSha, tag });
+  const notes = loadPublicationReleaseNotes({ rootDir, targetSha, tag, toolingRoot });
   const record = notes.record ?? notes.section;
   const recordedTarget = parseContributionRecordProvenance(record)?.target;
   if (
@@ -222,9 +223,9 @@ export function checkFinalReleaseNotes({
 }
 
 if (import.meta.main) {
-  const [tag, targetSha, repository] = process.argv.slice(2);
+  const [tag, targetSha, repository, toolingRoot] = process.argv.slice(2);
   if (!tag || !targetSha || !repository) {
     throw new Error("Expected tag, release SHA and repository.");
   }
-  checkFinalReleaseNotes({ rootDir: process.cwd(), tag, targetSha, repository });
+  checkFinalReleaseNotes({ rootDir: process.cwd(), tag, targetSha, repository, toolingRoot });
 }
