@@ -21,6 +21,41 @@ import { createRpcSourceForTest, claimRpcSourceForTest } from "./test-helpers.rp
 
 afterEach(() => vi.useRealTimers());
 
+it("references only the streamed native occurrence when a steer reloads history", () => {
+  const runId = "active";
+  const text = "Same answer.";
+  const state = createChatRunState();
+  state.updateBuffer(runId, { itemId: runId, text });
+  state.resolveBuffer(runId);
+  state.recordProgressEvent(runId, {
+    runId,
+    seq: 1,
+    ts: 1,
+    stream: "assistant",
+    data: { nativeReplyId: "native-1", cliSessionId: "session", nativeReplyEnd: text.length },
+  });
+  state.updateBuffer(runId, { itemId: runId, text: text + "\n\n" + text });
+  const row = (externalId: string) => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content: [{ type: "text", text }],
+    __openclaw: { externalId, cliSessionId: "session", importedFrom: "claude-cli" },
+  });
+  const project = (messages: unknown[]) =>
+    boundInFlightRunSnapshotForChatHistory({
+      snapshot: projectInFlightRunSnapshot({ chatRunState: state, runId }),
+      messages,
+      maxBytes: 4096,
+    });
+  const earlier = row("other");
+  const steer = { role: "user", __openclaw: { steerTargetRunId: runId } };
+  expect(project([earlier, row("native-1"), steer])).toMatchObject({
+    textFromMessage: 1,
+    text: "\n\n" + text,
+  });
+  expect(project([earlier, steer])?.text).toBe(text + "\n\n" + text);
+});
+
 it.each([2, 50])("keeps the newest %i progress events with bounded serialization", (retained) => {
   let progress: ReturnType<typeof updateChatRunProgressSnapshot>;
   for (let index = 0; index < 50; index++) {

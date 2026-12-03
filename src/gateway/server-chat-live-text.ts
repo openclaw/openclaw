@@ -236,6 +236,12 @@ export function prepareAgentWirePayload(
       };
     }
   }
+  if (event.stream === "assistant" && typeof event.data.nativeReplyId === "string") {
+    const buffer = state.resolveBuffer(clientRunId);
+    if (!buffer.suppress && buffer.text) {
+      payload = { ...payload, data: { ...payload.data, nativeReplyEnd: buffer.text.length } };
+    }
+  }
   if (event.stream === "tool" && event.data.phase === "start" && event.data.followsAssistantText) {
     const { followsAssistantText: _, ...data } = event.data;
     const buffer = state.resolveBuffer(clientRunId);

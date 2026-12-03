@@ -240,6 +240,7 @@ export async function executeCliProcess(params: {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
         },
+        onNativeReplyStreamed: params.events.emitCliNativeReplyStreamed,
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {

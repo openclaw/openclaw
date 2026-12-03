@@ -18,6 +18,7 @@ import {
 import { peekAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import type {
   CliCompactionDelta,
+  CliNativeReply,
   CliOutput,
   CliStreamingDelta,
   CliThinkingDelta,
@@ -660,6 +661,11 @@ export function createCliEventHandlers(params: {
     emitCliCommentaryText,
     emitCliAssistantDelta,
     emitCliCompletedReply,
+    emitCliNativeReplyStreamed: ({ externalId, cliSessionId }: CliNativeReply) => {
+      if (!params.toolTracking.shouldSuppressAssistantOutput()) {
+        emitLiveEvent("assistant", () => ({ nativeReplyId: externalId, cliSessionId }));
+      }
+    },
     emitCliThinkingDelta,
     emitCliThinkingProgress,
     hasObservedCliActivity: () => observedCliActivity,
