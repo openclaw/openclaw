@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayClient } from "../gateway/client.js";
@@ -153,10 +154,12 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         throw new Error("Gateway history could not confirm the replay window");
       }
     } else {
-      // Some display sources offer a page cursor but no delta stream.
+      // Without a delta stream, recheck the page anchor or the complete page itself.
       const tail = await readPage();
+      const samePage =
+        pages.length === 1 && !tail.hasMore && isDeepStrictEqual(first.messages, tail.messages);
       if (
-        !first.olderCursor ||
+        (!first.olderCursor && !samePage) ||
         tail.olderCursor !== first.olderCursor ||
         tail.totalMessages !== first.totalMessages
       ) {
