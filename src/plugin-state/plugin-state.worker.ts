@@ -45,13 +45,13 @@ import {
   consumePluginStateEntry,
   deletePluginStateEntryIfEqual,
   registerPluginStateEntryIfAbsent,
-  replacePluginStateNamespace,
 } from "./plugin-state-store.mutations.js";
 import {
   listPluginStateEntries,
   listPluginStateEntriesInKeyRange,
   lookupPluginStateEntries,
 } from "./plugin-state-store.reads.js";
+import { replacePluginStateNamespace } from "./plugin-state-store.replacement.worker.js";
 import { registerPluginStateEntry } from "./plugin-state-store.retention.js";
 import type {
   PluginStateOperationDefinitions,

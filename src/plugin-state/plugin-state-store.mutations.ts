@@ -24,27 +24,9 @@ import {
 import {
   assertCanInsertPluginStateEntry,
   enforcePostRegisterLimits,
-  readPluginStateRetention,
-  registerPluginStateEntry,
   type PluginStateRegisterEntryParams,
 } from "./plugin-state-store.retention.js";
 import { prepareRegisterParams } from "./plugin-state-store.validation.js";
-import type { PluginStateWorkerRequests } from "./plugin-state-worker-contract.js";
-
-/** Replaces one prepared namespace inside its caller's shared-state transaction. */
-export function replacePluginStateNamespace(
-  store: PluginStateDatabase,
-  input: PluginStateWorkerRequests["pluginState.replace"]["input"],
-): void {
-  clearPluginStateNamespace(store.db, input);
-  if (input.entries.length === 0) {
-    return;
-  }
-  const retention = readPluginStateRetention(store.db, { ...input, now: Date.now() });
-  for (const entry of input.entries) {
-    registerPluginStateEntry(store, { ...input, ...entry }, retention);
-  }
-}
 
 /** The executing worker owns the transaction containing this exact native binding predicate. */
 export function deletePluginStateNativeBinding(

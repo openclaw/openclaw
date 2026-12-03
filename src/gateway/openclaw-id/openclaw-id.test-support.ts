@@ -30,7 +30,8 @@ import { serializePluginStoreJson } from "../../plugin-state/plugin-store-valida
 import { createOpenClawIdAuthority } from "./authority.js";
 import type { LinkCommit } from "./authority.js";
 import type { StoredClaw } from "./claw-store.js";
-import type { OpenClawIdMemberProfiles, PreparedMemberRole } from "./member-profiles.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
+import type { OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
 
 export const TEST_K_SRV = formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;

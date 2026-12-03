@@ -50,11 +50,8 @@ import {
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
-import {
-  createCanonicalMemberProfiles,
-  type OpenClawIdMemberProfiles,
-  type PreparedMemberRole,
-} from "./member-profiles.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
+import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
   assertMemberRoleDefined,

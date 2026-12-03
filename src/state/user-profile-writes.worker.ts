@@ -20,7 +20,7 @@ import {
 } from "../plugin-state/plugin-state-publication.js";
 import { preparePluginStateReceiptInput } from "../plugin-state/plugin-state-receipt-input.js";
 import { wrapPluginStateError } from "../plugin-state/plugin-state-store.database.js";
-import { replacePluginStateNamespace } from "../plugin-state/plugin-state-store.mutations.js";
+import { replacePluginStateNamespace } from "../plugin-state/plugin-state-store.replacement.worker.js";
 import type { PluginStateWorkerRequests } from "../plugin-state/plugin-state-worker-contract.js";
 import {
   MAX_USER_PROFILE_AVATAR_BYTES,

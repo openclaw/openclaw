@@ -1,11 +1,8 @@
 // Public recovery-use history is committed with admission, never with an unverified mailbox hint.
 import { fingerprint } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
-import {
-  retainMemberProfiles,
-  type OpenClawIdMemberProfiles,
-  type PreparedMemberRole,
-} from "./member-profiles.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
+import { retainMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
 import { describeMemberDevices } from "./membership-views.js";
 

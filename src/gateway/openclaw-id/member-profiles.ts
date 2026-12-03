@@ -1,10 +1,6 @@
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { linkCanonicalOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.js";
-import type {
-  OpenClawIdProfileRoleAssignment,
-  UserProfileRoleChange,
-} from "../../state/user-profile-writes.js";
 import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   invalidateOperatorRolePolicy,
@@ -13,6 +9,7 @@ import {
 } from "../operator-role-policy.js";
 // Member display belongs to the Gateway's canonical profile owner, not expiring invitations.
 import type { StoredClaw } from "./claw-store.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 
 /** Display-only facts; none of these fields grant access or create an email alias. */
 type MemberProfileDisplay = {
@@ -20,14 +17,6 @@ type MemberProfileDisplay = {
   displayName: string | null;
   email: string | null;
   effectiveRole?: string;
-};
-
-export type PreparedMemberRole = {
-  assignment: OpenClawIdProfileRoleAssignment;
-  assertCurrent: () => void;
-  onCommitted: (profileId: string) => void;
-  onRoleChanged: (change: UserProfileRoleChange) => void;
-  settle: () => Promise<void>;
 };
 
 /** The existing profile owner, injectable alongside the claw store in isolated authority tests. */
