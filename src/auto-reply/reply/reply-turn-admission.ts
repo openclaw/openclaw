@@ -7,6 +7,7 @@ import { loadSessionEntryForAdmission } from "../../config/sessions/session-acce
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
@@ -303,6 +304,13 @@ export async function admitReplyTurn(
                 signal.throwIfAborted();
                 assertCurrent();
                 const currentEntry = current.entry;
+                admitOperatorSessionTarget(params.operatorAuthority, {
+                  agentId:
+                    params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
+                  sessionKey: params.sessionKey,
+                  sessionId: currentEntry?.sessionId,
+                  sandbox: currentEntry?.sandbox,
+                });
                 admittedSessionEntry = currentEntry;
                 if (expectedSessionId && !currentEntry) {
                   rejectSessionChange(
@@ -357,6 +365,10 @@ export async function admitReplyTurn(
             throw new ReplyOperationChangedDuringAdmissionError();
           }
           if (!storePath) {
+            admitOperatorSessionTarget(params.operatorAuthority, {
+              agentId: params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
+              sessionKey: params.sessionKey,
+            });
             params.captureRunSelection?.();
           }
           if (params.adoptOperation) {

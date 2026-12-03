@@ -22,6 +22,7 @@ import {
   prepareCommandOwnerAuthority,
 } from "../auto-reply/command-owner-facts.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import {
@@ -88,6 +89,32 @@ export type OperatorAdmissionContext = Pick<
   | "resolveGatewayContext"
   | "sharedGatewaySessionGenerationState"
 >;
+
+/** Finish start admission against the selected row, using only the frozen requester facts. */
+export function admitOperatorSessionTarget(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  target: { agentId: string; sessionKey: string; sessionId?: string; sandbox?: "required" },
+): void {
+  const policy = authority?.rolePolicy;
+  const ceiling = authority?.participationCeiling;
+  const invited = Boolean(
+    ceiling &&
+    target.sessionId &&
+    isSessionParticipationSourceTarget(ceiling, {
+      agentId: target.agentId,
+      canonicalKey: target.sessionKey,
+      entry: { sessionId: target.sessionId },
+    }),
+  );
+  const agents = policy?.agents;
+  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+  // A separately admitted invitation already binds its exact shared-session ceiling.
+  if (policy?.sandboxRequired && !invited && target.sandbox !== "required") {
+    throw new OperatorRefusalError("sandbox-required");
+  }
+}
 
 type Facts = (
   | Extract<QueuedOperatorRecoverySource, { kind: "gateway" }>
