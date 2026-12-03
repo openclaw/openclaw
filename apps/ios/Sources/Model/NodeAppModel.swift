@@ -5449,8 +5449,10 @@ extension NodeAppModel {
         // The list names the main chat "agent:<id>:main" while the relay may hold the bare "main".
         var homeKeys: Set<String> = [mainSessionKey]
         if let agentID { homeKeys.insert("agent:\(agentID):\(mainSessionKey)") }
-        // Subagent and scheduled (cron) sessions are not offered as share destinations.
+        // Only the agent's top-level conversations: child sessions (with a parent or a spawner),
+        // subagents and scheduled (cron) sessions are not share destinations.
         let candidates = entries
+            .filter { $0.parentSessionKey?.trimmedNonEmpty == nil && $0.spawnedBy?.trimmedNonEmpty == nil }
             .filter { !$0.key.contains(":subagent:") && !$0.key.contains(":cron:") }
             .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
         let sessions = candidates.compactMap { entry -> ShareRecentSession? in

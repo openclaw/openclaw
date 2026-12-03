@@ -53,6 +53,8 @@ final class IOSShareSuggestionTests: XCTestCase {
           {"key":"agent:molty:main","updatedAt":30},
           {"key":"agent:molty:subagent:worker","label":"Worker","updatedAt":40},
           {"key":"agent:molty:ios-unnamed","updatedAt":35},
+          {"key":"agent:molty:dashboard:child","label":"Child research","parentSessionKey":"agent:molty:ios-new","updatedAt":50},
+          {"key":"agent:molty:ios-spawned","label":"Spawned helper","spawnedBy":"agent:molty:main","updatedAt":45},
           {"key":"agent:molty:ios-new","label":"Balcony garden","updatedAt":20}
         ]
         """#
