@@ -5,6 +5,7 @@ import type {
   CodexTurnEnvironmentParams,
   JsonObject,
 } from "./protocol.js";
+import type { PreparedCodexThreadPrompt } from "./thread-prompt.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
 
 export type CodexThreadConfigurationOptions = {
@@ -34,6 +35,8 @@ export type CodexThreadConfigurationOptions = {
   modelProvider?: string | null;
   /** Supervised threads have no outer runtime plan; this provider owns their prompt guidance. */
   nativeModelProvider?: string;
+  /** Attempt-owned prompt/profile prepared from the selected native identity. */
+  preparedRuntimePrompt?: PreparedCodexThreadPrompt;
   hostSystemAgentActive?: boolean;
   restrictedToolSurfaceInheritedMcpServerNames?: readonly string[];
   shellEnvironment?: Readonly<Record<string, string>>;

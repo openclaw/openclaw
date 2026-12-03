@@ -8,8 +8,9 @@ import {
   resolveCodeModeConfig,
 } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
-import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
+import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
+import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import {
   copyToolSearchConfig,
@@ -20,6 +21,7 @@ import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
 export type AgentToolSurfacePlanParams = {
+  runtimePlan?: Pick<AgentRuntimePlan, "modelProfile">;
   config?: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
@@ -81,13 +83,17 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
         tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
       }
     : selectedToolConfig;
-  const { toolSearch } = resolveBuiltInModelProfile({
-    providerId: params.modelProvider,
-    canonicalModelId: params.modelId,
-    wireModelId: params.model?.id,
-    runtime: "embedded",
-    task: "chat",
-  });
+  // A supplied plan owns selection, including an intentionally unresolved native profile.
+  const modelProfile = params.runtimePlan
+    ? params.runtimePlan.modelProfile
+    : resolveBuiltInModelProfile({
+        providerId: params.modelProvider,
+        canonicalModelId: params.modelId,
+        wireModelId: params.model?.id,
+        runtime: "embedded",
+        task: "chat",
+      });
+  const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
   const toolSearchLimitAdjustments: ToolSearchLimitAdjustment[] = [];
   const toolSearchConfig = resolveToolSearchConfig(
     toolSearchRuntimeConfig,

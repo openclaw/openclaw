@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import * as runtime from "openclaw/plugin-sdk/agent-harness-runtime";
+import { describe, expect, it, vi } from "vitest";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolFunctionSpec,
@@ -7,6 +8,7 @@ import {
 } from "./protocol.js";
 import {
   buildDeveloperInstructions,
+  prepareCodexThreadPrompt,
   resolveCodexOpenClawBaseInstructions,
   type CodexThreadPromptContext,
 } from "./thread-prompt.js";
@@ -60,6 +62,51 @@ function render(
 }
 
 describe("buildDeveloperInstructions deferred tool discovery", () => {
+  it("reuses native preparation across renders and leaves an unknown selection unprepared", () => {
+    const params = { config: {}, agentId: "main", modelId: "gpt-5.5" };
+    const expected = resolveCodexOpenClawBaseInstructions(params, {
+      nativeModelProvider: "custom-native",
+    });
+    const build = vi.spyOn(runtime, "buildAgentRuntimePlan");
+    try {
+      const prepared = prepareCodexThreadPrompt(params, {
+        provider: "custom-native",
+        modelId: "gpt-5.5",
+      });
+      expect(Object.isFrozen(prepared)).toBe(true);
+      expect(prepared.modelProfile?.resolved.context).toMatchObject({
+        providerId: "custom-native",
+        canonicalModelId: "gpt-5.5",
+        runtime: "codex",
+      });
+      expect(prepared.modelProfile?.toolSearch).toBeUndefined();
+      for (let render = 0; render < 2; render++) {
+        expect(
+          resolveCodexOpenClawBaseInstructions(params, {
+            nativeModelProvider: "openai",
+            preparedRuntimePrompt: prepared,
+          }),
+        ).toBe(expected);
+      }
+      expect(
+        resolveCodexOpenClawBaseInstructions(params, {
+          nativeModelProvider: "openai",
+          preparedRuntimePrompt: undefined,
+        }),
+      ).toBe(resolveCodexOpenClawBaseInstructions(params, {}));
+      expect(build).toHaveBeenCalledTimes(1);
+      const replacement = prepareCodexThreadPrompt(params, {
+        provider: "replacement-native",
+        modelId: "replacement-model",
+      });
+      expect(build).toHaveBeenCalledTimes(2);
+      expect(replacement.modelProfile?.resolved.context.providerId).toBe("replacement-native");
+      expect(prepared.modelProfile?.resolved.context.providerId).toBe("custom-native");
+    } finally {
+      build.mockRestore();
+    }
+  });
+
   // The base carries this policy unless it is identity-only (none) or empty (ring zero).
   it.each<[string, Partial<CodexThreadPromptContext>, number]>([
     ["full", {}, 0],

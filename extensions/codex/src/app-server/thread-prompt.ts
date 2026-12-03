@@ -23,6 +23,40 @@ import {
 } from "./protocol.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
 
+export type PreparedCodexThreadPrompt = Readonly<
+  Pick<ReturnType<typeof buildAgentRuntimePlan>, "modelProfile" | "prompt">
+>;
+
+/** Native selection owns the profile; an existing host prompt retains its provider policy. */
+export function prepareCodexThreadPrompt(
+  params: CodexThreadPromptContext,
+  identity: { provider: string; modelId: string },
+): PreparedCodexThreadPrompt {
+  const runtimePlan = params.runtimePlan;
+  const existing = runtimePlan?.modelProfile;
+  if (
+    runtimePlan &&
+    existing?.resolved.context.providerId === identity.provider &&
+    existing.resolved.context.canonicalModelId === identity.modelId &&
+    existing.resolved.context.runtime === "codex"
+  ) {
+    return Object.freeze({ modelProfile: existing, prompt: runtimePlan.prompt });
+  }
+  const plan = buildAgentRuntimePlan({
+    config: params.config,
+    workspaceDir: params.workspaceDir,
+    provider: identity.provider,
+    modelId: identity.modelId,
+    model: { id: identity.modelId },
+    harnessId: "codex",
+    harnessRuntime: "codex",
+  });
+  return Object.freeze({
+    modelProfile: plan.modelProfile,
+    prompt: params.runtimePlan?.prompt ?? plan.prompt,
+  });
+}
+
 export type CodexThreadPromptContext = Pick<
   EmbeddedRunAttemptParams,
   | "config"
@@ -90,6 +124,7 @@ function buildCodexBaseInstructions(
     dynamicTools?: readonly CodexDynamicToolSpec[];
     nativeCodeModeEnabled?: boolean;
     nativeModelProvider?: string;
+    preparedRuntimePrompt?: PreparedCodexThreadPrompt;
   } = {},
 ): string {
   const nativeToolsEnabled = options.nativeCodeModeEnabled !== false;
@@ -100,16 +135,19 @@ function buildCodexBaseInstructions(
   ];
   // Supervision strips the outer plan because auth and routing stay native. Only this prompt
   // resolver is used here, so the thread's provider owns its guidance as a regular run's does.
-  const promptPlan =
-    params.runtimePlan ??
-    (options.nativeModelProvider
-      ? buildAgentRuntimePlan({
-          config: params.config,
-          workspaceDir: params.workspaceDir,
-          provider: options.nativeModelProvider,
-          modelId: params.modelId,
-        })
-      : undefined);
+  const promptPlan = Object.hasOwn(options, "preparedRuntimePrompt")
+    ? options.preparedRuntimePrompt
+    : (params.runtimePlan ??
+      (options.nativeModelProvider
+        ? buildAgentRuntimePlan({
+            config: params.config,
+            workspaceDir: params.workspaceDir,
+            provider: options.nativeModelProvider,
+            modelId: params.modelId,
+            // This provisional/standalone render cannot attest to native selection.
+            modelProfile: undefined,
+          })
+        : undefined));
   return joinPresentSections(
     buildAgentHarnessBasePrompt({
       config: params.config,
@@ -157,6 +195,7 @@ export function resolveCodexOpenClawBaseInstructions(
     | "dynamicTools"
     | "nativeCodeModeEnabled"
     | "nativeModelProvider"
+    | "preparedRuntimePrompt"
     | "hostSystemAgentActive"
     | "systemPromptReplaced"
   >,

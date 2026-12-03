@@ -45,10 +45,10 @@ type ProfileSelection = {
   defaults?: string;
   supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
 };
-type ResolvedChatProfile = {
+export type PreparedModelProfile = Readonly<{
   resolved: AgentProfileV2Resolved;
   toolSearch?: ToolSearchProjection;
-};
+}>;
 
 function resolveExplicitProfile(
   agent: string | undefined,
@@ -97,15 +97,15 @@ export function prepareOpenClawModelProfiles(
   function resolveOpenClawModelProfile(
     context: ChatProfileContext & { runtime: "embedded" },
     selection?: ProfileSelection,
-  ): ResolvedChatProfile & { toolSearch: ToolSearchProjection };
+  ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
   function resolveOpenClawModelProfile(
     context: ChatProfileContext,
     selection?: ProfileSelection,
-  ): ResolvedChatProfile;
+  ): PreparedModelProfile;
   function resolveOpenClawModelProfile(
     context: ChatProfileContext,
     selection?: ProfileSelection,
-  ): ResolvedChatProfile {
+  ): PreparedModelProfile {
     const resolved = resolveAgentProfileV2(prepared, context, {
       fallbackProfileId,
       baseProfileIds,
@@ -143,7 +143,7 @@ export function prepareOpenClawModelProfiles(
     }
 
     if (context.runtime !== "embedded") {
-      return { resolved };
+      return Object.freeze({ resolved });
     }
 
     const defaults: Partial<ModelProfileToolSearchDefaults> = {};
@@ -167,7 +167,7 @@ export function prepareOpenClawModelProfiles(
       defaults: Object.freeze(defaults),
       origins: Object.freeze(origins),
     };
-    return { resolved, toolSearch: Object.freeze(toolSearch) };
+    return Object.freeze({ resolved, toolSearch: Object.freeze(toolSearch) });
   }
 
   return resolveOpenClawModelProfile;
