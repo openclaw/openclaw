@@ -1176,7 +1176,13 @@ const enSettings = {
       managedExternally: "Managed externally",
       configured: "Account added",
       modelsUnavailable: "Models unavailable",
+      modelNotListed: "Model not listed",
+      modelsNotListed: "{count} models not listed",
     },
+    unlistedModel:
+      "The server didn’t list “{model}”. Check the saved name or download the model on that server.",
+    unlistedModels:
+      "The server didn’t list “{model}” and {count} more. Check the saved names or download the models on that server.",
     expiresIn: "Account access expires in {time}",
     signInAgainBy: "Sign in again by {day}",
     accessTokenExpiresIn: "Access token expires in {time}",

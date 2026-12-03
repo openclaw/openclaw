@@ -623,6 +623,21 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
       </button>
       <Show when={open()}>
         <div class="provider-row__detail" id={detailId()}>
+          <Show when={card().unlistedConfiguredModelIds}>
+            {(models) => (
+              <p class="settings-row__desc">
+                {t(
+                  models().length === 1
+                    ? "modelProviders.unlistedModel"
+                    : "modelProviders.unlistedModels",
+                  {
+                    model: models()[0]!,
+                    count: String(models().length - 1),
+                  },
+                )}
+              </p>
+            )}
+          </Show>
           <ProviderCredentials {...props} />
           <Show when={card().voiceApiKeyRequired}>
             <CredentialRow

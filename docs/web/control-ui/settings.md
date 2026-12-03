@@ -43,6 +43,8 @@ the provider's connected-apps page. Removing a provider
 also removes its saved accounts and may stop active replies; the confirmation
 explains whether shared accounts and other agents are affected.
 
+If a provider shows **Model not listed**, expand its row to see which saved name the server didn't list. Check the name or download the model on that server. The warning doesn't change your selection or mean the provider is unavailable.
+
 Model menus with more than eight choices include search. Filter by model name or provider/model reference, then choose a result to apply it. Typing or dismissing the menu leaves the current selection unchanged. Short menus stay compact. Where custom entry is supported, choose **Custom model…** to enter a provider/model reference.
 
 Custom model text stays in the field while background data refreshes, without

@@ -269,6 +269,22 @@ it("uses catalog evidence for short-lived OAuth without treating expiry alone as
   expect(status()).toBe("Ready");
 });
 
+it("names saved models the server did not list without marking the provider unavailable", () => {
+  const cards = buildModelProviderCards({
+    authStatus: null,
+    models: [],
+    providerUsage: null,
+    providerOutcomes: [
+      { provider: "ollama", status: "ready", unlistedConfiguredModelIds: ["typo", "other-typo"] },
+    ],
+  });
+  const container = mount(props({ cards }));
+  expect(text(container.querySelector(".provider-row__status"))).toBe("2 models not listed");
+  container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
+  flush();
+  expect(text(container.querySelector(".provider-row__detail"))).toContain("“typo” and 1 more");
+});
+
 it("does not prescribe OAuth sign-in for a rejected API key with excluded OAuth inventory", () => {
   const cards = buildModelProviderCards({
     authStatus: {

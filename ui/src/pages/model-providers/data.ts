@@ -108,6 +108,7 @@ export type ModelProviderCard = ProviderPresentation & {
   modelCount: number;
   availableModelCount: number;
   catalogStatus?: ModelCatalogProviderOutcome["status"];
+  unlistedConfiguredModelIds?: string[];
   checkingModels?: boolean;
   /** Live provider-reported usage (quota windows, billing, cost history). */
   usage?: ProviderUsageSnapshot;
@@ -436,6 +437,10 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
         name ? { displayName: name, providerName: name } : {},
         icon ? { providerIcon: icon } : {},
         draft.catalogOutcome ? { catalogStatus: draft.catalogOutcome.status } : {},
+        draft.catalogOutcome?.status === "ready" &&
+          draft.catalogOutcome.unlistedConfiguredModelIds?.length
+          ? { unlistedConfiguredModelIds: draft.catalogOutcome.unlistedConfiguredModelIds }
+          : {},
         apiKeySupported === undefined ? {} : { apiKeySupported },
       );
     })

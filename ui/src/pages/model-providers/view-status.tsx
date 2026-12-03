@@ -207,6 +207,19 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   if (attention) {
     return <SettingsStatus kind={attention.kind} label={attention.label} />;
   }
+  const count = card.unlistedConfiguredModelIds?.length;
+  if (count) {
+    return (
+      <SettingsStatus
+        kind="warn"
+        label={
+          count === 1
+            ? t("modelProviders.status.modelNotListed")
+            : t("modelProviders.status.modelsNotListed", { count: String(count) })
+        }
+      />
+    );
+  }
   // Unverified credentials have nothing to report; the row already names them.
   if (!hasVerifiedProvider(card)) {
     return undefined;
