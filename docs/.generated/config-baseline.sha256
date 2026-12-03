@@ -1,11 +1,4 @@
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-22d17cd8ce6be5c1a8a282f5ec52069c0ed496a934c6bc35fcdb6df63c9ba8d4  config-baseline.json
-2e334c8629b6b1511cb972469332221402d127c1d3ab9509074dc20225f3df4d  config-baseline.core.json
+8408ad424f69ec3f7237487445c6f7bf99bb66b2268976b70c0970cb6ef71254  config-baseline.json
+1c4e45d54e4d5adc477abbbdb422994afb8d51e17a46ea2af29fcea183507c96  config-baseline.core.json
 5c85f7dc213aa908d7d75c9d5dafeb0a5e4d75b03fa5a641a802231527974f02  config-baseline.channel.json
-6a9829685bba64fea6314e8663395261e7a34c0b9c25918875ccbde98d58c8e9  config-baseline.plugin.json
-=======
-167951f552710a05f06004d6e15750df09188a502bda64a7036e476dd1c44d71  config-baseline.json
-7e20a8c5ad45d021a83cee4062b236c3eaa5b276147dfd78a13fe483e5ab59a6  config-baseline.core.json
-df8849151c6d5aa831453f4064799b1029dc4604b0f5639b71fa7d79bec31253  config-baseline.channel.json
-1e0a52e1ead6c1fa6eb20bae43b8f6d42a4404c3a08985d4e90f26af46b39be3  config-baseline.plugin.json
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
+1ed3178bed562f04ed9c441e94316d52ca33f4c40a08b8c6516be62548e1a0ef  config-baseline.plugin.json
