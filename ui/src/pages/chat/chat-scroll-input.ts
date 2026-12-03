@@ -191,10 +191,10 @@ const HISTORY_TOUCH_INTENT_PX = 8;
 const HISTORY_UPWARD_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 export class TranscriptHistoryInput {
-  private touchY: number | null = null;
+  private touchOrigin: { x: number; y: number } | null = null;
 
   reset(): void {
-    this.touchY = null;
+    this.touchOrigin = null;
   }
 
   isUpward(event: Event, transcript: HTMLElement): boolean {
@@ -206,20 +206,25 @@ export class TranscriptHistoryInput {
         HISTORY_UPWARD_KEYS.has(event.key) &&
         isTranscriptScrollKey(event, transcript));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
-      const touchY = event.touches[0]?.clientY ?? null;
+      const touch = event.touches[0];
       if (event.type === "touchstart") {
-        this.touchY = touchY;
+        this.touchOrigin = touch ? { x: touch.clientX, y: touch.clientY } : null;
         return false;
       }
       if (event.type === "touchend" || event.type === "touchcancel") {
-        this.touchY = null;
+        this.reset();
         return false;
       }
-      const previousTouchY = this.touchY;
-      if (touchY !== null && previousTouchY !== null) {
-        upward = touchY - previousTouchY >= HISTORY_TOUCH_INTENT_PX;
-        if (upward || touchY < previousTouchY) {
-          this.touchY = touchY;
+      const origin = this.touchOrigin;
+      if (touch && origin) {
+        const dy = touch.clientY - origin.y;
+        if (Math.abs(touch.clientX - origin.x) > Math.abs(dy)) {
+          return false;
+        }
+        upward = dy >= HISTORY_TOUCH_INTENT_PX;
+        if (upward || dy < 0) {
+          origin.x = touch.clientX;
+          origin.y = touch.clientY;
         }
       }
     }

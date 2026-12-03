@@ -1699,6 +1699,10 @@ NODE
     cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
   fi
   last_update_restart_route=resident
+  # Core readiness does not join the plugin install checked by the base fixture.
+  if [ "$SCENARIO" = base ] && [ -n "${OPENCLAW_CLAWHUB_URL:-}" ]; then
+    await_resident_plugin_maintenance first-hop "$receipt" "${cli[@]}" || return "$?"
+  fi
   # Retain offline checks before the lane's normal serving probes.
   stop_gateway
 }
@@ -2244,7 +2248,8 @@ repair_update_restart_auth() {
     if [ "${last_update_restart_route:-}" = resident ]; then
       # A resident Gateway finishes the core run before its watcher records plugin
       # maintenance; the plugin assertions below read that terminal result.
-      phase await-recovery-plugin-maintenance await_recovery_plugin_maintenance || return "$?"
+      phase await-recovery-plugin-maintenance await_resident_plugin_maintenance \
+        recovery "$ARTIFACT_ROOT/recovery-update.json" openclaw || return "$?"
     fi
     if [ "$membership_mode" = absent ] && [ "${last_update_restart_route:-}" != resident ]; then
       phase recovery-membership-warning assert_managed_membership_warning || return "$?"
@@ -2262,21 +2267,23 @@ repair_update_restart_auth() {
   fi
 }
 
-await_recovery_plugin_maintenance() {
-  local status_json="$ARTIFACT_ROOT/recovery-plugin-status.json" state
+await_resident_plugin_maintenance() {
+  local hop="$1" receipt="$2" state
+  shift 2
+  local status_json="$ARTIFACT_ROOT/$hop-plugin-status.json"
   local deadline=$((SECONDS + ${RECOVERY_PLUGIN_MAINTENANCE_TIMEOUT_SECONDS:-720}))
   while :; do
     state=pending
-    if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
-      >"$status_json" 2>"$ARTIFACT_ROOT/recovery-plugin-status.err"; then
-      state="$(node --input-type=module - "$ARTIFACT_ROOT/recovery-update.json" "$status_json" <<'NODE'
+    if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "$@" update status --json \
+      >"$status_json" 2>"$ARTIFACT_ROOT/$hop-plugin-status.err"; then
+      state="$(node --input-type=module - "$receipt" "$status_json" <<'NODE'
 import fs from "node:fs";
 const read = (file) => {
   const text = fs.readFileSync(file, "utf8");
   return JSON.parse(text.slice(text.indexOf("{")));
 };
 const { runId } = read(process.argv[2]);
-if (!runId) throw new Error("recovery update receipt has no runId");
+if (!runId) throw new Error("update receipt has no runId");
 let status;
 try {
   status = read(process.argv[3]);
@@ -2287,7 +2294,7 @@ try {
 const step = status.lastRun?.runId === runId
   ? status.lastRun.steps?.find((entry) => entry.step === "plugins")
   : undefined;
-if (step?.detail) console.error(`recovery plugin maintenance: ${step.detail}`);
+if (step?.detail) console.error(`resident plugin maintenance: ${step.detail}`);
 process.stdout.write(step?.status === "completed" || step?.status === "failed" ? step.status : "pending");
 NODE
 )" || return "$?"
@@ -2295,12 +2302,12 @@ NODE
     case "$state" in
       completed) return 0 ;;
       failed)
-        echo "Resident plugin maintenance failed for the recovery update" >&2
+        echo "Resident plugin maintenance failed for the $hop update" >&2
         return 1
         ;;
     esac
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "Resident plugin maintenance did not finish for the recovery update" >&2
+      echo "Resident plugin maintenance did not finish for the $hop update" >&2
       openclaw_e2e_print_log "$status_json" >&2
       return 1
     fi

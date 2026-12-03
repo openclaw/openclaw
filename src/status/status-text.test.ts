@@ -5,6 +5,9 @@ import {
   completePromptCacheObservation,
 } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { prepareProviderPrompt } from "../agents/embedded-agent-runner/provider-prompt-serialization.js";
+import * as profileSelection from "../agents/model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
+import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
 import * as preparedCatalog from "../agents/prepared-model-catalog.js";
@@ -12,6 +15,7 @@ import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -38,6 +42,10 @@ import * as transcriptTail from "../gateway/session-transcript-readers.js";
 import * as transcriptUsage from "../gateway/session-transcript-usage.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import * as providerPolicySurface from "../plugins/provider-policy-surface.js";
+import {
+  PREPARED_THINKING_POLICY,
+  type PreparedThinkingPolicy,
+} from "../plugins/provider-thinking-catalog.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -183,6 +191,247 @@ describe("prepared status", () => {
       expect(text).not.toContain("Cost:");
     }
   });
+
+  it.each([
+    [undefined, "text low"],
+    [{ textVerbosity: "high" }, "text high"],
+    [{ text_verbosity: null }, undefined],
+    [{ text_verbosity: undefined }, undefined],
+  ] as const)("preserves profile verbosity in status (%o)", async (modelParams, expected) => {
+    const result = await prepared({
+      provider: "openai",
+      model: "gpt-5.4-mini",
+      cfg:
+        modelParams === undefined
+          ? {}
+          : {
+              agents: { defaults: { models: { "openai/gpt-5.4-mini": { params: modelParams } } } },
+            },
+    });
+    if (expected) {
+      expect(result.text).toContain(expected);
+    } else {
+      expect(result.text).not.toMatch(/text (low|medium|high)/);
+    }
+  });
+
+  it.each([
+    [false, undefined, false, "high"],
+    [false, undefined, true, "medium"],
+    [undefined, undefined, false, "medium"],
+    [false, "low", true, "low"],
+  ] as const)(
+    "projects effective profile thinking for derived status (%s, %s, %s)",
+    async (thinkingExplicit, configured, disablesHigh, expected) => {
+      const provider = "fixture-provider";
+      const model = "fixture-model";
+      const catalogCanonicalModelId = "fixture-backing";
+      const owner: PreparedThinkingPolicy = {
+        resolve: (context) => ({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: context.modelProfileDefaultThinkingLevel ?? "medium",
+          requestedDefaultLevel: context.modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const row = {
+        provider,
+        id: model,
+        name: "Fixture",
+        reasoning: true,
+        params: { canonicalModelId: catalogCanonicalModelId },
+        thinkingLevelMap: disablesHigh ? { high: null } : undefined,
+        [PREPARED_THINKING_POLICY]: owner,
+      };
+      vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockReturnValue(true);
+      const prepare = vi.spyOn(profileSelection, "prepareCandidateModelProfile").mockReturnValue(
+        prepareThinkingProfileFixture({
+          provider,
+          modelId: model,
+          wireModelId: model,
+          catalogCanonicalModelId,
+          level: "high",
+        }),
+      );
+      const result = await prepared({
+        provider,
+        model,
+        thinkingCatalog: [row],
+        thinkingExplicit,
+        cfg:
+          configured === undefined ? {} : { agents: { defaults: { thinkingDefault: configured } } },
+        resolvedThinkLevel: configured ?? "medium",
+      });
+      expect(result.text).toContain(`think ${expected}`);
+      expect(prepare).toHaveBeenCalledTimes(
+        thinkingExplicit === false && configured === undefined ? 1 : 0,
+      );
+    },
+  );
+
+  it("uses the same alternate Opus profile default for inference and rendered status", async () => {
+    const provider = "anthropic";
+    const model = "claude-opus-5-5";
+    const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+    if (!policy?.resolveThinkingProfile) {
+      throw new Error("Missing Anthropic thinking policy artifact");
+    }
+    const row = {
+      provider,
+      id: model,
+      api: "anthropic-messages",
+      reasoning: true,
+      [PREPARED_THINKING_POLICY]: { resolve: policy.resolveThinkingProfile },
+    };
+    const preparedModelProfile = prepareThinkingProfileFixture({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      level: "high",
+    });
+    vi.spyOn(profileSelection, "prepareCandidateModelProfile").mockReturnValue(
+      preparedModelProfile,
+    );
+    expect(
+      resolveThinkingSelectionForModel({
+        provider,
+        model,
+        agentRuntime: "openclaw",
+        catalog: [row],
+        preparedModelProfile,
+      }).level,
+    ).toBe("high");
+
+    const result = await prepared({
+      provider,
+      model,
+      thinkingCatalog: [row],
+      thinkingExplicit: false,
+      resolvedThinkLevel: "medium",
+    });
+    expect(result.text).toContain("think high");
+  });
+
+  it.each([
+    {
+      model: "claude-sonnet-5-5",
+      reasoning: true,
+      restricted: false,
+      profileLevel: "medium",
+      requested: "medium",
+      effective: "medium",
+    },
+    {
+      model: "claude-sonnet-5-5",
+      reasoning: true,
+      restricted: true,
+      profileLevel: "high",
+      requested: "high",
+      effective: "medium",
+    },
+    {
+      model: "claude-sonnet-5-5",
+      reasoning: false,
+      restricted: false,
+      profileLevel: "high",
+      requested: "off",
+      effective: "off",
+    },
+    {
+      model: "claude-sonnet-5-5",
+      reasoning: false,
+      restricted: true,
+      profileLevel: "high",
+      requested: "off",
+      effective: "off",
+    },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: true,
+      restricted: false,
+      profileLevel: "high",
+      requested: "high",
+      effective: "high",
+    },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: true,
+      restricted: true,
+      profileLevel: "medium",
+      requested: "medium",
+      effective: "low",
+    },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: false,
+      restricted: false,
+      profileLevel: "medium",
+      requested: "off",
+      effective: "off",
+    },
+    {
+      model: "claude-haiku-5-5",
+      reasoning: false,
+      restricted: true,
+      profileLevel: "medium",
+      requested: "off",
+      effective: "off",
+    },
+  ] as const)(
+    "keeps $model profile intent and effective status distinct (reasoning=$reasoning, restricted=$restricted)",
+    async ({ model, reasoning, restricted, profileLevel, requested, effective }) => {
+      const provider = "anthropic";
+      const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+      if (!policy?.resolveThinkingProfile) {
+        throw new Error("Missing Anthropic thinking policy artifact");
+      }
+      const row = {
+        provider,
+        id: model,
+        api: "anthropic-messages",
+        reasoning,
+        thinkingLevelMap: restricted ? { [profileLevel]: null } : undefined,
+        [PREPARED_THINKING_POLICY]: { resolve: policy.resolveThinkingProfile },
+      };
+      const preparedModelProfile = prepareThinkingProfileFixture({
+        provider,
+        modelId: model,
+        wireModelId: model,
+        level: profileLevel,
+      });
+      vi.spyOn(profileSelection, "prepareCandidateModelProfile").mockReturnValue(
+        preparedModelProfile,
+      );
+      const selection = resolveThinkingSelectionForModel({
+        provider,
+        model,
+        agentRuntime: "openclaw",
+        catalog: [row],
+        preparedModelProfile,
+      });
+      expect(selection).toMatchObject({ requestedLevel: requested, level: effective });
+      expect(selection.requestedProfileDefault).toBe(reasoning ? true : undefined);
+
+      const fallbackModelId = "claude-sonnet-4-6";
+      expect(
+        resolveThinkingSelectionForModel({
+          provider,
+          model: fallbackModelId,
+          agentRuntime: "openclaw",
+          level: selection.requestedLevel,
+          catalog: [{ ...row, id: fallbackModelId, reasoning: true, thinkingLevelMap: undefined }],
+        }).level,
+      ).toBe(requested);
+
+      const result = await prepared({
+        provider,
+        model,
+        thinkingCatalog: [row],
+        thinkingExplicit: false,
+        resolvedThinkLevel: selection.requestedLevel,
+      });
+      expect(result.text).toContain(`think ${effective}`);
+    },
+  );
 
   it("bounds catalog identity work per status reply and renews changed provider policies", async () => {
     const entries = Array.from({ length: 24 }, (_, index) => ({

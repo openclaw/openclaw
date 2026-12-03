@@ -88,6 +88,12 @@ trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
 not a current health check.
 
+An update requested in a chat can send one completion notice when the successor
+Gateway is ready. A run that finishes while the Gateway watches it can also send
+its completion notice. Startup does not send notices for older finished runs.
+If no route is available, the result remains in `openclaw update status` and the
+Control UI; no notice retry is added.
+
 If the CLI's update time limit ends while the Gateway is switching releases,
 the update continues without the CLI. Run `openclaw update status` to see the
 result; do not start another update just because the CLI stopped waiting.
@@ -601,7 +607,9 @@ Every attempt ends with one update run record. Its `cause` is one of `none`,
 `network`, `config-invalid`, `install-failed`, `state-migration-failed`,
 `plugin-failed`, `service-failed`, `interrupted`, `refused` or `unknown`.
 Reports print it as `Cause:`. It is a closed set, so redaction never hides it.
-`openclaw update status --json` shows it as `lastRun.origin.cause`.
+`openclaw update status --json` shows it as `lastRun.origin.cause`. If the updater
+could not find a release, the shared report also describes recognized Git or
+package registry errors without sharing repository addresses or private names.
 
 Starting with the release that adds [candidate-owned admission](/cli/update#candidate-owned-admission),
 package updates privately stage the target and let its code judge configuration,

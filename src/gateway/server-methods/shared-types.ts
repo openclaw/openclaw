@@ -499,6 +499,8 @@ export type GatewayRequestContext = GatewayKernelContext &
 
 /** Full dispatch context for raw request frames before params are normalized. */
 export type GatewayRequestOptions = {
+  /** Host-captured physical target, never accepted from a request frame. */
+  expectedSessionMutationTarget?: import("../session-sharing-authorization.js").ExpectedSessionMutationTarget;
   /** Transport can forward trusted worker JSON without materializing it. */
   acceptsSerializedJson?: boolean;
   /** Transport can reuse worker-produced raw deflate with the default 15-bit window. */

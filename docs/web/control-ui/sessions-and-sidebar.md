@@ -64,6 +64,8 @@ beside **Filter & sort**, and opens New session for the selected agent; in team 
 choose an agent from its menu first. Command-palette search sits below the three view buttons.
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
+
+If you cleared the chat after the message was sent, its text opens in the **Review** panel. It is not added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
 Message matches in the command palette and in **Sessions** show the chat's name
 when available. Without a name, the command palette uses its usual chat label.
@@ -725,6 +727,10 @@ keeps workspace information available. The regular session view and external
 CLI catalog headers keep their workspace/session breadcrumbs.
 An ordinary **New Session** chat starts without a parent. When you explicitly
 create a child session or fork a conversation, the header links to its parent.
+
+On the **Sessions** page, expand a row to open **Session details**. On phones,
+tap a shortened value such as the session key, model, or provider to read it in
+full. With a keyboard, focus the value to reveal the full text.
 
 ### Session menu
 

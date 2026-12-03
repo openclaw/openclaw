@@ -18,7 +18,6 @@ import {
 } from "./agent-tools.execution-validation.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
-import { TOOL_IMAGE_CHARS } from "./embedded-agent-runner/tool-result-char-estimator.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
 import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
@@ -652,8 +651,6 @@ export function formatToolSearchControlResult<T>(
     terminalBatchStatus?: "waiting" | "completed" | "failed";
     /** Model-facing projection of payload; details keep the full payload. */
     modelPayload?: unknown;
-    /** Discovery metadata may retain a schema prefix; execution results must stay whole. */
-    allowPartial?: boolean;
     images?: Extract<AgentToolResult<unknown>["content"][number], { type: "image" }>[];
   } = {},
 ): AgentToolResult<T> {
@@ -661,16 +658,7 @@ export function formatToolSearchControlResult<T>(
     "modelPayload" in options ? options.modelPayload : payload,
   );
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const budget = runtime?.resultBudget;
-  const imageChars = (options.images?.length ?? 0) * TOOL_IMAGE_CHARS;
-  const textBudget =
-    budget && imageChars
-      ? { ...budget, maxContextChars: Math.max(0, budget.maxContextChars - imageChars) }
-      : budget;
-  const { text } = renderToolSearchControlText(serialized, networkContent, {
-    budget: textBudget,
-    allowPartial: options.allowPartial,
-  });
+  const { text } = renderToolSearchControlText(serialized, networkContent);
   const result = textResult(text, payload);
   if (networkContent) {
     // The control tool has no static source; finalization reads this per-call fact.
