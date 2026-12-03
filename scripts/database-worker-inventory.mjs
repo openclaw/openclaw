@@ -1450,6 +1450,23 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-cold-storage-reset-files.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["retainSessionColdFilesForReset"],
+        evidence:
+          "Archive/reclamation workers transfer file ownership in their existing writer transaction. Native use is confined to offline full-store reset or the lifecycle maintenance finalizer.",
+      },
+      {
+        tier: "T3",
+        operations: ["readRetainedSessionColdFiles", "clearRetainedSessionColdFiles"],
+        evidence:
+          "The offline scoped-reset owner reads and clears this group; portable backup clears it only in the private snapshot worker.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-reset.ts",
     [
       {
@@ -3775,6 +3792,10 @@ const exceptionModules = new Set([
   "src/infra/sqlite-staging-token.ts", // acquireSqliteStagingToken holds the private snapshot admission/retirement lock through native transactions.
 ]);
 const cliModules = new Map([
+  [
+    "src/config/sessions/session-cold-storage-reset-siblings.ts",
+    "Only the offline scoped reset in session-accessor.sqlite-reset.ts checks other stores for references to the selected cold files.",
+  ],
   [
     "src/gateway/worker-environments/retained-owner-recovery.ts",
     "Only database-restore-session-dependencies.ts invokes this offline repair under exclusive local-state custody and its synchronous shared-state transaction",

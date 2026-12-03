@@ -76,7 +76,7 @@ const verboseConfig = () => ({
   },
 });
 
-// Covers last-known-good promotion admission for suspicious snapshots (#152509).
+// Covers last-known-good promotion admission for suspicious snapshots.
 describe("config observe recovery promotion", () => {
   it("keeps a newer last-known-good observation when a rolled-back write restores its baseline", async () => {
     const home = tempDirs.make("openclaw-config-lgg-rollback-newer-");

@@ -14,8 +14,14 @@ import type {
   TaskSuggestion,
   TaskSuggestionsAcceptResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { ChatHistoryParams } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionInfoDefaults } from "./tui-session-info.js";
 import type { SessionInfo, TuiSessionRow } from "./tui-types.js";
+
+export type TuiHistoryRequest = Pick<
+  ChatHistoryParams,
+  "sessionKey" | "agentId" | "limit" | "inputRunIds"
+>;
 
 export type ChatSendOptions = {
   sessionKey: string;
@@ -178,7 +184,7 @@ export type TuiBackend = {
     sessionKey: string;
     agentId?: string;
   }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[]; turnOnly?: true }>;
-  loadHistory: (opts: { sessionKey: string; agentId?: string; limit?: number }) => Promise<unknown>;
+  loadHistory: (opts: TuiHistoryRequest) => Promise<unknown>;
   loadImage?: (opts: TuiImageRequest) => Promise<TuiImageData>;
   listSessions: (opts?: SessionsListParams) => Promise<TuiSessionList>;
   describeSession: (

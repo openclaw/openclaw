@@ -108,6 +108,6 @@ export type BuildTelegramMessageContextParams = {
   runtime?: TelegramMessageContextRuntimeOverrides;
   sessionRuntime?: TelegramMessageContextSessionRuntime;
   upsertPairingRequest?: typeof import("openclaw/plugin-sdk/conversation-runtime").upsertChannelPairingRequest;
-  /** Global (per-account) handler for sendChatAction 401 backoff (#27092). */
+  /** Global (per-account) handler for sendChatAction 401 backoff. */
   sendChatActionHandler: TelegramSendChatActionHandler;
 };

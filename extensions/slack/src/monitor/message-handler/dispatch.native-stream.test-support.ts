@@ -85,6 +85,7 @@ export const harness = {
   dispatchSequence: [] as TestDispatchSequenceEntry[],
   capturedReplyOptions: undefined as GetReplyOptions | undefined,
   nativeStreaming: true,
+  createDraftStream: createDraftStreamStub,
 };
 
 const normalDeliveryResult = {
@@ -171,7 +172,7 @@ vi.mock("../../actions.js", async (importOriginal) => ({
 
 // mock-isolation: Keep draft transport effects inside the per-test stream fixtures.
 vi.mock("../../draft-stream.js", () => ({
-  createSlackDraftStream: () => createDraftStreamStub(),
+  createSlackDraftStream: () => harness.createDraftStream(),
 }));
 
 // mock-isolation: Fixed limits keep oversized-final scenarios independent of runtime config.
@@ -692,6 +693,7 @@ beforeEach(() => {
   harness.dispatchSequence = [];
   harness.capturedReplyOptions = undefined;
   harness.nativeStreaming = true;
+  harness.createDraftStream = createDraftStreamStub;
   appendSlackStreamMock.mockReset().mockResolvedValue(undefined);
   startSlackStreamMock.mockReset().mockResolvedValue(createNativeStreamSession());
   stopSlackStreamMock.mockReset().mockResolvedValue({});

@@ -39,6 +39,7 @@ import { BROWSER_STARTUP_TIMEOUT_MS } from "./constants.js";
 import { BROWSER_ERROR_REASONS, BrowserProfileUnavailableError } from "./errors.js";
 import { getExtensionRelayModule } from "./extension-relay.runtime.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
+import { noteBrowserPageAccess } from "./request-scope.js";
 import { CDP_READY_AFTER_LAUNCH_POLL_MS } from "./server-context.constants.js";
 import {
   assertProfileLifecycleContext,
@@ -466,6 +467,8 @@ export function createProfileAvailability({
         recordManagedLaunchFailure(runtime, err);
       }
       throw err;
+    } finally {
+      noteBrowserPageAccess("startedOrOpened");
     }
   };
 
@@ -522,6 +525,7 @@ export function createProfileAvailability({
     }
     if (!httpReachable) {
       if ((attachOnly || remoteCdp) && opts.onEnsureAttachTarget) {
+        noteBrowserPageAccess("startedOrOpened");
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
         if (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) {
@@ -603,6 +607,7 @@ export function createProfileAvailability({
     // local ownership/restart handling; just run attach retries and surface attach errors.
     if (attachOnly || remoteCdp) {
       if (opts.onEnsureAttachTarget) {
+        noteBrowserPageAccess("startedOrOpened");
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
         if (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, { signal })) {

@@ -273,7 +273,7 @@ describe("doctor transcript and heartbeat session repairs", () => {
   });
 
   it("declines repair when a JSONL record exceeds the streaming scanner cap", async () => {
-    // Independent bound from the streaming-scan regression (#110721).
+    // Independent bound from the streaming-scan regression.
     const maxChars = 256 * 1024;
     const transcriptPath = legacyMain(`${"x".repeat(maxChars + 1)}\n${heartbeatLine}`);
     const readFile = vi.spyOn(fs, "readFileSync");

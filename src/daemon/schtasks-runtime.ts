@@ -696,12 +696,16 @@ export async function readScheduledTaskRuntime(
   const deadlineMs = opts?.timeoutMs === undefined ? undefined : performance.now() + opts.timeoutMs;
   const probe = probeScheduledTaskState(resolveTaskName(env), opts?.timeoutMs);
   if (probe.status === "missing") {
-    return (await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))
-      ? {
-          ...(await resolveFallbackRuntime(env, undefined, "observe", deadlineMs)),
-          windowsStartupEntry: true,
-        }
-      : { status: "stopped", missingUnit: true };
+    if (!(await isStartupEntryInstalled(env, deadlineMs, opts?.requireEffective))) {
+      return { status: "stopped", missingUnit: true };
+    }
+    const runtime = await resolveFallbackRuntime(
+      env,
+      opts?.commandInspection?.kind === "present" ? opts.commandInspection.command : undefined,
+      opts?.requireEffective ? "control" : "observe",
+      deadlineMs,
+    );
+    return { ...runtime, windowsStartupEntry: true };
   }
   if (probe.status === "unknown") {
     return {
