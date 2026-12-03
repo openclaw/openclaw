@@ -193,7 +193,7 @@ struct NativeChatSettingsScreen: View {
                 .accessibilityIdentifier("chat-end-pull-shortcut")
             }
         } footer: {
-            SettingsFootnote("In a chat, swipe up past the last message and let go when the ring is full.")
+            SettingsFootnote("Swipe up past the last message.")
         }
     }
 

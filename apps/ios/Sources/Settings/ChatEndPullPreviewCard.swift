@@ -16,8 +16,7 @@ struct ChatEndPullPreview: View {
     var body: some View {
         SettingsFeaturePreview(
             stillTime: Self.stillTime,
-            restartKey: self.destinations,
-            accessibilityLabel: self.accessibilityLabel)
+            restartKey: self.destinations)
         { time in
             let destinations = self.destinations.isEmpty ? [ChatEndPullShortcut.sessions] : self.destinations
             let index = Int(time / Self.period) % destinations.count
@@ -27,14 +26,6 @@ struct ChatEndPullPreview: View {
                 avatar: self.avatar,
                 userAccent: self.userAccent)
         }
-    }
-
-    private var accessibilityLabel: Text {
-        guard self.destinations.count == 1, let only = self.destinations.first else {
-            return Text("Preview of the swipe up shortcut.")
-        }
-        let format = String(localized: "Preview of the swipe up shortcut: %@.")
-        return Text(String(format: format, only.title))
     }
 }
 

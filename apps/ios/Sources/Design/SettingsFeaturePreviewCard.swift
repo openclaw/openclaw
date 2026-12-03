@@ -5,7 +5,8 @@ import SwiftUI
 /// With Reduce Motion the clock stops and the stage draws `stillTime`, the frame that explains the
 /// feature best. Restarting the loop (for example when the chosen option changes) goes through `restartKey`.
 /// The clock also stops while the card is scrolled away, the screen is covered or the app is in the
-/// background, and the loop starts over when the card comes back.
+/// background, and the loop starts over when the card comes back. VoiceOver skips it: the switch and the
+/// rows below it already say what the preview shows.
 struct SettingsFeaturePreview<Stage: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -15,20 +16,17 @@ struct SettingsFeaturePreview<Stage: View>: View {
     let height: CGFloat
     let stillTime: TimeInterval
     let restartKey: AnyHashable
-    let accessibilityLabel: Text
     @ViewBuilder let stage: (_ time: TimeInterval) -> Stage
 
     init(
         height: CGFloat = 228,
         stillTime: TimeInterval,
         restartKey: AnyHashable = 0,
-        accessibilityLabel: Text,
         @ViewBuilder stage: @escaping (_ time: TimeInterval) -> Stage)
     {
         self.height = height
         self.stillTime = stillTime
         self.restartKey = restartKey
-        self.accessibilityLabel = accessibilityLabel
         self.stage = stage
     }
 
@@ -52,9 +50,7 @@ struct SettingsFeaturePreview<Stage: View>: View {
             if running { self.startDate = Date() }
         }
         .onChange(of: self.restartKey) { _, _ in self.startDate = Date() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(self.accessibilityLabel)
-        .accessibilityAddTraits(.isImage)
+        .accessibilityHidden(true)
     }
 
     private var isRunning: Bool {
