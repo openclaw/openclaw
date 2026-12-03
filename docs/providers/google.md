@@ -203,7 +203,7 @@ but keeps configured refs unchanged; choose a replacement model yourself.
 | Text-to-speech         | Yes                           |
 | Realtime voice         | Yes (Google Live API)         |
 | Image understanding    | Yes                           |
-| Audio transcription    | Yes                           |
+| Audio transcription    | Yes (batch and streaming)     |
 | Video understanding    | Yes                           |
 | Web search (Grounding) | Yes                           |
 | Thinking/reasoning     | Yes (Gemini 2.5+ / Gemini 3+) |
@@ -494,6 +494,43 @@ Here is the clean reply text.
 A Google Cloud Console API key restricted to the Gemini API is valid for this
 provider. This is not the separate Cloud Text-to-Speech API path.
 </Note>
+
+## Speech-to-text
+
+Voice notes and other inbound audio go through Gemini's transcription model,
+`gemini-3.5-transcribe`, by default. It returns only the words spoken, where a
+chat model often wraps them in commentary. It currently ignores the language
+and prompt hints, which still reach a chat model set as a `tools.media.models`
+entry with `capabilities: ["audio"]`.
+
+The plugin also registers a streaming transcription provider on the Gemini Live
+API, `gemini-3.5-transcribe-live`, for Voice Call streaming and the Talk
+Gateway relay. Partial transcripts arrive while the speaker talks; Gemini's
+voice activity detection ends each utterance. When no streaming provider is selected,
+automatic selection tries Google after the other bundled providers, so a setup
+that already has one of their keys keeps it.
+
+```json5
+{
+  plugins: {
+    entries: {
+      "voice-call": {
+        config: {
+          streaming: {
+            provider: "google",
+            providers: {
+              google: {
+                apiKey: "${GEMINI_API_KEY}", // optional if GEMINI_API_KEY or GOOGLE_API_KEY is set
+                model: "gemini-3.5-transcribe-live",
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+}
+```
 
 ## Realtime voice
 
