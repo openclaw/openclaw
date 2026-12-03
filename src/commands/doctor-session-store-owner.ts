@@ -50,9 +50,9 @@ export async function prepareSessionStoreOwnerRecovery(params: {
       backup = raw === undefined ? undefined : JSON5.parse(raw);
     } catch {
       unchanged.warnings.push(
-        `Could not inspect ${backupPath} for ${OWNER_KEY} recovery. Review that backup or re-author ${OWNER_KEY}; Doctor did not choose an owner.`,
+        `Could not inspect ${backupPath} for ${OWNER_KEY} recovery; skipped unreadable backup. Review that backup or re-author ${OWNER_KEY} if needed.`,
       );
-      break;
+      continue;
     }
     if (raw === undefined) {
       continue;
@@ -122,7 +122,7 @@ export async function prepareSessionStoreOwnerRecovery(params: {
     return {
       config,
       changes: [`Restored ${OWNER_KEY}=${JSON.stringify(owner)} from ${backupPath}.`],
-      warnings: [],
+      warnings: unchanged.warnings,
     };
   }
   return unchanged;
