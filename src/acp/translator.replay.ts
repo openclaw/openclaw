@@ -153,5 +153,5 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
       throw new Error("Gateway history changed during replay");
     }
   }
-  return pages.reverse().flat();
+  return pages.toReversed().flat();
 }
