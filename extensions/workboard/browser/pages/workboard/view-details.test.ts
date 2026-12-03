@@ -23,7 +23,7 @@ import {
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
-  it("keeps missing evidence visible beside a higher-priority error and in the drawer", () => {
+  it("clears only the evidence warning from a completed card and its drawer when proof arrives", () => {
     const { state, container, renderView } = createWorkboardView();
     state.viewMode = "list";
     const card = createWorkboardCard({
@@ -46,14 +46,27 @@ describe("WorkboardView", () => {
     state.cards = [card];
     state.detailCardId = card.id;
     renderView();
-    for (const surface of [".workboard-card", ".workboard-detail > .workboard-detail__alerts"]) {
-      expect(
-        container.querySelector(`${surface} .workboard-card__alert--error`)?.textContent?.trim(),
-      ).toBe("Repeated run failures");
-      expect(
-        container.querySelector(`${surface} .workboard-card__alert--warning`)?.textContent?.trim(),
-      ).toBe("Done without evidence");
-    }
+    const expectAlerts = (warning?: string) => {
+      for (const surface of [".workboard-card", ".workboard-detail > .workboard-detail__alerts"]) {
+        expect(
+          container.querySelector(`${surface} .workboard-card__alert--error`)?.textContent?.trim(),
+        ).toBe("Repeated run failures");
+        expect(
+          container
+            .querySelector(`${surface} .workboard-card__alert--warning`)
+            ?.textContent?.trim(),
+        ).toBe(warning);
+      }
+    };
+    expectAlerts("Done without evidence");
+    state.cards = [
+      {
+        ...card,
+        metadata: { ...card.metadata, proof: [{ id: "review", status: "passed", createdAt: 2 }] },
+      },
+    ];
+    renderView();
+    expectAlerts();
   });
 
   it.each([

@@ -12,7 +12,6 @@ import {
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import { getCardAlerts } from "../../lib/workboard/card-alerts.ts";
 import { getWorkboardDependencyState } from "../../lib/workboard/card-state.ts";
-import { workboardCardMissingEvidence } from "../../lib/workboard/derived.ts";
 import { getWorkboardLifecycle } from "../../lib/workboard/lifecycle.ts";
 import { addWorkboardCardComment } from "../../lib/workboard/mutations.ts";
 import { getWorkboardState } from "../../lib/workboard/runtime.ts";
@@ -203,6 +202,9 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
   const dependencies = createMemo(() =>
     getWorkboardDependencyState(card(), state().cards, !state().nextCursor),
   );
+  const completedAlerts = createMemo(() =>
+    card().status === "done" ? getCardAlerts(card(), lifecycle(), dependencies(), Date.now()) : [],
+  );
   const technical = createMemo(() => technicalDetailsData(card(), action().linkedSessionKey));
   const tabs = () =>
     [
@@ -304,7 +306,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                 </button>
               </div>
             </header>
-            <Show when={workboardCardMissingEvidence(card())}>
+            <Show when={completedAlerts().length > 0}>
               <div
                 class="workboard-detail__alerts"
                 role="group"
@@ -312,7 +314,7 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                 aria-describedby="workboard-detail-alert-description"
               >
                 <CardAlertView
-                  alerts={getCardAlerts(card(), lifecycle(), dependencies(), Date.now())}
+                  alerts={completedAlerts()}
                   descriptionId="workboard-detail-alert-description"
                 />
               </div>
