@@ -14,6 +14,7 @@ import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
+import { restoreMissingPackageEntries } from "./install-package-dir-restore.js";
 import { withInstallActivity, type InstallActivityObserver } from "./install-progress.js";
 import { assertCanonicalPathWithinBase } from "./install-safe-path.js";
 import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
@@ -361,6 +362,7 @@ export async function installPackageDir<
     }
   };
   let stageDir: string | null = null;
+  let displacedOriginal: Awaited<ReturnType<typeof readDirectoryIdentity>> | undefined;
   const published: {
     backup: MovePathPublicationReceipt | null;
     install: MovePathPublicationReceipt | null;
@@ -419,6 +421,10 @@ export async function installPackageDir<
     published.install = null;
   };
   const fail = async (error: string, cause?: unknown) => {
+    const heldFileHint =
+      hasErrnoCode(cause, "EBUSY") || hasErrnoCode(cause, "EPERM")
+        ? ". Files may be held by another process; stop the Gateway and retry this update."
+        : "";
     const installBaseChanged = isInstallBaseChangedError(cause);
     let restoreError: string | undefined;
     if (installBaseChanged) {
@@ -443,7 +449,7 @@ export async function installPackageDir<
     const recoveryIncomplete = Boolean(restoreError || published.install || published.backup);
     return {
       ok: false as const,
-      error: [error, ...recovery].join("; "),
+      error: [error + heldFileHint, ...recovery].join("; "),
       ...(recoveryIncomplete ? { recoveryIncomplete: true } : {}),
     };
   };
@@ -453,6 +459,21 @@ export async function installPackageDir<
     }
     const restoring = published.backup;
     try {
+      const original = displacedOriginal;
+      if (
+        !published.restore &&
+        original &&
+        fsSync.lstatSync(canonicalTargetDir, { throwIfNoEntry: false })
+      ) {
+        // Copy-fallback displacement can remove some entries before a held file
+        // stops it. Restore only missing entries under the original root.
+        restoreMissingPackageEntries(restoring.path, canonicalTargetDir, () => {
+          assertRollbackOwned(assertCurrent);
+          assertDirectoryIdentity(restoring.path, restoring);
+          assertDirectoryIdentity(canonicalTargetDir, original);
+        });
+        published.restore = { path: canonicalTargetDir, ...original };
+      }
       if (published.restore) {
         // A prior attempt restored the target; retry only its remaining backup cleanup.
         const restored = published.restore;
@@ -613,6 +634,7 @@ export async function installPackageDir<
         installBaseDir,
         expectedRealPath: installBaseRealPath,
       });
+      displacedOriginal = await readDirectoryIdentity(canonicalTargetDir);
       // Displacing the current install uses the same final ownership check as publication.
       if (params.authorizeMutation) {
         await params.authorizeMutation();
@@ -626,6 +648,7 @@ export async function installPackageDir<
         sourceHardlinks,
         to: backupPath,
       });
+      displacedOriginal = undefined;
     } catch (err) {
       return await fail(`${params.copyErrorPrefix}: ${String(err)}`, err);
     }
