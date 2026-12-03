@@ -5,6 +5,7 @@ public enum GatewayServerCapability: String, CaseIterable, Sendable {
     case chatSendRoutingContract = "chat-send-routing-contract"
     case sessionScopedChatMetadata = "session-scoped-chat-metadata"
     case sessionScopedStreamDeltas = "session-scoped-stream-deltas"
+    case skillPluginCatalogNames = "skill-plugin-catalog-names"
     case publishedModelCatalog = "published-model-catalog"
     case personalSessionPins = "personal-session-pins"
     case sessionArchiveUndo = "session-archive-undo-v1"
