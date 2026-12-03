@@ -74,14 +74,12 @@ function spliceEditedScalar(
   if (!isScalar(before) || !isScalar(edited) || !before.range || !edited.range) {
     return undefined;
   }
-  const spliced = parseYaml(
+  const spliced =
     ast.raw.slice(0, before.range[0]) +
-      rendered.slice(edited.range[0], edited.range[1]) +
-      ast.raw.slice(before.range[1]),
-  );
-  return spliced.doc.errors.length === 0 && isDeepStrictEqual(spliced.doc.toJS(), after.doc.toJS())
-    ? spliced
-    : undefined;
+    rendered.slice(edited.range[0], edited.range[1]) +
+    ast.raw.slice(before.range[1]);
+  // The comparison fails closed, including when alias expansion exceeds the yaml limit.
+  return hasSameDocumentValue(spliced, rendered) ? parseYaml(spliced) : undefined;
 }
 
 export function insertYamlOcPath(

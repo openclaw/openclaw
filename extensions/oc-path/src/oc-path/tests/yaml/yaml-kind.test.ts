@@ -67,10 +67,13 @@ describe("YAML", () => {
     );
   });
 
-  it("falls back to a full rendering when the selected value cannot be spliced", () => {
+  it.each([
+    ["a long value under deeper indentation", "outer:\n    key: short\n    next: 1\n", "outer/key"],
+    // Comparing expanded values exceeds the yaml alias limit; the edit still succeeds.
+    ["an alias-heavy document", `key: short\nbase: &b v\nrefs:\n${"  - *b\n".repeat(101)}`, "key"],
+  ])("falls back to a full rendering for %s", (_case, raw, address) => {
     const value = "word ".repeat(25).trim();
-    const result = set("outer:\n    key: short\n    next: 1\n", "outer/key", value);
-    expect(parseYaml(result.raw).doc.toJS()).toEqual({ outer: { key: value, next: 1 } });
+    expect(parseYaml(set(raw, address, value).raw).doc.getIn(address.split("/"))).toBe(value);
   });
   it.each([
     [LOBSTER, "missing", "unresolved"],
