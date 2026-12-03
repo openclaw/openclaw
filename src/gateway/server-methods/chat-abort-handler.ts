@@ -355,11 +355,12 @@ export async function handleChatAbortRequestWithLifecycle(
   const workerTarget = getWorkerInferenceSessionControl(
     context.workerEnvironmentService,
   )?.resolveSessionTargetForRunId(runId);
+  const embeddedRun = resolveActiveEmbeddedRunOwnerByRunId(runId);
   // The caller's physical-session fence (explicit protocol `sessionId`, or the incarnation a
   // session-scoped caller was admitted for) covers the selected run.
   if (
     requiredSessionId !== undefined &&
-    [activeIdentity?.sessionId, workerTarget?.sessionId].some(
+    [activeIdentity?.sessionId, workerTarget?.sessionId, embeddedRun?.sessionId].some(
       (selectedSessionId) =>
         selectedSessionId !== undefined && selectedSessionId !== requiredSessionId,
     )
@@ -538,17 +539,14 @@ export async function handleChatAbortRequestWithLifecycle(
     }
     // This agent's run without an RPC chat source (restart resume, cron, goal, HTTP) stops through
     // its session-controller owner, authorized like a session Stop (creator, admin, session authority).
-    const embeddedRun = resolveActiveEmbeddedRunOwnerByRunId(runId);
     const embeddedAgentId =
       embeddedRun?.agentId ?? resolveSessionKeyAgentId(embeddedRun?.sessionKey, abortCfg);
     if (
-      embeddedRun?.runId === runId &&
+      embeddedRun &&
       embeddedAgentId !== undefined &&
       normalizeAgentId(embeddedAgentId) === normalizeAgentId(abortAgentId) &&
       (embeddedRun.sessionKey === canonicalAbortSessionKey ||
-        embeddedRun.sessionKey === rawSessionKey ||
-        embeddedRun.sessionId === abortSessionEntry?.sessionId) &&
-      (requiredSessionId === undefined || embeddedRun.sessionId === requiredSessionId)
+        embeddedRun.sessionKey === rawSessionKey)
     ) {
       if (!authorizeRunTarget({})) {
         return;
@@ -558,10 +556,6 @@ export async function handleChatAbortRequestWithLifecycle(
         cfg: abortCfg,
         fallbackSessionKey: canonicalAbortSessionKey,
         agentId: abortAgentId,
-        lifecycleRevision:
-          abortSessionEntry?.sessionId === embeddedRun.sessionId
-            ? abortSessionEntry.lifecycleRevision
-            : undefined,
         assertCurrent,
         hookContext: stopHookContext,
         afterParent: cancelWorker,
