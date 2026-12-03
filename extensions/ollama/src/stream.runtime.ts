@@ -407,6 +407,7 @@ function createRawOllamaStreamFn(
 
     const run = async () => {
       let suppressedThinkingChars = 0;
+      let finishPartialContent: (() => AssistantMessage["content"]) | undefined;
       try {
         const availableToolNames = buildOllamaToolNameSet(context.tools);
         const toolCallNameOptions: OllamaToolCallNameOptions = availableToolNames
@@ -611,6 +612,15 @@ function createRawOllamaStreamFn(
             });
           };
 
+          let discardPartialContent = false;
+          finishPartialContent = () => {
+            closeThinkingBlock();
+            closeTextBlock();
+            return discardPartialContent
+              ? []
+              : buildCurrentContent().filter((part) => part.type !== "toolCall");
+          };
+
           const flushVisibleText = (
             nextVisibleContent: string | undefined,
             knownDelta?: string,
@@ -722,6 +732,7 @@ function createRawOllamaStreamFn(
               modelId: model.id,
             })
           ) {
+            discardPartialContent = true;
             throw new Error(
               `Ollama returned non-linguistic garbled visible text for ${model.id}; retry or switch models`,
             );
@@ -814,10 +825,11 @@ function createRawOllamaStreamFn(
           }
         }
       } catch (err) {
+        const content = finishPartialContent?.() ?? [];
         const stopReason = options?.signal?.aborted ? "aborted" : "error";
         const output = buildStreamAssistantMessage({
           model,
-          content: [],
+          content,
           stopReason,
           usage: { ...createEmptyTransportUsage(), cacheTelemetry: { state: "unavailable" } },
         });

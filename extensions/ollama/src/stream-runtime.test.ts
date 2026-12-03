@@ -265,6 +265,7 @@ function createControlledNdjsonFetch() {
     pushLine: (line: string) =>
       expectDefined(controller, "NDJSON controller").enqueue(encoder.encode(`${line}\n`)),
     close: () => expectDefined(controller, "NDJSON controller").close(),
+    error: (error: Error) => expectDefined(controller, "NDJSON controller").error(error),
   };
 }
 
@@ -411,9 +412,101 @@ describe("createOllamaStreamFn streaming events", () => {
     mockSuccess();
     const signal = AbortSignal.abort();
     expect(await collectEvents({ options: { signal } })).toMatchObject([
-      { type: "error", reason: "aborted" },
+      { type: "error", reason: "aborted", error: { content: [] } },
     ]);
   });
+
+  it.each(["error", "abort", "premature EOF"] as const)(
+    "preserves streamed text when interrupted by %s",
+    async (ending) => {
+      const source = createControlledNdjsonFetch();
+      const caller = new AbortController();
+      const stream = await openStream({ options: { signal: caller.signal } });
+      const iterator = stream[Symbol.asyncIterator]();
+
+      source.pushLine(ndjson({ content: "Hello " }));
+      await expectNext(iterator, { type: "start" });
+      await expectNext(iterator, { type: "text_start", contentIndex: 0 });
+      await expectNext(iterator, { type: "text_delta", delta: "Hello " });
+      source.pushLine(ndjson({ content: "world." }));
+      await expectNext(iterator, { type: "text_delta", delta: "world." });
+
+      if (ending === "abort") {
+        caller.abort();
+        source.error(caller.signal.reason);
+      } else {
+        if (ending === "error") {
+          source.pushLine('{"error":"model failed"}');
+        }
+        source.close();
+      }
+
+      const remaining = await Array.fromAsync(stream);
+      const result = await stream.result();
+      expect(result.stopReason).toBe(ending === "abort" ? "aborted" : "error");
+      expect(result.content).toEqual([{ type: "text", text: "Hello world." }]);
+      if (ending !== "abort") {
+        expect(result.errorMessage).toBe(
+          ending === "error" ? "model failed" : OLLAMA_INCOMPLETE_STREAM_ERROR,
+        );
+      }
+      expectEventTypes(remaining, "text_end error");
+      expect(remaining[0]).toMatchObject({
+        contentIndex: 0,
+        content: "Hello world.",
+        partial: { content: result.content },
+      });
+      expect(source.release).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("closes and preserves an interrupted thinking block", async () => {
+    const events = await collectMockedOllamaEvents(
+      [ndjson({ thinking: "Checking the answer." }), '{"error":"model failed"}'],
+      { model: { reasoning: true } },
+    );
+    expectEventTypes(events, "start thinking_start thinking_delta thinking_end error");
+    expect(events.at(-2)).toMatchObject({
+      contentIndex: 0,
+      content: "Checking the answer.",
+    });
+    expect(events.at(-1)).toMatchObject({
+      error: {
+        stopReason: "error",
+        content: [{ type: "thinking", thinking: "Checking the answer." }],
+      },
+    });
+  });
+
+  it.each([true, false])(
+    "retains only emitted thinking and text from an unfinished tool reply (reasoning=%s)",
+    async (reasoning) => {
+      const events = await collectMockedOllamaEvents(
+        [
+          ndjson({ thinking: "Checking the directory." }),
+          ndjson({ content: "Let me check." }),
+          ndjson({ tool_calls: [bashCall] }),
+          '{"error":"model failed"}',
+        ],
+        { model: { reasoning } },
+      );
+      expectEventTypes(
+        events,
+        reasoning
+          ? "start thinking_start thinking_delta thinking_end text_start text_delta text_end error"
+          : "start text_start text_delta text_end error",
+      );
+      expect(events.at(-1)).toMatchObject({
+        error: {
+          stopReason: "error",
+          content: [
+            ...(reasoning ? [{ type: "thinking", thinking: "Checking the directory." }] : []),
+            { type: "text", text: "Let me check." },
+          ],
+        },
+      });
+    },
+  );
 
   it("reports the successful HTTP response before streaming events", async () => {
     const timeline: string[] = [];
@@ -524,11 +617,15 @@ describe("createOllamaStreamFn streaming events", () => {
     const events = await collectMockedOllamaEvents(lines);
     const types = events.map((event) => event.type);
     expect(types.at(-1)).toBe("error");
-    expect(types).not.toContain("text_end");
     expect(types).not.toContain("done");
     if (error) {
       expect(types).toEqual(["error"]);
-      expect(events[0]).toMatchObject({ type: "error", error });
+      expect(events[0]).toMatchObject({ type: "error", error: { ...error, content: [] } });
+    } else {
+      expectEventTypes(events, "start text_start text_delta text_end error");
+      expect(events.at(-1)).toMatchObject({
+        error: { content: [{ type: "text", text: "done" }] },
+      });
     }
   });
 
@@ -588,15 +685,30 @@ describe("createOllamaStreamFn streaming events", () => {
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
     expect(source.release).toHaveBeenCalledOnce();
   });
-  it("emits an error instead of accepting garbled Kimi visible text", async () => {
-    const garbled =
-      '$$"##"%#"##"####""$""""##""$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$' +
-      '#"$"$"""$""""#$"""$"""%"%###"""#%""""&"#"""$"""#"#""""%#""""&"#"""$"""$"""#%"""';
-    const events = await collectKimiEvents([{ content: garbled }]);
-    expect(events).toMatchObject([
-      { type: "error", error: { errorMessage: expect.stringContaining("garbled visible text") } },
-    ]);
-  });
+  it.each([false, true])(
+    "emits an error instead of accepting garbled Kimi visible text (reasoning=%s)",
+    async (reasoning) => {
+      const garbled =
+        '$$"##"%#"##"####""$""""##""$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$' +
+        '#"$"$"""$""""#$"""$"""%"%###"""#%""""&"#"""$"""#"#""""%#""""&"#"""$"""$"""#%"""';
+      const events = await collectMockedOllamaEvents(
+        [
+          ...(reasoning ? [ndjson({ thinking: "Checking the answer." })] : []),
+          ndjson({ content: garbled }),
+          ndjson({}, successCounts),
+        ],
+        { model: { id: "kimi-k2.6:cloud", provider: "ollama", reasoning } },
+      );
+      expectEventTypes(
+        events,
+        reasoning ? "start thinking_start thinking_delta thinking_end error" : "error",
+      );
+      expect(events.at(-1)).toMatchObject({
+        type: "error",
+        error: { content: [], errorMessage: expect.stringContaining("garbled visible text") },
+      });
+    },
+  );
 
   it("buffers Kimi inline reasoning until the streaming boundary is safe", async () => {
     vi.useFakeTimers();
