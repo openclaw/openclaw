@@ -7,13 +7,15 @@ import type {
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 import { showMoreInSection } from "./sidebar-section-paging.ts";
 
+export { showMoreInSection };
+
 /** Show more first reveals rows the roster already holds. A grouped section then
  *  reads older roster pages for itself; the flat list loads pages list-wide. */
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
   label: string;
-  heading: () => HTMLButtonElement | undefined;
+  onActivate: (button: HTMLButtonElement, action: typeof showMoreInSection) => Promise<void>;
 }) {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section);
@@ -33,22 +35,6 @@ export default function SessionPagination(params: {
     ),
   );
   const showMore = () => showMoreInSection(host(), section());
-  let restoreFor: HTMLButtonElement | null = null;
-  const activate = async (button: HTMLButtonElement) => {
-    restoreFor = document.activeElement === button ? button : null;
-    const heading = params.heading();
-    const filter = host().sessionFilterButton;
-    await showMore();
-    requestAnimationFrame(() => {
-      if (
-        restoreFor === button &&
-        !button.isConnected &&
-        document.activeElement === document.body
-      ) {
-        (heading?.isConnected ? heading : filter?.read())?.focus({ preventScroll: true });
-      }
-    });
-  };
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
   const onScroll = (delta: number) => {
@@ -93,19 +79,16 @@ export default function SessionPagination(params: {
       </Show>
       <Show
         when={
-          paging() === "loading" || paging() === "failed" || canShowMore() || section().searchable
+          paging() === "loading" ||
+          paging() === "failed" ||
+          (section().visibleRowCount > 0 && (canShowMore() || section().searchable))
         }
       >
         <button
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={action()}
-          onBlur={(event) => {
-            if (event.relatedTarget) {
-              restoreFor = null;
-            }
-          }}
-          onClick={(event) => void activate(event.currentTarget)}
+          onClick={(event) => void params.onActivate(event.currentTarget, showMoreInSection)}
         >
           {action()}
         </button>

@@ -555,7 +555,8 @@ export class SidebarSessionProjection {
     }
 
     const { grouping } = input;
-    const pageable = !input.sections && grouping !== "none" && input.rosterHasMore === true;
+    const grouped = !input.sections && grouping !== "none";
+    const pageable = grouped && input.rosterHasMore === true;
     const hideEmptyGroups =
       input.listLoaded &&
       (input.emptyGroupsMode === "always" ||
@@ -609,10 +610,8 @@ export class SidebarSessionProjection {
         : undefined;
     const ungroupedHasPeerHeader =
       pinnedKeys.size > 0 ||
-      (input.grouping !== "none" &&
-        sections.some(
-          (section) => section.id !== "ungrouped" && section.id !== soloOwnerSectionId,
-        ));
+      (grouping !== "none" &&
+        sections.some(({ id }) => id !== "ungrouped" && id !== soloOwnerSectionId));
     const visibleRows: SidebarRecentSession[] = [];
     const limitedSections: SidebarVisibleSections["sections"] = [];
     for (const section of sections) {
@@ -620,24 +619,30 @@ export class SidebarSessionProjection {
       // totalRowCount is the pre-pagination size: headers and empty-zone
       // checks must not mistake a page-filtered section for an empty one.
       const totalRowCount = section.rows.length;
+      // A section without admitted rows opens its first page from the heading. Held
+      // rows belong to this page too: another section's read must not open it.
+      const held = this.pages.groups?.held;
+      let admitted = false;
+      const requiredRowCount = section.rows.reduce((count, row) => {
+        const required = row.active || row.containsActiveDescendant || row.pinned;
+        admitted ||= required || !held?.has(row.key);
+        return count + Number(required);
+      }, 0);
+      const firstPage = grouped && !section.id.startsWith("catalog:") && !admitted;
       const renderHeader =
-        !section.id.startsWith("agent:") &&
-        section.id !== soloOwnerSectionId &&
-        (section.id !== "ungrouped" || ungroupedHasPeerHeader);
+        (firstPage && (pageable || totalRowCount > 0 || Boolean(paging))) ||
+        (!section.id.startsWith("agent:") &&
+          section.id !== soloOwnerSectionId &&
+          (section.id !== "ungrouped" || ungroupedHasPeerHeader));
       const collapsed =
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const { initialLimit, key } = sidebarSessionPagination(grouping, section.id);
       const visibleLimit = input.visibleSessionLimits.get(key) ?? initialLimit;
-      const requiredRowCount = section.rows.reduce(
-        (count, row) => count + Number(row.active || row.containsActiveDescendant || row.pinned),
-        0,
-      );
       const collapsedVisibleRowCount = Math.max(
         requiredRowCount,
         Math.min(totalRowCount, initialLimit),
       );
-      let visibleRowCount = 0;
       if (!collapsed) {
         let optionalSlots = Math.max(0, visibleLimit - requiredRowCount);
         let retainedSlots = visibleLimit;
@@ -648,7 +653,7 @@ export class SidebarSessionProjection {
           if (row.active || row.containsActiveDescendant || row.pinned) {
             return true;
           }
-          if (this.pages.groups?.held.has(row.key)) {
+          if (held?.has(row.key)) {
             return false;
           }
           if (optionalSlots > 0) {
@@ -663,15 +668,15 @@ export class SidebarSessionProjection {
         });
         this.#stickySections.set(section.id, new Set(section.rows.map((row) => row.key)));
         visibleRows.push(...section.rows);
-        visibleRowCount = section.rows.length;
       }
       limitedSections.push(
         Object.assign(section, {
           totalRowCount,
-          visibleRowCount,
+          visibleRowCount: collapsed ? 0 : section.rows.length,
           visibleLimit,
           collapsedVisibleRowCount,
           renderHeader,
+          firstPage: renderHeader && firstPage && !paging,
           continuesOnScroll: !input.sections && grouping === "none" && section.id === "ungrouped",
           searchable: pageable && !section.id.startsWith("catalog:"),
           paging,

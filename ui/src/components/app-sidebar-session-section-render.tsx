@@ -29,7 +29,8 @@ import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 
 // Most sections fit their first page, so Show more/Collapse load on first need.
-const SessionPagination = lazy(() => import("./app-sidebar-session-pagination.tsx"));
+const loadPagination = () => import("./app-sidebar-session-pagination.tsx");
+const SessionPagination = lazy(loadPagination);
 export function renderSessionSection(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
@@ -42,11 +43,12 @@ export function renderSessionSection(params: {
   const displayRows = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
     orderWhileRenaming(section().rows, previous, renameScope.editing),
   );
-  const sessionWindow = createSidebarSessionWindow(
-    displayRows,
-    host,
-    () => !(section().renderHeader && host().collapsedSessionSections.has(section().id)),
+  const collapsed = createMemo(
+    () =>
+      section().renderHeader &&
+      (section().firstPage || host().collapsedSessionSections.has(section().id)),
   );
+  const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
   const group = createMemo(() => section().category);
   const personOwner = createMemo(() => section().personOwner);
   const personIdentity = createMemo(() => personOwner()?.identity);
@@ -81,11 +83,6 @@ export function renderSessionSection(params: {
       ? `sidebar-person-presence-${personIdentityValue.id}`
       : undefined;
   });
-  // renderHeader records whether this list section owns collapse UI or sits
-  // directly below the global toolbar.
-  const collapsed = createMemo(
-    () => section().renderHeader && host().collapsedSessionSections.has(section().id),
-  );
   const label = createMemo(() => {
     const personOwnerValue = personOwner();
     const personIdentityValue = personIdentity();
@@ -218,6 +215,42 @@ export function renderSessionSection(params: {
     ) : undefined,
   );
   let heading: HTMLButtonElement | undefined;
+  let restoreFor: HTMLButtonElement | null = null;
+  const activate = async (
+    button: HTMLButtonElement,
+    action?: typeof import("./sidebar-section-paging.ts").showMoreInSection,
+  ) => {
+    const owner = host();
+    const scope = owner.sessionProjection.pages;
+    const page = section();
+    restoreFor = document.activeElement === button ? button : null;
+    // A mounted footer already owns its action. Only a cold heading waits for the pager.
+    const showMoreInSection = action ?? (await loadPagination()).showMoreInSection;
+    if (!button.isConnected || owner.sessionProjection.pages !== scope) {
+      return;
+    }
+    await showMoreInSection(owner, page);
+    requestAnimationFrame(() => {
+      if (
+        restoreFor === button &&
+        !button.isConnected &&
+        document.activeElement === document.body
+      ) {
+        (heading?.isConnected ? heading : owner.sessionFilterButton?.read())?.focus({
+          preventScroll: true,
+        });
+      }
+    });
+  };
+  const toggle = () => {
+    if (section().firstPage && heading) {
+      void activate(heading);
+      if (!host().collapsedSessionSections.has(section().id)) {
+        return;
+      }
+    }
+    host().toggleSection(section().id);
+  };
   let personHeader: HTMLElement | undefined;
   onSettled(() => () => {
     if (host().presencePeople?.get(section().id) === personHeader) {
@@ -248,6 +281,11 @@ export function renderSessionSection(params: {
       ]}
       data-session-section={section().id}
       data-zone={zone()}
+      onFocusOut={(event) => {
+        if (event.relatedTarget) {
+          restoreFor = null;
+        }
+      }}
       onDragOver={sectionDrag}
       onDragLeave={(event) => host().sessionOrganizer.sectionDragLeave(event, section().id)}
       onDrop={sectionDrag}
@@ -262,7 +300,7 @@ export function renderSessionSection(params: {
                   content: headerStatus(),
                   label: label(),
                   expanded: !collapsed(),
-                  onToggle: () => host().toggleSection(section().id),
+                  onToggle: toggle,
                 }
               : undefined
           }
@@ -291,7 +329,7 @@ export function renderSessionSection(params: {
                     class="sidebar-session-group-toggle sidebar-session-group-toggle--lead"
                     aria-expanded={collapsed() ? "false" : "true"}
                     aria-label={label()}
-                    onClick={() => host().toggleSection(section().id)}
+                    onClick={toggle}
                   >
                     {chevron}
                   </button>
@@ -323,7 +361,7 @@ export function renderSessionSection(params: {
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
                   title={section().project?.path ?? undefined}
-                  onClick={() => host().toggleSection(section().id)}
+                  onClick={toggle}
                 >
                   {chevron}
                   {ownerAvatar()}
@@ -437,7 +475,7 @@ export function renderSessionSection(params: {
                 host={host()}
                 section={section()}
                 label={label()}
-                heading={() => heading}
+                onActivate={activate}
               />
             </SidebarViewBoundary>
           </Show>

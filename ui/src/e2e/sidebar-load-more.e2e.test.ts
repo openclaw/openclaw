@@ -51,15 +51,25 @@ suite.define(() => {
       const sidebar = page.locator("openclaw-app-sidebar");
       const group = sidebar.locator('[data-session-section="ungrouped"]');
       const more = group.getByRole("button", { name: /^Show more/ });
+      const sibling = sidebar.locator('[data-session-section="category:Design"]');
+      const heading = sibling.getByRole("button", { name: "Design", exact: true });
+      await heading.waitFor();
+      expect(await heading.getAttribute("aria-expanded")).toBe("false");
+      const firstOlderPage = { offset: limit, source: "sidebar" };
+      expect(await gateway.getRequests("sessions.list", firstOlderPage)).toHaveLength(0);
       const lastPage = { offset: limit * 2, source: "sidebar" };
       await gateway.deferNext("sessions.list", lastPage);
       await more.click();
       await gateway.waitForRequest("sessions.list", { match: lastPage });
-      const sibling = sidebar.locator('[data-session-section="category:Design"]');
       const heldRow = sibling.getByText(design.label, { exact: true });
       expect(await heldRow.count()).toBe(0);
-      await sibling.getByRole("button", { name: /^Show more/ }).click();
-      await heldRow.waitFor();
+      await heading.click();
+      await expect
+        .poll(() => heldRow.isVisible(), {
+          message: "Opening Design should reveal its held first page",
+        })
+        .toBe(true);
+      expect(await heading.getAttribute("aria-expanded")).toBe("true");
       if (retry) {
         await gateway.rejectDeferred("sessions.list", {
           code: "UNAVAILABLE",
@@ -77,6 +87,7 @@ suite.define(() => {
       expect(await group.locator(".sidebar-recent-session").count()).toBe(8);
       expect(await heldRow.isVisible()).toBe(true);
       expect(await group.getByRole("button", { name: /Cancel|Retry/ }).count()).toBe(0);
+      expect(await gateway.getRequests("sessions.list", firstOlderPage)).toHaveLength(1);
       expect(await gateway.getRequests("sessions.list", lastPage)).toHaveLength(retry ? 2 : 1);
     });
   });

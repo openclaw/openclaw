@@ -13,6 +13,8 @@ export type SidebarVisibleSections = {
     visibleLimit: number;
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
+    /** Opening this heading reveals the section's first page, not the next one. */
+    firstPage?: boolean;
     /** Only the native, ungrouped Other section reveals held rows on scroll. */
     continuesOnScroll?: boolean;
     /** Grouped Show more can read older roster pages for this section. */
@@ -29,6 +31,7 @@ export async function showMoreInSection(
   host: {
     readonly sessionProjection: { readonly pages: SidebarPagingScope; revision: number };
     setVisibleSessionLimit(sectionId: string, limit: number): void;
+    resetVisibleSessionLimit(sectionId: string): void;
     loadMoreSidebarSessions(): Promise<void>;
     invalidate(): void;
   },
@@ -43,14 +46,22 @@ export async function showMoreInSection(
     host.invalidate();
     return;
   }
-  host.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
-  if (!section.searchable || section.visibleRowCount < section.totalRowCount) {
-    groups.set(section.id, "reveal");
-    return;
+  if (section.visibleRowCount === 0) {
+    host.resetVisibleSessionLimit(section.id);
+  } else {
+    host.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
   }
-  groups.set(section.id, "loading");
+  const status =
+    section.visibleRowCount < section.totalRowCount
+      ? "reveal"
+      : section.searchable
+        ? "loading"
+        : "exhausted";
+  groups.set(section.id, status);
   host.invalidate();
-  return host.loadMoreSidebarSessions();
+  if (status === "loading") {
+    return host.loadMoreSidebarSessions();
+  }
 }
 
 /** The projection remembers which rows a shared read found for other sections. */
