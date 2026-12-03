@@ -37,10 +37,29 @@ function project(name: string) {
   };
 }
 
-function visibilityFetch(visibility: Record<string, string | number>) {
+function visibilityFetch(
+  visibility: Record<string, string | number>,
+  permissions: Record<string, string | number> = {},
+  logins: Record<number, string> = {},
+  owners: Record<string, number> = {},
+) {
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const name = new URL(url).pathname.split("/").at(-1) ?? "";
+    const path = new URL(url).pathname.split("/");
+    // Account N's current login is `userN` unless `logins` renames it.
+    if (path.at(-2) === "user") {
+      const id = Number(path.at(-1));
+      return Response.json({ id, login: logins[id] ?? `user${id}` });
+    }
+    if (path.at(-1) === "permission") {
+      const login = path.at(-2) ?? "";
+      const permission = permissions[`${path.at(-4)}:${login}`];
+      const owner = Number(/^user(\d+)$/u.exec(login)?.[1] ?? owners[login]);
+      return typeof permission === "number"
+        ? Response.json({ message: "error" }, { status: permission })
+        : Response.json({ permission: permission ?? "none", user: { id: owner, login } });
+    }
+    const name = path.at(-1) ?? "";
     const answer = visibility[name];
     if (typeof answer === "number") {
       return Response.json({ message: "error" }, { status: answer });
@@ -106,16 +125,24 @@ describe("project access", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("adds role-granted projects to the public fallback and marks grant-only access", async () => {
-    const fetchImpl = visibilityFetch({ site: "public", openclaworg: "private", handbook: 403 });
+  it("adds role-granted projects that the person's GitHub account can read", async () => {
+    vi.stubEnv("GH_TOKEN", "service-token");
+    const fetchImpl = visibilityFetch(
+      { site: "public", openclaworg: "private", handbook: 403, secret: "private" },
+      { "openclaworg:user101": "read", "handbook:user101": "write", "secret:user101": "none" },
+    );
     const projects = [project("site"), project("openclaworg"), project("handbook")];
-    const listed: ProjectRequester = { ...guest, projects: ["openclaworg", "stale-id"] };
+    const listed: ProjectRequester = {
+      ...guest,
+      projects: ["openclaworg", "stale-id"],
+      githubAccountIds: [101],
+    };
     await expect(filterProjectsForRequester(cfg, projects, listed)).resolves.toEqual([
       project("site"),
       project("openclaworg"),
     ]);
     await expect(
-      filterProjectsForRequester(cfg, projects, { ...guest, projects: "*" }),
+      filterProjectsForRequester(cfg, projects, { ...listed, projects: "*" }),
     ).resolves.toEqual(projects);
     // Grants never widen repository URLs.
     await expect(
@@ -125,11 +152,10 @@ describe("project access", () => {
     const access = (name: string, requester: ProjectRequester) =>
       resolveProjectAccess(cfg, project(name), requester, { fresh: true });
     await expect(access("site", listed)).resolves.toBe("public");
-    await expect(access("site", { ...guest, projects: "*" })).resolves.toBe("public");
     await expect(access("openclaworg", listed)).resolves.toBe("granted");
     await expect(access("openclaworg", guest)).resolves.toBeUndefined();
     // Unknown visibility never upgrades a grant to the public direct-checkout path.
-    await expect(access("handbook", { ...guest, projects: "*" })).resolves.toBe("granted");
+    await expect(access("handbook", { ...listed, projects: "*" })).resolves.toBe("granted");
     await expect(access("openclaworg", maintainer)).resolves.toBe("full");
     await expect(
       resolveProjectAccess(cfg, { id: "workspace:main", source: "workspace" }, guest),
@@ -137,6 +163,103 @@ describe("project access", () => {
     fetchImpl.mockClear();
     await expect(filterProjectsForRequester(cfg, projects, maintainer)).resolves.toEqual(projects);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("denies a granted private repository without the person's GitHub access", async () => {
+    vi.stubEnv("GH_TOKEN", "service-token");
+    const fetchImpl = visibilityFetch(
+      { openclaworg: "private" },
+      { "openclaworg:user101": "read", "openclaworg:user202": "none", "openclaworg:user303": 403 },
+    );
+    const granted = (...githubAccountIds: number[]): ProjectRequester => ({
+      ...guest,
+      projects: "*",
+      ...(githubAccountIds.length ? { githubAccountIds } : {}),
+    });
+    const access = (requester: ProjectRequester, target = project("openclaworg")) =>
+      resolveProjectAccess(cfg, target, requester, { fresh: true });
+    await expect(access(granted(101))).resolves.toBe("granted");
+    // No linked GitHub account, no repository access, or no answer: no private access.
+    await expect(access(granted())).resolves.toBeUndefined();
+    await expect(access(granted(202))).resolves.toBeUndefined();
+    await expect(access(granted(303))).resolves.toBeUndefined();
+    // Any verified account of the person may carry access.
+    await expect(access(granted(202, 101))).resolves.toBe("granted");
+    // Without a GitHub repository to ask about, a grant cannot be verified.
+    await expect(
+      access(granted(101), { id: "local", source: "registered" } as ReturnType<typeof project>),
+    ).resolves.toBeUndefined();
+    expect(fetchImpl.mock.calls.map(([input]) => String(input))).toContain(
+      "https://api.github.com/repos/project-access-test/openclaworg/collaborators/user101/permission",
+    );
+    // A github.com login says nothing about an Enterprise account of the same name.
+    const enterprise = {
+      gateway: {
+        github: { host: "ghe.example.test", apiBaseUrl: "https://ghe.example.test/api/v3" },
+      },
+    } as OpenClawConfig;
+    await expect(
+      resolveProjectAccess(
+        enterprise,
+        {
+          ...project("openclaworg"),
+          originUrl: "https://ghe.example.test/project-access-test/openclaworg.git",
+        },
+        granted(101),
+        { fresh: true },
+      ),
+    ).resolves.toBeUndefined();
+    // Without a Gateway GitHub credential nothing can confirm access.
+    vi.stubEnv("GH_TOKEN", "");
+    await expect(access(granted(101))).resolves.toBeUndefined();
+  });
+
+  it("checks the verified account, not a login someone else now holds", async () => {
+    vi.stubEnv("GH_TOKEN", "service-token");
+    // Account 101 renamed; its old login now belongs to account 999, which can read.
+    visibilityFetch(
+      { openclaworg: "private" },
+      { "openclaworg:recycled": "read" },
+      { 101: "recycled" },
+      { recycled: 999 },
+    );
+    await expect(
+      resolveProjectAccess(
+        cfg,
+        project("openclaworg"),
+        { ...guest, projects: "*", githubAccountIds: [101] },
+        { fresh: true },
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("caches GitHub access per person and repository until a fresh source handoff", async () => {
+    vi.stubEnv("GH_TOKEN", "service-token");
+    // Answers are module-wide; these accounts are not used by other tests.
+    let now = Date.now();
+    using _ = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const permissions: Record<string, string | number> = { "openclaworg:user111": "read" };
+    visibilityFetch({ openclaworg: "private" }, permissions);
+    const requester: ProjectRequester = { ...guest, projects: "*", githubAccountIds: [111] };
+    const check = (fresh = false) =>
+      filterProjectsForRequester(cfg, [project("openclaworg")], requester, { fresh });
+    await expect(check()).resolves.toHaveLength(1);
+    permissions["openclaworg:user111"] = "none";
+    await expect(check()).resolves.toHaveLength(1);
+    await expect(check(true)).resolves.toHaveLength(0);
+    permissions["openclaworg:user111"] = 502;
+    now += 10 * 60_000;
+    // An outage denies without caching; the next answer is used.
+    await expect(check()).resolves.toHaveLength(0);
+    permissions["openclaworg:user111"] = "read";
+    await expect(check()).resolves.toHaveLength(1);
+    // Another person's answer is never reused.
+    await expect(
+      filterProjectsForRequester(cfg, [project("openclaworg")], {
+        ...requester,
+        githubAccountIds: [222],
+      }),
+    ).resolves.toHaveLength(0);
   });
 
   it("does not reuse an older discovery request for a fresh source handoff", async () => {
