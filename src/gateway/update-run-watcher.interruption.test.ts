@@ -198,7 +198,7 @@ it("observes an active update while historical notice delivery is pending", asyn
   const previous = createUpdateRun({ trigger: "cli" });
   recordUpdateRunStep(previous.runId, { step: "notice:ack", status: "completed" });
   finishUpdateRun(previous.runId, { status: "succeeded" });
-  const delivery = createDeferredCore<void>();
+  const delivery = createDeferredCore();
   vi.mocked(notifyUpdateRunPhase).mockReset().mockReturnValue(delivery.promise);
   const broadcast = vi.fn();
   watcher = startUpdateRunWatcher({ lifecycle, broadcast, log: { warn: vi.fn() } });

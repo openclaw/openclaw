@@ -199,7 +199,9 @@ it.each(["1712345678.123456", undefined])(
         explicitDeliveryContext: { channel: "slack", to: "U12345678", threadId },
       });
       expect(target.kind).toBe("route");
-      if (target.kind !== "route") throw new Error("Slack notice target was not admitted");
+      if (target.kind !== "route") {
+        throw new Error("Slack notice target was not admitted");
+      }
       expect(target.route).toMatchObject({ replyToId: threadId, threadId: undefined });
       expect(target.deliveryContext.threadId).toBe(threadId);
       const replay = await resolveUpdateRunNoticeTarget({
