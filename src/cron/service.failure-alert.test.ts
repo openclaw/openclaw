@@ -476,7 +476,7 @@ describe("CronService failure alerts", () => {
 
           await runJob(job, 1);
           expect(alertCallArg(sendCronFailureAlert).text).toBe(
-            `Automation "closed detail alert" failed\n${expected}`,
+            `Automation "closed detail alert" failed\n${expected}\nWhether the run's reply was delivered is unknown.`,
           );
         },
         {
