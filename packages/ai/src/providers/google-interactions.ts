@@ -561,6 +561,22 @@ export const streamGoogleInteractions: StreamFunction<
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
+          // Terminal steps can repeat streamed text. Recover them only when no text was received.
+          if (
+            status === "completed" &&
+            Array.isArray(interaction.steps) &&
+            !output.content.some((block) => block.type === "text" && block.text.length > 0)
+          ) {
+            for (const entry of interaction.steps) {
+              const step = asOptionalRecord(entry);
+              if (step?.type === "model_output") {
+                const text = joinTextParts(step.content);
+                if (text) {
+                  currentBlock = startTextBlock("text", text);
+                }
+              }
+            }
+          }
           if (status === "incomplete") {
             output.stopReason = "length";
           } else if (status === "completed" || status === "requires_action") {

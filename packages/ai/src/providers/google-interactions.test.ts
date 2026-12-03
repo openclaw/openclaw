@@ -17,12 +17,14 @@ import { makeStallingStream } from "./provider-stream.test-support.js";
 
 const completedSse = (params?: {
   status?: string;
+  steps?: Record<string, unknown>[];
   usage?: Record<string, number> | null;
 }): string =>
   `data: ${JSON.stringify({
     event_type: "interaction.completed",
     interaction: {
       status: params?.status ?? "completed",
+      steps: params?.steps,
       ...(params?.usage === null
         ? {}
         : {
@@ -405,6 +407,27 @@ describe("google-interactions provider", () => {
     expect((await stream.result()).content).toEqual([
       { type: "toolCall", id: "progress", name: "write", arguments: { content: "line end" } },
     ]);
+  });
+
+  it.each([false, true])("keeps the completion text once (streamed=%s)", async (streamed) => {
+    const text = "The marker is in place.";
+    const delta = `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text } })}\n\n`;
+    mockSse(
+      (streamed ? delta : "") +
+        completedSse({
+          steps: [
+            { type: "thought", summary: [{ type: "text", text: "Check the marker." }] },
+            { type: "model_output", content: [{ type: "text", text }] },
+          ],
+        }) +
+        "data: [DONE]\n\n",
+    );
+
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-key",
+    }).result();
+    expect(result.stopReason).toBe("stop");
+    expect(result.content).toEqual([{ type: "text", text }]);
   });
 
   it("terminates outer stream loop immediately and cancels reader upon receiving data: [DONE]", async () => {
