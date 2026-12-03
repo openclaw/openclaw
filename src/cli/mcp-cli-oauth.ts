@@ -15,6 +15,7 @@ import {
 } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCanonicalConfiguredSecretInputString } from "../gateway/resolve-configured-secret-input-string.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   startOAuthLoopbackCallbackServer,
@@ -24,8 +25,6 @@ import {
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { defaultRuntime } from "../runtime.js";
-import { secretRefKey } from "../secrets/ref-contract.js";
-import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { formatCliCommand } from "./command-format.js";
@@ -43,10 +42,6 @@ type McpOAuthCommandDeps = {
   fail: (message: string) => never;
 };
 
-/**
- * Gateway-stopped commands read the source config, where the Gateway's runtime snapshot has not
- * resolved SecretRefs. Resolve a pre-registered client secret for this one command.
- */
 export async function resolveMcpOAuthClientSecretLocally(
   config: OpenClawConfig,
   name: string,
@@ -57,22 +52,15 @@ export async function resolveMcpOAuthClientSecretLocally(
     return server;
   }
   const path = `${appendConfigPathSegment("mcp.servers", name)}.oauth.clientSecret`;
-  const unresolved = (detail: string): never => {
-    throw new McpOAuthClientConfigError(
-      `MCP server "${name}": ${path} ${detail}. Make the secret available to this terminal, then run the command again.`,
-    );
-  };
-  const clientSecret = await materializeSecretInput({
-    config,
-    value: oauth.clientSecret,
-    env: process.env,
-    onResolveRefError: (error, ref) =>
-      unresolved(
-        `(${secretRefKey(ref)}) could not be resolved: ${formatErrorMessage(error).replace(/\.$/, "")}`,
-      ),
-  });
-  if (clientSecret === undefined) {
-    return unresolved("is empty");
+  const { value: clientSecret, unresolvedRefReason } =
+    await resolveCanonicalConfiguredSecretInputString({
+      config,
+      env: process.env,
+      path,
+      value: oauth.clientSecret,
+    });
+  if (!clientSecret) {
+    throw new McpOAuthClientConfigError(unresolvedRefReason ?? `${path} is empty.`);
   }
   registerSecretValueForRedaction(clientSecret);
   return { ...server, oauth: { ...oauth, clientSecret } };
@@ -129,14 +117,8 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           }
           const { config, server } = await loadServer(name);
           try {
-            await loginMcpServer({
-              name,
-              server: await resolveMcpOAuthClientSecretLocally(config, name, server),
-              code: opts.code,
-              issuer: opts.issuer,
-              owner,
-              fail,
-            });
+            const resolved = await resolveMcpOAuthClientSecretLocally(config, name, server);
+            await loginMcpServer({ ...opts, name, server: resolved, owner, fail });
           } catch (error) {
             if (error instanceof McpOAuthClientConfigError && !shouldShowDebugDetails()) {
               fail(error.message);

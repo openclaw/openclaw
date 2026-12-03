@@ -266,8 +266,6 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     'Client ID of an OAuth app you registered with the provider. When set, OpenClaw signs in with this client and never runs dynamic client registration. Requires auth: "oauth"; register the exact callback URL the sign-in uses.',
   "mcp.servers.*.oauth.clientSecret":
     "SecretRef (env, file, exec, or store) for the client secret of oauth.clientId. Plaintext is rejected. OpenClaw sends it only to the token endpoint and never stores it with the MCP sign-in.",
-  "mcp.servers.*.oauth.authorizationParams":
-    'Adds access_type, prompt, or login_hint to the sign-in URL. Requires auth: "oauth".',
   "mcp.servers.*.codex.agents":
     "Optional non-empty OpenClaw agent ids that should receive this MCP server in Codex app-server thread config. Lists with no valid agent IDs grant no access; when omitted, the server is projected for all Codex app-server agents.",
   "mcp.servers.*.codex.defaultToolsApprovalMode":

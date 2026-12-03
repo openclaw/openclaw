@@ -18,7 +18,6 @@ import {
 import {
   configuredMcpOAuthClient,
   createMcpOAuthClientProvider,
-  isMcpOAuthStoreBoundToConfiguredClient,
   McpOAuthClientConfigError,
   type McpOAuthConfig,
   type McpOAuthLoginLifecycle,
@@ -26,6 +25,7 @@ import {
 } from "./mcp-oauth-provider.js";
 import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
+  isMcpOAuthStoreBoundToClient,
   isStoredMcpOAuthAccessTokenUsable,
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
@@ -108,6 +108,7 @@ export async function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams,
 ): Promise<string | undefined> {
   const storeKey = params.identity.storeKey;
+  const client = configuredMcpOAuthClient(params.config);
   const caller = params.signal;
   caller?.throwIfAborted();
   // Reusable credentials need no flow lease; mutations still re-read under the lease.
@@ -117,7 +118,7 @@ export async function resolveMcpOAuthAccessToken(
     if (
       store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
       !store.refreshClaim &&
-      isMcpOAuthStoreBoundToConfiguredClient(store, params.config) &&
+      isMcpOAuthStoreBoundToClient(store, client) &&
       isStoredMcpOAuthAccessTokenUsable(store, params)
     ) {
       return store.tokens?.access_token;
@@ -136,10 +137,7 @@ export async function resolveMcpOAuthAccessToken(
       admitted = true;
       const store = await readMcpOAuthStore(storeKey, context);
       await lease.assertOwned();
-      // Tokens issued to another client are signed out for the configured one.
-      const tokens = isMcpOAuthStoreBoundToConfiguredClient(store, params.config)
-        ? store.tokens
-        : undefined;
+      const tokens = isMcpOAuthStoreBoundToClient(store, client) ? store.tokens : undefined;
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;
       const challengeAppliesToCurrentState = !tokens?.access_token || rejectedCurrentToken;
       if (params.authorizationChallenge === true && challengeAppliesToCurrentState) {
@@ -437,7 +435,7 @@ export async function startMcpOAuthAuthorization(
   opts: { redirectUrl?: string; login?: McpOAuthLoginLifecycle },
 ): Promise<McpOAuthAuthorizationStartResult> {
   const storeKey = identity.storeKey;
-  const preRegistered = normalizeOptionalString(config.oauth?.clientId) !== undefined;
+  const client = configuredMcpOAuthClient(config.oauth);
   assertMcpOAuthClientRedirect(
     identity.serverName,
     config.oauth,
@@ -452,7 +450,7 @@ export async function startMcpOAuthAuthorization(
       await lease.assertOwned();
       opts.login?.assertCurrent();
       const tokenUsable =
-        isMcpOAuthStoreBoundToConfiguredClient(store, config.oauth) &&
+        isMcpOAuthStoreBoundToClient(store, client) &&
         isStoredMcpOAuthAccessTokenUsable(store, { acceptUnknownExpiry: true });
       // A fenced refresh claim blocks every token use, so only a new sign-in can clear it.
       if (
@@ -464,14 +462,12 @@ export async function startMcpOAuthAuthorization(
         return { status: "authorized" };
       }
       const pendingChallenge = store.pendingAuthorizationChallenge;
+      // A pre-registered client's default is as binding as an explicit callback.
       const configuredRedirectUrl =
         normalizeOptionalString(opts.redirectUrl) ??
-        normalizeOptionalString(config.oauth?.redirectUrl);
-      // A pre-registered client uses exactly the configured or default callback, never a
-      // callback left by an earlier attempt.
-      const redirectUrl =
-        configuredRedirectUrl ??
-        (preRegistered ? MCP_OAUTH_DEFAULT_REDIRECT_URL : store.redirectUrl);
+        normalizeOptionalString(config.oauth?.redirectUrl) ??
+        (client ? MCP_OAUTH_DEFAULT_REDIRECT_URL : undefined);
+      const redirectUrl = configuredRedirectUrl ?? store.redirectUrl;
       const oauthConfig: McpOAuthConfig = {
         ...config.oauth,
         ...(redirectUrl ? { redirectUrl } : {}),
@@ -496,12 +492,7 @@ export async function startMcpOAuthAuthorization(
         result = await runMcpOAuthAuthorizationAttempt(attempt, lease, context);
       } catch (error) {
         opts.login?.assertCurrent();
-        // Pre-registered redirects match byte for byte, so never guess another loopback host.
-        if (
-          !configuredRedirectUrl &&
-          !preRegistered &&
-          isMcpOAuthRedirectRegistrationError(error)
-        ) {
+        if (!configuredRedirectUrl && isMcpOAuthRedirectRegistrationError(error)) {
           result = await runMcpOAuthAuthorizationAttempt(
             {
               ...attempt,
@@ -582,7 +573,7 @@ async function completeMcpOAuthAuthorizationUnderLease(
   if (
     !store.codeVerifier ||
     !store.redirectUrl ||
-    !isMcpOAuthStoreBoundToConfiguredClient(store, config.oauth)
+    !isMcpOAuthStoreBoundToClient(store, configuredMcpOAuthClient(config.oauth))
   ) {
     throw new Error("Missing MCP OAuth authorization session. Run the login flow again.");
   }

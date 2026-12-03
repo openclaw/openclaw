@@ -13,17 +13,6 @@ const McpOAuthClientMetadataUrlSchema = z
     return url !== null && isHttpsUrl(url) && url.pathname !== "/";
   }, "Expected https:// URL with a non-root pathname");
 
-const McpOAuthAuthorizationParamSchema = z.string().trim().min(1).optional();
-// A fixed allowlist: protocol parameters (redirect_uri, PKCE, state, scope, ...) stay SDK-owned.
-const McpOAuthAuthorizationParamsSchema = z.strictObject({
-  access_type: McpOAuthAuthorizationParamSchema,
-  prompt: McpOAuthAuthorizationParamSchema,
-  login_hint: McpOAuthAuthorizationParamSchema,
-});
-
-/** Extra authorization request parameters an operator may add to the sign-in URL. */
-export const MCP_OAUTH_AUTHORIZATION_PARAM_KEYS = McpOAuthAuthorizationParamsSchema.keyof().options;
-
 function createMcpSensitiveRecordSchema() {
   return z
     .record(
@@ -60,7 +49,6 @@ export const McpServerSchema = z
         clientId: z.string().trim().min(1).optional(),
         // SecretRef only: a pre-registered client secret never sits in config as plaintext.
         clientSecret: SecretRefSchema.register(sensitive).optional(),
-        authorizationParams: McpOAuthAuthorizationParamsSchema.optional(),
       })
       .optional(),
     sslVerify: z.boolean().optional(),
@@ -161,36 +149,26 @@ export const McpServerSchema = z
       }
     }
     const oauth = data.oauth;
-    const clientIssue = (
-      field: "clientId" | "clientSecret" | "issuer" | "authorizationParams",
-      message: string,
-    ) => ctx.addIssue({ code: z.ZodIssueCode.custom, message, path: ["oauth", field] });
-    if (oauth?.authorizationParams !== undefined && data.auth !== "oauth") {
-      clientIssue("authorizationParams", 'oauth.authorizationParams requires auth: "oauth"');
-    }
-    if (oauth?.clientSecret !== undefined && !oauth.clientId) {
-      clientIssue("clientSecret", "oauth.clientSecret requires oauth.clientId");
-    }
-    if (oauth?.issuer && !oauth.clientId) {
-      clientIssue("issuer", "oauth.issuer requires oauth.clientId");
-    }
-    if (oauth?.clientId) {
-      if (!oauth.issuer) {
-        clientIssue("issuer", "oauth.clientId requires oauth.issuer");
+    if (oauth?.clientId || oauth?.issuer || oauth?.clientSecret) {
+      if (!oauth.clientId || !oauth.issuer) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", oauth.clientId ? "issuer" : "clientId"],
+          message: "A pre-registered client requires both oauth.clientId and oauth.issuer.",
+        });
       }
-      if (data.auth !== "oauth") {
-        clientIssue("clientId", 'oauth.clientId requires auth: "oauth"');
-      }
-      for (const field of ["clientMetadataUrl", "authProfileId"] as const) {
-        if (oauth[field] !== undefined) {
-          clientIssue("clientId", `oauth.clientId cannot be combined with oauth.${field}`);
-        }
-      }
-      if (oauth.identity === "per-requester") {
-        clientIssue(
-          "clientId",
-          'oauth.clientId is not supported with oauth.identity "per-requester" yet; use a shared identity',
-        );
+      if (
+        data.auth !== "oauth" ||
+        oauth.identity === "per-requester" ||
+        oauth.authProfileId ||
+        oauth.clientMetadataUrl
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", "clientId"],
+          message:
+            'Use oauth.clientId with shared auth: "oauth" and without authProfileId or clientMetadataUrl.',
+        });
       }
     }
     if (

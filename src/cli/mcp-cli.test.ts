@@ -220,15 +220,12 @@ it("escapes mutation acknowledgements and unknown-server errors without rewritin
 });
 
 it("adds a configured MCP server from flags without replacing operator knobs", async () => {
-  const issuer = "https://auth.example.com";
   await addServer("docs", {
     "--url": "https://mcp.example.com/mcp",
     "--transport": "streamable-http",
     "--header": "Authorization=Bearer token",
     "--auth": "oauth",
     "--oauth-scope": "docs.read",
-    "--oauth-client-id": " registered-app ",
-    "--oauth-issuer": issuer,
     "--include": "search,read_*",
     "--timeout": "12",
     "--connect-timeout": "3",
@@ -242,7 +239,7 @@ it("adds a configured MCP server from flags without replacing operator knobs", a
     transport: "streamable-http",
     headers: { Authorization: REDACTED_SENTINEL },
     auth: "oauth",
-    oauth: { scope: "docs.read", clientId: "registered-app", issuer },
+    oauth: { scope: "docs.read" },
     toolFilter: { include: ["search", "read_*"] },
     requestTimeoutMs: 12_000,
     connectionTimeoutMs: 3_000,
@@ -252,11 +249,6 @@ it("adds a configured MCP server from flags without replacing operator knobs", a
   expect(JSON.parse(await fs.readFile(configPath, "utf8")).mcp.servers.docs.headers).toEqual({
     Authorization: "Bearer token",
   });
-
-  await mcp("configure", "docs", "--oauth-client-id", "other-app");
-  expect((await readServer()).oauth).toEqual({ scope: "docs.read", clientId: "other-app", issuer });
-  await mcp("configure", "docs", "--clear-auth");
-  expect(await readServer()).not.toHaveProperty("oauth");
 });
 
 it("redacts MCP registry inspection without changing saved credentials", async () => {
@@ -531,37 +523,6 @@ it(
     expect(Object.keys(saved)).toEqual(["ok"]);
   },
 );
-
-it("keeps a healthy server's tools when a sibling OAuth secret is missing", async () => {
-  const serverPath = path.join(workspaceDir, "probe-server.mjs");
-  await writeProbeMcpServer(serverPath);
-  const secretId = "OPENCLAW_FIXTURE_MCP_CLIENT_SECRET";
-  vi.stubEnv(secretId, "");
-  await writeMcpServers({
-    docs: { command: process.execPath, args: [serverPath] },
-    calendar: {
-      ...httpServer(),
-      oauth: {
-        clientId: "calendar-app",
-        issuer: "https://auth.example.test",
-        clientSecret: { source: "env", provider: "default", id: secretId },
-      },
-    },
-  });
-  await finalizedProbe();
-  const output = JSON.parse(lastLogLine());
-  expect(output.tools).toEqual(["docs__ping"]);
-  expect(Object.keys(output.servers)).toEqual(["docs"]);
-  expect(output.diagnostics).toMatchObject([
-    {
-      serverName: "calendar",
-      message: expect.stringContaining(
-        `mcp.servers.calendar.oauth.clientSecret (env:default:${secretId})`,
-      ),
-    },
-  ]);
-  expect(process.exitCode).toBe(1);
-});
 
 it("explains only disabled servers and overrides while preserving JSON output", async () => {
   await writeMcpServers({

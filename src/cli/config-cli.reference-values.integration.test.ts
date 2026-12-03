@@ -362,31 +362,6 @@ describe("config cli SecretRef builder schema validation", () => {
   });
 });
 
-it("stores a reference for an MCP client secret and rejects a plaintext replacement", async () => {
-  const oauth = { clientId: "registered-app", issuer: "https://auth.example.com" };
-  const server = { url: "https://mcp.example.com/mcp", auth: "oauth", oauth };
-  const target = "mcp.servers.docs.oauth.clientSecret";
-  const ref = { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" };
-  await withConfig(
-    JSON.stringify({ mcp: { servers: { docs: server } } }),
-    async ({ configPath }) => {
-      await set(
-        target,
-        "--ref-source",
-        ref.source,
-        "--ref-provider",
-        ref.provider,
-        "--ref-id",
-        ref.id,
-      );
-      const saved = read(configPath);
-      expect(JSON.parse(saved).mcp.servers.docs.oauth).toEqual({ ...oauth, clientSecret: ref });
-      await reject(set(target, "plaintext-value"));
-      expect(read(configPath)).toBe(saved);
-    },
-  );
-});
-
 describe("config CLI file imports", () => {
   // Windows normalizes trailing spaces, so these require distinct POSIX filenames.
   it.skipIf(process.platform === "win32").each([

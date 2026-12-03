@@ -73,17 +73,14 @@ export async function startOperatorMcpOAuthLink(
     const stored = await readMcpOAuthStore(identity.storeKey);
     const state = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams.get("state");
     params.assertCurrent?.();
-    const clientBinding = configuredMcpOAuthClient(config.oauth);
+    assertMcpOAuthClientRedirect(identity.serverName, config.oauth, redirectUrl);
     const pending =
       state &&
       stored.redirectUrl === redirectUrl &&
-      isMcpOAuthStoreBoundToClient(stored, clientBinding) &&
+      isMcpOAuthStoreBoundToClient(stored, configuredMcpOAuthClient(config.oauth)) &&
       stored.codeVerifier &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
-    if (pending) {
-      assertMcpOAuthClientRedirect(identity.serverName, config.oauth, redirectUrl);
-    }
     const result =
       pending && stored.lastAuthorizationUrl
         ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }

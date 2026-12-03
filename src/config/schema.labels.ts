@@ -481,7 +481,6 @@ export const FIELD_LABELS: Record<string, string> = {
   "mcp.servers.*.oauth.issuer": "MCP OAuth Issuer",
   "mcp.servers.*.oauth.clientId": "MCP OAuth Client ID",
   "mcp.servers.*.oauth.clientSecret": "MCP OAuth Client Secret",
-  "mcp.servers.*.oauth.authorizationParams": "MCP OAuth Authorization Parameters",
   "mcp.servers.*.requestTimeoutMs": "MCP Request Timeout (ms)",
   "mcp.servers.*.connectionTimeoutMs": "MCP Connect Timeout (ms)",
   "mcp.servers.*.supportsParallelToolCalls": "MCP Parallel Tool Calls",

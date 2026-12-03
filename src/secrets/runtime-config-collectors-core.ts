@@ -476,12 +476,8 @@ function collectCronAssignments(params: ConfigCollectorParams): void {
 }
 
 function collectMcpOAuthClientSecretAssignments(params: ConfigCollectorParams): void {
-  const servers = params.config.mcp?.servers;
-  if (!isRecord(servers)) {
-    return;
-  }
   const collect = createConfigSecretInputCollector(params);
-  for (const [name, server] of Object.entries(servers)) {
+  for (const [name, server] of Object.entries(params.config.mcp?.servers ?? {})) {
     if (!isRecord(server) || !isRecord(server.oauth)) {
       continue;
     }

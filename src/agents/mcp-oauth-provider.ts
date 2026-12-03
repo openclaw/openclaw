@@ -6,10 +6,8 @@ import type {
   OAuthTokens,
   FetchLike,
 } from "@modelcontextprotocol/client";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { coerceSecretRef } from "../config/types.secrets.js";
-import { MCP_OAUTH_AUTHORIZATION_PARAM_KEYS } from "../config/zod-schema.mcp-server.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { secretRefKey } from "../secrets/ref-contract.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
@@ -35,15 +33,11 @@ export type McpOAuthConfig = {
   clientId?: unknown;
   issuer?: unknown;
   clientSecret?: unknown;
-  authorizationParams?: unknown;
 };
 
 /** An operator-fixable OAuth client setting; its message names config paths, never secrets. */
 export class McpOAuthClientConfigError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "McpOAuthClientConfigError";
-  }
+  override name = "McpOAuthClientConfigError";
 }
 
 /** The registration supplied by the operator, including its original issuer. */
@@ -59,14 +53,6 @@ export function configuredMcpOAuthClient(
     throw new McpOAuthClientConfigError("oauth.clientId requires oauth.issuer");
   }
   return { client_id: clientId, issuer };
-}
-
-/** Whether stored credentials belong to the configured pre-registered client, if any. */
-export function isMcpOAuthStoreBoundToConfiguredClient(
-  store: McpOAuthStore,
-  config: McpOAuthConfig | undefined,
-): boolean {
-  return isMcpOAuthStoreBoundToClient(store, configuredMcpOAuthClient(config));
 }
 
 function resolveConfiguredClientSecret(serverName: string, secret: unknown): string | undefined {
@@ -326,14 +312,12 @@ export async function createMcpOAuthClientProvider(params: {
       }
       return clientInformation;
     },
-    async saveClientInformation(clientInformation) {
-      await updateStore({
-        kind: "clientInformation",
-        clientInformation: configuredClient ?? clientInformation,
-        preRegisteredClient: configuredClient ? true : undefined,
-      });
-      params.login?.assertCurrent();
-    },
+    saveClientInformation: configuredClient
+      ? undefined
+      : async (clientInformation) => {
+          await updateStore({ kind: "clientInformation", clientInformation });
+          params.login?.assertCurrent();
+        },
     async tokens() {
       if (params.suppressStoredTokens) {
         params.login?.assertCurrent();
@@ -376,13 +360,6 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
-      const extraParams = isRecord(config.authorizationParams) ? config.authorizationParams : {};
-      for (const key of MCP_OAUTH_AUTHORIZATION_PARAM_KEYS) {
-        const value = normalizeOptionalString(extraParams[key]);
-        if (value) {
-          authorizationUrl.searchParams.set(key, value);
-        }
-      }
       // The address becomes the user's sign-in button. The MCP SDK already limits its
       // scheme (no javascript:, data: or vbscript:; https token endpoints off loopback).
       if (

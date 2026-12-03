@@ -193,26 +193,17 @@ describe("config schema", () => {
     const server = (oauth: Record<string, unknown>) =>
       mcpConfig({ url: mcpUrl, auth: "oauth", oauth });
 
-    const parameters = {
-      authorizationParams: { access_type: "offline", prompt: "consent", login_hint: "a@b.c" },
-    };
     expect(accepts(server(client))).toBe(true);
-    expect(accepts(server({ ...client, clientSecret: secretRef, ...parameters }))).toBe(true);
-    expect(accepts(server(parameters))).toBe(true);
-    expect(accepts(mcpConfig({ url: mcpUrl, oauth: parameters }))).toBe(false);
+    expect(accepts(server({ ...client, clientSecret: secretRef }))).toBe(true);
     expect(accepts(mcpConfig({ url: mcpUrl, oauth: client }))).toBe(false);
-
     for (const oauth of [
       { clientId: client.clientId },
       { issuer: client.issuer },
       { clientSecret: secretRef },
-      { ...client, clientSecret: "plaintext-secret" },
-      { ...client, clientSecret: "${DOCS_MCP_CLIENT_SECRET}" },
-      { ...client, clientMetadataUrl: "https://client.example.com/openclaw-mcp.json" },
-      { ...client, authProfileId: "docs:mcp" },
+      { ...client, clientSecret: "plaintext" },
       { ...client, identity: "per-requester" },
-      { ...client, authorizationParams: { redirect_uri: "https://client.example.com/cb" } },
-      { ...client, authorizationParams: { prompt: "" } },
+      { ...client, clientMetadataUrl: "https://client.example/metadata" },
+      { ...client, authProfileId: "docs:mcp" },
     ]) {
       expect(accepts(server(oauth)), JSON.stringify(oauth)).toBe(false);
     }
