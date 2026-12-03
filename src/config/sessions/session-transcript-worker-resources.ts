@@ -530,6 +530,13 @@ export async function prepareSessionStoreCandidatesInWorker(
   }
 }
 
+export class SessionTargetDiscoveryRevokedError extends WorkerTaskError {
+  constructor() {
+    super("Session target discovery was revoked", "unavailable");
+    this.name = "SessionTargetDiscoveryRevokedError";
+  }
+}
+
 /** Keep captured discovery aliases until the existing history worker retires its readers. */
 export async function withSessionHistoryWorkerReadCandidates<T>(
   candidates: readonly SessionStoreReadCandidate[],
@@ -567,7 +574,7 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
     const assertCurrent = () => {
       signal?.throwIfAborted();
       if (revoked) {
-        throw new WorkerTaskError("Session target discovery was revoked", "unavailable");
+        throw new SessionTargetDiscoveryRevokedError();
       }
     };
     const releases: Array<() => void> = [];

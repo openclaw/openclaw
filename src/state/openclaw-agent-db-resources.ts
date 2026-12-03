@@ -80,6 +80,29 @@ export function isAgentDatabaseClosing(
   );
 }
 
+/** Snapshot active database close fences so background maintenance skips closing agents. */
+export function listClosingAgentDatabaseTargets(): {
+  agentIds: ReadonlySet<string>;
+  paths: ReadonlySet<string>;
+  rootPaths: ReadonlySet<string>;
+} {
+  const agentIds = new Set<string>();
+  const paths = new Set<string>();
+  const rootPaths = new Set<string>();
+  for (const selection of resources.selections.keys()) {
+    if (selection.agentId !== undefined) {
+      agentIds.add(normalizeAgentId(selection.agentId));
+    }
+    if (selection.path !== undefined) {
+      paths.add(path.resolve(selection.path));
+    }
+    if (selection.rootPath !== undefined) {
+      rootPaths.add(path.resolve(selection.rootPath));
+    }
+  }
+  return { agentIds, paths, rootPaths };
+}
+
 export { matchesAgentDatabaseReadCandidatePath };
 
 registerAgentDatabaseReaderCloser(async (candidates, retainedPaths) => {
