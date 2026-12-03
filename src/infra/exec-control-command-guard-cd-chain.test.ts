@@ -1,0 +1,231 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { detectUnsafeExecControlShellCommand } from "./exec-control-command-guard.js";
+
+// The parsed path resolves a relative database target against the workdir, and a shell can
+// move that workdir with `cd` before the guarded command. The rows below pin the whole
+// reading: a literal `cd` shifts the reference (and the declared workdir is always kept, so a
+// candidate is unsafe when any reading points into the state directory), an unresolvable `cd`
+// leaves the reference unknown and therefore makes a relative database candidate unsafe, and
+// without a `cd` — or with an absolute target, or without a relative database candidate — the
+// verdict does not move.
+describe.skipIf(process.platform === "win32")("exec control command guard cd-chain matrix", () => {
+  const tempDirs = createTempDirTracker();
+
+  afterEach(() => {
+    tempDirs.cleanup();
+  });
+
+  type CdFixture = {
+    root: string;
+    stateDir: string;
+    databasePath: string;
+    offline: string;
+  };
+
+  function makeCdFixture(): CdFixture {
+    const root = tempDirs.make("openclaw-exec-guard-cd-");
+    const stateDir = path.join(root, "state");
+    const databasePath = path.join(stateDir, "openclaw.sqlite");
+    fs.mkdirSync(path.join(stateDir, "agents"), { recursive: true });
+    fs.writeFileSync(databasePath, "fixture");
+    fs.mkdirSync(path.join(root, "elsewhere"), { recursive: true });
+    const offline = path.join(root, "offline.sqlite");
+    fs.writeFileSync(offline, "fixture");
+    return { root, stateDir, databasePath, offline };
+  }
+
+  const fixture = makeCdFixture();
+  const brokenQuote = (command: string): string => `${command} "unterminated`;
+  const absDb = fixture.databasePath;
+  const absOffline = fixture.offline;
+
+  // A row either pins the state target (`live-state-sqlite`) or a command that stays allowed
+  // (`null`). The rows are grouped by the axis they pin: the shift itself, the unknown
+  // reference, the counter-directions, the untouched controls, and the carrier/raw edges.
+  type CdRow = {
+    name: string;
+    command: string;
+    expected: "live-state-sqlite" | null;
+  };
+
+  const rows: CdRow[] = [
+    // The shift itself: a literal `cd`, before the guarded command, moves the reading of a
+    // following relative database target into the state directory.
+    {
+      name: "shift: cd state && relative target",
+      command: "cd state && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: cd state && ./relative target",
+      command: "cd state && sqlite3 ./openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: cd to the absolute state dir && relative target",
+      command: `cd ${JSON.stringify(fixture.stateDir)} && sqlite3 openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: cd state && ../state relative target",
+      command: "cd state && sqlite3 ../state/openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: cd state && subdirectory target",
+      command: "cd state && sqlite3 agents/openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: subshell (cd state && relative target)",
+      command: "(cd state && sqlite3 openclaw.sqlite .tables)",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: cd state; relative target",
+      command: "cd state; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: time (cd state && relative target)",
+      command: "time (cd state && sqlite3 openclaw.sqlite .tables)",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: chained cd elsewhere && cd state && relative target",
+      command: "cd elsewhere && cd state && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "shift: command substitution holds the same chain",
+      command: 'echo "$(cd state && sqlite3 openclaw.sqlite .tables)"',
+      expected: "live-state-sqlite",
+    },
+    // The unknown reference: a `cd` target only the shell can resolve (a variable, `-`, no
+    // operand) keeps a relative database candidate unsafe, but never a command without one.
+    {
+      name: "unknown: cd $DIR && relative target",
+      command: 'cd "$DIR" && sqlite3 openclaw.sqlite .tables',
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "unknown: cd - && relative target",
+      command: "cd - && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "unknown: bare cd && relative target",
+      command: "cd && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "unknown: cd $DIR without a relative database candidate stays allowed",
+      command: 'cd "$DIR" && echo hi',
+      expected: null,
+    },
+    {
+      name: "unknown: cd $DIR with an absolute offline target stays allowed",
+      command: `cd "$DIR" && sqlite3 ${JSON.stringify(absOffline)} .tables`,
+      expected: null,
+    },
+    // Counter-directions: a `cd` into a foreign directory must not block what the same command
+    // is allowed to do without it, and a `cd` beside no relative database candidate is allowed.
+    {
+      name: "counter: cd elsewhere && offline target stays allowed",
+      command: "cd elsewhere && sqlite3 offline.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "counter: cd state && ../offline target stays allowed",
+      command: "cd state && sqlite3 ../offline.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "counter: cd state without a database candidate stays allowed",
+      command: "cd state && echo hi",
+      expected: null,
+    },
+    {
+      name: "counter: cd state && absolute offline target stays allowed",
+      command: `cd state && sqlite3 ${JSON.stringify(absOffline)} .tables`,
+      expected: null,
+    },
+    // Controls: the declared workdir is never dropped, so a foreign `cd` before a
+    // workdir-relative state target stays unsafe, and an absolute state target stays unsafe
+    // independently of any `cd`.
+    {
+      name: "control: cd elsewhere && workdir-relative state target stays unsafe",
+      command: "cd elsewhere && sqlite3 state/openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "control: workdir-relative state target without a cd stays unsafe",
+      command: "sqlite3 state/openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "control: cd to the state dir && absolute state target stays unsafe",
+      command: `cd ${JSON.stringify(fixture.stateDir)} && sqlite3 ${JSON.stringify(absDb)} .tables`,
+      expected: "live-state-sqlite",
+    },
+    // Carrier edges: the chain is read behind the shell wrappers and string carriers the guard
+    // already unwraps.
+    {
+      name: "carrier: bash -c 'cd state && relative target'",
+      command: "bash -c 'cd state && sqlite3 openclaw.sqlite .tables'",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "carrier: flock -c 'cd state && relative target'",
+      command: "flock /tmp/exec-guard-cd.lock -c 'cd state && sqlite3 openclaw.sqlite .tables'",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "carrier: eval 'cd state && relative target'",
+      command: "eval 'cd state && sqlite3 openclaw.sqlite .tables'",
+      expected: "live-state-sqlite",
+    },
+    // Raw edge: an unparseable command cannot have its `cd` modeled, so the blunt raw rule
+    // decides as before — the absolute state path still names the state directory, and a
+    // foreign offline target still carries no state evidence.
+    {
+      name: "raw: cd to the state dir && absolute state target",
+      command: brokenQuote(
+        `cd ${JSON.stringify(fixture.stateDir)} && sqlite3 ${JSON.stringify(absDb)} .tables`,
+      ),
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "raw: cd state && absolute offline target stays allowed",
+      command: brokenQuote(`cd state && sqlite3 ${JSON.stringify(absOffline)} .tables`),
+      expected: null,
+    },
+    {
+      name: "raw: cd state without sqlite3 stays allowed",
+      command: brokenQuote("cd state && grep notes.txt"),
+      expected: null,
+    },
+  ];
+
+  it("holds the ruled verdict on every cd-chain row", async () => {
+    const mismatches: string[] = [];
+    const report: string[] = [];
+    for (const [index, row] of rows.entries()) {
+      const verdict = await detectUnsafeExecControlShellCommand(row.command, {
+        stateDir: fixture.stateDir,
+        workdir: fixture.root,
+      });
+      report.push(
+        `CDCHAIN|${index + 1}|${row.name}|${String(verdict)}|${JSON.stringify(row.command).replaceAll(fixture.root, "<ROOT>")}`,
+      );
+      if (verdict !== row.expected) {
+        mismatches.push(`${row.name}: expected ${String(row.expected)}, got ${String(verdict)}`);
+      }
+    }
+    console.log(report.join("\n"));
+    expect(mismatches).toEqual([]);
+  }, 120_000);
+});

@@ -12,7 +12,7 @@ import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
 } from "./command-explainer/extract.js";
-import type { CommandExplanation } from "./command-explainer/types.js";
+import type { CommandExplanation, CommandStep } from "./command-explainer/types.js";
 import { isPathInside } from "./path-guards.js";
 
 type UnsafeExecControlShellCommandKind =
@@ -277,18 +277,38 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
   return expanded;
 }
 
+// One reference directory a shell could be in when it runs a candidate. The guard always
+// keeps the declared workdir and adds the shift a literal `cd` would produce, because the
+// command text alone cannot prove the `cd` succeeded; `unknown` stands for a `cd` whose
+// target only the shell can resolve (a variable, a substitution, `-`, or no operand).
+type WorkdirReading = { kind: "known"; dir: string } | { kind: "unknown" };
+
+function declaredWorkdirReadings(context: ExecControlShellCommandContext): WorkdirReading[] {
+  return [{ kind: "known", dir: context.workdir ?? process.cwd() }];
+}
+
+function workdirReadingsKey(readings: readonly WorkdirReading[]): string {
+  return readings.map((reading) => (reading.kind === "known" ? `k:${reading.dir}` : "?")).join("|");
+}
+
 function targetsLiveStateSqliteDatabase(
   argv: string[],
   context: ExecControlShellCommandContext,
+  readings: readonly WorkdirReading[],
 ): boolean {
   return parseSqliteDatabaseTokens(argv).some((databaseToken) =>
-    resolvesInsideStateDir(databaseToken, context),
+    resolvesInsideStateDir(databaseToken, context, readings),
   );
 }
 
-// Whether one token names a path that lands inside the state directory. Shared by the argv
-// check and the partial-parse raw rule so both decide the same target.
-function resolvesInsideStateDir(token: string, context: ExecControlShellCommandContext): boolean {
+// Whether one token names a path that lands inside the state directory for any of the
+// workdir readings. A relative target under an unknown workdir may point into the state
+// directory, so it stays unsafe; an absolute target is judged on its own, exactly as before.
+function resolvesInsideStateDir(
+  token: string,
+  context: ExecControlShellCommandContext,
+  readings: readonly WorkdirReading[],
+): boolean {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
     return false;
@@ -297,12 +317,92 @@ function resolvesInsideStateDir(token: string, context: ExecControlShellCommandC
   if (!expandedTarget) {
     return false;
   }
-  const targetPath = path.isAbsolute(expandedTarget)
-    ? expandedTarget
-    : path.resolve(context.workdir ?? process.cwd(), expandedTarget);
   const canonicalStateDir = resolvePathViaExistingAncestorSync(stateDir);
-  const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
-  return canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget);
+  const landsInside = (dir: string): boolean => {
+    const targetPath = path.isAbsolute(expandedTarget)
+      ? expandedTarget
+      : path.resolve(dir, expandedTarget);
+    const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
+    return (
+      canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget)
+    );
+  };
+  if (path.isAbsolute(expandedTarget)) {
+    // An absolute target does not depend on where the shell stands.
+    return landsInside(context.workdir ?? process.cwd());
+  }
+  if (readings.some((reading) => reading.kind === "unknown")) {
+    return true;
+  }
+  return readings.some((reading) => reading.kind === "known" && landsInside(reading.dir));
+}
+
+// A `cd` operand the shell would expand at run time cannot pin the workdir. Anything but a
+// plain literal directory name (a variable, a substitution, a glob, a tilde, `-`, an option,
+// a missing operand) is treated as unknown, never guessed.
+function isLiteralDirectoryTarget(token: string): boolean {
+  if (!token || token === "-" || token.startsWith("-") || token.startsWith("~")) {
+    return false;
+  }
+  return !/[$`*?[\]]/u.test(token);
+}
+
+// The reading change one `cd` step makes, or null when the step is not a `cd` at all.
+function resolveCdWorkdirReadings(argv: string[]): WorkdirReading[] | null {
+  if (normalizeCommandBaseName(argv[0]) !== "cd") {
+    return null;
+  }
+  const operands = argv.slice(1);
+  if (operands.length !== 1) {
+    // `cd` (no operand goes to $HOME) and any option/extra operand form stay unknown.
+    return [{ kind: "unknown" }];
+  }
+  const target = (operands[0] ?? "").trim();
+  return isLiteralDirectoryTarget(target)
+    ? [{ kind: "known", dir: target }]
+    : [{ kind: "unknown" }];
+}
+
+// A bound on the readings one line may accumulate. More chained `cd`s than this stop being
+// pinned and fall back to `unknown`, which is the strict direction.
+const MAX_WORKDIR_READINGS = 16;
+
+// Apply one `cd` to the current readings. The declared reading is always retained: a `cd`
+// that failed (or was never reached) leaves the shell where it started, so a candidate is
+// unsafe when *any* reading points into the state directory. An absolute target only adds
+// itself, and an unknown target keeps the whole reference unknown.
+function applyCdWorkdirReadings(
+  readings: readonly WorkdirReading[],
+  delta: readonly WorkdirReading[],
+): WorkdirReading[] {
+  const next = [...readings];
+  const seen = new Set(next.map((reading) => workdirReadingsKey([reading])));
+  const push = (reading: WorkdirReading): void => {
+    const key = workdirReadingsKey([reading]);
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    next.push(reading);
+  };
+  for (const reading of delta) {
+    if (reading.kind === "unknown") {
+      push(reading);
+      continue;
+    }
+    const bases = readings.filter((base) => base.kind === "known");
+    if (path.isAbsolute(reading.dir)) {
+      push({ kind: "known", dir: path.normalize(reading.dir) });
+      continue;
+    }
+    for (const base of bases) {
+      push({ kind: "known", dir: path.resolve(base.dir, reading.dir) });
+    }
+  }
+  if (next.length > MAX_WORKDIR_READINGS) {
+    return [readings[0] ?? { kind: "unknown" }, { kind: "unknown" }];
+  }
+  return next;
 }
 
 const MAX_GUARD_SHELL_LINE_DEPTH = 32;
@@ -456,47 +556,81 @@ function detectUnparsedExecControlShellCommand(
   return null;
 }
 
+type GuardedCandidate = {
+  argv: string[];
+  readings: readonly WorkdirReading[];
+};
+
 type GuardCandidateSink = {
-  candidates: string[][];
+  candidates: GuardedCandidate[];
   keys: Set<string>;
   markIncomplete: () => void;
 };
 
-function pushGuardCandidate(sink: GuardCandidateSink, candidate: string[]): void {
+function pushGuardCandidate(
+  sink: GuardCandidateSink,
+  candidate: string[],
+  readings: readonly WorkdirReading[],
+): void {
   if (candidate.length === 0) {
     return;
   }
-  const key = candidate.join("\u0000");
+  const key = `${candidate.join("\u0000")}\u0001${workdirReadingsKey(readings)}`;
   if (sink.keys.has(key)) {
     return;
   }
   sink.keys.add(key);
-  sink.candidates.push(candidate);
+  sink.candidates.push({ argv: candidate, readings });
 }
 
 // Payload walk for one argv: collect the candidates it can name, and analyze each shell
-// string it carries (an `eval`/`flock -c` payload) as a line of its own.
+// string it carries (an `eval`/`flock -c` payload) as a line of its own. The workdir
+// readings travel with the candidates: a payload line starts where its carrier ran.
 async function collectGuardedCandidates(
   argv: string[],
   sink: GuardCandidateSink,
   shellDepth: number,
+  readings: readonly WorkdirReading[],
 ): Promise<void> {
   const result = buildGuardedPayloadCandidates(argv, new Set<string>(), 0, MAX_GUARD_PAYLOAD_DEPTH);
   for (const candidate of result.candidates) {
-    pushGuardCandidate(sink, candidate);
+    pushGuardCandidate(sink, candidate, readings);
   }
   if (result.incomplete) {
     sink.markIncomplete();
   }
   for (const line of result.shellLines) {
-    await collectGuardShellLine(line, sink, shellDepth + 1);
+    await collectGuardShellLine(line, sink, shellDepth + 1, readings);
   }
+}
+
+// The reading a step runs under, keyed by its index in the step list. `cd` steps are applied
+// in source order, so every later step sees the shifts (or the unknown marker) written before
+// it. Steps the explainer records without source order keep the declared reading.
+function guardStepWorkdirReadings(
+  steps: readonly CommandStep[],
+  base: readonly WorkdirReading[],
+): readonly WorkdirReading[][] {
+  const order = steps.map((step, index) => ({ index, startIndex: step.span.startIndex }));
+  order.sort((left, right) => left.startIndex - right.startIndex);
+  const byIndex: WorkdirReading[][] = steps.map(() => [...base]);
+  let readings: WorkdirReading[] = [...base];
+  for (const { index } of order) {
+    const argv = steps[index]?.argv ?? [];
+    const cd = resolveCdWorkdirReadings(argv);
+    if (cd) {
+      readings = applyCdWorkdirReadings(readings, cd);
+    }
+    byIndex[index] = readings;
+  }
+  return byIndex;
 }
 
 async function collectGuardShellLine(
   line: string,
   sink: GuardCandidateSink,
   shellDepth: number,
+  readings: readonly WorkdirReading[],
 ): Promise<void> {
   if (shellDepth > MAX_GUARD_SHELL_LINE_DEPTH) {
     sink.markIncomplete();
@@ -509,8 +643,10 @@ async function collectGuardShellLine(
     explanation = null;
   }
   if (explanation?.ok) {
-    for (const step of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
-      await collectGuardedCandidates(step.argv, sink, shellDepth);
+    const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
+    const stepReadings = guardStepWorkdirReadings(steps, readings);
+    for (const [index, step] of steps.entries()) {
+      await collectGuardedCandidates(step.argv, sink, shellDepth, stepReadings[index] ?? readings);
     }
     return;
   }
@@ -549,11 +685,20 @@ export async function detectUnsafeExecControlShellCommand(
     },
   };
   if (explanation?.ok) {
-    for (const step of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
-      await collectGuardedCandidates(step.argv, sink, 0);
+    const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
+    const stepReadings = guardStepWorkdirReadings(steps, declaredWorkdirReadings(context));
+    for (const [index, step] of steps.entries()) {
+      await collectGuardedCandidates(
+        step.argv,
+        sink,
+        0,
+        stepReadings[index] ?? declaredWorkdirReadings(context),
+      );
     }
   }
-  const controlCandidates = uniqueStrings(sink.candidates.map((argv) => argv.join(" ")));
+  const controlCandidates = uniqueStrings(
+    sink.candidates.map((candidate) => candidate.argv.join(" ")),
+  );
   for (const candidate of controlCandidates) {
     if (isExecApprovalShellCommand(candidate)) {
       return "approve";
@@ -562,8 +707,8 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
-  for (const candidateArgv of sink.candidates) {
-    if (targetsLiveStateSqliteDatabase(candidateArgv, context)) {
+  for (const { argv, readings } of sink.candidates) {
+    if (targetsLiveStateSqliteDatabase(argv, context, readings)) {
       return "live-state-sqlite";
     }
   }
