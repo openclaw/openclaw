@@ -354,6 +354,8 @@ describe("anonymous published session reader", () => {
         "Opening public request",
         ...Array.from({ length: 205 }, (_, index) => `Later request ${index}`),
       ]);
+      // The replacement fixture defers large index rebuilds. Public reads never repair them.
+      await transcriptReaders.readSessionMessageCountAsync(locator);
       const preview = await readPublicSessionShare(cfg, locator, { card: true });
       expect(preview).toMatchObject({
         messages: [{ content: "Opening public request" }],
