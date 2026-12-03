@@ -253,7 +253,8 @@ describe("prepared status", () => {
         model,
         thinkingCatalog: [row],
         thinkingExplicit,
-        cfg: configured === undefined ? {} : { agents: { defaults: { thinkingDefault: configured } } },
+        cfg:
+          configured === undefined ? {} : { agents: { defaults: { thinkingDefault: configured } } },
         resolvedThinkLevel: configured ?? "medium",
       });
       expect(result.text).toContain(`think ${expected}`);

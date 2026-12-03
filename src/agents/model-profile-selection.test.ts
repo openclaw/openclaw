@@ -63,7 +63,12 @@ describe("candidate model profile preparation", () => {
     const modelParams = { canonicalModelId: "" };
     const first = prepareCandidateModelProfile({ ...selected, policy, modelParams });
     modelParams.canonicalModelId = " backing-model ";
-    const next = prepareCandidateModelProfile({ ...selected, policy, modelParams, previous: first });
+    const next = prepareCandidateModelProfile({
+      ...selected,
+      policy,
+      modelParams,
+      previous: first,
+    });
     expect(first.catalogCanonicalModelId).toBe("");
     expect(next.catalogCanonicalModelId).toBe(" backing-model ");
     expect(next).not.toBe(first);

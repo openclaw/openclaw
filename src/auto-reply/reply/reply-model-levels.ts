@@ -32,7 +32,9 @@ export function createReplyModelLevelResolver(params: {
   abortSignal?: AbortSignal;
   modelState: Pick<
     Awaited<ReturnType<typeof createModelSelectionState>>,
-    "resolveDefaultThinkingLevel" | "resolveDefaultReasoningLevel" | "resolvePreparedThinkingDefault"
+    | "resolveDefaultThinkingLevel"
+    | "resolveDefaultReasoningLevel"
+    | "resolvePreparedThinkingDefault"
   >;
 }): ReplyModelLevelResolver {
   const { selection, modelState, abortSignal } = params;
@@ -86,7 +88,8 @@ export function createReplyModelLevelResolver(params: {
   >();
   return async (preparedModelProfile) => {
     assertReplyPreprocessingActive(abortSignal);
-    const resolveLevels = resolvers.get(preparedModelProfile) ?? createResolver(preparedModelProfile);
+    const resolveLevels =
+      resolvers.get(preparedModelProfile) ?? createResolver(preparedModelProfile);
     resolvers.set(preparedModelProfile, resolveLevels);
     const levels = await resolveLevels();
     assertReplyPreprocessingActive(abortSignal);

@@ -384,9 +384,7 @@ describe("catalog and thinking selection", () => {
             runtime: "embedded",
             task: "chat",
           });
-      using select = vi
-        .spyOn(builtInProfiles, "resolveBuiltInModelProfile")
-        .mockReturnValue(final);
+      using select = vi.spyOn(builtInProfiles, "resolveBuiltInModelProfile").mockReturnValue(final);
       const selection = { provider, model, agentRuntime: "openclaw" };
       const admitted = await state.resolvePreparedThinkingDefault(selection, early);
       expect(admitted.level).toBe(runtimeLevel ?? "medium");

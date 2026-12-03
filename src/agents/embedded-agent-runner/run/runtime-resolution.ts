@@ -10,13 +10,13 @@ import { resolveRunModelFallbacksOverride } from "../../agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../defaults.js";
 import type { AgentHarnessPluginSelection } from "../../harness/runtime-plugin-load-plan.js";
 import { resolveModelCandidateChain } from "../../model-fallback-candidates.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import {
   buildModelAliasIndex,
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
 } from "../../model-selection.js";
-import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import { resolveThinkingDefault } from "../../model-thinking-default.js";
 import { OPENAI_PROVIDER_ID } from "../../openai-routing.js";
 import type { PreparedModelRuntimeInput } from "../../prepared-model-runtime.types.js";

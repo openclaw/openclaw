@@ -17,10 +17,10 @@ import {
 } from "../../plugins/runtime/generation-scope.js";
 import type { ReplyPayload } from "../types.js";
 import { prepareReplyRunAdmission } from "./get-reply-run-admission.js";
-import { findSelectedCatalogEntry } from "./model-runtime-normalization.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
 import { executePreparedReplyRun } from "./get-reply-run-execute.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
+import { findSelectedCatalogEntry } from "./model-runtime-normalization.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import {
   prepareReplySourceInput,

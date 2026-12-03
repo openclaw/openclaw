@@ -37,8 +37,12 @@ it("keeps an inline status read from seeding the inferred profile default", asyn
   });
 
   await expect(resolver()).resolves.toMatchObject({ resolvedThinkLevel: "medium" });
-  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({ resolvedThinkLevel: "high" });
-  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({ resolvedThinkLevel: "high" });
+  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({
+    resolvedThinkLevel: "high",
+  });
+  await expect(resolver(preparedModelProfile)).resolves.toMatchObject({
+    resolvedThinkLevel: "high",
+  });
   expect(resolveDefaultThinkingLevel).toHaveBeenCalledOnce();
   expect(resolvePreparedThinkingDefault).toHaveBeenCalledOnce();
 });

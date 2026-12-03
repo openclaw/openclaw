@@ -158,7 +158,10 @@ export function baseParams(
     modelState: {
       allowedModelCatalog: [],
       resolveDefaultThinkingLevel: async () => "medium",
-      resolvePreparedThinkingDefault: async (_selection: unknown, preparedModelProfile: unknown) => ({
+      resolvePreparedThinkingDefault: async (
+        _selection: unknown,
+        preparedModelProfile: unknown,
+      ) => ({
         level: "medium",
         preparedModelProfile,
       }),

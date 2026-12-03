@@ -631,23 +631,23 @@ export async function buildStatusReplyParts(
   const effectiveThinkLevel =
     profileThinkingSelection?.level ??
     (requestedThinkLevel === "off" &&
-      (activeThinkingProfile == null || activeProfileSupportsOff === true)
-        ? "off"
-        : (await loadThinkingLevelRuntime()).resolveSupportedThinkingLevel({
-            provider: selectedLookupProvider,
-            model: selectedLookupModel,
-            level: requestedThinkLevel,
-            catalog: thinkingCatalog,
-            agentRuntime: effectiveHarness,
-            // Status uses loaded provider facts unless Codex needs OpenAI's static thinking contract.
-            providerPolicySource:
-              normalizeOptionalLowercaseString(effectiveHarness) === "codex" &&
-              ["codex", "openai"].includes(
-                normalizeOptionalLowercaseString(selectedLookupProvider) ?? "",
-              )
-                ? "active-or-bundled"
-                : "active",
-          }));
+    (activeThinkingProfile == null || activeProfileSupportsOff === true)
+      ? "off"
+      : (await loadThinkingLevelRuntime()).resolveSupportedThinkingLevel({
+          provider: selectedLookupProvider,
+          model: selectedLookupModel,
+          level: requestedThinkLevel,
+          catalog: thinkingCatalog,
+          agentRuntime: effectiveHarness,
+          // Status uses loaded provider facts unless Codex needs OpenAI's static thinking contract.
+          providerPolicySource:
+            normalizeOptionalLowercaseString(effectiveHarness) === "codex" &&
+            ["codex", "openai"].includes(
+              normalizeOptionalLowercaseString(selectedLookupProvider) ?? "",
+            )
+              ? "active-or-bundled"
+              : "active",
+        }));
   const hasCommittedUsage =
     resolveFreshSessionTotalTokens(sessionEntry) !== undefined &&
     [

@@ -863,7 +863,11 @@ async function resolveReplyFromConfig(
       sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx: finalized, sessionKey }),
       sessionEntry,
     });
-    const thinkingModel = findModelInCatalog(runModelState.allowedModelCatalog, runProvider, runModel);
+    const thinkingModel = findModelInCatalog(
+      runModelState.allowedModelCatalog,
+      runProvider,
+      runModel,
+    );
     const preparedModelProfile = prepareCandidateModelProfile({
       provider: runProvider,
       modelId: runModel,

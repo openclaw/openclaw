@@ -148,7 +148,10 @@ describe("executeAgentTurn: provider failures", () => {
       const profile = (modelId: string, level: "high" | "medium") =>
         prepareThinkingProfileFixture({ provider, modelId, wireModelId: modelId, level });
       const initial = profile(primary, "high");
-      const profiles = new Map([[primary, initial], [fallback, profile(fallback, "medium")]]);
+      const profiles = new Map([
+        [primary, initial],
+        [fallback, profile(fallback, "medium")],
+      ]);
       using select = vi
         .spyOn(profileSelection, "prepareCandidateModelProfile")
         .mockImplementation(({ modelId }) => expectDefined(profiles.get(modelId)));
