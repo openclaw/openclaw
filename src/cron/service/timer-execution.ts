@@ -184,6 +184,7 @@ export async function executeJobCore(
   }
   let sessionPreparation: CronSessionRunPreparation | undefined;
   let occurrence: ScheduledOccurrence | undefined;
+  let settleSavedNotices: (() => Promise<void>) | undefined;
   try {
     if (preparesCronSessionEvents(job)) {
       const target = state.deps.resolveSessionEventTarget?.({
@@ -191,6 +192,7 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
+        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
@@ -427,6 +429,12 @@ export async function executeJobCore(
   } finally {
     occurrence?.release();
     sessionPreparation?.notices.release();
+    await settleSavedNotices?.().catch((error: unknown) => {
+      state.deps.log.warn(
+        { jobId: job.id, error: String(error) },
+        "cron: adopted notices await cleanup",
+      );
+    });
   }
 }
 
