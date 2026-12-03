@@ -94,6 +94,10 @@ export class SubagentsPanelSelection {
     this.watchDeletion();
   }
 
+  parentOf(key: string): string | undefined {
+    return this.placements.get(key)?.parentKey;
+  }
+
   accept(snapshot: SubagentsPanelChildrenSnapshot): void {
     this.snapshot = snapshot;
     this.placements.clear();

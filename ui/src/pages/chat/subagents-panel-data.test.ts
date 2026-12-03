@@ -1800,6 +1800,46 @@ describe("subagent roster pages and selected membership", () => {
     expect(view(f)?.session.key).toBe(active.key);
   });
 
+  it.each([false, true])(
+    "retains a coordinator's runtime sample only across the same window handoff generation (replaced: %s)",
+    async (replaced) => {
+      const coordinator = child("runtime-handoff", {
+        hasActiveSubagentRun: true,
+        runtimeMs: 700,
+        runtimeSampledAt: 1_000,
+      });
+      const finished = child("runtime-handoff", {
+        sessionId: replaced ? "replacement" : coordinator.sessionId,
+        runtimeMs: coordinator.runtimeMs,
+      });
+      const response = createDeferred<SessionsListResult>();
+      onTestFinished(() => response.resolve(page([finished])));
+      let moved = false;
+      const f = fixture(
+        ({ subagentView }) => {
+          if (subagentView === "working") {
+            return page(moved ? [] : [coordinator]);
+          }
+          return moved ? response.promise : page([]);
+        },
+        () => history(coordinator),
+      );
+      await ready(f, () => f.data.hasCompleteRoster && Boolean(view(f)));
+      expect(view(f)?.session.runtimeSampledAt).toBe(1_000);
+      moved = true;
+      const refresh = f.data.refresh();
+      await f.when(() => f.data.rows.length === 0);
+      response.resolve(page([finished]));
+      await refresh;
+      expect(view(f)?.session.sessionId).toBe(finished.sessionId);
+      if (replaced) {
+        expect(view(f)?.session.runtimeSampledAt).toBeGreaterThan(1_000);
+      } else {
+        expect(view(f)?.session.runtimeSampledAt).toBe(1_000);
+      }
+    },
+  );
+
   it("a restored prefix joins a smaller pending first read and gets one covering page", async () => {
     const rows = Array.from({ length: 35 }, (_, i) => child(`shared-${i}`));
     const gate = createDeferred();

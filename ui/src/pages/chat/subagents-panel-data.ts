@@ -131,6 +131,7 @@ export class SubagentsPanelData {
   }
   loadingMore = false;
   readonly selection: SubagentsPanelSelection;
+  private readonly transferring = new Map<string, { row: GatewaySessionRow; parentKey: string }>();
   private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
 
   private input: SubagentsPanelInput | null = null;
@@ -361,7 +362,33 @@ export class SubagentsPanelData {
     return pending;
   }
 
+  // A child can leave a working window before its finished window answers.
+  // Keep its last sample through that read without presenting a stale row.
+  private previousRows(snapshot: SubagentsPanelChildrenSnapshot): Map<string, GatewaySessionRow> {
+    const previous = new Map(this.sessions.map((row) => [row.key, row]));
+    for (const [key, held] of this.transferring) {
+      previous.set(key, held.row);
+    }
+    const present = new Set(snapshot.rows.map(({ session }) => session.key));
+    for (const [key, row] of previous) {
+      const held = this.transferring.get(key);
+      if (!present.has(key) && !snapshot.error) {
+        const parentKey = held?.parentKey ?? this.selection.parentOf(key);
+        if (row.sessionId && parentKey && this.children?.isRevalidating(parentKey)) {
+          if (!held) {
+            this.transferring.set(key, { row, parentKey });
+          }
+          previous.delete(key);
+          continue;
+        }
+      }
+      this.transferring.delete(key);
+    }
+    return previous;
+  }
+
   private applyList(snapshot: SubagentsPanelChildrenSnapshot): void {
+    const previous = this.previousRows(snapshot);
     this.selection.accept(snapshot);
     this.nextPageView = snapshot.nextPageView;
     this.pageError = snapshot.pageError;
@@ -371,7 +398,6 @@ export class SubagentsPanelData {
     this.hasResult = snapshot.hasResult;
     this.syncReadCompletion();
     const sampledAt = Date.now();
-    const previous = new Map(this.sessions.map((row) => [row.key, row]));
     this.depths.clear();
     this.sessions = snapshot.rows.map(({ session: row, depth }) => {
       this.depths.set(row.key, depth);
@@ -866,6 +892,7 @@ export class SubagentsPanelData {
     ) {
       this.hiddenPages = undefined;
     }
+    this.transferring.clear();
     this.selection.retire();
     this.nextPageView = undefined;
     this.pageError = null;

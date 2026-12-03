@@ -258,6 +258,14 @@ export class SubagentsPanelChildren {
     }
   }
 
+  isRevalidating(parentKey: string): boolean {
+    const branch = this.branches.get(parentKey);
+    return Boolean(
+      branch &&
+      (branch.refreshing || Object.values(branch.windows).some((list) => list.snapshot?.loading)),
+    );
+  }
+
   awaitsBranchAbsence(key: string): boolean {
     return this.branches.has(key) && !this.presented.has(key);
   }

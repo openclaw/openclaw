@@ -454,19 +454,6 @@ export function prepareProjectedSessionList(params: {
   const visibility = presentation.sharing.sessionCap === "invited" ? undefined : params.visibility;
   const filters: SessionListFilterParams = {
     ...prepared,
-    identityNames: params.searchIdentities?.names,
-    entriesSorted:
-      params.personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt",
-    // Undefined preserves historical ordering; null has neither a shared rank nor a personal fact.
-    personalPins: params.personalPins ?? undefined,
-    personalPinRank: createPersonalSessionPinRank(params.personalPins, now),
-    involvingActorId: opts.involvingMe ? identity : undefined,
-    ownerFirstActorId: opts.ownerFirst ? identity : undefined,
-    restrictProfileReferences: client !== undefined,
-    viewerProfileId: identity,
-    projectActiveRun: projectRun
-      ? (key) => presentation.active(prepared.getTarget(key)!)!
-      : undefined,
     subagentViewFor: opts.subagentView
       ? (key, includeDisplayDeadline) => {
           const target = prepared.getTarget(key)!;
@@ -501,6 +488,19 @@ export function prepareProjectedSessionList(params: {
             expiresAt: work.expiresAt,
           };
         }
+      : undefined,
+    identityNames: params.searchIdentities?.names,
+    entriesSorted:
+      params.personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt",
+    // Undefined preserves historical ordering; null has neither a shared rank nor a personal fact.
+    personalPins: params.personalPins ?? undefined,
+    personalPinRank: createPersonalSessionPinRank(params.personalPins, now),
+    involvingActorId: opts.involvingMe ? identity : undefined,
+    ownerFirstActorId: opts.ownerFirst ? identity : undefined,
+    restrictProfileReferences: client !== undefined,
+    viewerProfileId: identity,
+    projectActiveRun: projectRun
+      ? (key) => presentation.active(prepared.getTarget(key)!)!
       : undefined,
     entryFilter:
       (client === undefined || !presentation.sharing.entryFilter) &&
