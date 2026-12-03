@@ -93,6 +93,34 @@ async function startLoopbackIrcServer(options?: {
   };
 }
 
+it("closes a registered socket after a transport error", async () => {
+  const server = await startLoopbackIrcServer();
+  const socket = new net.Socket();
+  const connect = vi
+    .spyOn(net, "connect")
+    .mockImplementationOnce((...args) => socket.connect(...args));
+  syncBuiltinESMExports();
+  onTestFinished(() => {
+    connect.mockRestore();
+    syncBuiltinESMExports();
+    socket.destroy();
+  });
+  const disconnected = createDeferred<void>();
+  const onError = vi.fn();
+  const onDisconnect = vi.fn(() => disconnected.resolve());
+  const client = await connectTestClient(server, { onError, onDisconnect });
+  expect(client.isReady()).toBe(true);
+
+  const failure = new Error("synthetic transport error");
+  socket.emit("error", failure);
+
+  expect(socket.destroyed).toBe(true);
+  await withTimeout(disconnected.promise, 1000, "IRC socket disconnect");
+  expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(onDisconnect).toHaveBeenCalledTimes(1);
+  expect(client.isReady()).toBe(false);
+});
+
 async function connectAndCollectRegistration(
   params: Pick<IrcClientOptions, "nickserv" | "password">,
 ) {
