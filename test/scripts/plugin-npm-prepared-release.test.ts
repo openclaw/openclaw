@@ -623,6 +623,7 @@ it("consumes the original qualified package in another run without a source inst
   let verificationAttempt = 0;
   let firstPackumentRead: (() => void) | undefined;
   const deferral = { packageName: entry.packageName, version, sourceSha };
+  const deferredAuth: string[] = [];
   const verify = (
     requirePublished: boolean,
     corePluginDeferrals: (typeof deferral)[] = [],
@@ -635,6 +636,7 @@ it("consumes the original qualified package in another run without a source inst
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
+      deferredAuth,
       childPublication: childPublication && { ...childPublication, npmDistTag: "beta" },
       fetchImpl: async (url: string) => {
         if (childPublication && /\/artifacts\/(43|44)(?:\/zip)?$/u.test(url)) {
@@ -674,6 +676,8 @@ it("consumes the original qualified package in another run without a source inst
   expect(await verify(true, [deferral])).toEqual([]);
   const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
   expect(await verify(true, [], child.options)).toEqual([]);
+  // Only the unpublished ENEEDAUTH package is reported, so the parent finishes red.
+  expect(deferredAuth).toEqual([entry.packageName]);
   const childWithoutCheckpoint = await createNpmPublicationReadbackFixture(
     join(root, "no-checkpoint"),
   );

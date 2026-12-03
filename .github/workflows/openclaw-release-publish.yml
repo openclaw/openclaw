@@ -1377,6 +1377,7 @@ jobs:
       clawhub_bootstrap_run_id: ${{ steps.children.outputs.plugin_clawhub_bootstrap_run_id }}
       clawhub_recovery_run_id: ${{ steps.children.outputs.clawhub_recovery_run_id }}
       clawhub_receipt: ${{ inputs.original_clawhub_run_id != '' && steps.original_clawhub_receipt.outcome || steps.clawhub_receipt.outcome }}
+      deferred_auth_plugins: ${{ steps.core_start.outputs.deferred_auth_plugins }}
     if: ${{ !inputs.publish_docker_only }}
     env:
       # Artifact bytes may belong to an FRV child; the input run still authorizes npm dispatch.
@@ -2868,6 +2869,22 @@ jobs:
       actions: read
       contents: write
     steps: *finalize_github_release_steps
+
+  report_deferred_plugin_npm:
+    name: Report ENEEDAUTH-deferred plugin npm packages
+    needs: [publish]
+    # Runs beside Docker and GitHub finalization; only the overall run turns red.
+    if: ${{ always() && needs.publish.outputs.deferred_auth_plugins != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail for unpublished plugin npm packages
+        env:
+          DEFERRED_AUTH_PLUGINS: ${{ needs.publish.outputs.deferred_auth_plugins }}
+        run: |
+          echo "::error::npm returned ENEEDAUTH for ${DEFERRED_AUTH_PLUGINS}; they are unpublished. Core publication continued. Repair the npm trusted publisher, then run selected-package recovery (release-openclaw-maintainer/references/publication-recovery.md)."
+          exit 1
 
   dispatch_linux_mirror:
     name: Dispatch legacy Linux mirror after publication

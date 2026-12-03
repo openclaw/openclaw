@@ -6660,6 +6660,25 @@ render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncl
     expect(events).toContain("verify:workflow=refs/heads/main");
   });
 
+  it("reports ENEEDAUTH deferrals red without gating later publication jobs", () => {
+    const publish = workflowJob(RELEASE_PUBLISH_WORKFLOW, "publish");
+    expect(publish.outputs?.deferred_auth_plugins).toBe(
+      "${{ steps.core_start.outputs.deferred_auth_plugins }}",
+    );
+    const report = workflowJob(RELEASE_PUBLISH_WORKFLOW, "report_deferred_plugin_npm");
+    expect(report.needs).toEqual(["publish"]);
+    expect(report.if).toContain("needs.publish.outputs.deferred_auth_plugins != ''");
+    const result = spawnSync("bash", ["-c", report.steps?.[0]?.run ?? ""], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DEFERRED_AUTH_PLUGINS: "@openclaw/gbrain" },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("npm returned ENEEDAUTH for @openclaw/gbrain");
+    for (const [name, job] of Object.entries(readWorkflow(RELEASE_PUBLISH_WORKFLOW).jobs ?? {})) {
+      expect([job.needs ?? []].flat(), name).not.toContain("report_deferred_plugin_npm");
+    }
+  });
+
   it("keeps core evidence independent of failed ClawHub authorization and publication", () => {
     const env = {
       CLAWHUB_AUTHORIZATION_OUTCOME: "failure",

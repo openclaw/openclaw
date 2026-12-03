@@ -287,8 +287,11 @@ checkpoint only for that child, parent attempt, candidate, and package. It still
 verifies the original qualified artifact and checks registry integrity and
 selectors if that version is already public. Otherwise the plugin stays
 unpublished and needs separate, selected-package recovery using the original
-qualified bytes after the npm trusted-publisher binding is repaired. This is
-separate from the explicit beta deferrals above and never applies to extended-stable.
+qualified bytes after the npm trusted-publisher binding is repaired. Core
+publication, Docker, and GitHub finalization still continue, but
+`report_deferred_plugin_npm` fails so the release run finishes red until that
+recovery happens. This is separate from the explicit beta deferrals above and
+never applies to extended-stable.
 
 ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block
