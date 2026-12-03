@@ -15,13 +15,13 @@ import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import {
-  MCP_APP_VIEW_EXPIRED_EVENT,
   MCP_APP_MESSAGE_EVENT,
   MCP_APP_CONTEXT_EVENT,
   type McpAppContextEventDetail,
   type McpAppContextState,
   type McpAppMessageEventDetail,
-} from "./mcp-app-security.ts";
+} from "./mcp-app-pane-events.ts";
+import { MCP_APP_VIEW_EXPIRED_EVENT } from "./mcp-app-security.ts";
 import { mockMcpSandboxProxyReady, mountView } from "./mcp-app-view.test-support.ts";
 import { McpAppPanel } from "./solid/mcp-app-panel.tsx";
 const bridgeMocks = vi.hoisted(() => ({

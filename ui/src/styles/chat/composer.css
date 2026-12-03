@@ -1177,7 +1177,7 @@
 
 @supports (corner-shape: superellipse(1.5)) {
   .agent-chat__input .slash-menu.slash-menu {
-    border-radius: calc(20px * var(--openclaw-corner-radius-scale));
+    border-radius: var(--composer-radius);
     corner-shape: superellipse(1.5);
   }
 }
