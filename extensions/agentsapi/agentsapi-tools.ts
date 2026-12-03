@@ -48,6 +48,11 @@ import {
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { normalizeOpenAIStrictCompatSchema } from "openclaw/plugin-sdk/provider-tools";
 import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  resolveLiveToolResultMaxChars,
+  sliceToolResultTextToBudget,
+} from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import type { AgentsApiFunctionCall, AgentsApiFunctionResult } from "./agentsapi-client.js";
 import { recordAgentsApiToolTranscript } from "./agentsapi-transcript.js";
@@ -258,6 +263,12 @@ export async function buildAgentsApiToolSurface(
   let lastToolError: AgentsApiToolSurface["lastToolError"];
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const contextTokens = params.contextTokenBudget ?? params.model.contextWindow;
+  // Image placeholders this adapter serializes can still exceed the cap after the bound, which
+  // keeps image blocks; errors arrive already bounded.
+  const maxOutputChars =
+    contextTokens === undefined
+      ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS
+      : resolveLiveToolResultMaxChars({ contextWindowTokens: contextTokens });
 
   return {
     declarations,
@@ -574,9 +585,10 @@ export async function buildAgentsApiToolSurface(
           assertCurrent();
           signal.throwIfAborted();
           dispatchAfterHook(presented);
-          // The bound reserved this serialization's separators and placeholders.
-          const text =
-            serializeFunctionOutput(presented.content) || "Tool completed with no text output.";
+          const text = sliceToolResultTextToBudget(
+            serializeFunctionOutput(presented.content) || "Tool completed with no text output.",
+            maxOutputChars,
+          );
           return {
             transcriptResult: observed,
             ...(isError
