@@ -5,6 +5,7 @@ import {
   bindUnlinkedChannelRequester,
 } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
+import { buildInboundSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
 import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
 import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
@@ -195,6 +196,18 @@ export function createHostChannelInboundEventContextBuilder<
               ...admitted,
               getRuntimeConfig: () => gateway.getRuntimeConfig(),
             });
+          if (operatorAuthority?.rolePolicy?.sandboxRequired) {
+            // Inbound metadata can create the row before dispatch. Carry the
+            // already-admitted requirement through that existing creation owner.
+            const creation = buildInboundSessionCreationStamp(built);
+            built.SessionCreation = {
+              ...(built.SessionCreation ?? {
+                via: creation.createdVia,
+                actor: creation.createdActor,
+              }),
+              sandbox: "required",
+            };
+          }
           // A linked sender runs under its role or not at all; it never falls back to unlinked.
           const operator =
             operatorAuthority ??
