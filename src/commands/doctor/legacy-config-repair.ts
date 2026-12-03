@@ -6,15 +6,21 @@ import { resolveConfigIncludeWriteBoundary } from "../../config/mutate.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ValidateConfigWithPluginsParams } from "../../config/validation-plugin-rules.js";
 import { validateConfigObjectRawWithPlugins } from "../../config/validation.js";
-import { preparePluginDoctorContractModules } from "../../plugins/doctor-contract-preparation.js";
+import {
+  readPluginDoctorContracts,
+  type PluginDoctorConfigContracts,
+} from "../../plugins/doctor-contract-registry.js";
 import {
   prepareDoctorConfigReferenceSource,
-  restoreDoctorConfigEnvRefs,
+  restoreDoctorConfigReferences,
 } from "./shared/config-flow-steps.js";
 import { containsAuthoredInclude } from "./shared/include-migration-ownership.js";
 import { migrateLegacyConfig } from "./shared/legacy-config-migrate.js";
 
 type ConfigSnapshot = Awaited<ReturnType<typeof readConfigFileSnapshot>>;
+
+// Shipped first-hop planners keep their synchronous contract until the bridge retires.
+export { planLegacyConfigForUpdateChannel } from "../../plugins/doctor-contract-registry.js";
 
 export type LegacyConfigUpdatePlan = {
   snapshot: ConfigSnapshot;
@@ -29,7 +35,8 @@ export type LegacyConfigUpdatePlan = {
 };
 
 /** Plan without replacing the source: update checkpoints must retain the authored bytes. */
-export function planLegacyConfigForUpdateChannel(
+export function planLegacyConfigWithPluginContracts(
+  contracts: PluginDoctorConfigContracts,
   configSnapshot: ConfigSnapshot,
   includeIdentity: LegacyConfigUpdatePlan["includeIdentity"] = {},
   semanticValidation?: ValidateConfigWithPluginsParams["semanticValidation"],
@@ -39,6 +46,7 @@ export function planLegacyConfigForUpdateChannel(
     configSnapshot.sourceConfig,
     {
       sourceConfigBeforeMigrations: configSnapshot.sourceConfigBeforeMigrations,
+      pluginCompatibility: contracts,
       context: {
         authoredRaw: configSnapshot.parsed,
         resolvedRaw: configSnapshot.sourceConfig,
@@ -94,11 +102,11 @@ export async function repairLegacyConfigForUpdateChannel(params: {
   configWriteOptions?: ConfigWriteOptions;
   jsonMode: boolean;
 }): Promise<{ snapshot: ConfigSnapshot; repaired: boolean; warnings?: string[] }> {
-  await preparePluginDoctorContractModules({
+  const contracts = await readPluginDoctorContracts({
     config: params.configSnapshot.sourceConfig,
-    surfaces: ["configRepair"],
+    surface: "configRepair",
   });
-  const plan = params.plan ?? planLegacyConfigForUpdateChannel(params.configSnapshot);
+  const plan = params.plan ?? planLegacyConfigWithPluginContracts(contracts, params.configSnapshot);
   if (!plan) {
     return { snapshot: params.configSnapshot, repaired: false };
   }
@@ -122,7 +130,8 @@ export async function repairLegacyConfigForUpdateChannel(params: {
   await replaceConfigFile({
     // The locked writer rereads the environment; preserve reference identity
     // using the original planning pair before crossing that boundary.
-    sourceConfig: restoreDoctorConfigEnvRefs(
+    sourceConfig: restoreDoctorConfigReferences(
+      contracts,
       plan.nextConfig,
       prepareDoctorConfigReferenceSource(plan.snapshot),
     ),

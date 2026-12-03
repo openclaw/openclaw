@@ -12,8 +12,7 @@ import { formatConfigIssueLines } from "../../../config/issue-format.js";
 import { createMergePatch } from "../../../config/merge-patch.js";
 import { cloneConfigWithResolutionFacts } from "../../../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
-import { resolvePluginDoctorProviderRenames } from "../../../plugins/doctor-contract-registry.js";
-import { withPreparedPluginSetupRead } from "../../../plugins/plugin-setup-module.js";
+import type { PluginDoctorConfigContracts } from "../../../plugins/doctor-contract-registry.js";
 import { migratePluginConfigId } from "../../../plugins/update-config.js";
 import { protectActiveAuthProfileConfig } from "../../doctor-auth-profile-config.js";
 import { stripUnknownConfigKeys } from "../../doctor-config-analysis.js";
@@ -26,20 +25,18 @@ import {
   containsAuthoredInclude,
 } from "./include-migration-ownership.js";
 import type { InstalledPluginIdRecovery } from "./installed-plugin-id-recovery.js";
-import {
-  applyLegacyDoctorMigrations,
-  type LegacyDoctorMigrationOptions,
-} from "./legacy-config-compat.js";
+import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 import { applyProviderRenames, planProviderRenames } from "./provider-rename.js";
+
+// Frozen first-hop update callers keep their existing synchronous facade.
+export { restoreDoctorConfigEnvRefs } from "../../../plugins/doctor-contract-registry.js";
 
 export async function collectAdditionalPluginIssueLines(
   snapshot: ConfigFileSnapshot,
 ): Promise<string[]> {
   const { findDoctorLegacyConfigIssues } = await import("./legacy-config-issues.js");
-  const issues = await withPreparedPluginSetupRead(() =>
-    findDoctorLegacyConfigIssues(snapshot.parsed, snapshot.parsed),
-  );
+  const issues = await findDoctorLegacyConfigIssues(snapshot.parsed, snapshot.parsed);
   const seen = new Set(snapshot.legacyIssues.map((issue) => `${issue.path}:${issue.message}`));
   return issues.flatMap(({ path, message }) => {
     const key = `${path}:${message}`;
@@ -52,6 +49,7 @@ export async function collectAdditionalPluginIssueLines(
 }
 
 export function applyLegacyCompatibilityStep(params: {
+  contracts: PluginDoctorConfigContracts;
   snapshot: ConfigFileSnapshot;
   state: DoctorConfigMutationState;
   shouldRepair: boolean;
@@ -103,6 +101,7 @@ export function applyLegacyCompatibilityStep(params: {
     partiallyValid,
   } = migrateLegacyConfig(params.snapshot.sourceConfig, {
     sourceConfigBeforeMigrations: params.snapshot.sourceConfigBeforeMigrations,
+    pluginCompatibility: params.contracts,
     context: {
       authoredRaw: params.snapshot.parsed,
       resolvedRaw: params.snapshot.sourceConfig,
@@ -283,13 +282,13 @@ function retainValuePreservingMigrationRefs(
 }
 
 /** Restore unchanged and moved references without substituting a later environment. */
-export function restoreDoctorConfigEnvRefs(
+export function restoreDoctorConfigReferences(
+  contracts: PluginDoctorConfigContracts,
   candidate: OpenClawConfig,
   source: DoctorConfigReferenceSource | undefined,
   explicitSetPaths?: readonly (readonly string[])[],
   migrationOptions: {
     appliedPluginIdMigrations?: Readonly<Record<string, string>>;
-    pluginCompatibility?: LegacyDoctorMigrationOptions["pluginCompatibility"];
   } = {},
 ): OpenClawConfig {
   if (!source) {
@@ -312,13 +311,10 @@ export function restoreDoctorConfigEnvRefs(
   const options = {
     sourceConfigBeforeMigrations: source.resolved,
     context: { authoredRaw: source.parsed, resolvedRaw: source.resolved },
-    pluginCompatibility: migrationOptions.pluginCompatibility,
+    pluginCompatibility: contracts,
   };
   // Replay the resolved routing decision on authored templates before plugin cleanup.
-  const providerRenames = planProviderRenames(
-    canonicalResolved,
-    resolvePluginDoctorProviderRenames({ config: canonicalResolved }),
-  );
+  const providerRenames = planProviderRenames(canonicalResolved, contracts.providerRenames);
   const authoredProviderConfig = applyProviderRenames(canonicalAuthored, providerRenames).config;
   const migratedAuthored = applyLegacyDoctorMigrations(authoredProviderConfig, options);
   const resolvedProviderConfig = applyProviderRenames(canonicalResolved, providerRenames).config;
