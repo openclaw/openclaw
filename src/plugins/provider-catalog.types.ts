@@ -7,6 +7,7 @@ import type { ProviderAuthResolver } from "../agents/provider-auth-resolver.type
 import type { ModelProviderConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderCatalogOutcome } from "./provider-catalog-outcome.js";
+import type { ProviderManifestModelDefaults } from "./provider-manifest-defaults.types.js";
 import type { ProviderBuildUnknownModelHintContext } from "./provider-transport.types.js";
 
 export type { ProviderCatalogOutcome } from "./provider-catalog-outcome.js";
@@ -19,6 +20,8 @@ export type ProviderConfiguredModelRef = { provider: string; modelId: string; ba
 export type ProviderCatalogContext = {
   /** Acquisition lifetime; release awaited work and join its cleanup when aborted. */
   signal?: AbortSignal;
+  /** Immutable scalar defaults from this owner's bundled manifest/profile source. */
+  manifestModelDefaults?: ProviderManifestModelDefaults;
   config: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
@@ -39,6 +42,11 @@ export type ProviderCatalogContext = {
     },
   ) => ReturnType<ProviderAuthResolver>;
 };
+
+/** Builders also support standalone calls without a host-prepared context. */
+export type ProviderCatalogBuilder = (
+  ctx?: ProviderCatalogContext,
+) => ModelProviderConfig | Promise<ModelProviderConfig>;
 
 export type ProviderCatalogResult =
   | {

@@ -3,6 +3,7 @@ import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/reques
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
+  ProviderCatalogBuilder,
   ProviderCatalogContext,
   ProviderCatalogOutcome,
   ProviderCatalogResult,
@@ -150,7 +151,7 @@ export type BuildOpenAICompatibleProviderCatalogParams = {
   ctx: ProviderCatalogContext;
   providerId: string;
   providerAliases?: readonly string[];
-  buildProvider: () => ModelProviderConfig | Promise<ModelProviderConfig>;
+  buildProvider: ProviderCatalogBuilder;
   allowExplicitBaseUrl?: boolean;
   modelDiscovery?: OpenAICompatibleModelDiscoveryOptions;
   discoveryMode?: "strict";

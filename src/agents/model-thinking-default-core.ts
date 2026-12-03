@@ -10,6 +10,7 @@ import {
 } from "../auto-reply/thinking.shared.js";
 import { MODEL_APIS } from "../config/model-config-vocabulary.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import type { ProviderThinkingPolicySource } from "../plugins/provider-thinking.types.js";
 import { resolveAgentEntry } from "./agent-scope-config.js";
 import { createBundledStaticCatalogModelResolver } from "./embedded-agent-runner/model.static-catalog.js";
@@ -64,7 +65,11 @@ export function buildThinkingCatalog(params: {
     return configured.with(index, {
       ...listed,
       thinkingLevelMap: mergeConfiguredThinkingLevelMap(row, listed),
-      compat: { ...withoutOverriddenThinkingProfile(row.compat, listed.compat), ...listed.compat },
+      compat: mergeProfileDefaultOrigin(
+        { ...withoutOverriddenThinkingProfile(row.compat, listed.compat), ...listed.compat },
+        row.compat,
+        listed.compat,
+      ),
     });
   }
   const entry: ModelCatalogEntry = {

@@ -1,10 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import { resolveRemoteCatalogUrl } from "../../model-catalog/remote-config.js";
 import { withRemoteModelCatalogSnapshot } from "../../model-catalog/remote-overlay.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import {
+  captureProfileDefaultSources,
+  prepareProviderManifestModelDefaults,
+} from "../../plugins/provider-manifest-defaults.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../plugin-model-catalog.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
+
+vi.mock("../../plugins/provider-manifest-defaults.generated.js", () => ({
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/listed",
+      pluginId: "listing-owner",
+      providerCatalogEntry: "catalog.ts",
+      provider: "listing-example",
+      model: "profile-listed",
+      defaultThinkingLevel: "high",
+    },
+  ],
+}));
+
 describe("ModelRegistry generated catalog description", () => {
   const provider = "listing-example";
   const pluginId = "listing-owner";
@@ -31,6 +50,116 @@ describe("ModelRegistry generated catalog description", () => {
     maxTokens: 65_536,
     compat: { supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "medium", "high"] },
   });
+
+  it.each([
+    { efforts: undefined, authored: false, retainsSource: true },
+    { efforts: [], authored: false, retainsSource: false },
+    { efforts: ["high"], authored: false, retainsSource: false },
+    { efforts: undefined, authored: true, retainsSource: false },
+  ])(
+    "preserves default provenance through parse, fork and scope expansion: %j",
+    ({ efforts, authored, retainsSource }) => {
+      const model: ModelDefinitionConfig = {
+        id: "profile-listed",
+        name: "Profile listed",
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 32768,
+        maxTokens: 8192,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      const prepared = prepareProviderManifestModelDefaults({
+        pluginId,
+        origin: "bundled",
+        providerCatalogEntry: "catalog.ts",
+        providerDiscoverySource: "/plugins/listing-owner/catalog.ts",
+        modelCatalog: {
+          providers: { [provider]: { api: "openai-completions", baseUrl, models: [model] } },
+        },
+      });
+      const source = captureProfileDefaultSources([
+        prepared.defaults![provider]!.models[0]!.compat,
+      ]);
+      const registry = ModelRegistry.fromCapturedSources(
+        AuthStorage.inMemory({ [provider]: { type: "api_key", key: "fixture-key" } }),
+        "/unused/models.json",
+        {
+          modelsJsonContents: null,
+          config: authored
+            ? {
+                models: {
+                  providers: {
+                    [provider]: {
+                      api: "openai-completions",
+                      baseUrl,
+                      models: [{ ...model, compat: { defaultThinkingLevel: "high" } }],
+                    },
+                  },
+                },
+              }
+            : undefined,
+          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+            plugins: [
+              {
+                id: pluginId,
+                providers: [provider],
+                modelCatalog: prepared.modelCatalog,
+                manifestModelDefaults: prepared.defaults,
+              },
+            ],
+          }),
+          pluginCatalogs: [
+            {
+              pluginId,
+              contents: JSON.stringify({
+                generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+                providers: {
+                  [provider]: {
+                    api: "openai-completions",
+                    baseUrl,
+                    models: [
+                      {
+                        ...model,
+                        ...(efforts !== undefined
+                          ? { compat: { supportedReasoningEfforts: efforts } }
+                          : {}),
+                      },
+                      { ...model, id: "unknown-listed" },
+                    ],
+                  },
+                },
+              }),
+            },
+          ],
+        },
+      );
+      const expectedSource = retainsSource ? source : [];
+      const selected = registry.find(provider, model.id)!;
+      expect(selected.compat?.defaultThinkingLevel).toBe("high");
+      if (efforts !== undefined) {
+        expect(selected.compat?.supportedReasoningEfforts).toEqual(efforts);
+      }
+      expect(captureProfileDefaultSources([selected.compat])).toEqual(expectedSource);
+      expect(
+        captureProfileDefaultSources([registry.find(provider, "unknown-listed")?.compat]),
+      ).toEqual([]);
+      expect(captureProfileDefaultSources(registry.getAll().map((entry) => entry.compat))).toEqual(
+        expectedSource,
+      );
+      const fork = registry.fork(AuthStorage.inMemory(), undefined, {
+        provider,
+        modelId: model.id,
+      });
+      expect(fork.find(provider, model.id)).not.toBe(selected);
+      expect(captureProfileDefaultSources([fork.find(provider, model.id)?.compat])).toEqual(
+        expectedSource,
+      );
+      expect(fork.getAll()).toHaveLength(2);
+      expect(captureProfileDefaultSources(fork.getAll().map((entry) => entry.compat))).toEqual(
+        expectedSource,
+      );
+    },
+  );
 
   it.each([
     { efforts: undefined, catalogCompat: true },
