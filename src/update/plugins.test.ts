@@ -1,20 +1,29 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
+import path from "node:path";
+import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { startClawHubPackageFixture } from "../cli/clawhub-package.test-support.js";
 import { writeCliPluginFixture } from "../cli/cli-fixtures.test-support.js";
 import { CliPluginInvocationResources } from "../cli/plugin-invocation-resources.js";
 import * as pluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import * as configPreparation from "../cli/update-cli/update-command-config.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
+import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as installStatus from "../infra/update-install-status.js";
+import { DEMO_PLUGIN_ARCHIVE_ENTRIES } from "../plugins/clawhub.test-support.js";
 import * as pluginRecords from "../plugins/installed-plugin-index-records.js";
 import * as pluginLease from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import * as releaseCohort from "../plugins/update-cohort.js";
+import { writeCohortPackage } from "../plugins/update-cohort.test-support.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import * as processExec from "../process/exec.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
@@ -196,16 +205,18 @@ it("converges plugins after a ready Gateway has migrated the deferred serving st
           status: { root: null, installKind: "package", packageManager: "npm" },
           installReceipt: null,
         });
-      const run = vi
-        .spyOn(processExec, "runCommandWithTimeout")
-        .mockImplementationOnce(async () => ({
-          stdout: JSON.stringify(await maintainPlugins(maintenanceOptions)),
-          stderr: "",
-          code: 0,
-          signal: null,
-          killed: false,
-          termination: "exit",
-        }));
+      const run =
+        process.platform === "win32"
+          ? vi.spyOn(windowsBoot, "runWindowsBootPluginCommand")
+          : vi.spyOn(processExec, "runCommandWithTimeout");
+      run.mockImplementationOnce(async () => ({
+        stdout: JSON.stringify(await maintainPlugins(maintenanceOptions)),
+        stderr: "",
+        code: 0,
+        signal: null,
+        killed: false,
+        termination: "exit",
+      }));
       try {
         schedulePluginMaintenance();
         await Promise.all(backgroundWork);
@@ -331,4 +342,80 @@ it("closes the ClawHub request and releases the lease on CLI interruption", asyn
       }
     },
   );
+});
+
+it("finishes publishing the replacement record when Windows boot stops package commands", async () => {
+  const version = "2026.3.22";
+  const fixture = await startClawHubPackageFixture({
+    name: "demo",
+    id: "demo",
+    version,
+    files: DEMO_PLUGIN_ARCHIVE_ENTRIES,
+  });
+  const clawhubUrl = fixture.url;
+  try {
+    await withOpenClawTestState(
+      {
+        label: "boot-plugin-stop",
+        env: {
+          OPENCLAW_CLAWHUB_URL: clawhubUrl,
+          OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+          CLAWHUB_TOKEN: "fixture-token",
+          no_proxy: "127.0.0.1",
+        },
+      },
+      async (state) => {
+        const installPath = state.statePath("extensions", "demo");
+        writeCohortPackage(installPath, "demo", { packageName: "demo" });
+        const config = { plugins: { entries: { demo: { enabled: true } } } };
+        await state.writeConfig(config);
+        await seedInstalledPluginIndex(
+          {
+            demo: {
+              source: "clawhub",
+              spec: "clawhub:demo",
+              clawhubPackage: "demo",
+              clawhubUrl,
+              installPath,
+              version: "1.0.0",
+            },
+          },
+          { config, env: state.env },
+        );
+        const installed = () => fs.readFile(path.join(installPath, "index.js"), "utf8");
+        const record = async () =>
+          (await pluginRecords.readPersistedInstalledPluginIndexInstallRecordsAsync()).demo
+            ?.version;
+        const input = new PassThrough();
+        const converge = releaseCohort.convergePluginReleaseCohort;
+        using boundary = vi.spyOn(releaseCohort, "convergePluginReleaseCohort");
+        boundary.mockImplementationOnce(async (params) => {
+          const result = await converge(params);
+          expect(await installed()).toBe(DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"]);
+          expect(await record()).toBe("1.0.0");
+          const ended = once(input, "end");
+          input.end();
+          await ended;
+          expect(resolveCommandProcessSignal()?.aborted).toBe(true);
+          return result;
+        });
+        const invocation = new CliPluginInvocationResources();
+        try {
+          await invocation.run(() =>
+            windowsBoot.withBootPluginCommandStop(input, () =>
+              maintainPlugins({ ...maintenanceOptions, timeoutMs: 30_000 }),
+            ),
+          );
+          expect(boundary).toHaveBeenCalledOnce();
+          expect(await installed()).toBe(DEMO_PLUGIN_ARCHIVE_ENTRIES["index.js"]);
+          expect(await record()).toBe(version);
+        } finally {
+          input.destroy();
+          await invocation.release();
+        }
+      },
+    );
+  } finally {
+    await fixture.close();
+  }
 });

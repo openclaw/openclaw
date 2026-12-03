@@ -568,11 +568,8 @@ function npmBesideNode(node: string): string {
 /** The new code judges itself, at the path it will serve from. */
 async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.ProcessEnv) {
   const result = await runReleaseCommand(
-    releaseRoot,
-    node,
-    env,
+    { root: releaseRoot, node, env, timeoutMs: CHECK_RELEASE_TIMEOUT_MS },
     ["check-release", "--json"],
-    CHECK_RELEASE_TIMEOUT_MS,
   );
   // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
   const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
@@ -592,22 +589,28 @@ async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.Pr
   };
 }
 
-/** Reports plugin maintenance separately from core activation. */
-export async function runPluginMaintenance(params: {
+type ReleaseCommandTarget = {
   root: string;
   node: string;
   env: NodeJS.ProcessEnv;
-  channel: UpdateChannel;
   timeoutMs: number;
-  acceptCapabilities?: boolean;
-}): Promise<{
+};
+
+/** Reports plugin maintenance separately from core activation. */
+export async function runPluginMaintenance(
+  params: ReleaseCommandTarget & {
+    channel: UpdateChannel;
+    acceptCapabilities?: boolean;
+    windowsBoot?: boolean;
+  },
+): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
   step: UpdateRunStep;
   nextAction?: string;
 }> {
   const startedAtMs = Date.now();
   const args = [
-    "plugins",
+    params.windowsBoot ? "plugins-on-boot" : "plugins",
     "--json",
     "--channel",
     params.channel,
@@ -615,15 +618,8 @@ export async function runPluginMaintenance(params: {
     String(Math.max(1, Math.ceil(params.timeoutMs / 1000))),
     ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
   ];
-  const result = await runReleaseCommand(
-    params.root,
-    params.node,
-    params.env,
-    args,
-    params.timeoutMs,
-    // The maintenance CLI must unwind package work and release its lease before the next boot.
-    5_000,
-  );
+  // The maintenance CLI must unwind package work and release its lease before the next boot.
+  const result = await runReleaseCommand(params, args, 5_000);
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
   if (plugins) {
@@ -673,21 +669,24 @@ export async function runPluginMaintenance(params: {
 
 /** Runs one of the release's own `openclaw update` subcommands; its JSON is the last stdout line. */
 async function runReleaseCommand(
-  root: string,
-  node: string,
-  env: NodeJS.ProcessEnv,
+  { root, node, env, timeoutMs }: ReleaseCommandTarget,
   args: string[],
-  timeoutMs: number,
   killGraceMs?: number,
 ) {
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
-  // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
-  const result = await runCommandWithTimeout(
-    [node, path.join(root, "openclaw.mjs"), "update", ...args],
-    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
-  );
+  const run =
+    args[0] === "plugins-on-boot"
+      ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
+      : runCommandWithTimeout;
+  const result = await run([node, path.join(root, "openclaw.mjs"), "update", ...args], {
+    cwd: root,
+    baseEnv: childEnv,
+    timeoutMs,
+    killProcessTree: true,
+    killGraceMs,
+  });
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "");
