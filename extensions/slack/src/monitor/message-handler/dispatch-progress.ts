@@ -187,6 +187,7 @@ export function createSlackProgressRuntime(runtimeParams: {
     // Cards are task rows: they need a native card, detailed or quiet.
     nativeCard: useNativeProgressStreaming,
     toolRows: previewToolProgressEnabled,
+    commentaryRows,
     compositor: () => progressDraft,
     admits: (line) => nativeStream.admitsRow(line),
     flushQueued: () => withNativeStreamOrder(() => nativeStream.drainBeforeClose()),

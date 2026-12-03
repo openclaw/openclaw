@@ -281,10 +281,10 @@ export function buildSlackProgressStreamChunks(params: {
   /** Running quiet card: the summary row shows this instead of the headline. */
   summaryActivity?: SlackSummaryActivity;
   /**
-   * The message already shows the quiet card's summary row. Slack cannot
-   * remove a row, so the first commentary row takes it over by its id.
+   * Own task id of the commentary row that takes over the quiet card's
+   * summary row the message already shows: Slack cannot remove a row.
    */
-  summaryRowShown?: boolean;
+  summaryAliasTaskId?: string;
   /** Terminal status applied to rows still in progress when the turn finishes. */
   finalInProgressStatus?: SlackProgressFinalStatus;
   diffStat?: SlackProgressDiffStat;
@@ -391,9 +391,9 @@ export function buildSlackProgressStreamChunks(params: {
       SLACK_PROGRESS_REASONING_TITLE_MAX,
     );
   }
-  const firstCommentary = tasks.find((task) => task.id === commentaryTaskIds[0]);
-  if (firstCommentary && params.summaryRow && params.summaryRowShown) {
-    firstCommentary.id = SLACK_SUMMARY_TASK_ID;
+  const summaryAlias = tasks.find((task) => task.id === params.summaryAliasTaskId);
+  if (summaryAlias && params.summaryRow) {
+    summaryAlias.id = SLACK_SUMMARY_TASK_ID;
   }
   const diffOutput =
     params.diffStat && (params.diffStat.added > 0 || params.diffStat.removed > 0)

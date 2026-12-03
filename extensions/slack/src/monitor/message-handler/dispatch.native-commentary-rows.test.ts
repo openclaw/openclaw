@@ -142,6 +142,22 @@ it("turns the work-summary row into the first commentary row instead of leaving 
   expect(rows.has("openclaw_summary")).toBe(true);
 });
 
+it("keeps every commentary row once when a turn writes more notes than the draft window", async () => {
+  const notes = Array.from({ length: 12 }, (_, index) => `Step ${index + 1} is next.`);
+  await dispatchCardsScenario({
+    progress: DEFAULT_PROGRESS,
+    events: [
+      toolStart({ command: "pnpm build" }, { itemId: "tool-1" }),
+      settle,
+      { kind: "checkpoint", run: () => vi.advanceTimersByTimeAsync(2_000) },
+      ...notes.flatMap((note, index) => [preamble(note, `p-${index + 1}`), settle]),
+    ],
+  });
+
+  const rows = [...lastRowStates(expectStreamMessages(1)).values()];
+  expect(rows.map((row) => row.title)).toEqual(notes);
+});
+
 it("keeps today's tool rows when toolProgress is explicitly true", async () => {
   await dispatchCardsScenario({
     progress: { toolProgress: true },

@@ -183,15 +183,16 @@ export function createSlackNativeProgressStream(params: {
   }): AnyChunk[] | undefined => {
     const { draft } = build;
     const lines = resolveCurrentMessageLines(draft);
-    const summaryRowShown = params.summaryRow && snapshot.tasks.has(SLACK_SUMMARY_TASK_ID);
-    if (summaryRowShown) {
+    // The first commentary row placed after the summary row takes it over,
+    // and keeps it for the rest of the message.
+    if (params.summaryRow && !summaryAliasTaskId && snapshot.tasks.has(SLACK_SUMMARY_TASK_ID)) {
       const firstCommentary = lines.find((line) => line.id?.startsWith("commentary:"));
-      summaryAliasTaskId ??= firstCommentary && resolveSlackNativeLineTaskId(firstCommentary);
+      summaryAliasTaskId = firstCommentary && resolveSlackNativeLineTaskId(firstCommentary);
     }
     const chunks = buildSlackProgressStreamChunks({
       title: params.resolveTitle(draft, build.completed),
       lines,
-      ...(summaryRowShown ? { summaryRowShown } : {}),
+      ...(summaryAliasTaskId ? { summaryAliasTaskId } : {}),
       plan: draft.plan,
       maxLineChars: params.maxLineChars,
       summaryRow: params.summaryRow,
