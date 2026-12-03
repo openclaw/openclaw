@@ -316,6 +316,7 @@ describe("memory actor effect adapters", () => {
         runId: "failed-run",
         error: "Provider disconnected",
         errorKind: undefined,
+        notice: "Provider disconnected",
         suppressErrorNotice: false,
       },
     });

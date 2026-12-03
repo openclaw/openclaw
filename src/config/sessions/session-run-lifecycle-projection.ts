@@ -504,7 +504,9 @@ export function projectSessionLifecyclePatch(
         (patch.status === "timeout" ? "Run timed out" : undefined),
       ...(typeof params.event.data?.errorNotice === "string"
         ? { notice: params.event.data.errorNotice }
-        : {}),
+        : patch.lastRunError
+          ? { notice: patch.lastRunError }
+          : {}),
       ...(params.event.data?.summaryAsTitle === true ? { summaryAsTitle: true } : {}),
       ...(typeof params.event.data?.desktopErrorNotice === "string"
         ? { desktopNotice: params.event.data.desktopErrorNotice }
