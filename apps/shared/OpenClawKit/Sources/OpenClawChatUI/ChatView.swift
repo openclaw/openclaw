@@ -30,6 +30,7 @@ public struct OpenClawChatView: View {
     #if os(iOS)
     @State private var projectedHistory = ChatTranscriptPresentation.History()
     @State private var listHistory = ChatAssistantListCell.History()
+    @State private var answerStatusRoom: (run: String, height: CGFloat)?
     @State private var readerHistorySnapshot: ChatReaderHistorySnapshot?
     @State private var olderHistory = ChatOlderHistoryReader()
     #endif
@@ -445,11 +446,10 @@ extension OpenClawChatView {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
-                Color.clear
-                    .frame(height: Layout.messageListPaddingBottom + 1)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                ChatNativeTranscriptFooter(
+                    last: transcript.rows.last,
+                    showsWorking: self.showsWorkingIndicator,
+                    statusRoom: self.answerStatusRoom)
             }
             .listStyle(.plain)
             .contentMargins(.top, 6, for: .scrollContent)
@@ -592,8 +592,10 @@ extension OpenClawChatView {
             self.readerHistorySnapshot = nil
             self.scroll.hasNewerContentBelow = false
             // Sending returns to the live edge; a later scroll away belongs to the reader.
+            self.answerStatusRoom = nil
+            self.scroll.readingPosition.turnSent(
+                in: self.viewModel.transcriptMessages, dismissingKeyboard: self.isKeyboardVisible)
             self.dismissKeyboardIfNeeded()
-            self.scroll.readingPosition.turnSent(in: self.viewModel.transcriptMessages)
         }
         .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
@@ -630,6 +632,7 @@ extension OpenClawChatView {
     private func resetTranscriptSession() {
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
+        self.answerStatusRoom = nil
         self.readerHistorySnapshot = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false
@@ -898,6 +901,15 @@ extension OpenClawChatView {
                     status: self.viewModel.runWorkingLabel,
                     toolLabel: pending?.stepTitle(chatName: name),
                     openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        self.hasVisibleStreamingAssistantText ? geometry.size.height : 0
+                    } action: { height in
+                        // At completion the claw disappears, not the space below the last word.
+                        // Its inspection padding already came from the live cell’s outside margin.
+                        if let run, height > 0 {
+                            self.answerStatusRoom = (run, max(0, height - ChatTypingIndicatorBubble.inspectionPadding))
+                        }
+                    }
                     .id(self.viewModel.workingIndicatorIdentity)
                 #else
                 ChatTypingIndicatorBubble(

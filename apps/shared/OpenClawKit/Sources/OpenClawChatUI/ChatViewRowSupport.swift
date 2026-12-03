@@ -77,6 +77,27 @@ struct ChatLiveAssistantText<Content: View>: View {
 }
 
 #if os(iOS)
+/// The finished answer keeps the space its working line occupied; an unrelated turn does not.
+struct ChatNativeTranscriptFooter: View {
+    let last: ChatTranscriptRow?
+    let showsWorking: Bool
+    let statusRoom: (run: String, height: CGFloat)?
+
+    var body: some View {
+        let held: CGFloat = if !self.showsWorking, let room = self.statusRoom,
+                               case let .message(answer)? = self.last,
+                               answer.isCompletedReply, answer.workRunID == room.run
+        {
+            room.height
+        } else { 0 }
+        Color.clear
+            .frame(height: OpenClawChatView.Layout.messageListPaddingBottom + 1 + held)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}
+
 struct ChatNativeTranscriptRows<Content: View>: View {
     let end: ChatAssistantListCell.LiveEnd
     let spacing: ChatRowSpacing

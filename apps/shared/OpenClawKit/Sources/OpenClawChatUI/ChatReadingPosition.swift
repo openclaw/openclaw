@@ -200,6 +200,7 @@ struct ChatReadingPolicy {
         static let maxViewports: CGFloat = 1.5
         var distance: CGFloat
         var duration: TimeInterval
+        var progress: CGFloat = 0
     }
 
     /// The latest sent turn. Its room under the content lasts until the next send or session reset,
@@ -354,13 +355,19 @@ struct ChatReadingPolicy {
         return Self.write(geometry.bottomOffset - distance, .jump, from: geometry)
     }
 
-    /// One display frame of the glide, eased out. The last frame ends it and following takes over.
+    /// Ease in from the position the reader sees. A List remeasurement can move the end
+    /// between frames; spend only this frame’s share of the remaining distance.
     mutating func jumpFrame(_ geometry: ChatReadingGeometry, elapsed: TimeInterval) -> ChatReadingWrite? {
         guard let jump else { return nil }
-        let progress = min(1, max(0, elapsed / jump.duration))
-        if progress >= 1 { self.jump = nil }
-        let remaining = pow(1 - progress, 3)
-        return Self.write(geometry.bottomOffset - jump.distance * remaining, .jump, from: geometry)
+        let t = CGFloat(min(1, max(0, elapsed / jump.duration)))
+        if t >= 1 {
+            self.jump = nil
+            return Self.write(geometry.bottomOffset, .jump, from: geometry)
+        }
+        let progress = t * t * (3 - 2 * t)
+        let step = (progress - jump.progress) / (1 - jump.progress)
+        self.jump?.progress = progress
+        return Self.write(geometry.offsetY + (geometry.bottomOffset - geometry.offsetY) * step, .jump, from: geometry)
     }
 
     /// The reader touched the transcript mid-glide: their scroll owns the offset from here.
@@ -667,7 +674,7 @@ final class ChatReadingPosition {
     /// A message was sent: it rests in the next layout pass, the transcript glides there, and the
     /// message travels from the composer field (a touch on Send) or fades in place.
     /// Reduce Motion: nothing moves or fades; the message is simply there.
-    func turnSent(in messages: [OpenClawChatMessage]) {
+    func turnSent(in messages: [OpenClawChatMessage], dismissingKeyboard: Bool) {
         guard let id = messages.last(where: { $0.role.lowercased() == "user" })?.presentationID else { return }
         self.jumpClock?.stop()
         self.jumpClock = nil
@@ -675,11 +682,14 @@ final class ChatReadingPosition {
         self.replyClock?.stop()
         self.replyClock = nil
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        self.policy.turnSent(id, glides: !reduceMotion)
-        self.follow?.isGlidingToSentTurn = !reduceMotion
+        // Keyboard avoidance already animates the transcript into the newly exposed space.
+        // A second bounds animation on the collection sends the history up before it descends.
+        let glides = !reduceMotion && !dismissingKeyboard
+        self.policy.turnSent(id, glides: glides)
+        self.follow?.isGlidingToSentTurn = glides
         let field = self.fieldAtSend.flatMap { CACurrentMediaTime() - $0.time < 5 ? $0.text : nil }
         self.fieldAtSend = nil
-        self.entrance = reduceMotion ? nil : Entrance(key: .cell(.row(id)), field: field)
+        self.entrance = glides ? Entrance(key: .cell(.row(id)), field: field) : nil
         self.sentinel?.setNeedsLayout()
     }
 
@@ -1060,7 +1070,7 @@ final class ChatReadingPosition {
             {
                 if self.replyClock != nil { return }
                 if self.workingRowOnly || self.policy.sentTurn != nil,
-                   geometry.contentHeight > previous.contentHeight, write.y - geometry.offsetY > 24
+                   geometry.contentHeight > previous.contentHeight, write.y > geometry.offsetY
                 {
                     guard self.advanceReply(by: 1.0 / 60) else { return }
                     var previousTick: TimeInterval = 0
