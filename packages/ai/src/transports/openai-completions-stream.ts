@@ -65,7 +65,13 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
     // Some compatible providers stream a complete message in place of delta.
     message?: ChatCompletionChunk["choices"][number]["delta"];
   })[];
-  timings?: { prompt_ms?: number; predicted_ms?: number; predicted_per_second?: number } | null;
+  timings?: {
+    prompt_n?: number;
+    predicted_n?: number;
+    prompt_ms?: number;
+    predicted_ms?: number;
+    predicted_per_second?: number;
+  } | null;
 };
 
 function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
@@ -422,7 +428,7 @@ export async function processCompletionsStream(
     }
     const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-    const usage = chunk.usage || choice?.usage;
+    let usage = chunk.usage || choice?.usage;
     const rawChoiceDelta = choice?.delta ?? choice?.message;
     // Transport heartbeats can carry placeholder ids/models. Attribute only
     // chunks with response evidence, before buffering or hiding reasoning.
@@ -455,6 +461,19 @@ export async function processCompletionsStream(
         promptMs !== undefined && predictedMs !== undefined
           ? asNonNegativeFiniteNumber(promptMs + predictedMs)
           : undefined;
+      if (!usage && output.usage.usageReport === undefined) {
+        const promptTokens = asNonNegativeFiniteNumber(chunk.timings?.prompt_n);
+        const completionTokens = asNonNegativeFiniteNumber(chunk.timings?.predicted_n);
+        if (promptTokens !== undefined && completionTokens !== undefined) {
+          // llama.cpp prompt_n can exclude cached tokens; do not invent cache reads.
+          // Parse this fallback like ordinary usage, which still wins whenever it arrives.
+          usage = {
+            prompt_tokens: promptTokens,
+            completion_tokens: completionTokens,
+            total_tokens: promptTokens + completionTokens,
+          };
+        }
+      }
     }
     const reasoningTokens =
       asPositiveFiniteNumber(usage?.completion_tokens_details?.reasoning_tokens) ?? 0;

@@ -114,6 +114,119 @@ describe("openai completions stream", () => {
       },
     );
     it.each([
+      ["counts", { prompt_n: 812, predicted_n: 57 }, 812, 57],
+      ["zero counts", { prompt_n: 0, predicted_n: 0 }, 0, 0],
+      ["durations only", {}, undefined, undefined],
+      ["missing output count", { prompt_n: 812 }, undefined, undefined],
+      ["negative count", { prompt_n: -1, predicted_n: 57 }, undefined, undefined],
+      ["non-numeric count", { prompt_n: "812", predicted_n: 57 }, undefined, undefined],
+      ["null count", { prompt_n: null, predicted_n: 57 }, undefined, undefined],
+    ] as const)(
+      "recovers only complete timings token counts: %s",
+      async (_name, counts, input, output) => {
+        await withServer(
+          (_req, res) => {
+            startSse(res);
+            writeSse(res, makeCompletionsChunk({ role: "assistant", content: "Hi." }));
+            writeSse(
+              res,
+              makeCompletionsChunk({}, "stop", {
+                timings: { prompt_ms: 40.1, predicted_ms: 900.2, ...counts },
+              }),
+            );
+            res.end("data: [DONE]\n\n");
+          },
+          async (baseUrl) => {
+            const stream = await createStream(localModel(baseUrl), replyContext(), {
+              apiKey: "test-key",
+            });
+            const result = await stream.result();
+            expect(result.stopReason).toBe("stop");
+            expect(result.content).toEqual([expect.objectContaining({ text: "Hi." })]);
+            expect(result.diagnostics).toContainEqual({
+              type: "provider_timing",
+              timestamp: expect.any(Number),
+              details: { processingMs: expect.closeTo(940.3, 5) },
+            });
+            if (input === undefined || output === undefined) {
+              expect(result.usage.usageReport).toEqual({ state: "unavailable" });
+              expect(result.usage.contextUsage).toEqual({ state: "unavailable" });
+            } else {
+              expect(result.usage).toMatchObject({
+                input,
+                output,
+                totalTokens: input + output,
+                cacheRead: 0,
+                cacheWrite: 0,
+                cacheTelemetry: { state: "unavailable" },
+                usageReport: { state: "available" },
+                contextUsage: {
+                  state: "available",
+                  promptTokens: input,
+                  totalTokens: input + output,
+                },
+              });
+            }
+          },
+        );
+      },
+    );
+
+    it.each(["before", "same chunk", "same choice", "after"] as const)(
+      "prefers real usage %s over timings token counts",
+      async (placement) => {
+        await withServer(
+          (_req, res) => {
+            startSse(res);
+            const usage = {
+              prompt_tokens: 1000,
+              completion_tokens: 100,
+              total_tokens: 1100,
+              prompt_tokens_details: { cached_tokens: 200 },
+            };
+            const usageChunk = makeCompletionsChunk({}, null, { choices: [], usage });
+            writeSse(res, makeCompletionsChunk({ role: "assistant", content: "Hi." }));
+            if (placement === "before") {
+              writeSse(res, usageChunk);
+            }
+            writeSse(
+              res,
+              makeCompletionsChunk({}, "stop", {
+                timings: { prompt_n: 812, predicted_n: 57 },
+                ...(placement === "same chunk" ? { usage } : {}),
+                ...(placement === "same choice"
+                  ? {
+                      choices: [{ index: 0, delta: {}, finish_reason: "stop", usage }],
+                    }
+                  : {}),
+              }),
+            );
+            if (placement === "after") {
+              writeSse(res, usageChunk);
+            }
+            res.end("data: [DONE]\n\n");
+          },
+          async (baseUrl) => {
+            const stream = await createStream(localModel(baseUrl), replyContext(), {
+              apiKey: "test-key",
+            });
+            const result = await stream.result();
+            expect(result.stopReason).toBe("stop");
+            expect(result.usage).toMatchObject({
+              input: 800,
+              output: 100,
+              totalTokens: 1100,
+              cacheRead: 200,
+              cacheTelemetry: { state: "available" },
+              usageReport: { state: "available" },
+              contextUsage: { state: "available", promptTokens: 1000, totalTokens: 1100 },
+            });
+          },
+        );
+      },
+    );
+
+    it.each([
       ["thinking", { reasoning_content: "Need a Qwen answer.", content: "qwen-ok" }],
       ["text", { content: "qwen-ok" }],
       ["hidden reasoning", { reasoning_content: "Private reasoning" }],
