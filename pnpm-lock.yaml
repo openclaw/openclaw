@@ -1422,6 +1422,9 @@ importers:
       google-auth-library:
         specifier: 11.3.2
         version: 11.3.2(supports-color@10.2.2)
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
