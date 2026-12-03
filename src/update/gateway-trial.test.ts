@@ -698,7 +698,7 @@ it("preserves a new preparer while settling a previously observed dead run", asy
   const successor = await writes.createUpdateRunAsync({ trigger: "cli" });
   await seedDeadPreparationLock(stale.runId);
   const finish = writes.finishUpdateRunAsync;
-  vi.spyOn(writes, "writes.finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
+  vi.spyOn(writes, "finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
     const result = await finish(runId, ...args);
     if (runId === stale.runId) {
       // Another process publishes custody while the Gateway joins the old row's settlement.
