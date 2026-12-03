@@ -48,7 +48,7 @@ import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
 } from "../../secrets/runtime.js";
-import { diffGatewayReloadPaths } from "../config-diff.js";
+import { diffGatewayConfigPaths } from "../config-diff.js";
 import { invalidateConfigGetResponseCache, readConfigGetResponse } from "../config-get-response.js";
 import {
   listConfigReloadRefinementPrefixes,
@@ -537,7 +537,7 @@ async function commitConfigRestartWrite(params: {
   summary?: boolean;
 }): Promise<void> {
   const { snapshot, writeOptions } = params.writeSnapshot;
-  const changedPaths = diffGatewayReloadPaths(
+  const { changedPaths, reloadPaths } = diffGatewayConfigPaths(
     snapshot.config,
     params.nextConfig,
     listConfigReloadRefinementPrefixes(),
@@ -560,7 +560,7 @@ async function commitConfigRestartWrite(params: {
     context: params.context,
     disconnectSharedAuthClients,
     awaitRuntimeApplication: shouldAwaitGatewayConfigApplication({
-      changedPaths,
+      changedPaths: reloadPaths,
       previousConfig: snapshot.config,
       nextConfig: params.nextConfig,
     }),
@@ -590,7 +590,7 @@ async function commitConfigRestartWrite(params: {
     return;
   }
   const noopReload = isNoopGatewayReloadPlan(
-    buildGatewayReloadPlan(changedPaths, {
+    buildGatewayReloadPlan(reloadPaths, {
       previousConfig: snapshot.config,
       candidateConfig: params.nextConfig,
     }),
@@ -608,7 +608,7 @@ async function commitConfigRestartWrite(params: {
     kind: params.mode === "config.patch" ? "config-patch" : "config-apply",
     mode: params.mode,
     configPath: writeResult.path,
-    changedPaths,
+    changedPaths: reloadPaths,
     previousConfig: snapshot.config,
     nextConfig: params.nextConfig,
     client: params.client,
