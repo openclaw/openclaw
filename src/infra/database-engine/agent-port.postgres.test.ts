@@ -38,6 +38,7 @@ import {
 import { createLocalSnapshotProvider } from "../../snapshot/local-repository.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import { getOpenClawAgentMigrationSchema } from "../../state/openclaw-agent-db-schema-helpers.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -116,6 +117,26 @@ describe.skipIf(!connection)("agent database port", () => {
     );
     expect(await rows("SELECT 1 FROM pg_namespace WHERE nspname = $1", [namespace])).toEqual([]);
   });
+
+  it.each([
+    { recorded: 43, published: "43" },
+    { recorded: undefined, published: null },
+  ])(
+    "keeps the source reader floor ($recorded) when porting to PostgreSQL",
+    async ({ recorded, published }) => {
+      const descriptor = await agentPortProvider.loadDescriptor();
+      using source = openNodeSqliteDatabase(":memory:");
+      source.exec(descriptor.sqlite);
+      persistAgentSchemaMetadata(source, "main", OPENCLAW_AGENT_SCHEMA_VERSION, recorded);
+      const namespace = `agent_floor_${randomUUID().replaceAll("-", "")}`;
+      namespaces.add(namespace);
+      await port(sqlite(source), pg(namespace), descriptor, randomUUID());
+      expect(
+        await rows(`SELECT to_jsonb(meta) -> 'min_reader' AS floor
+          FROM "${namespace}".openclaw_schema_meta AS meta WHERE store = 'agent'`),
+      ).toEqual([{ floor: published === null ? null : Number(published) }]);
+    },
+  );
 
   it("ports lazy raw and compressed predicates through the verified command into readable PostgreSQL history", async () => {
     await withOpenClawTestState(

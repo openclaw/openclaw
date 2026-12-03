@@ -673,11 +673,26 @@ export async function materializeDatabasePort(params: {
       assertCurrent();
       await destination.db.query(descriptor.postData);
       await destination.db.query(postgresSchemaMetaSql);
-      await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3)", [
-        descriptor.id,
+      // The destination keeps the source's reader floor; a port never raises it.
+      const minReader = Math.min(
         descriptor.version,
-        params.storeId,
-      ]);
+        (await descriptor.readMinReader?.(source)) ?? descriptor.version,
+      );
+      if (minReader < descriptor.version) {
+        await destination.db.query("ALTER TABLE openclaw_schema_meta ADD COLUMN min_reader BIGINT");
+        await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3,$4)", [
+          descriptor.id,
+          descriptor.version,
+          params.storeId,
+          minReader,
+        ]);
+      } else {
+        await destination.db.query("INSERT INTO openclaw_schema_meta VALUES ($1,$2,$3)", [
+          descriptor.id,
+          descriptor.version,
+          params.storeId,
+        ]);
+      }
       // Internal metadata participates in clone ACL replay in this same transaction.
       const postgresPostData = descriptor.postgresPostData?.(destination.namespace);
       if (postgresPostData) {

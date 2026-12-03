@@ -68,7 +68,10 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
-import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  agentReaderFloor,
+} from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
 import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
@@ -316,6 +319,23 @@ export async function loadAgentPortDescriptor(
         .replace(/;$/, ""),
     })),
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
+    // The floor travels in the destination's engine metadata, never as a copied column.
+    sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
+    async readMinReader(source) {
+      const recorded =
+        source.engine === "sqlite"
+          ? readExistingAgentSchemaMeta(source.db)?.minReader
+          : (
+              await source.db.query<{ metadata: { min_reader?: number | null } }>(
+                `SELECT to_jsonb(meta) AS metadata
+                 FROM ${pgSearchName(source.namespace)}.openclaw_schema_meta AS meta WHERE store = 'agent'`,
+              )
+            ).rows[0]?.metadata.min_reader;
+      return agentReaderFloor(
+        { version: OPENCLAW_AGENT_SCHEMA_VERSION, minReader: recorded ?? undefined },
+        OPENCLAW_AGENT_SCHEMA_VERSION,
+      );
+    },
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
       (group) =>
         group.triggers.map((trigger) => ({

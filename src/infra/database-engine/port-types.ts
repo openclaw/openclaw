@@ -60,6 +60,10 @@ export type PortDescriptor = PortSchema & {
   ) => void | Promise<void>;
   admit?: (path: string, input?: DatabaseEngineInput) => void | Promise<void>;
   derive?: Readonly<Record<string, (row: PortRow) => PortRow>>;
+  /** SQLite source columns the port reads through its owner and never copies. */
+  sqliteSourceOnlyColumns?: Readonly<Record<string, readonly string[]>>;
+  /** Reader floor the destination records; absent is the descriptor version. */
+  readMinReader?: (source: PortEndpoint) => Promise<number>;
 };
 export type PortEndpoint =
   | { engine: "sqlite"; db: DatabaseSync }

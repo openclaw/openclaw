@@ -22,6 +22,31 @@ export const AGENT_ARCHIVE_UNDO_SCHEMA_VERSION = 45;
 // v32 replaces the PostgreSQL vector decoder without rewriting canonical rows.
 export const OPENCLAW_AGENT_SCHEMA_VERSION = 45;
 
+// Agent reader floor (`schema_meta.min_reader`): the oldest agent schema whose builds may open a
+// store. Every agent floor publisher calls `agentReaderFloor`; `check:schema-reader-floor` fails
+// when either constant below changes, because raising a floor locks older builds out.
+/** The highest agent schema whose migration step older readers cannot read; additive steps keep it. */
+export const AGENT_STRICT_READER_FLOOR = 43;
+/** Floor of an agent store with no floor-aware history: a fresh store, or one upgraded from below v43. */
+export const AGENT_SCHEMA_READER_FLOOR = 45;
+
+/**
+ * The floor an agent store publishes when it reaches `targetVersion`. A store from v43 on keeps
+ * its recorded floor (or its version when none is recorded); readers before v43 ignore floors,
+ * so older and fresh stores start from `AGENT_SCHEMA_READER_FLOOR`. Never above the target, and
+ * never below `AGENT_STRICT_READER_FLOOR`.
+ */
+export function agentReaderFloor(
+  previous: { version: number; minReader?: number } | undefined,
+  targetVersion: number,
+): number {
+  const existing =
+    previous && previous.version >= AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION
+      ? (previous.minReader ?? previous.version)
+      : AGENT_SCHEMA_READER_FLOOR;
+  return Math.min(targetVersion, Math.max(existing, AGENT_STRICT_READER_FLOOR));
+}
+
 // v42 reserves confirmed worker-loss predecessor metadata on placements.
 // v41 retains the trusted approval requester profile without inferring historical identity.
 // v40 retains the original provisioning source before worker allocation and recovery.
