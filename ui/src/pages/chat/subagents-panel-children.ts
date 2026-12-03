@@ -393,9 +393,11 @@ export class SubagentsPanelChildren {
     if (this.current()) {
       const branches = [...this.branches.values()];
       await Promise.all(branches.map((branch) => this.refreshBranch(branch)));
-      await Promise.all(
-        branches.flatMap((branch) => Object.values(branch.windows).map((list) => list.covering)),
-      );
+      const coveringReads = branches
+        .flatMap((branch) => Object.values(branch.windows))
+        .map((list) => list.covering)
+        .filter((read) => read !== undefined);
+      await Promise.all(coveringReads);
     }
   }
 
@@ -405,7 +407,9 @@ export class SubagentsPanelChildren {
       branch &&
       (!this.presented.has(parentKey) ||
         branch.refreshing ||
-        Object.values(branch.windows).some((list) => list.covering || list.snapshot?.loading)),
+        Object.values(branch.windows).some(
+          (list) => list.covering !== undefined || list.snapshot?.loading === true,
+        )),
     );
   }
 
@@ -618,7 +622,9 @@ export class SubagentsPanelChildren {
     const pageError =
       this.retry?.error ??
       (this.retry?.retryCoverage ? t("chat.subagentsPanel.rosterOutdated") : null);
-    const covering = lists.some((list) => list.handoff || list.covering);
+    const covering = lists.some(
+      (list) => list.handoff !== undefined || list.covering !== undefined,
+    );
     const hasResult =
       Boolean(root.working?.snapshot?.result) &&
       (rows.length > 0 ||
