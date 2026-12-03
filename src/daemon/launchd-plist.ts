@@ -343,10 +343,11 @@ export async function resolveLaunchAgentProgramArguments(
   const program = plist?.Program === undefined ? args[0] : plist.Program;
   const override =
     options?.forRewrite && typeof program === "string" && program !== args[0] ? program : undefined;
-  // An overriding Program consumes the original arguments, even if they resemble our wrapper.
-  const layout = override ? null : resolveGeneratedEnvWrapperLayout(args, options);
+  const layout = resolveGeneratedEnvWrapperLayout(args, options);
   const fileEnvironment = await readLaunchAgentEnvironmentFile(layout?.envFilePath, options);
-  const effectiveProgramArguments = layout ? args.slice(layout.commandStartIndex) : args;
+  // Preserve the wrapper's private environment even when Program needs its original arguments.
+  const effectiveProgramArguments =
+    layout && !override ? args.slice(layout.commandStartIndex) : args;
   if (options?.requireEffective && !effectiveProgramArguments[0]) {
     throw new Error("Missing LaunchAgent command");
   }

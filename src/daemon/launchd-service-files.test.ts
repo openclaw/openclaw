@@ -256,6 +256,28 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     },
   );
 
+  it("preserves the private environment when Program runs the generated wrapper", async () => {
+    mockPlutil();
+    const { env, label, plistPath, wrapper, envFile, args } = fixture("override-wrapper", {
+      FILE_ONLY: "private",
+    });
+    await stageLaunchAgent(args);
+    const command = ["/bin/sh", "-c", 'printf "%s:%s" "$INLINE" "$FILE_ONLY"'];
+    await writePlist(plistPath, {
+      program: "/bin/bash",
+      programArguments: ["/bin/sh", wrapper, envFile, ...command],
+      environment: { INLINE: "inline" },
+    });
+    await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+    const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+    const [argv0 = "", ...rest] = readLaunchAgentCommandFields(job).args;
+    const executable = typeof job?.Program === "string" ? job.Program : argv0;
+    expect(spawnSync(executable, rest, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
+      status: 0,
+      stdout: "inline:private",
+    });
+  });
+
   it.each([
     ["three-line PEM", "-----BEGIN PRIVATE KEY-----  \nfixture\n-----END PRIVATE KEY-----"],
     ["escaped quotes and trailing newline", "first 'quoted'\nsecond 'line'\n"],
