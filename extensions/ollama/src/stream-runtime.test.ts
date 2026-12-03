@@ -733,14 +733,38 @@ describe("createOllamaStreamFn", () => {
       responseFormat: { type: "text" },
     },
     {
-      name: "maps raw JSON Schema",
+      name: "prefers a raw per-request JSON schema over the configured format",
+      format: "json",
       responseFormat: replySchema,
       expectedFormat: replySchema,
     },
-  ])("$name", async ({ responseFormat, expectedFormat }) => {
-    const { body } = await successfulOllamaRequest({ options: { responseFormat } });
+    {
+      name: "keeps the configured schema when no tools are offered",
+      format: replySchema,
+      expectedFormat: replySchema,
+    },
+  ])("$name", async ({ format, responseFormat, expectedFormat }) => {
+    const { body } = await successfulOllamaRequest({
+      model: { params: { format } },
+      context: { messages: [], tools: [] },
+      options: { responseFormat },
+    });
     expect(body.format).toEqual(expectedFormat);
   });
+
+  it.each([{ format: "json" }, { format: replySchema, responseFormat: { type: "json_object" } }])(
+    "omits configured format $format when tools are offered",
+    async ({ format, responseFormat }) => {
+      const read = { name: "read", description: "Read a file", parameters: { type: "object" } };
+      const { body } = await successfulOllamaRequest({
+        model: { params: { format, keep_alive: "5m" } },
+        context: { messages: [], tools: [read] },
+        options: { responseFormat },
+      });
+      expect(body).toMatchObject({ tools: [{ function: { name: "read" } }], keep_alive: "5m" });
+      expect(body).not.toHaveProperty("format");
+    },
+  );
 
   it("normalizes native tool schemas and keeps their serialization stable across discovery order", async () => {
     const query = { anyOf: [{ type: "string" }, { type: "null" }] };

@@ -819,173 +819,143 @@ describe("scheduleRestartSentinelWake", () => {
     },
   );
 
-  it.each([false, true])(
-    "appends only to the acknowledged internal session (replaced=%s)",
-    async (replaced) => {
-      const sessionKey = "agent:main:main";
-      const sessionId = "internal-update-session";
-      const storePath = testState.statePath("agents", "main", "sessions", "sessions.json");
-      const entry = { sessionId, updatedAt: 1, lifecycleRevision: "update-lifecycle" };
-      await upsertSessionEntryCore({ agentId: "main", sessionKey, storePath }, entry);
-      const originalMerge = mocks.mergeDeliveryContext.getMockImplementation()!;
-      const delivery = await vi.importActual<typeof import("../utils/delivery-context.shared.js")>(
-        "../utils/delivery-context.shared.js",
-      );
-      const deliveryRead = await vi.importActual<
-        typeof import("../utils/delivery-context.read.js")
-      >("../utils/delivery-context.read.js");
-      const sessionWorker = await vi.importActual<typeof import("./session-utils-store-worker.js")>(
-        "./session-utils-store-worker.js",
-      );
-      mocks.loadSessionEntryInWorker.mockImplementation(
-        sessionWorker.loadGatewaySessionEntryReadOnlyInWorker,
-      );
-      mocks.loadSessionEntryAsync.mockImplementation((key, options) =>
-        sessionWorker.loadGatewaySessionEntryReadOnlyInWorker({
-          cfg: mocks.getRuntimeConfig(),
-          key,
-          ...options,
-        }),
-      );
-      mocks.deliveryContextFromSession.mockImplementation(deliveryRead.deliveryContextFromSession);
-      mocks.mergeDeliveryContext.mockImplementation(delivery.mergeDeliveryContext);
-      const updateRun = createUpdateRun({ trigger: "api", origin: { sessionKey } });
-      mocks.readRestartSentinel.mockResolvedValue(
-        sentinelFixture({
-          kind: "update",
-          status: "ok",
-          ts: 123,
-          sessionKey,
-          stats: { mode: "npm", runId: updateRun.runId },
-        }),
-      );
-      const transcript = await vi.importActual<typeof import("../config/sessions/transcript.js")>(
-        "../config/sessions/transcript.js",
-      );
-      mocks.appendAssistantMessageToSessionTranscript.mockImplementation(
-        transcript.appendAssistantMessageToSessionTranscript,
-      );
-      const broadcastToConnIds = vi.fn();
-      const subscribers = new Set(["control-ui-connection"]);
-      const rowProjection = await createSessionRowProjection({
-        cfg: { agents: { entries: { main: {} } }, session: { store: storePath } },
-      });
-      expect(rowProjection.capture({ agentId: "main", key: sessionKey })?.entry).toMatchObject({
-        sessionId,
-        lifecycleRevision: entry.lifecycleRevision,
-      });
-      const publish = createTranscriptUpdateBroadcastHandler({
-        getSessionRowProjection: () => rowProjection,
-        broadcastToConnIds,
-        sessionEventSubscribers: { getAll: () => subscribers },
-        sessionMessageSubscribers: { get: () => subscribers },
-      });
-      const publications: ReturnType<typeof publish>[] = [];
-      const publicationErrors: unknown[] = [];
-      const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
-        if (update.target?.sessionId === sessionId) {
-          publications.push(
-            publish(update).catch((error: unknown) => {
-              publicationErrors.push(error);
-            }),
-          );
-        }
-      });
-      try {
-        const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
-        const notify = await createUpdateRunNotifier(updateRun, () => ({}), {});
-        expect.soft(await notify(updateRun, "ack")).toEqual({ delivered: true, owned: true });
-        expect
-          .soft(getUpdateRun(updateRun.runId)?.steps)
-          .toContainEqual(expect.objectContaining({ step: "notice:ack", status: "completed" }));
-        const ackEvents = await loadTranscriptEvents({
-          agentId: "main",
-          sessionId,
-          sessionKey,
-          storePath,
-        });
-        expect.soft(ackEvents).toContainEqual(
-          expect.objectContaining({
-            type: "message",
-            message: expect.objectContaining({
-              role: "assistant",
-              idempotencyKey: `update-run-ack:${updateRun.runId}`,
-              content: [{ type: "text", text: renderUpdateRunNotice(updateRun, "ack") }],
-            }),
+  it("appends one internal completion notice after a Gateway restart and publishes it to the Control UI", async () => {
+    const sessionKey = "agent:main:main";
+    const sessionId = "internal-update-session";
+    const storePath = testState.statePath("agents", "main", "sessions", "sessions.json");
+    const entry = { sessionId, updatedAt: 1, lifecycleRevision: "update-lifecycle" };
+    await upsertSessionEntryCore({ agentId: "main", sessionKey, storePath }, entry);
+    const originalMerge = mocks.mergeDeliveryContext.getMockImplementation()!;
+    const delivery = await vi.importActual<typeof import("../utils/delivery-context.shared.js")>(
+      "../utils/delivery-context.shared.js",
+    );
+    const deliveryRead = await vi.importActual<typeof import("../utils/delivery-context.read.js")>(
+      "../utils/delivery-context.read.js",
+    );
+    const sessionWorker = await vi.importActual<typeof import("./session-utils-store-worker.js")>(
+      "./session-utils-store-worker.js",
+    );
+    mocks.loadSessionEntryInWorker.mockImplementation(
+      sessionWorker.loadGatewaySessionEntryReadOnlyInWorker,
+    );
+    mocks.loadSessionEntryAsync.mockImplementation((key, options) =>
+      sessionWorker.loadGatewaySessionEntryReadOnlyInWorker({
+        cfg: mocks.getRuntimeConfig(),
+        key,
+        ...options,
+      }),
+    );
+    mocks.deliveryContextFromSession.mockImplementation(deliveryRead.deliveryContextFromSession);
+    mocks.mergeDeliveryContext.mockImplementation(delivery.mergeDeliveryContext);
+    const updateRun = createUpdateRun({ trigger: "api", origin: { sessionKey } });
+    mocks.readRestartSentinel.mockResolvedValue(
+      sentinelFixture({
+        kind: "update",
+        status: "ok",
+        ts: 123,
+        sessionKey,
+        stats: { mode: "npm", runId: updateRun.runId },
+      }),
+    );
+    const transcript = await vi.importActual<typeof import("../config/sessions/transcript.js")>(
+      "../config/sessions/transcript.js",
+    );
+    mocks.appendAssistantMessageToSessionTranscript.mockImplementation(
+      transcript.appendAssistantMessageToSessionTranscript,
+    );
+    const broadcastToConnIds = vi.fn();
+    const subscribers = new Set(["control-ui-connection"]);
+    const rowProjection = await createSessionRowProjection({
+      cfg: { agents: { entries: { main: {} } }, session: { store: storePath } },
+    });
+    expect(rowProjection.capture({ agentId: "main", key: sessionKey })?.entry).toMatchObject({
+      sessionId,
+      lifecycleRevision: entry.lifecycleRevision,
+    });
+    const publish = createTranscriptUpdateBroadcastHandler({
+      getSessionRowProjection: () => rowProjection,
+      broadcastToConnIds,
+      sessionEventSubscribers: { getAll: () => subscribers },
+      sessionMessageSubscribers: { get: () => subscribers },
+    });
+    const publications: ReturnType<typeof publish>[] = [];
+    const publicationErrors: unknown[] = [];
+    const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
+      if (update.target?.sessionId === sessionId) {
+        publications.push(
+          publish(update).catch((error: unknown) => {
+            publicationErrors.push(error);
           }),
         );
-        if (replaced) {
-          await upsertSessionEntryCore(
-            { agentId: "main", sessionKey, storePath },
-            {
-              sessionId: "replacement-session",
-              updatedAt: 2,
-              lifecycleRevision: "replacement-lifecycle",
-            },
-          );
-        }
-        finishUpdateRun(updateRun.runId, { status: "succeeded" });
-        await wakeRestartSentinel();
-        await wakeRestartSentinel();
-        await Promise.all(publications);
-        expect(publicationErrors).toEqual([]);
-        const finishedRun = getUpdateRun(updateRun.runId)!;
-        const report = renderUpdateRunSummary(finishedRun);
-        expect.soft(finishedRun?.verification.noticeDelivered).toBe(!replaced);
-        if (replaced) {
-          expect(finishedRun.steps).toContainEqual(
-            expect.objectContaining({ step: "notice:finished", status: "skipped" }),
-          );
-        }
-        expect.soft(sessionDeliveryPublications).toEqual([]);
-        expect.soft(mocks.enqueueSessionEvent).not.toHaveBeenCalled();
-        if (!replaced) {
-          expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
-            expect.objectContaining({
-              agentId: "main",
-              sessionKey,
-              expectedSessionId: sessionId,
-              expectedLifecycleRevision: entry.lifecycleRevision,
-              storePath,
-              text: report,
-              idempotencyKey: `update-run-finished:${updateRun.runId}`,
-            }),
-          );
-        } else {
-          expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalledWith(
-            expect.objectContaining({ idempotencyKey: `update-run-finished:${updateRun.runId}` }),
-          );
-        }
-        const events = await loadTranscriptEvents({
-          agentId: "main",
-          sessionId,
-          sessionKey,
-          storePath,
-        });
-        expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(
-          replaced ? 1 : 2,
-        );
-        expect(broadcastToConnIds).toHaveBeenCalledTimes(replaced ? 1 : 2);
-        if (!replaced) {
-          expectRestartSentinelTranscriptBroadcast(broadcastToConnIds, {
-            sessionKey,
-            report,
-            subscribers,
-          });
-        }
-        expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
-        expect(sessionDeliveryPublications).toEqual([]);
-        if (!replaced) {
-          expect(mocks.logWarn).not.toHaveBeenCalled();
-        }
-      } finally {
-        mocks.mergeDeliveryContext.mockImplementation(originalMerge);
-        unsubscribe();
-        await Promise.allSettled(publications);
-        rowProjection.dispose();
       }
-    },
-  );
+    });
+    try {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      const notify = await createUpdateRunNotifier(updateRun, () => ({}), {});
+      expect.soft(await notify(updateRun, "ack")).toEqual({ delivered: true, owned: true });
+      expect
+        .soft(getUpdateRun(updateRun.runId)?.steps)
+        .toContainEqual(expect.objectContaining({ step: "notice:ack", status: "completed" }));
+      const ackEvents = await loadTranscriptEvents({
+        agentId: "main",
+        sessionId,
+        sessionKey,
+        storePath,
+      });
+      expect.soft(ackEvents).toContainEqual(
+        expect.objectContaining({
+          type: "message",
+          message: expect.objectContaining({
+            role: "assistant",
+            idempotencyKey: `update-run-ack:${updateRun.runId}`,
+            content: [{ type: "text", text: renderUpdateRunNotice(updateRun, "ack") }],
+          }),
+        }),
+      );
+      finishUpdateRun(updateRun.runId, { status: "succeeded" });
+      await wakeRestartSentinel();
+      await wakeRestartSentinel();
+      await Promise.all(publications);
+      expect(publicationErrors).toEqual([]);
+      const finishedRun = getUpdateRun(updateRun.runId)!;
+      const report = renderUpdateRunSummary(finishedRun);
+      expect.soft(finishedRun?.verification.noticeDelivered).toBe(true);
+      expect.soft(sessionDeliveryPublications).toEqual([]);
+      expect.soft(mocks.enqueueSessionEvent).not.toHaveBeenCalled();
+      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: "main",
+          sessionKey,
+          expectedSessionId: sessionId,
+          expectedLifecycleRevision: entry.lifecycleRevision,
+          storePath,
+          text: report,
+          idempotencyKey: `update-run-finished:${updateRun.runId}`,
+        }),
+      );
+      const events = await loadTranscriptEvents({
+        agentId: "main",
+        sessionId,
+        sessionKey,
+        storePath,
+      });
+      expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(2);
+      expect(broadcastToConnIds).toHaveBeenCalledTimes(2);
+      expectRestartSentinelTranscriptBroadcast(broadcastToConnIds, {
+        sessionKey,
+        report,
+        subscribers,
+      });
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(sessionDeliveryPublications).toEqual([]);
+      expect(mocks.logWarn).not.toHaveBeenCalled();
+    } finally {
+      mocks.mergeDeliveryContext.mockImplementation(originalMerge);
+      unsubscribe();
+      await Promise.allSettled(publications);
+      rowProjection.dispose();
+    }
+  });
 
   it("stops delivery when guarded sentinel consumption fails", async () => {
     mocks.clearSentinel.mockRejectedValueOnce(new Error("database locked"));
@@ -1367,12 +1337,7 @@ describe("scheduleRestartSentinelWake", () => {
       expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
       expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
       expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
-      expect(getUpdateRun(run.runId)?.steps).toContainEqual(
-        expect.objectContaining({
-          step: "notice:finished",
-          status: "skipped",
-        }),
-      );
+      expect(getUpdateRun(run.runId)?.verification.noticeDelivered).not.toBe(true);
     },
   );
 

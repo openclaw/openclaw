@@ -190,16 +190,18 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
 export function resolveRunThinkingLevelForFallbackCandidate(
   params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
     run: FollowupRun["run"];
+    queuedDefaultLevel?: FollowupRun["run"]["thinkLevel"];
   },
 ) {
-  const { run, ...candidate } = params;
+  const { run, queuedDefaultLevel, ...candidate } = params;
+  const admittedLevel = queuedDefaultLevel ?? run.thinkLevel;
   return resolveCandidateThinkingLevel({
     ...candidate,
-    // Reset and inherited choices already resolved defaults when this turn was admitted.
+    // Reset and inherited choices retain the requested default of the admitted candidate.
     level:
       run.thinkLevelOverride === "default"
-        ? run.thinkLevel
-        : (run.thinkLevelOverride ?? run.thinkLevel),
+        ? admittedLevel
+        : (run.thinkLevelOverride ?? admittedLevel),
   });
 }
 

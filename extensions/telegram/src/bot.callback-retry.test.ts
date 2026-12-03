@@ -9,8 +9,13 @@ import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.j
 import { createTelegramCallbackContext } from "./bot.test-helpers.js";
 import type { TelegramInteractiveHandlerContext } from "./interactive-dispatch.js";
 
-const { answerCallbackQuerySpy, getLoadConfigMock, getOnHandler, sendMessageSpy } =
-  await import("./bot.create-telegram-bot.test-harness.js");
+const {
+  answerCallbackQuerySpy,
+  editMessageReplyMarkupSpy,
+  getLoadConfigMock,
+  getOnHandler,
+  sendMessageSpy,
+} = await import("./bot.create-telegram-bot.test-harness.js");
 const { createTelegramBotCore } = await import("./bot-core.js");
 const { runWithTelegramSpooledReplayUpdate, runWithTelegramUpdateProcessingFrame } =
   await import("./bot-processing-outcome.js");
@@ -70,4 +75,54 @@ it("processes a callback action after its acknowledgment expires", async () => {
   const { callbackHandler, context } = await createCallback("Action completed.");
   await callbackHandler(context);
   expect(sendMessageSpy).toHaveBeenCalledExactlyOnceWith(1234, "Action completed.", undefined);
+});
+
+it.each([
+  { data: "mdl1~x", chat: { id: 1234, type: "private" } },
+  { data: "tgcb1:x", chat: { id: -1005678, type: "supergroup" } },
+  { data: "tgcmd:/status", chat: { id: -1005678, type: "supergroup" } },
+])("leaves a live card alone when $data is pressed with inline buttons off", async (params) => {
+  const { data, chat } = params;
+  getLoadConfigMock().mockReturnValue(
+    makeTelegramConfig({
+      dmPolicy: "allowlist",
+      allowFrom: ["800"],
+      groupPolicy: "allowlist",
+      groups: { "-1005678": { requireMention: false } },
+      capabilities: { inlineButtons: "off" },
+    }),
+  );
+  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  const callbackHandler = getOnHandler("callback_query");
+  const press = (senderId: number, callbackData: string) =>
+    callbackHandler(
+      createTelegramCallbackContext({
+        id: `cbq-${senderId}-${callbackData}`,
+        data,
+        from: { id: senderId, first_name: "Member" },
+        message: {
+          chat,
+          reply_markup: { inline_keyboard: [[{ text: "Button", callback_data: callbackData }]] },
+        },
+      }),
+    );
+
+  // An unlisted sender and an allowed sender both press a live approval card with data not on it.
+  await press(9, "tga1:e:o:approval");
+  await press(800, "tga1:e:o:approval");
+  expect(editMessageReplyMarkupSpy).not.toHaveBeenCalled();
+  expect(sendMessageSpy).not.toHaveBeenCalled();
+
+  // A stale control that really carries the data still ends for the allowed sender only.
+  await press(9, data);
+  expect(sendMessageSpy).not.toHaveBeenCalled();
+  await press(800, data);
+  expect(editMessageReplyMarkupSpy).toHaveBeenCalledExactlyOnceWith(chat.id, 10, {
+    reply_markup: { inline_keyboard: [] },
+  });
+  expect(sendMessageSpy).toHaveBeenCalledExactlyOnceWith(
+    chat.id,
+    "This action is no longer available.",
+    undefined,
+  );
 });

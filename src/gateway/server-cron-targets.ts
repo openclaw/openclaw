@@ -338,7 +338,14 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, ...eventOpts } = opts ?? {};
+    if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
+      // Capturing the remapped key would bind both the notice and its repair turn to another session.
+      return Promise.resolve({
+        ok: false,
+        error: "The recorded conversation changed; the notice and repair turn were not posted.",
+      });
+    }
     // A job notice is fixed runtime text: post it to the conversation directly, so it shows even
     // when the conversation's own model cannot run. Its turn stays as the agent's hidden repair
     // input. With no session to post into yet, the turn's visible input carries it.
@@ -446,6 +453,19 @@ export function createGatewayCronTargetResolver(
       job.state.runningAtMs !== undefined && isJobEnabled(job)
         ? restoreAndEnqueueNotices(job)
         : undefined,
+    rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
+      const key = jobKey(jobId);
+      return turns.enqueue(key, async () => {
+        const store = inbox(key);
+        for (const { key: id, value } of await store.entries()) {
+          if (value.notBeforeRunAtMs === fromMs) {
+            await store.register(id, { ...value, notBeforeRunAtMs: toMs });
+            // Restore from the updated row rather than coalescing with the old live cutoff.
+            withdrawAutomationSystemEvents("durableKey", id);
+          }
+        }
+      });
+    },
     discardDeferredSessionEvents(jobId: string) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
