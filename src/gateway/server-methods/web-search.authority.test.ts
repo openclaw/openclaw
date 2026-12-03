@@ -25,7 +25,6 @@ vi.mock("../../plugins/plugin-registry-contributions.js", () => ({
 }));
 vi.mock("../../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: () => mocks.providers,
-  resolveRuntimeWebSearchProviders: () => mocks.providers,
 }));
 vi.mock("openclaw/plugin-sdk/lazy-runtime", () => ({
   createLazyRuntimeModule: (importer: () => Promise<unknown>) => async () => {

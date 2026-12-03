@@ -41,7 +41,7 @@ const {
   resolveExistingKey,
   hasExistingKey,
   hasKeyInEnv,
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
   hasAuthProfileForProvider,
   isContainerEnvironment,
   startOnboardingGatewayProcess,
@@ -142,7 +142,7 @@ vi.mock("../agents/tools/model-config.helpers.js", () => ({
 }));
 
 vi.mock("../web-search/runtime.js", () => ({
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
 }));
 
 vi.mock("../daemon/service.js", async (importOriginal) => ({
