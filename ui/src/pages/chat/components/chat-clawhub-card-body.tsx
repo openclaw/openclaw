@@ -424,14 +424,13 @@ export function ChatClawHubCardBody(
         ? t("chat.clawhub.readyToInstall")
         : t(result.restricted ? "chat.clawhub.permissionRequired" : "chat.clawhub.unavailable");
     }
+    // The Sign in button already says what is missing; the status only reports installation.
     return t(
       result.disabled
         ? "chat.clawhub.disabled"
-        : result.connection === "sign-in"
-          ? "chat.clawhub.signInNeeded"
-          : result.connection === "connected"
-            ? "chat.clawhub.connected"
-            : "pluginsPage.installed",
+        : result.connection === "connected"
+          ? "chat.clawhub.connected"
+          : "pluginsPage.installed",
     );
   };
   const primaryLabel = () => {
@@ -606,14 +605,12 @@ export function ChatClawHubCardBody(
                           </Show>
                           <Show
                             when={
-                              readyStatus()?.installed &&
+                              readyStatus()?.connection === "connected" &&
                               !installing() &&
                               !authorizing() &&
                               !authFailure() &&
                               !installProgress()?.failure &&
-                              !readyStatus()?.disabled &&
-                              (!readyStatus()?.connection ||
-                                readyStatus()?.connection === "connected")
+                              !readyStatus()?.disabled
                             }
                           >
                             <Icon name="check" style={{ width: "16px", height: "16px" }} />
