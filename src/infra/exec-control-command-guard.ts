@@ -372,6 +372,13 @@ function normalizeRawCommandText(
 // `<state>XYZ`) or embeds the relative name (`coldstate`) is not a state reference. Quoting,
 // whitespace, shell separators, and the text edges are boundaries because none of them is a
 // path component character.
+//
+// Known residual, and the direction is deliberate: any character *outside* this class counts as
+// a boundary, so a foreign name that carries the state path as a prefix and continues with such
+// a character — `state+backup` behind `<state>` — still matches. That is visible only on the
+// blunt unparseable fallback (a command whose quoting cannot be parsed); the parsed path stays
+// tight. Such a hit is stricter than the reference, never looser: it can only block more, and
+// the parsed path is where a command that a shell can actually resolve is judged.
 const RAW_PATH_COMPONENT_PATTERN = "[A-Za-z0-9._~-]";
 
 // The left edge is one path component *plus the directory separator*. A needle that directly
