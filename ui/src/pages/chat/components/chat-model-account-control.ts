@@ -17,7 +17,12 @@ registerModelAccountListEnglish();
 type AccountInventoryScope = {
   owner: object;
   client: GatewayBrowserClient | null | undefined;
-  ownsScope: () => boolean;
+  /**
+   * Whether the owner still owns the scope. Optional for callers that key an
+   * inventory straight to a per-page owner (the New-session draft); an absent
+   * guard means the owner's lifetime is the scope.
+   */
+  ownsScope?: () => boolean;
 };
 
 type AccountInventory = {
@@ -47,7 +52,7 @@ function accountInventory(scope: AccountInventoryScope, selection?: ChatAccountS
         loaded: false,
         open: false,
         error: null,
-        isCurrent: () => inventories.get(scope.owner) === next && scope.ownsScope(),
+        isCurrent: () => inventories.get(scope.owner) === next && (scope.ownsScope?.() ?? true),
       },
       ["accounts", "nextCursor", "loaded", "loading", "open", "error"],
     );
@@ -102,7 +107,7 @@ function accountPrefetch(inventory: AccountInventory, client: AccountInventorySc
 }
 
 export function prefetchChatModelAccounts(scope: AccountInventoryScope) {
-  if (scope.client && scope.ownsScope()) {
+  if (scope.client && (scope.ownsScope?.() ?? true)) {
     accountPrefetch(accountInventory(scope), scope.client)?.();
   }
 }
@@ -252,10 +257,7 @@ export function renderChatModelAccountControl(
     if (currentInventory.open) {
       // The owner lands facts the menu still needs (for example the provider's shared profiles).
       params.onOpen?.();
-      // Reopening retries an empty inventory after a failed load; loaded pages are reused.
-      if (currentInventory.accounts.length === 0 && !currentInventory.loading) {
-        void loadAccounts(currentInventory, client);
-      }
+      // A failed load retries only through the explicit Retry option; loaded pages are reused.
       accountPrefetch(currentInventory, client)?.();
     }
   };
