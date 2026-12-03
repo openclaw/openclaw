@@ -198,6 +198,10 @@ export function resolveGatewayOptions(opts?: GatewayCallOptions) {
         })
       : undefined;
   const explicitToken = trimToUndefined(opts?.gatewayToken);
+  // An override naming the configured remote Gateway in remote mode resolves like no override,
+  // so URL, credentials and TLS pin come from the configured remote connection.
+  const configuredRemoteOverride =
+    validatedOverride?.target === "remote" && cfg.gateway?.mode === "remote";
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const context =
     cfg.gateway?.mode === "remote" && !validatedOverride && !explicitToken && resolveGatewayContext
@@ -205,28 +209,29 @@ export function resolveGatewayOptions(opts?: GatewayCallOptions) {
       : undefined;
   const localConfig =
     context && context.localEmbedded !== true ? context.getRuntimeConfig() : undefined;
-  const token = validatedOverride
-    ? resolveGatewayOverrideToken({
-        cfg,
-        target: validatedOverride.target,
-        explicitToken,
-      })
-    : explicitToken;
+  const token =
+    validatedOverride && !configuredRemoteOverride
+      ? resolveGatewayOverrideToken({
+          cfg,
+          target: validatedOverride.target,
+          explicitToken,
+        })
+      : explicitToken;
   const timeoutMs = resolveIntegerOption(opts?.timeoutMs, 30_000, { min: 1 });
   const envGatewayUrl = trimToUndefined(process.env.OPENCLAW_GATEWAY_URL);
   const target: GatewayOverrideTarget = localConfig
     ? "local"
     : (validatedOverride?.target ?? resolveDefaultGatewayTarget({ cfg, envGatewayUrl }));
   return {
-    url: validatedOverride?.url,
+    url: configuredRemoteOverride ? undefined : validatedOverride?.url,
     token,
     timeoutMs,
     target,
+    ignoreEnvUrlOverride: localConfig !== undefined || configuredRemoteOverride,
     ...(localConfig
       ? {
           config: localConfig,
           localPortOverride: resolveGatewayPort(localConfig),
-          ignoreEnvUrlOverride: true,
           tlsFingerprint: context?.gatewayTlsFingerprint,
         }
       : {}),
@@ -693,10 +698,10 @@ export async function callGatewayTool<T = Record<string, unknown>>(
       ? {
           config: gateway.config,
           localPortOverride: gateway.localPortOverride,
-          ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
           tlsFingerprint: gateway.tlsFingerprint,
         }
       : {}),
+    ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
     url: gateway.url,
     token: gateway.token,
     method,
