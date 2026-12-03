@@ -475,7 +475,11 @@ export async function resolveSessionMutationAuthorizationAsync(
           return retained.readCurrent(params.context.getRuntimeConfig());
         } catch (error) {
           if (error instanceof SessionMutationFactsUnavailableError) {
-            throw sessionMutationTargetChanged(params.method, target.sessionKey);
+            throw sessionMutationTargetChanged(
+              params.method,
+              target.sessionKey,
+              "session facts unavailable",
+            );
           }
           throw error;
         }
@@ -606,7 +610,11 @@ export async function resolveSessionMutationAuthorizationAsync(
           const read = () => {
             const current = retained.readCurrent(readScope);
             if (!active || !current?.entry) {
-              throw sessionMutationTargetChanged(params.method, created.sessionKey);
+              throw sessionMutationTargetChanged(
+                params.method,
+                created.sessionKey,
+                "created session facts unavailable",
+              );
             }
             return {
               target: {
@@ -627,7 +635,11 @@ export async function resolveSessionMutationAuthorizationAsync(
               isMember: (identityId: string) => current.membership.has(identityId),
               assertCurrent: () => {
                 if (!active || !retained.readCurrent(readScope)) {
-                  throw sessionMutationTargetChanged(params.method, created.sessionKey);
+                  throw sessionMutationTargetChanged(
+                    params.method,
+                    created.sessionKey,
+                    "created session facts unavailable",
+                  );
                 }
               },
             };

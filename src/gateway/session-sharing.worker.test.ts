@@ -278,6 +278,39 @@ function invalidateSessionReadFacts(scope: { agentId: string; sessionKey: string
   });
 }
 
+it("names the prepared session-facts refusal on the sessions.send source path", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = rolePolicyConfig();
+    const client = roleClient("write", "facts-refusal");
+    const scope = session;
+    const entry = {
+      sessionId: "facts-refusal-session",
+      lifecycleRevision: "before-facts-refusal",
+      updatedAt: 1,
+      createdActor: createdActor(client.authenticatedUserProfile!.profileId),
+    };
+    replaceSessionEntrySync(scope, entry);
+    const context = { getRuntimeConfig: () => cfg } as GatewayRequestContext;
+    const result = await resolveSessionMutationAuthorizationAsync({
+      client,
+      method: "sessions.send",
+      requestParams: { key: scope.sessionKey, agentId: scope.agentId },
+      context,
+    });
+    expect(result.error).toBeNull();
+    const authorization = result.authorization!;
+    using _ = { [Symbol.dispose]: () => authorization.release?.() };
+    // sessions.send never builds the admitted-input authority that carries the named causes.
+    expect(authorization.assertAdmittedInputCurrent).toBeUndefined();
+    authorization.assertCurrent();
+    // The session row moved after admission, as in the live worker turn.
+    replaceSessionEntrySync(scope, { ...entry, sessionId: "facts-refusal-session-moved" });
+    invalidateSessionReadFacts(scope);
+    expect(() => authorization.assertCurrent()).toThrow(
+      /session changed before sessions\.send; retry the request \[session facts unavailable\]/,
+    );
+  }));
+
 it("does not replay an authorization consumer after its own effect changes the row", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     let cfg = rolePolicyConfig();
