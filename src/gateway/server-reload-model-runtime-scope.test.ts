@@ -27,23 +27,157 @@ it.each<[paths: string[], agentIds: string[] | undefined]>([
 it.each<[string, Pick<OpenClawConfig, "bindings" | "hooks">]>([
   ["binding", { bindings: [{ agentId: "other", match: { channel: "slack" } }] }],
   ["hook", { hooks: { allowedAgentIds: ["main", "other"] } }],
-])("keeps deletion of another agent scoped while pruning its %s", (_name, references) => {
+])(
+  "skips model runtime refresh for removal-only deletion while pruning its %s",
+  (_name, references) => {
+    const previous: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { subagents: { allowAgents: ["other"] } },
+          codex: {},
+          other: { model: "openai/gpt-5.4" },
+        },
+      },
+      ...references,
+    };
+    const next = pruneAgentConfig(previous, "other").config;
+    const plan = buildGatewayReloadPlan(diffConfigPaths(previous, next));
+    const prepared = createGatewayModelRuntimeReload().prepare(plan, previous, next);
+
+    expect(prepared).toMatchObject({
+      required: false,
+      refreshContextWindows: false,
+      agentIds: new Set(),
+      removedAgentIds: new Set(["other"]),
+    });
+  },
+);
+
+it("skips model runtime refresh for batch agent detachment in an explicit fleet", () => {
   const previous: OpenClawConfig = {
     agents: {
       ownership: "explicit",
       entries: {
-        main: { subagents: { allowAgents: ["other"] } },
-        codex: {},
-        other: {},
+        main: {},
+        bystander: { model: "anthropic/claude-sonnet-4-6" },
+        "user-a": { model: "openai/gpt-5.4" },
+        "user-b": {},
       },
     },
-    ...references,
   };
-  const next = pruneAgentConfig(previous, "other").config;
+  const next: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        main: {},
+        bystander: { model: "anthropic/claude-sonnet-4-6" },
+      },
+    },
+  };
+  const plan = buildGatewayReloadPlan([...diffConfigPaths(previous, next), "agents.ownership"]);
+  const prepared = createGatewayModelRuntimeReload().prepare(plan, previous, next);
+
+  expect(prepared).toMatchObject({
+    required: false,
+    refreshContextWindows: false,
+    agentIds: new Set(),
+    removedAgentIds: new Set(["user-a", "user-b"]),
+  });
+});
+
+it("keeps surviving agent edits scoped when combined with agent removal", () => {
+  const previous: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        main: {},
+        bystander: {},
+        alpha: { model: "openai/gpt-5.4" },
+        removed: { model: "openai/gpt-5.5" },
+      },
+    },
+  };
+  const next: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: {
+        main: {},
+        bystander: {},
+        alpha: { model: "openai/gpt-5.5" },
+      },
+    },
+  };
   const plan = buildGatewayReloadPlan(diffConfigPaths(previous, next));
   const prepared = createGatewayModelRuntimeReload().prepare(plan, previous, next);
 
-  expect(prepared).toMatchObject({ required: true, agentIds: new Set(["other"]) });
+  expect(prepared).toMatchObject({
+    required: true,
+    agentIds: new Set(["alpha"]),
+    removedAgentIds: new Set(["removed"]),
+  });
+});
+
+it.each([
+  {
+    name: "default agent changes",
+    previous: {
+      agents: {
+        ownership: "explicit" as const,
+        entries: {
+          primary: { default: true },
+          secondary: {},
+        },
+      },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        entries: {
+          secondary: {},
+        },
+      },
+    },
+  },
+  {
+    name: "inherited auth owner is removed",
+    previous: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "other" } },
+        entries: { main: {}, other: {} },
+      },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: { authInheritance: { agentId: "other" } },
+        entries: { main: {} },
+      },
+    },
+  },
+  {
+    name: "a non-agent model ref changes alongside agent removal",
+    previous: {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { main: {}, other: {} },
+      },
+      hooks: { gmail: { model: "openai/gpt-5.4" } },
+    },
+    next: {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { main: {} },
+      },
+      hooks: { gmail: { model: "openai/gpt-5.5" } },
+    },
+  },
+])("keeps full model runtime refresh when $name", ({ previous, next }) => {
+  const plan = buildGatewayReloadPlan(diffConfigPaths(previous, next));
+  const prepared = createGatewayModelRuntimeReload().prepare(plan, previous, next);
+
+  expect(prepared).toMatchObject({ required: true, agentIds: undefined });
 });
 
 it("keeps pending recovery scoped when a successor reverts the agent edit", () => {
