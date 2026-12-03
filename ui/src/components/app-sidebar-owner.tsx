@@ -378,8 +378,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  private nextPage?: Promise<void>;
-
   loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void> {
     const pages = this.sessionProjection.pages;
     if (section) {
@@ -396,13 +394,13 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       pages.set(section.id, "loading");
       this.invalidate();
     }
-    return (this.nextPage ??= this.readSidebarPages()
+    return (pages.pending ??= this.readSidebarPages()
       .then(
         (outcome) => pages.finish(outcome),
         () => pages.finish("failed"),
       )
       .finally(() => {
-        this.nextPage = undefined;
+        pages.pending = undefined;
         this.invalidate();
       }));
   }
@@ -419,6 +417,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     }
     const query = () => JSON.stringify(this.sessionData.sessionListQuery(this.expandedAgentId()));
     const initialQuery = query();
+    const pages = this.sessionProjection.pages;
     const mode = this.sidebarAgentsMode;
     const grouping = this.effectiveSessionsGrouping();
     const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
@@ -430,6 +429,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       const known = new Set(previous?.sessions.map(({ key }) => key));
       await this.sessionData.loadMoreSidebarSessions();
       if (
+        this.sessionProjection.pages !== pages ||
         this.context.sessions !== sessions ||
         this.sidebarAgentsMode !== mode ||
         this.effectiveSessionsGrouping() !== grouping ||
@@ -441,9 +441,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       const result = this.sessionData.sessionsResult;
       const stalled = (result?.nextOffset ?? result?.sessions.length) === offset;
       if (grouping !== "none") {
-        this.sessionProjection.pages.hold(
-          (result?.sessions ?? []).flatMap(({ key }) => (known.has(key) ? [] : [key])),
-        );
+        pages.hold((result?.sessions ?? []).flatMap(({ key }) => (known.has(key) ? [] : [key])));
         // Project the new page before deciding whether any group still needs another.
         this.zonedVisibleSections(readRows());
         if (result?.hasMore && stalled) {
@@ -453,7 +451,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         if (!result?.hasMore) {
           return "exhausted";
         }
-        if (!this.sessionProjection.pages.loading) {
+        if (!pages.loading) {
           return;
         }
         continue;

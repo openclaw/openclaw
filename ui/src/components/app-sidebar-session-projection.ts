@@ -424,9 +424,7 @@ export class SidebarSessionProjection {
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   readonly #stickySections = new Map<string, Set<string>>();
-  readonly pages = new SidebarSectionPaging(() => {
-    this.revision += 1;
-  });
+  pages = new SidebarSectionPaging(() => this.revision++);
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
@@ -685,10 +683,11 @@ export class SidebarSessionProjection {
 
   resetMembership(sectionId?: string): void {
     this.revision += 1;
-    this.pages.reset(sectionId);
     if (sectionId === undefined) {
+      this.pages = new SidebarSectionPaging(() => this.revision++);
       this.#stickySections.clear();
     } else {
+      this.pages.set(sectionId);
       this.#stickySections.delete(sectionId);
     }
   }

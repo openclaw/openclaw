@@ -26,14 +26,8 @@ export class SidebarSectionPaging {
 
   constructor(private readonly changed: () => void) {}
 
-  reset(sectionId?: string): void {
-    if (sectionId === undefined) {
-      this.held.clear();
-      this.#status.clear();
-    } else {
-      this.#status.delete(sectionId);
-    }
-  }
+  /** Shared only by requests in this projection's current list scope. */
+  pending?: Promise<void>;
 
   hold(keys: Iterable<string>): void {
     for (const key of keys) this.held.add(key);
