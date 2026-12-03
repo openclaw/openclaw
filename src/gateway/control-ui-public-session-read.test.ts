@@ -9,6 +9,7 @@ import {
   loadSessionEntry,
   patchSessionEntryCore,
   upsertSessionEntryCore,
+  waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
@@ -99,6 +100,7 @@ async function seed(messages: unknown[], target = locator) {
       message: typeof content === "string" ? { role: "user", content } : content,
     })),
   ]);
+  await waitForSessionTranscriptProjection(target);
   projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
   await projection.ensureMaterialized();
 }

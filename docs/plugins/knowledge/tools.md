@@ -27,17 +27,22 @@ responses through their own operations.
 
 - **List rows** (connections, records, search, lookup, timeline) carry the
   record ID, revision, and the first 16 characters of its hash. Pages add title
-  and type; claims add kind, one day (occurrence, else recorded), their text
+  and type; claim rows include kind and text
   without HTML comments (`truncated: true` past 4,000 characters), linked page
   titles, and source page; relationships add `from` and `to`. `lifecycle` and
   `assertionOrigin` appear only when not `active` or `source`.
+- `knowledge_record`, `knowledge_records`, and `knowledge_connections` expose a
+  known year, month, or day for a claim. Follow a search or lookup hit's ID
+  with `knowledge_record` for its occurrence. A standalone year or month
+  has no day to place on the occurrence timeline.
 - **Single records** (`knowledge_record`) return the full hash, the body or claim
   text, aliases, tags, dependencies, non-empty domain fields, and linked pages.
 - **Write receipts** return the record `id`, new `revision` and full `hash`,
-  and the `ontologyFingerprint` the next write needs. `state` and `message`
-  appear only when the receipt is not `published`; changed `items`, `impact`,
-  and a page `budget` appear when present. `knowledge_mutation` returns the
-  complete receipt.
+  and the `ontologyFingerprint` the next write needs. Pending or conflicted
+  receipts include `state` and `message`. A duplicate-only resume or historical
+  receipt-only recovery also includes them to explain the published outcome.
+  Changed `items`, `impact`, and a page `budget` appear when present.
+  `knowledge_mutation` returns the complete receipt.
 - `nextOffset` appears only while another page remains, and `snapshot` only
   when paging (including the last page); coverage appears only when incomplete.
 
@@ -160,10 +165,22 @@ most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
 optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
-Retry an interrupted remember with the same request ID and identical input. If
-an identical retry reports a payload mismatch after an upgrade, inspect its
-mutation receipt and use `knowledge_resume` for the accepted request's original
-ID. Do not create a replacement request.
+Omit `requestId` for an ordinary new save, including a deliberate re-save after
+withdrawal. If a separate call in the original scope must recover the exact save when its reply
+is canceled or lost, generate and retain a fresh UUID before submitting it.
+Pass that UUID as `requestId` on the original call. When a Code Mode cell may run again,
+retain that UUID outside the cell and pass it on each execution. The cell can
+take a different branch and issue a new child tool call for the same save.
+
+A save can be published before cancellation suppresses its result. Redelivery
+of the original logical call in the same run reuses its ID. A new ordinary call
+without an ID gets its own ID even with identical input. To retry a known save, pass the original ID
+and identical input. If acceptance is uncertain, inspect
+that ID with `knowledge_mutation` in its original scope. A duplicate-only save
+has no changed files or record IDs in history, so its history entry cannot
+distinguish it from another duplicate-only save. If an identical retry reports
+a payload mismatch after an upgrade, use `knowledge_resume` with the known ID
+of the accepted request.
 
 `about` is the saver's own description of what the claim concerns, such as
 `"bundled plugin hot reload, PR #180466"`. It needs no lookup and does not have
@@ -171,7 +188,6 @@ to match a page. It is stored on the claim as `subject_hint`.
 
 ```json
 {
-  "requestId": "00000000-0000-4000-8000-000000000020",
   "attribution": "user in openclaw session 8f3a, 2026-10-19",
   "excerpt": "User: use option B, it ships sooner.",
   "items": [
@@ -199,7 +215,31 @@ The server:
    text, kind, linked subjects, assertion origin, occurrence/due/validity dates,
    and commitment owner. Dates keep their original precision and explicit offset;
    a date-only occurrence is not the same as a timestamp on that date. Different
-   dates or origins remain separate claims.
+   dates or origins remain separate claims. Use `YYYY` or `YYYY-MM` when that
+   is the source's full precision. Knowledge stores the partial date in the
+   `period` field of a `claim_occurrence` block tagged `knowledge-occurrence-v1`.
+   An `originalPeriod` requires both the passage key (`citation`) and the excerpt
+   digest (`excerptSha256`). A date-only correction can preserve it when the original
+   passage is identifiable and the replacement retains it. Knowledge verifies
+   the stored digest against the cited passage before using it for a fresh save.
+   Read from explicit `offset: 0` when copying the authored claim body into a correction.
+   Knowledge retains a digest for a bounded excerpt, including when it occupies only part
+   of a transcript. A fresh save of that passage can match the corrected claim.
+   Multiple citations without an existing passage key do not identify which
+   one supplied the date.
+   A duplicate-only result without a receipt or returned request ID has no
+   journal entry for recovery. Repeating that call after a withdrawal can
+   create a new claim.
+   For an accepted batch containing a year or month, the SQLite mutation plan
+   stores each item's original subject and duplicate decision in `rememberPlan`.
+   An exact retry returns those decisions even after a later correction.
+   An older journal without these decisions returns the original receipt and
+   an empty `items` list. A fresh request compares its claims with current records.
+   A precise `occurred_at` or legacy `fields.occurred_at` takes precedence
+   over a partial period. Legacy years and months keep their precision in
+   record and verification results. Diagnostics flag a malformed tagged period
+   while preserving the claim. Chronicle requires a known day or timestamp.
+   For partial periods, use `knowledge_records` without a date filter.
 4. Retains the excerpt as `artifacts/<requestId>/excerpt.txt` and cites it from
    every inserted claim.
 5. Publishes the inserted claims as one batch with one receipt.
@@ -422,7 +462,22 @@ An accepted publication has durable intent and recovery material. A request
 rejected before acceptance, including a stale revision or hash, creates no draft
 or receipt; read the current record, reconcile, and submit a new request.
 
-- Agent write receipts omit `state` when it is `published` and include
+- Published agent write receipts for a changed record normally omit `state`.
+  Resuming an all-duplicate save returns `state: "published"`, an explanation,
+  empty `id` and `hash`, and revision zero. A legacy batch receipt identifies
+  the claims it inserted. An explicit retry matching those claims returns the
+  published receipt with an empty per-item list. If a legacy batch is still
+  pending, use `knowledge_resume` with its original ID to finish that publication.
+  The batch cannot establish which subject the caller supplied. Use the same
+  receipt recovery when a published batch has no entry for a submitted claim.
+- When a remember batch inserts claims, its publication journal covers the shared
+  excerpt and its source descriptor alongside the claim files. The journal
+  keeps the excerpt bytes until publication succeeds. The Git outbox retains the exact
+  bytes until the checkpoint commits. Retrying an upload that a previous writer
+  accepted before the claim batch requires the same attribution and excerpt. The published receipt
+  identifies the claims, which cite the retained excerpt. An all-duplicate
+  batch saves no excerpt.
+- Agent write receipts include
   `git: {state, message}` only when the local Git checkpoint is `pending` or
   `unavailable`. A `published` receipt is a successful save even then.
 - A complete receipt (`knowledge_mutation`, `knowledge_history`) also has

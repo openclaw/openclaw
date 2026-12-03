@@ -390,6 +390,38 @@ describe("executeAgentTurn: provider failures", () => {
     expect(payload.presentation).toBeUndefined();
   });
 
+  it("gives the provider's stated wait when every model is overloaded", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
+    const rateLimitResetAt = Date.parse("2026-11-26T00:02:00Z");
+    state.runWithModelFallbackMock.mockRejectedValueOnce(
+      new FailoverError("All models failed (1): fixture/primary: overloaded", {
+        reason: "overloaded",
+        status: 503,
+        rawError: "server_is_overloaded",
+        rateLimitResetAt,
+        requested: { provider: "fixture", model: "primary" },
+        attempts: [
+          {
+            provider: "fixture",
+            model: "primary",
+            error: "server_is_overloaded",
+            reason: "overloaded",
+            status: 503,
+            rateLimitResetAt,
+          },
+        ],
+      }),
+    );
+    const payload = finalPayload(
+      await executeTestTurn({ sessionCtx: createDirectFailureSessionCtx() }),
+    );
+    expect(payload.text).toMatch(
+      /fixture\/primary is overloaded\. The provider says to retry in 2 minutes/,
+    );
+    expect(payload.text).not.toContain("in a moment");
+  });
+
   it("scopes fallback exhaustion copy to the attempted models", () => {
     const payload = buildKnownAgentRunFailureReplyPayload({
       err: createTestFallbackSummaryError({

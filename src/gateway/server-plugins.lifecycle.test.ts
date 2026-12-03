@@ -414,17 +414,7 @@ describe("gateway plugin instance bindings", () => {
     { timeout: 600_000 },
     async (serviceStopFailure) => {
       const { coordinator, bundledRoot } = await prepareBinding({ serviceStopFailure });
-      const startupPlugins = await import("./server-startup-plugins.js");
-      const runMaintenance = startupPlugins.runGatewayPostReadyStartupMaintenance;
-      const maintenanceSettled = createDeferred();
-      const maintenanceObserver = vi
-        .spyOn(startupPlugins, "runGatewayPostReadyStartupMaintenance")
-        .mockImplementation((params) => {
-          const maintenance = runMaintenance(params);
-          maintenanceSettled.resolve(maintenance);
-          return maintenance;
-        });
-      registerTestCleanup(() => maintenanceObserver.mockRestore());
+      const maintenance = await observePostReadyStartupMaintenance();
       finishServiceStops.push(coordinator.serviceStopCompletion.resolve);
       const hotReloadRecovery = vi.fn(() => {
         // No run loop consumes this synthetic emission, so release its signal-admission lease.
@@ -434,7 +424,7 @@ describe("gateway plugin instance bindings", () => {
       const { server, port } = await startServer({ hotReloadRecovery, sidecarStartup: "start" });
       await server.startupSettled;
       // Mandatory sidecars settle before the deferred registry refresh releases its lease.
-      await maintenanceSettled.promise;
+      await maintenance.settled;
 
       const initialRegistry = getActivePluginRegistry();
       const initialMetadata = getGatewayPluginMetadataSnapshot();

@@ -522,7 +522,7 @@ export async function executeFastAbortRequest(
             }
             return selection.target?.sessionId
               ? {
-                  storePath,
+                  storePath: selection.target.storePath ?? storePath,
                   sessionId: selection.target.sessionId,
                   lifecycleRevision: selection.target.entry.lifecycleRevision ?? null,
                 }
@@ -665,7 +665,10 @@ export async function executeFastAbortRequest(
       return { handled: false, aborted: false };
     }
     // The kernel's stopChildren adapter returned this Stop's children result.
-    return { handled: true, ...resolveAbortReplyOutcome(executionOutcome) };
+    return {
+      handled: true,
+      ...resolveAbortReplyOutcome(executionOutcome, ctx.CommandCancelledQueuedCount),
+    };
   }
 
   const auth = await resolveCommandAuthorizationAsync({

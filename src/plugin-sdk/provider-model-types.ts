@@ -3,6 +3,24 @@ import type { ModelInferenceCapabilities } from "@openclaw/model-catalog-core/mo
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
+/** Pure provider facts used before the host selects one model profile. */
+export type ProviderModelProfileClassesContext = Readonly<{
+  provider: string;
+  modelId: string;
+  runtime: string;
+  task: "chat";
+  classes: readonly string[];
+}>;
+
+/** Validated portable defaults; the provider owns their request-field spelling. */
+export type ProviderModelProfileExtraParamsContext = Readonly<{
+  defaults?: Readonly<{
+    generation?: Readonly<{ verbosity?: "low" | "medium" | "high" }>;
+    tools?: Readonly<{ parallelCalls?: boolean }>;
+  }>;
+  extraParams: Readonly<Record<string, unknown>>;
+}>;
+
 /** Private selected-request facts; omission means the host cannot establish applicability. */
 export type ProviderFastModePolicyContext = {
   provider: string;

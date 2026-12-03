@@ -327,6 +327,7 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
           : undefined;
       expect(
         chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+          diagnosticReason: "timeout",
           runId,
           expectedEntry: expectDefined(f.source(runId), "private source"),
           stopReason: "timeout",

@@ -218,7 +218,7 @@ it("orders binding and pairing reads before rebinding without retaining provider
       },
     },
     (current) => order.push(`mutation:${current.userProfileId}`),
-    { enabled: true, categories: { agentFinished: true } },
+    { enabled: true, categories: { scheduledTaskFailed: true } },
   );
   mocks.preparedSend.mockImplementation(() => {
     const binding = expectDefined(store.current(), "binding at provider start");
@@ -232,7 +232,7 @@ it("orders binding and pairing reads before rebinding without retaining provider
   const warnings = createWarnLogCapture("web-push-storage-scope");
   onTestFinished(() => warnings.cleanup());
   const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
-  delivery.handleEvent("chat", { state: "final", runId: "scope-run" });
+  delivery.handleEvent("cron", { action: "finished", status: "error", jobId: "scope-job" });
   await selected.promise;
   const mutation = upsertBinding(stateDir, "profile-b", 2);
   try {

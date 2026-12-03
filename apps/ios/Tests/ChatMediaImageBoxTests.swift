@@ -114,6 +114,28 @@ struct ChatMediaImageBoxTests {
         #expect(abs(frame.minX - columnStart - (isUser ? oppositeInset : 0)) < 0.5)
     }
 
+    @Test func `inline user photo keeps its original and wire format`() throws {
+        let bytes = Data([1, 2, 3, 4])
+        let local = OpenClawChatMessageContent(
+            type: "image", mimeType: "image/jpeg", fileName: "phone.jpg", content: .init(bytes.base64EncodedString()))
+        let canonical = OpenClawChatMessageContent(
+            type: "image", fileName: "confirmed.jpg", url: "media://inbound/confirmed.jpg",
+            content: .init(bytes.base64EncodedString()))
+        let malformed = OpenClawChatMessageContent(type: "image", fileName: "invalid.jpg", content: .init("!"))
+        let user = OpenClawChatMessage(role: "user", content: [local, canonical, malformed], timestamp: nil)
+        let restored = try JSONDecoder().decode(
+            OpenClawChatMessage.self, from: JSONEncoder().encode(user))
+        for message in [user, restored] {
+            let photo = try #require(ChatUserImageSource(message.content[0]))
+            #expect(photo.local?.data == bytes)
+            #expect(photo.loadID == "sent:phone.jpg:-1")
+            #expect(message.content[0].content?.stringValue == bytes.base64EncodedString())
+            #expect(message.content[1].localImageData == nil)
+            #expect(ChatUserImageSource(message.content[1])?.loadID == "media://inbound/confirmed.jpg")
+            #expect(ChatUserImageSource(message.content[2]) == nil)
+        }
+    }
+
     @Test func `a sent photo reads from the Control UI's inbound media route`() throws {
         let source = "media://inbound/photo-63DF6636---5553a37d.jpg"
         #expect(OpenClawChatInboundMedia.canonicalSource(" \(source) ") == source)
@@ -185,6 +207,44 @@ struct ChatMediaImageBoxTests {
         #expect(Self.viewer(count: 1).chrome.strip.isEmpty)
         #expect(Self.viewer(count: 5).chrome.strip.count == 5)
         #expect(ChatImageViewerFilmstrip.accessibilityLabel(index: 1, count: 5) == "Image 2 of 5")
+    }
+
+    @Test func `the gallery requests and keeps thumbnails near the visible end`() async throws {
+        let items = (0..<60).map {
+            ChatImageViewerItem(artifactId: "gallery-window-\($0)", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let picture = try #require(UIImage(data: Self.png))
+        var requests: [String] = []
+        let viewer = ChatImageViewerController(
+            items: items, index: 0, thumbnail: picture,
+            stripLoad: { id in
+                requests.append(id)
+                return picture
+            },
+            load: { _ in nil })
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = viewer
+        window.makeKeyAndVisible()
+        viewer.loadViewIfNeeded()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func waitForThumbnail(_ index: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while viewer.chrome.strip[index] == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(viewer.chrome.strip[index] != nil)
+        }
+        try await waitForThumbnail(3)
+        #expect(!requests.contains(items[59].artifactId))
+        viewer.showPage(59)
+        try await waitForThumbnail(57)
+        #expect(viewer.chrome.strip[3] == nil)
     }
 
     @Test func `the row's selection follows a tap and a swipe`() throws {

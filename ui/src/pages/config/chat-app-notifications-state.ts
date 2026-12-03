@@ -1,5 +1,8 @@
 import type { ChannelsStatusResult } from "../../../../packages/gateway-protocol/src/schema/channels.ts";
-import type { WebPushDetailLevel } from "../../../../packages/gateway-protocol/src/schema/push.ts";
+import type {
+  NotificationSessionScope,
+  WebPushDetailLevel,
+} from "../../../../packages/gateway-protocol/src/schema/push.ts";
 import {
   GATEWAY_OWNER_PROFILE_ID,
   type UsersChannelIdentityResult,
@@ -7,7 +10,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/schema/users.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { hasOperatorAdminAccess, hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
+import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
 /** Preference key the Gateway reads for chat app notification settings. */
@@ -19,6 +22,7 @@ export const CHAT_APP_CATEGORIES = [
   "humanMentioned",
   "agentFinished",
   "scheduledTaskFailed",
+  "accountSecurity",
 ] as const;
 type ChatAppCategory = (typeof CHAT_APP_CATEGORIES)[number];
 
@@ -27,12 +31,15 @@ export type ChatAppAccount = {
   accountId: string;
   senderId: string;
   channelLabel: string;
+  /** Why the Gateway cannot deliver notifications to this account, when it knows. */
+  unreachable?: string;
 };
 
 export type ChatAppAccountSettings = {
   enabled?: boolean;
   categories?: Partial<Record<ChatAppCategory, boolean>>;
   detailLevel?: WebPushDetailLevel;
+  sessionScope?: NotificationSessionScope;
 };
 
 type StoredSettings = {
@@ -90,11 +97,12 @@ export class ChatAppNotificationsState {
     const connectionId = snapshot.hello?.server?.connId ?? null;
     const auth = snapshot.hello?.auth ?? null;
     // The shared owner profile cannot own channel links; people sign in with their own profile.
+    // Listing linked accounts starts with channels.status, which needs operator.read.
     const available =
       snapshot.phase === "connected" &&
       Boolean(profileId) &&
       profileId !== GATEWAY_OWNER_PROFILE_ID &&
-      hasOperatorSelfReadAccess(auth);
+      hasOperatorReadAccess(auth);
     if (
       this.client === snapshot.client &&
       this.profileId === profileId &&
@@ -150,12 +158,18 @@ export class ChatAppNotificationsState {
             channelId,
           });
           return (result.accounts ?? []).flatMap((account) =>
-            account.senderIds.map((senderId) => ({
-              channelId,
-              accountId: account.accountId,
-              senderId,
-              channelLabel: status.channelLabels[channelId] ?? channelId,
-            })),
+            account.senderIds.map((senderId) => {
+              const unreachable = account.unreachable?.find(
+                (entry) => entry.senderId === senderId,
+              )?.reason;
+              return {
+                channelId,
+                accountId: account.accountId,
+                senderId,
+                channelLabel: status.channelLabels[channelId] ?? channelId,
+                ...(unreachable ? { unreachable } : {}),
+              };
+            }),
           );
         }),
       );

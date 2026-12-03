@@ -1268,9 +1268,10 @@ operation. The original profile link, role, configured authority, installation
 ownership, and config-write checks still apply. A new update or triage request
 requires fresh authorization.
 
-With `OPENCLAW_NO_RESPAWN` enabled, a foreground Gateway refuses `update.run`
-before starting the updater. Stop the Gateway, run `openclaw update`, and start
-it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow control-plane updates.
+Outside the resident launcher, a foreground Gateway with `OPENCLAW_NO_RESPAWN`
+enabled refuses `update.run` before starting the updater. Stop the Gateway, run
+`openclaw update`, and start it again, or relaunch it without
+`OPENCLAW_NO_RESPAWN` to allow control-plane updates.
 
 Each requested update checks the current local installation and Git upstream
 before accepting its target. Git updates build a detached release worktree;
@@ -1558,7 +1559,7 @@ the sentinel.
 
   </Step>
   <Step id="build-a-candidate" title="Build the update">
-    Stable, beta, and dev updates install dependencies and build a detached release worktree while the old Gateway serves. Dev rebases the candidate first so local commits are preserved in the release. The source checkout's branch, files, and built runtime stay unchanged. Only dev updates walk back through earlier commits; stable and beta validate their selected tag.
+    Stable, beta, and dev updates install dependencies and build a detached release worktree while the old Gateway serves. Dev rebases linear local commits onto the candidate. If local `main` contains a merge that the candidate does not, dev merges local `main` into the detached candidate instead. This preserves edits recorded only in the original merge. The source checkout's branch, files, and built runtime stay unchanged. Only dev updates walk back through earlier commits; stable and beta validate their selected tag.
 
     Dev skips local commit replay with a warning when shallow boundaries or unrelated history hide a shared ancestor with the target. Optional local checkout and rebase each have a ten-minute deadline, shortened by an explicit `--timeout`. If replay times out, that candidate is validated without local replay; conflicts retain the existing walk back through older candidates, and interruption stops the attempt.
 

@@ -7,7 +7,8 @@ import {
 } from "./sqlite-schema-sql.js";
 
 function schemaStatement(sql: string): boolean {
-  if (/^(?:CREATE|ALTER|DROP|REINDEX|VACUUM)\b/iu.test(sql)) {
+  // ANALYZE and PRAGMA optimize can create SQLite's planner statistics tables.
+  if (/^(?:CREATE|ALTER|DROP|REINDEX|VACUUM|ANALYZE)\b/iu.test(sql)) {
     return true;
   }
   const catalogWrite =
@@ -23,22 +24,33 @@ function schemaStatement(sql: string): boolean {
   const argumentsAt = [findSqlCharacter(sql, "="), findSqlCharacter(sql, "(")].filter(
     (position) => position >= 0,
   );
-  if (argumentsAt.length === 0) {
-    return false;
-  }
-  const qualified = sql.slice("PRAGMA".length, Math.min(...argumentsAt)).trim();
+  const end = Math.min(sql.length, ...argumentsAt);
+  const qualified = sql.slice("PRAGMA".length, end).trim();
   const name = qualified.slice(findSqlCharacter(qualified, ".") + 1).trim();
   const pragma =
     name.startsWith("'") && name.endsWith("'")
       ? name.slice(1, -1).toLowerCase()
       : normalizeSqlIdentifier(name);
+  if (pragma === "optimize") {
+    // SQLite may analyze by default. Bit 0x02 enables ANALYZE and 0x01 makes it only report its plan.
+    const mask = /^[=(]\s*['"]?([+-]?(?:0x[\da-f]+|\d+))['"]?\s*\)?$/iu.exec(sql.slice(end))?.[1];
+    if (mask === undefined) {
+      return true;
+    }
+    const flags = /0x/iu.test(mask) ? Number.parseInt(mask, 16) : Number(mask);
+    return (flags & 0x03) === 0x02;
+  }
   // writable_schema changes connection parsing; only catalog writes change physical facts.
-  return ["user_version", "schema_version"].includes(pragma);
+  return argumentsAt.length > 0 && ["user_version", "schema_version"].includes(pragma);
 }
 
 // Statement kinds are mutation hints; quoted payloads and comments are not statements.
 function changesSchema(sql: string): boolean {
-  if (!/\b(?:CREATE|ALTER|DROP|REINDEX|VACUUM|PRAGMA|INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(sql)) {
+  if (
+    !/\b(?:CREATE|ALTER|DROP|REINDEX|VACUUM|ANALYZE|PRAGMA|INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(
+      sql,
+    )
+  ) {
     return false;
   }
   let remaining = normalizeSqlWhitespace(sql);

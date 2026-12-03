@@ -9,6 +9,7 @@ import { createChannelNotificationDestination } from "./channel-notification-des
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import { createNotificationSummarizer } from "./notification-summary.js";
 import { createPresenceRecipientProjection } from "./presence-projection.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import {
@@ -93,22 +94,24 @@ export function createGatewayConnectionState(params: {
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
   const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
     sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
-  const channelNotifications = createChannelNotificationDestination({
-    getRuntimeConfig: loadRuntimeConfig,
-    isViewedByProfile: isSessionViewedByProfile,
-    getSessionRowProjection: () => sessionRowProjection,
-  });
-  const notifications = createNotificationDelivery([
-    channelNotifications,
-    createWebPushNotificationDestination(
-      loadRuntimeConfig,
-      {
-        isViewedOnDevice: (deviceId, sessionKey) =>
-          sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
-      },
-      () => sessionRowProjection,
-    ),
-  ]);
+  const notifications = createNotificationDelivery(
+    [
+      createChannelNotificationDestination({
+        getRuntimeConfig: loadRuntimeConfig,
+        isViewedByProfile: isSessionViewedByProfile,
+        getSessionRowProjection: () => sessionRowProjection,
+      }),
+      createWebPushNotificationDestination(
+        loadRuntimeConfig,
+        {
+          isViewedOnDevice: (deviceId, sessionKey) =>
+            sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
+        },
+        () => sessionRowProjection,
+      ),
+    ],
+    createNotificationSummarizer({ getRuntimeConfig: loadRuntimeConfig }),
+  );
   const gatewayBroadcaster = createGatewayBroadcaster({
     clients,
     preparePresenceProjection: (presence) =>
@@ -202,7 +205,13 @@ export function createGatewayConnectionState(params: {
       notifications.handleEvent(
         event,
         payload,
-        opts ? { agentId: opts.agentId, sessionKeys: opts.sessionKeys } : undefined,
+        opts
+          ? {
+              agentId: opts.agentId,
+              sessionKeys: opts.sessionKeys,
+              notificationRun: opts.notificationRun,
+            }
+          : undefined,
       ),
   });
   const mentionInbox = createMentionInbox({
@@ -260,7 +269,8 @@ export function createGatewayConnectionState(params: {
       sessionViewers = declarations;
     },
     clients,
-    channelNotifications,
+    /** Hands an intent produced outside the broadcast path to every notification destination. */
+    deliverNotification: notifications.deliver,
     isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),

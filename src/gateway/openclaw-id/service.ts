@@ -30,6 +30,7 @@ import { linkSummaryOf } from "./link-summary.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
 import { createMemberRolePresetActivation } from "./member-role-presets.js";
+import { createOwnerAttentionAlerts, type OwnerAttention } from "./owner-attention.js";
 import { createOwnerExpiryTimer } from "./owner-expiry.js";
 import { armLocalExpiry, createPeopleExpiry, ownerLifecycleEvents } from "./owner-lifecycle.js";
 import { createPublicationRetry } from "./publication-retry.js";
@@ -64,6 +65,8 @@ export type OpenClawIdEffects = {
    * the cut. Resolves with the number of runs it stopped.
    */
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
+  /** A committed canonical member-role reduction ends that person's work on every ingress. */
+  cancelProfileWork?: (profileId: string) => Promise<void>;
   /**
    * Closes these Gateway connections. The cause selects the close reason; it is
    * a membership removal unless the peer signed itself out.
@@ -115,8 +118,8 @@ export function createOpenClawIdService(params: {
   memberRolePresets?: ReturnType<typeof createMemberRolePresetActivation>;
   /** Test seam for the persisted authority. */
   createAuthority?: () => Promise<OpenClawIdAuthority>;
-  /** Alerts the owner's person in chat apps; the request is still approved on an owner device. */
-  onOwnerApprovalPending?: (params: { inviteId: string; isCurrent: () => boolean }) => void;
+  /** Alerts the claw's owners to a new owner Inbox row; it is still decided on an owner device. */
+  onOwnerAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void;
 }) {
   let status: OpenClawIdStatus = { state: "off" };
   const memberRolePresets =
@@ -140,9 +143,17 @@ export function createOpenClawIdService(params: {
   const enabled = () => !closed && isOpenClawIdEnabled(params.getConfig());
   let stopAuthorityChanges: (() => void) | undefined;
   const peopleListeners = new Set<() => void>();
+  const ownerAttention = createOwnerAttentionAlerts({
+    onAttention: params.onOwnerAttention,
+    enabled,
+    record: () => authority?.current(),
+    memberProfiles: async (ids) => (await createdAuthority()).memberProfiles(ids),
+    warn: params.log.warn,
+  });
   const peopleChanged = () => {
     notifyOpenClawIdTunnelPrincipalsChanged();
     notifyListeners(peopleListeners, undefined);
+    ownerAttention.observe();
   };
   // Reuse the single-deadline scheduler; expiry is derived from the committed record.
   const peopleExpiry = createPeopleExpiry({
@@ -180,16 +191,15 @@ export function createOpenClawIdService(params: {
 
   // The persisted authority, created once and not yet observed for People changes.
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
-    if (!authority) {
-      // Connection and run events can request the owner together during startup.
-      loadingAuthority ??= params.createAuthority
-        ? params.createAuthority()
-        : import("./authority.js").then(({ createOpenClawIdAuthority }) =>
-            createOpenClawIdAuthority(undefined, enabled),
-          );
-      authority = await loadingAuthority;
-    }
-    return authority;
+    // Connection and run events can request the owner together during startup.
+    loadingAuthority ??=
+      params.createAuthority?.() ??
+      import("./authority.js").then(({ createOpenClawIdAuthority }) =>
+        createOpenClawIdAuthority(undefined, enabled, async (profileId) =>
+          (await getEffects())?.cancelProfileWork?.(profileId),
+        ),
+      );
+    return (authority ??= await loadingAuthority);
   };
 
   const getAuthority = async (): Promise<OpenClawIdAuthority> => {
@@ -207,6 +217,7 @@ export function createOpenClawIdService(params: {
     // Installing a listener is not hydration: every concurrent consumer joins the same load.
     const observing = stopAuthorityChanges;
     await current.load();
+    ownerAttention.baseline();
     // Reads must not replace a due People timer with the next, still-future deadline.
     if (firstObserver && observing === stopAuthorityChanges) {
       peopleExpiry.arm();
@@ -297,6 +308,7 @@ export function createOpenClawIdService(params: {
       const keyRefusal = await gatewayKey.refusal();
       if (keyRefusal) {
         status = { state: "keys_refused", key: "gateway", reason: keyRefusal };
+        ownerAttention.observeStatus(status);
         params.log.warn(
           `openclaw-id: Gateway key refused (${keyRefusal}); remote access is off, the Gateway keeps running. Restore the original key file, then restart the Gateway`,
         );
@@ -315,10 +327,12 @@ export function createOpenClawIdService(params: {
         log: params.log,
         onStatus: (tunnel) => {
           status = openClawIdTunnelStatus(tunnel);
+          ownerAttention.observeStatus(status);
         },
         handleApi: handleTunnelApi,
       });
       status = openClawIdTunnelStatus(runtime.supervisor.status());
+      ownerAttention.observeStatus(status);
       appliedKey = appliedConfigKey(config);
       await startMailbox();
       await revokeBoundTokens(await (await getAuthority()).orphanedTokens());
@@ -358,7 +372,7 @@ export function createOpenClawIdService(params: {
       const { reason: code, message } = key.refused;
       lastPublish = { state: "failed", code, message, retryable: false };
       peopleChanged();
-      return lastPublish;
+      return localPrincipals.observePublication(lastPublish);
     }
     const { signer } = key;
     const code = rebindPublication.code(enrollmentCode);
@@ -380,8 +394,9 @@ export function createOpenClawIdService(params: {
         signer,
         enrollmentCode: code,
       }));
-    lastPublish = outcome;
+    lastPublish = localPrincipals.observePublication(outcome);
     peopleChanged();
+    ownerAttention.observePublication(outcome);
     // Mirror progress for this claw only: one unlinked meanwhile is gone from the record.
     const settled = (update: Partial<StoredClaw["discovery"]>) =>
       owner.recordDiscovery(update, record.claw_id);
@@ -495,18 +510,11 @@ export function createOpenClawIdService(params: {
     if (signal.aborted) {
       return;
     }
-    const onApprovalPending = params.onOwnerApprovalPending;
     await sendOwnerNotices({
       events,
       log: params.log,
       target: () =>
         discoveryNoticeTarget({ config: params.getConfig(), getAuthority, gatewayKey, signal }),
-      ...(onApprovalPending
-        ? {
-            onApprovalPending: (inviteId: string) =>
-              onApprovalPending({ inviteId, isCurrent: () => !signal.aborted }),
-          }
-        : {}),
     });
   };
 
@@ -520,6 +528,7 @@ export function createOpenClawIdService(params: {
     authority: getAuthority,
     current: () => authority,
     enabled,
+    status: () => status,
     warn: (message) => params.log.warn(message),
   });
 

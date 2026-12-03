@@ -822,13 +822,34 @@ export async function runManagedCommand(options) {
   it.each(["security", "swift"] as const)(
     "keeps resources alive until interrupted %s has stopped",
     async (tool) => {
-      const f = fixture("", "3", undefined, tool);
+      const testID = "fixture/active";
+      const report = records([
+        { kind: "test", payload: { kind: "function", id: testID } },
+        ...["testStarted", "testCaseStarted", "testCaseEnded"].map((kind) => ({
+          kind: "event",
+          payload: { kind, testID },
+        })),
+      ]);
+      const f = fixture("", "3", report, tool);
+      Object.assign(f.env, {
+        MACOS_SWIFT_JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + 90),
+      });
       const { child, completion, ready } = launchNamed(f, "fake-child-ready");
       try {
         await ready();
         const ownedRoot = path.dirname(f.calls()[0].env.HOME);
         expect(fs.existsSync(ownedRoot)).toBe(true);
         expect(fs.statSync(ownedRoot).mode & 0o777).toBe(0o700);
+        if (tool === "swift") {
+          const file = path.join(
+            f.env.RUNNER_TEMP,
+            "openclaw-native-test-logs",
+            `stall-${path.basename(ownedRoot)}.log`,
+          );
+          await expect
+            .poll(() => read(file), { timeout: 5000 })
+            .toContain(`Last completed test or case: ${testID}`);
+        }
         child.kill("SIGTERM");
         const [code] = await completion;
         expect(code).toBe(143);

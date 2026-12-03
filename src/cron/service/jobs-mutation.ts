@@ -133,7 +133,7 @@ export function finalizeUpdatedJob(params: {
   if (schedulingInputsChanged) {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
-    // the old one and looks perpetually stale against the new slots (#91944).
+    // the old one and looks perpetually stale against the new slots.
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;

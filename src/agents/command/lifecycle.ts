@@ -27,7 +27,13 @@ const formatLifecycleError = (error: unknown): string => {
   const staleInstall = classifyGatewayStaleInstall(error);
   return staleInstall
     ? staleInstall.error.message
-    : formatErrorMessageForDisplay(error, renderFailoverCodeUserCopy(getFailoverErrorCode(error)));
+    : formatErrorMessageForDisplay(
+        error,
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(error),
+          isFailoverError(error) ? error.reason : undefined,
+        ),
+      );
 };
 
 /** chat.send's capacity copy (rate limit, overload, billing) as the session's failure notice. */
@@ -163,6 +169,15 @@ export function createAgentCommandLifecycle(params: {
   };
 
   return {
+    /** The embedded runner publishes its own start; a CLI run gets it here, stamped like its end. */
+    emitStart() {
+      emitAgentEvent({
+        runId: params.runId,
+        lifecycleGeneration: params.lifecycleGeneration(),
+        stream: "lifecycle",
+        data: { phase: "start", startedAt: params.startedAt },
+      });
+    },
     emitBasicError(error: unknown, extraData?: Record<string, unknown>) {
       emitError(error, {
         ...(params.state.lifecycleErrorObservation

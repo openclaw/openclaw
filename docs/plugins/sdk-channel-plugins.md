@@ -371,6 +371,7 @@ when initialization must finish before the child runs.
     ```
 
     For channels that accept both current top-level DM keys and legacy nested keys, use the helpers from `plugin-sdk/channel-config-helpers`: `resolveChannelDmAccess`, `resolveChannelDmPolicy`, `resolveChannelDmAllowFrom`, and `normalizeChannelDmPolicy` keep account-local values ahead of inherited root values. Pair the same resolver with doctor repair through `normalizeLegacyDmAliases` so runtime and migration read the same contract.
+    Native approval and owner-delivery adapters use `resolveCommandOwnerEntries({ cfg, channelId, accountId })` from the same subpath before their channel-specific ID normalization. It filters account-qualified `commands.ownerAllowFrom` selectors and preserves existing global selector syntax; it is a configuration projection, not a turn admission. Channels with server-local IDs can use `collectAccountCommandOwnerWarnings({ cfg, channelId, accountIds })` in Doctor to report ambiguous multi-account global grants without changing them.
 
     The scoped, top-level, and hybrid config adapter builders read allowlists and
     default targets from the account returned by `resolveAccount`. To use a
@@ -923,12 +924,7 @@ work and scheduled jobs keep their separate authorization.
 Normal chat, session participation, and tool permissions, along with provider account,
 destination, action, and requester policies, remain in force.
 
-Account-created scheduled reads use the live job's recorded creator account and origin.
-An external creator origin restricts reads to that provider; a missing or unknown origin
-cannot authorize a read. Omitting `accountId` selects the recorded creator account,
-including after the provider's default account changes. Provider destination and action
-policies remain in force. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options)
-for reauthorization and execution rules.
+Channel-created jobs read through the recorded creator account, even if the provider default changes. For Discord history, a verified Control UI origin uses the scheduled agent’s normal bot route. An unknown origin alone grants nothing. Provider destination and action policies still apply. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options).
 
 An adapter lists actions that support the lifetime fence in `actions.readAuthorityActions`.
 Its `actions.providerOwnedReadGates` declaration separately identifies the actions

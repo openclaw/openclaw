@@ -135,8 +135,9 @@ export function buildInstallerSmokeScript(
   const connectTimeoutSeconds = options.connectTimeoutSeconds ?? INSTALLER_CONNECT_TIMEOUT_SECONDS;
   const requestTimeoutSeconds = options.requestTimeoutSeconds ?? INSTALLER_REQUEST_TIMEOUT_SECONDS;
   if ((params.platform ?? process.platform) === "win32") {
+    // Keep ordinary temp-file operations independent of PowerShell module discovery.
     return `
-$installerPath = Join-Path ([System.IO.Path]::GetTempPath()) ("openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
+$installerPath = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "openclaw-installer-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
   & curl.exe -fsSL --connect-timeout ${connectTimeoutSeconds} --max-time ${requestTimeoutSeconds} -o $installerPath '${powerShellSingleQuote(params.installerUrl)}'
   if ($LASTEXITCODE -ne 0) {
@@ -145,7 +146,11 @@ try {
   $content = [System.IO.File]::ReadAllText($installerPath, [System.Text.Encoding]::UTF8)
   & ([scriptblock]::Create($content)) -Tag '${powerShellSingleQuote(params.installTarget)}' -NoOnboard
 } finally {
-  Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  try {
+    [System.IO.File]::Delete($installerPath)
+  } catch {
+    Microsoft.PowerShell.Management\\Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+  }
 }
 `;
   }

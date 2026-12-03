@@ -191,6 +191,7 @@ describe("private subagent completion processing receipts", () => {
     const entry = expectDefined(source(), "queued cancellation owner");
     targets.push({ runId, entry });
     return chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+      diagnosticReason: "timeout",
       runId,
       expectedEntry: entry,
       stopReason: "timeout",
@@ -518,6 +519,7 @@ describe("private subagent completion processing receipts", () => {
       await consumed.promise;
       const entry = expectDefined(source(), "accepted settle source");
       chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+        diagnosticReason: "restart",
         runId,
         expectedEntry: entry,
         stopReason: "restart",

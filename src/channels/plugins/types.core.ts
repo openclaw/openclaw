@@ -440,7 +440,7 @@ export type ChannelDirectTarget = {
 };
 
 /** Result of mapping a channel user id to a direct-message target. */
-export type ChannelDirectTargetResolution =
+type ChannelDirectTargetResolution =
   | ChannelDirectTarget
   | {
       /** The id names a user this channel knows it cannot message directly. */
@@ -462,6 +462,16 @@ export type ChannelMessagingAdapter = {
     accountId?: string | null;
     senderId: string;
   }) => ChannelDirectTargetResolution | undefined;
+  /**
+   * Explain a refused send to a `resolveDirectTarget` result when the user must act before
+   * this channel can message them, such as a Telegram user who never started the bot. The
+   * reason is shown to that user. Return `undefined` for any other failure.
+   */
+  describeDirectSendFailure?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    error: unknown;
+  }) => string | undefined;
   /**
    * Provider prefixes accepted in explicit targets, including aliases not used
    * as channel-selection aliases. Core uses these to reject cross-channel

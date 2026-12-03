@@ -365,12 +365,35 @@ export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean
   return parsed.parent_tool_use_id != null;
 }
 
-// User text can be replayed stdin; only the hook's rejection notification is a boundary.
-export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
+// A pause can reach the Stop hook without completing the turn. None of these
+// reasons is a rejection unless the hook supplies blocking feedback.
+export function isClaudeStopHookEligibleReason(reason: unknown): boolean {
+  return reason === "end_turn" || reason === "stop_sequence" || reason === "pause_turn";
+}
+
+// Claude sends this notification after a Stop hook warns or blocks; it ends the reply
+// segment but does not say the reply was refused.
+export function isClaudeStopHookNotification(parsed: Record<string, unknown>): boolean {
   return (
     parsed.type === "system" &&
     parsed.subtype === "notification" &&
-    parsed.key === "stop-hook-error"
+    parsed.key === "stop-hook-error" &&
+    !isClaudeSubagentRecord(parsed)
+  );
+}
+
+// Synthetic input also carries unrelated harness nudges; replayed stdin can quote feedback.
+export function isClaudeStopHookFeedbackRecord(parsed: Record<string, unknown>): boolean {
+  const content = isRecord(parsed.message) ? parsed.message.content : undefined;
+  const block = Array.isArray(content) && content.length === 1 ? content[0] : undefined;
+  return (
+    parsed.type === "user" &&
+    parsed.isSynthetic === true &&
+    parsed.isReplay !== true &&
+    isRecord(block) &&
+    block.type === "text" &&
+    typeof block.text === "string" &&
+    block.text.startsWith("Stop hook feedback:\n")
   );
 }
 
@@ -557,7 +580,7 @@ export function parseClaudeCliJsonlResult(params: {
 
 // A tool-split turn streams pre-tool answer text the terminal result envelope
 // omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content (#106760). The result
+// final delivery cannot erase already-streamed content. The result
 // must match the complete final streamed message: a bare suffix match inside a
 // single divergent message defers to the authoritative result envelope.
 export function preferStreamedClaudeTextOverResult(params: {

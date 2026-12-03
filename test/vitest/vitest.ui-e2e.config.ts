@@ -27,7 +27,7 @@ const uiE2eIncludePatterns = [
 // These files own their server instead of leasing the global production bundle.
 // Keep any shared source-module optimizer cache under one worker.
 export const uiE2ePrivateServerTestFiles = [
-  "extensions/openclaw-id-access/browser/recovery-uses.e2e.test.ts",
+  "ui/src/e2e/access-recovery-uses.e2e.test.ts",
   "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
   "ui/src/e2e/agent-file-lifecycle.real-gateway.e2e.test.ts",
   "ui/src/e2e/agents-settings-delete.e2e.test.ts",
@@ -60,6 +60,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-steer-deferred-custody.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-steer-send-now.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-compaction.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-external-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-finished-run.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-long-turn.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-stop-owned-exec.real-gateway.e2e.test.ts",
@@ -95,6 +96,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/model-connection-check.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-key-save-check.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-picker-search.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-provider-auth-order.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-disconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-in-use.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-offline.real-gateway.e2e.test.ts",
@@ -165,6 +167,8 @@ export const uiE2eSerialTestFiles = [
     ...uiE2eRealGatewayTestFiles,
     // Native paste spans multiple gestures; sibling contexts share Chromium's clipboard.
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
+    // The WebKit flick advances once per animation frame and can time out under CPU contention.
+    resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
     uiE2eRuntimeBudgetTestFile,
   ]),
 ].toSorted();

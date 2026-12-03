@@ -135,10 +135,32 @@ keep the existing synchronous fallback.
     api.runtime.events.onAgentEvent((event) => {
       /* ... */
     });
+    const stop = api.runtime.events.onApprovalDecision?.((event) => {
+      // Read event.runId, event.data.approvalId and event.data.decision.
+    });
+    if (stop) api.lifecycle.onDispose(stop);
     api.runtime.events.onSessionTranscriptUpdate((update) => {
       /* ... */
     });
     ```
+
+    `onApprovalDecision` observes successful operator resolutions for active
+    exec and plugin requests with an admitted run. A recorded decision can
+    allow or deny an action. It does not prove execution. This subscription is
+    local to the Gateway process. It has no history or replay. Timeouts,
+    automatic reviews, and rejected resolution attempts emit no operator decision.
+
+    Each event includes the run ID, session key, approval ID, decision, and
+    decision time. The Gateway includes the session ID when the admitted run
+    supplies it. For node policy approvals, the host binds the tool call ID.
+    For exec and plugin approval RPCs, the requester supplies the tool call ID.
+    Use it for correlation only.
+
+    `reviewerId` is the authenticated profile ID or authenticated user ID.
+    The user ID can be an email address.
+    Channel relays, devices, and shared credentials do not identify a person.
+    The Gateway omits this field for them. Limit access to the subscriber
+    and its output. These events do not include tool arguments or prompt text.
 
   </Accordion>
   <Accordion title="api.runtime.logging">

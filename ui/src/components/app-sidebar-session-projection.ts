@@ -65,6 +65,7 @@ type SidebarProjectionInput = {
   emptyGroupsMode: SidebarEmptyGroupsMode;
   /** Empty Other still renders as a target for rows that can arrive or be dropped there. */
   showEmptyOther: boolean;
+  draggingPinToOther: boolean;
   /** "owner" selects exactly one owner; "involvingMe" can span several. */
   ownerFilter: "owner" | "involvingMe" | null;
   visibleSessionLimits: ReadonlyMap<string, number>;
@@ -588,6 +589,7 @@ export class SidebarSessionProjection {
           // The one decision about which sections render: the renderer draws
           // every returned section. Empty Coding never renders.
           (section.rows.length > 0 ||
+            (section.id === "ungrouped" && input.draggingPinToOther) ||
             (section.id !== "work" &&
               (section.id !== "ungrouped" || input.showEmptyOther) &&
               // Catalog rows have their own projection; these sections are placeholders.
