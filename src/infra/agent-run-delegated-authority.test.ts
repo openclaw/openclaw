@@ -174,7 +174,7 @@ test("names a retained delegated source failure through a derived approval lease
   // refuseOwner holds the derived lease, not the parent authority, so the lookup must reach under it.
   const failure = readAgentRunDelegatedAuthorityFailure(worker);
   expect(failure?.cause).toMatchObject({ name: "SessionMutationAuthorizationChangedError" });
-  expect((failure?.cause as Error).message).toContain("session changed before sessions.send");
+  expect((failure?.cause as Error)?.message).toContain("session changed before sessions.send");
   // A sibling run never inherits another run's retained cause.
   expect(
     readAgentRunDelegatedAuthorityFailure(claimAuthority("other-instance", "other-run")),

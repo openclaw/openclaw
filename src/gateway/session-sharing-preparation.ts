@@ -699,7 +699,7 @@ export async function prepareSessionMutationFacts(
           unavailable = error;
         }
       }
-      throw unavailable;
+      throw unavailable!;
     };
     const bindCreation = (operation: SessionEntryCreationOperation) => {
       // Existing rows already follow write receipts; only absence needs a creation transition.
