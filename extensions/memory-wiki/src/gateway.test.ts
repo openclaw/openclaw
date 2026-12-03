@@ -251,10 +251,7 @@ describe("memory-wiki gateway methods", () => {
       operation: "create_synthesis",
       pagePath: "syntheses/gateway-alpha.md",
     } as never);
-    vi.mocked(searchMemoryWiki).mockResolvedValue({
-      items: [],
-      total: 0,
-    } as never);
+    vi.mocked(searchMemoryWiki).mockResolvedValue([]);
   });
 
   it("registers Obsidian CLI methods with write scope", async () => {
@@ -594,10 +591,7 @@ describe("memory-wiki gateway methods", () => {
       searchCorpus: "wiki",
       mode: "route-question",
     });
-    expect(readRespondPayload(respond)).toEqual({
-      items: [],
-      total: 0,
-    });
+    expect(readRespondPayload(respond)).toEqual([]);
   });
 
   it("answers Gateway wiki.search before starting a service-owned refresh", async () => {
@@ -607,7 +601,7 @@ describe("memory-wiki gateway methods", () => {
     const refreshSources = vi.fn();
     vi.mocked(searchMemoryWiki).mockImplementationOnce(async () => {
       expect(refreshSources).not.toHaveBeenCalled();
-      return { items: [], total: 0 };
+      return [];
     });
     registerMemoryWikiGatewayMethods({
       api,
@@ -620,7 +614,7 @@ describe("memory-wiki gateway methods", () => {
 
     await handler({ params: { query: "alpha" }, respond });
 
-    expect(readRespondPayload(respond)).toEqual({ items: [], total: 0 });
+    expect(readRespondPayload(respond)).toEqual([]);
     expect(syncMemoryWikiImportedSources).not.toHaveBeenCalled();
     expect(refreshSources).toHaveBeenCalledExactlyOnceWith(config, {});
   });
