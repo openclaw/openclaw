@@ -124,12 +124,35 @@ describe("anthropic provider policy public artifact", () => {
     },
   );
 
+  it("accepts the prepared Sonnet 5.5 default without changing its existing ladder", () => {
+    const input = {
+      provider: "anthropic",
+      modelId: "deployment",
+      params: { canonicalModelId: "anthropic/CLAUDE.SONNET.5.5" },
+      agentRuntime: "openclaw",
+    };
+    const legacy = resolveThinkingProfile(input);
+    expect(legacy).toEqual({
+      levels: ["off", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+      defaultLevel: "high",
+    });
+    expect(
+      resolveThinkingProfile({ ...input, modelProfileDefaultThinkingLevel: "medium" }),
+    ).toEqual({
+      ...legacy,
+      requestedDefaultLevel: "medium",
+    });
+  });
+
   it.each([
     ["anthropic", "openclaw", "claude-opus-5", "high"],
     ["anthropic", "claude-cli", "claude-opus-5-5", "medium"],
     ["anthropic", undefined, "claude-opus-5-5", "medium"],
     ["claude-cli", "claude-cli", "claude-opus-5-5", "medium"],
     ["amazon-bedrock", "openclaw", "us.anthropic.claude-opus-5-5-v1:0", undefined],
+    ["anthropic", "claude-cli", "claude-sonnet-5-5", "high"],
+    ["anthropic", undefined, "claude-sonnet-5-5", "high"],
+    ["claude-cli", "claude-cli", "claude-sonnet-5-5", "high"],
   ] as const)(
     "keeps %s/%s/%s on its existing default",
     (provider, agentRuntime, modelId, expected) => {
