@@ -35,6 +35,8 @@ type OllamaRequest = {
 type OllamaServer = {
   baseUrl: string;
   requests: OllamaRequest[];
+  /** Close and forget this listener, leaving a refused port for the digest probe. */
+  close: () => Promise<void>;
 };
 
 const servers: Array<{ close: () => Promise<void> }> = [];
@@ -73,15 +75,26 @@ async function startOllamaServer(
   });
 
   const port = await listenOnLoopback(server);
-
-  servers.push({
+  let closing: Promise<void> | undefined;
+  const entry = {
     close: () =>
-      new Promise<void>((resolve, reject) => {
+      (closing ??= new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-      }),
-  });
+      })),
+  };
+  servers.push(entry);
 
-  return { baseUrl: `http://127.0.0.1:${port}`, requests };
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    requests,
+    close: async () => {
+      const index = servers.indexOf(entry);
+      if (index >= 0) {
+        servers.splice(index, 1);
+      }
+      await entry.close();
+    },
+  };
 }
 
 type EmbeddingOptions = Parameters<typeof createOllamaEmbeddingProvider>[0];
@@ -234,6 +247,48 @@ describe("Ollama embedding provider real transport", () => {
         body: "",
       })),
     );
+  });
+
+  it("reports an unconfirmed model digest when /api/tags errors or refuses the connection", async () => {
+    let tagsStatus = 200;
+    const server = await startOllamaServer((request) =>
+      request.url === "/api/tags"
+        ? {
+            status: tagsStatus,
+            body: JSON.stringify({ models: [{ name: "alias:latest", digest: "digest-a" }] }),
+          }
+        : { status: 200, body: JSON.stringify({ embeddings: [[1, 0]] }) },
+    );
+    const create = (baseUrl: string) =>
+      ollamaMemoryEmbeddingProviderAdapter.create({
+        config: {},
+        provider: "ollama",
+        model: "alias",
+        fallback: "none",
+        remote: { baseUrl },
+      });
+
+    // Discovery answers, so the digest is part of the provider identity.
+    const healthy = await create(server.baseUrl);
+    expect(healthy.runtime?.cacheKeyData).toMatchObject({ modelDigest: "digest-a" });
+    expect(healthy.runtime?.indexIdentityUnconfirmed).toBeUndefined();
+
+    // Discovery errors: the digest is unknown, and embeddings still work.
+    tagsStatus = 503;
+    const errored = await create(server.baseUrl);
+    expect(errored.runtime?.cacheKeyData).not.toHaveProperty("modelDigest");
+    expect(errored.runtime?.indexIdentityUnconfirmed).toBe(true);
+    if (!errored.provider) {
+      throw new Error("Expected fixture embedding provider");
+    }
+    await expect(errored.provider.embed("hello", { inputType: "query" })).resolves.toEqual([1, 0]);
+
+    // Discovery refuses the connection: the digest is equally unknown.
+    const closing = await startOllamaServer(() => ({ status: 200, body: "{}" }));
+    await closing.close();
+    const refused = await create(closing.baseUrl);
+    expect(refused.runtime?.cacheKeyData).not.toHaveProperty("modelDigest");
+    expect(refused.runtime?.indexIdentityUnconfirmed).toBe(true);
   });
 
   it("redacts bare authorization credentials reflected under unknown fields", async () => {

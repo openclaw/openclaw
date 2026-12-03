@@ -346,6 +346,10 @@ they do not add text prefixes.
 
 Native Ollama checks the model digest from `/api/tags` when the embedding
 provider opens. A changed digest invalidates the index and embedding cache.
+A digest that cannot be read at that moment, because the server is stopped or
+answers an error, is unknown rather than changed: the published index keeps its
+identity and search keeps reading its vectors. Nothing needs rebuilding, and
+the digest is compared again once `/api/tags` answers.
 On upgrade, compatible indexes built without a digest adopt the first observed
 digest and preserve cached vectors. Document-format changes still re-embed.
 The old index cannot establish whether an alias changed before that first

@@ -108,9 +108,10 @@ export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
           ...legacyCacheKeyData,
           ...(modelDigest ? { modelDigest } : {}),
         },
+        // Model discovery did not answer, so the digest is unknown rather than changed.
         ...(modelDigest
           ? { indexIdentityAliases: [{ model: client.model, cacheKeyData: legacyCacheKeyData }] }
-          : {}),
+          : { indexIdentityUnconfirmed: true }),
       },
     };
   },

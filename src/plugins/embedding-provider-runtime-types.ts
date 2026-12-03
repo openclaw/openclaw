@@ -58,6 +58,12 @@ export type EmbeddingProviderRuntime = {
     model: string;
     cacheKeyData: Record<string, unknown>;
   }>;
+  /**
+   * The provider could not confirm its model identity because its discovery endpoint did
+   * not answer (native Ollama reads the model digest from `/api/tags`). Consumers treat the
+   * unpublished part of `cacheKeyData` as unknown rather than changed.
+   */
+  indexIdentityUnconfirmed?: boolean;
   inlineQueryTimeoutMs?: number;
   inlineBatchTimeoutMs?: number;
   /** Positive safe integer cap on simultaneous non-batch indexing jobs; omit for the host default. */

@@ -157,13 +157,45 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     ).providerKey;
   }
 
+  /** The provider could not confirm its own identity because model discovery failed. */
+  private get providerIdentityUnconfirmed(): boolean {
+    return this.providerRuntime?.indexIdentityUnconfirmed === true;
+  }
+
   protected resolveProviderIndexIdentities(): MemoryIndexProviderIdentity[] {
-    return resolveMemoryIndexProviderIdentities({
-      provider: this.provider,
-      cacheKeyData: this.providerRuntime?.cacheKeyData,
-      aliases: this.providerRuntime?.indexIdentityAliases,
-      documentPrefix: this.settings.inputFormat?.document,
-    });
+    return this.adoptPublishedIdentityWhileUnconfirmed(
+      resolveMemoryIndexProviderIdentities({
+        provider: this.provider,
+        cacheKeyData: this.providerRuntime?.cacheKeyData,
+        aliases: this.providerRuntime?.indexIdentityAliases,
+        documentPrefix: this.settings.inputFormat?.document,
+      }),
+    );
+  }
+
+  /**
+   * An unread model digest is unknown, not changed. While the provider cannot confirm its
+   * identity, the published key for the same provider and model stays in force, so search
+   * reads its vectors instead of reporting a settings change (openclaw#211584). A model
+   * change still mismatches on model, and the digest is compared again as soon as the
+   * endpoint answers. Settings that only move the key (dimensions, base URL) stay
+   * unverified until then - named here as an accepted, visible, self-healing gap.
+   */
+  private adoptPublishedIdentityWhileUnconfirmed(
+    identities: MemoryIndexProviderIdentity[],
+  ): MemoryIndexProviderIdentity[] {
+    const [primary] = identities;
+    const published = this.database.facts.meta;
+    if (
+      !this.providerIdentityUnconfirmed ||
+      !primary ||
+      !published?.providerKey ||
+      published.provider !== primary.provider ||
+      published.model !== primary.model
+    ) {
+      return identities;
+    }
+    return [{ ...primary, providerKey: published.providerKey }, ...identities.slice(1)];
   }
 
   private async embedChunksWithBatch(
