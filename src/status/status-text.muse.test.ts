@@ -106,7 +106,7 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
       expect(registration.provider.resolveThinkingProfile).toBeTypeOf("function");
       const { harness } = expectDefined(
         registry.agentHarnesses.find(
-          ({ pluginId, harness }) => pluginId === runtime && harness.id === runtime,
+          (entry) => entry.pluginId === runtime && entry.harness.id === runtime,
         ),
         "registered Muse harness",
       );
