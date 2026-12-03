@@ -283,6 +283,23 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
   return reason === "auth" || reason === "auth_permanent";
 }
 
+function deliveryOutcomeLine(state: CronJob["state"]): string[] {
+  switch (state.lastDeliveryStatus) {
+    case "delivered":
+      return ["The run's reply was delivered."];
+    case "not-delivered":
+      return [
+        state.deliverySuppressionReason
+          ? "The run chose to send no reply."
+          : "The run's reply was not delivered.",
+      ];
+    case "unknown":
+      return ["Whether the run's reply was delivered is unknown."];
+    default:
+      return [];
+  }
+}
+
 function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
@@ -329,6 +346,7 @@ function buildFailureAlertPayload(params: {
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
+    ...(params.status === "error" ? deliveryOutcomeLine(params.job.state) : []),
   ].join("\n");
   const signInFailure = params.status === "error" && isSignInFailure(errorReason);
   const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;

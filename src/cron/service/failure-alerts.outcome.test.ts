@@ -57,6 +57,80 @@ describe("cron failure alert outcome write-back", () => {
   }
 
   it.each([
+    {
+      name: "a delivered reply",
+      deliveryState: { delivered: true, status: "delivered" },
+      line: "The run's reply was delivered.",
+    },
+    {
+      name: "an undelivered reply",
+      deliveryState: { delivered: false, status: "not-delivered" },
+      line: "The run's reply was not delivered.",
+    },
+    {
+      name: "an intentionally silent run",
+      deliveryState: {
+        delivered: false,
+        status: "not-delivered",
+        deliverySuppressionReason: "no-reply",
+      },
+      line: "The run chose to send no reply.",
+    },
+    {
+      name: "an unknown delivery",
+      deliveryState: { delivered: false, status: "unknown" },
+      line: "Whether the run's reply was delivered is unknown.",
+    },
+  ] as const)("names the delivery outcome in the execution failure alert for $name", async (c) => {
+    const store = fixtures.makeStorePath();
+    const job = createAlertJob({ id: "alert-delivery-outcome", dueAt });
+    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+    const send = vi.fn<SendCronFailureAlert>(async () => {});
+    const state = createAlertState({
+      storePath: store.storePath,
+      nowMs: () => endedAt,
+      sendCronFailureAlert: send,
+    });
+    await finalizeAlertOutcome({
+      state,
+      job,
+      status: "error",
+      error: "provider unavailable",
+      deliveryState: c.deliveryState,
+      startedAt: dueAt,
+      endedAt,
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0].payload.text).toBe(
+      `Automation "${job.name}" failed\nCheck automation history for details.\n${c.line}`,
+    );
+  });
+
+  it("leaves the alert without a delivery line when no delivery was requested", async () => {
+    const store = fixtures.makeStorePath();
+    const job = createAlertJob({ id: "alert-delivery-not-requested", dueAt });
+    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+    const send = vi.fn<SendCronFailureAlert>(async () => {});
+    const state = createAlertState({
+      storePath: store.storePath,
+      nowMs: () => endedAt,
+      sendCronFailureAlert: send,
+    });
+    await finalizeAlertOutcome({
+      state,
+      job,
+      status: "error",
+      error: "provider unavailable",
+      deliveryState: { delivered: false, status: "not-requested" },
+      startedAt: dueAt,
+      endedAt,
+    });
+    expect(send.mock.calls[0]?.[0].payload.text).toBe(
+      `Automation "${job.name}" failed\nCheck automation history for details.`,
+    );
+  });
+
+  it.each([
     { name: "the original owner", initialOwner: "alpha" },
     { name: "an unresolved owner", initialOwner: undefined },
   ])(
