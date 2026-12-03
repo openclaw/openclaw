@@ -363,9 +363,9 @@ export function runSqliteReadOnlyWorker(
       return runSqliteReadOnlyWorkerOnce(pathname, options);
     }
     const scopedOptions = { ...options, signal };
-    // Native backups can stall with persistent IPC on Node 26. Only artifact-
-    // preserving raw sync reads reuse a child; backups and concurrent readers
-    // stay one-shot, preserving POSIX source-lock isolation.
+    // Native backups can stall with persistent IPC on Node 26. Raw sync reads use
+    // a scoped child, backup-engine reads share the bounded read worker pool, and
+    // native backups and concurrent raw readers stay one-shot to preserve POSIX source-lock isolation.
     const useScopedWorker = options.mode === "sync" && !scope.busy;
     if (useScopedWorker) {
       scope.busy = true;

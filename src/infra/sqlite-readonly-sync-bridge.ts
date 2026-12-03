@@ -5,7 +5,14 @@ import {
   receiveMessageOnPort,
   type MessagePort,
 } from "node:worker_threads";
+import { isWorkerIdleForPressure } from "@openclaw/worker-runtime";
+import {
+  raiseChildOomScoreInBackground,
+  shouldAdjustChildOomScore,
+} from "../process/linux-oom-score-spawn.js";
+import { prepareChildProcessSpawnRecorder } from "../process/spawn-diagnostics.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { createStateWorkerMemoryPressureSubscription } from "../state/openclaw-state-worker-memory-pressure.js";
 import { getSqliteRuntimeCapabilities } from "./bun-sqlite-library.js";
 import { registerProcessExitCleanup } from "./process-exit-cleanup.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
@@ -29,6 +36,7 @@ type SyncRelayLaunch = {
   argv: string[];
   cwd: string;
   inheritCwd: boolean;
+  adjustOomScore: boolean;
   env: NodeJS.ProcessEnv;
 };
 
@@ -38,6 +46,8 @@ type SyncRelayReply =
       kind: "result";
       result: SqliteReadOnlyWorkerResult;
       stderr: string;
+      childSpawned?: boolean;
+      spawnedPid?: number;
     }
   | {
       id: number;
@@ -49,6 +59,8 @@ type SyncRelayReply =
       code?: number | null;
       started?: boolean;
       spawnError?: { message: string; code?: string } | null;
+      childSpawned?: boolean;
+      spawnedPid?: number;
     };
 
 type BridgeInstance = {
@@ -56,6 +68,7 @@ type BridgeInstance = {
   port: MessagePort;
   control: Int32Array;
   sequence: number;
+  idleSince?: number;
   closed: Promise<void>;
   unregisterExit: () => void;
   generations: WeakSet<RuntimeWorkerGeneration>;
@@ -63,6 +76,21 @@ type BridgeInstance = {
 };
 
 let activeBridge: BridgeInstance | undefined;
+
+const refreshPressureSubscription = createStateWorkerMemoryPressureSubscription(
+  () => Boolean(activeBridge && activeBridge.idleSince !== undefined && !activeBridge.closing),
+  (critical) => {
+    const bridge = activeBridge;
+    if (
+      bridge &&
+      !bridge.closing &&
+      isWorkerIdleForPressure(bridge.idleSince, critical) &&
+      Atomics.compareExchange(bridge.control, 1, STATE_IDLE, STATE_RETIRED) === STATE_IDLE
+    ) {
+      void retireBridge(bridge);
+    }
+  },
+);
 
 function killLiveChild(control: Int32Array): void {
   const pid = Atomics.load(control, 2);
@@ -82,6 +110,8 @@ function retireBridge(bridge: BridgeInstance): Promise<void> {
   if (activeBridge === bridge) {
     activeBridge = undefined;
   }
+  bridge.idleSince = undefined;
+  refreshPressureSubscription();
   Atomics.store(bridge.control, 1, STATE_RETIRED);
   bridge.worker.ref();
   bridge.closing = (async () => {
@@ -158,11 +188,13 @@ function createBridge(): BridgeInstance {
     Atomics.notify(control, 0, 1);
   });
   worker.once("exit", () => {
-    Atomics.store(control, 1, STATE_RETIRED);
-    Atomics.notify(control, 0, 1);
+    Atomics.store(bridge.control, 1, STATE_RETIRED);
+    Atomics.notify(bridge.control, 0, 1);
+    bridge.idleSince = undefined;
     if (activeBridge === bridge) {
       activeBridge = undefined;
     }
+    refreshPressureSubscription();
     unregisterExit();
     try {
       port1.close();
@@ -188,6 +220,8 @@ function claimBridge(runtimeGeneration?: RuntimeWorkerGeneration): BridgeInstanc
     }
     const previous = Atomics.compareExchange(bridge.control, 1, STATE_IDLE, STATE_BUSY);
     if (previous === STATE_IDLE) {
+      bridge.idleSince = undefined;
+      refreshPressureSubscription();
       if (runtimeGeneration && !bridge.generations.has(runtimeGeneration)) {
         bridge.generations.add(runtimeGeneration);
         runtimeGeneration.retain(bridge, async () => () => retireBridge(bridge));
@@ -219,13 +253,20 @@ export function runSqliteReadOnlySyncBridge(params: {
   };
 } {
   const processCwd = tryProcessCwd();
+  const adjustOomScore = shouldAdjustChildOomScore({ env: params.env });
   const launch: SyncRelayLaunch = {
     executable: process.execPath,
     argv: params.sessionArgv,
     cwd: processCwd ?? tmpdir(),
     inheritCwd: processCwd !== undefined,
+    adjustOomScore,
     env: params.env,
   };
+  const recordSpawn = prepareChildProcessSpawnRecorder(
+    launch.executable,
+    launch.argv,
+    "sqlite.session.native",
+  );
   const bridge = claimBridge(params.runtimeGeneration);
   const id = ++bridge.sequence;
   const previousCompleted = Atomics.load(bridge.control, 0);
@@ -293,9 +334,18 @@ export function runSqliteReadOnlySyncBridge(params: {
   }
 
   const received = receiveMessageOnPort(bridge.port);
-  Atomics.compareExchange(bridge.control, 1, STATE_BUSY, STATE_IDLE);
-
   const reply = received?.message as SyncRelayReply | undefined;
+  if (reply?.childSpawned) {
+    recordSpawn?.();
+    if (adjustOomScore && reply.spawnedPid !== undefined) {
+      raiseChildOomScoreInBackground(reply.spawnedPid);
+    }
+  }
+  if (Atomics.compareExchange(bridge.control, 1, STATE_BUSY, STATE_IDLE) === STATE_BUSY) {
+    bridge.idleSince = performance.now();
+    refreshPressureSubscription();
+  }
+
   if (!reply || reply.id !== id) {
     void retireBridge(bridge);
     return {

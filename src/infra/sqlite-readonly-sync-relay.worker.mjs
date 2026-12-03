@@ -1,4 +1,5 @@
 import childProcess from "node:child_process";
+import fs from "node:fs";
 import { Socket } from "node:net";
 import { workerData } from "node:worker_threads";
 
@@ -22,7 +23,12 @@ function sliceStderrTail(value) {
 }
 
 function isSameLaunch(a, b) {
-  if (a.executable !== b.executable || a.cwd !== b.cwd || a.argv.length !== b.argv.length) {
+  if (
+    a.executable !== b.executable ||
+    a.cwd !== b.cwd ||
+    a.adjustOomScore !== b.adjustOomScore ||
+    a.argv.length !== b.argv.length
+  ) {
     return false;
   }
   for (let i = 0; i < a.argv.length; i += 1) {
@@ -120,6 +126,9 @@ function spawnChild(launch) {
     windowsHide: true,
   };
   const child = childProcess.spawn(launch.executable, launch.argv, spawnOptions);
+  if (launch.adjustOomScore && typeof child.pid === "number") {
+    void fs.promises.writeFile(`/proc/${child.pid}/oom_score_adj`, "1000").catch(() => {});
+  }
   let closeResolve;
   const closedPromise = new Promise((resolve) => {
     closeResolve = resolve;
@@ -132,6 +141,7 @@ function spawnChild(launch) {
     outputBytes: 0,
     retired: false,
     spawned: false,
+    spawnReported: false,
     receivedMessage: false,
     spawnError: null,
     pending: null,
@@ -338,7 +348,14 @@ async function handleRequest(message) {
       active = null;
     }
 
-    port.postMessage({ id: message.id, ...reply });
+    const childSpawned = entry.spawned && !entry.spawnReported;
+    if (childSpawned) {
+      entry.spawnReported = true;
+    }
+    const spawnedPid =
+      childSpawned && typeof entry.child.pid === "number" ? entry.child.pid : undefined;
+
+    port.postMessage({ id: message.id, ...reply, childSpawned, spawnedPid });
     Atomics.store(control, 0, message.id);
     Atomics.notify(control, 0, 1);
   } catch (error) {
