@@ -33,7 +33,7 @@ import {
 import { AgentDatabaseMaintenanceRequiredError } from "../state/openclaw-agent-db-maintenance-authority.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "../state/openclaw-agent-db-migration-required.js";
 import {
-  closeOpenClawAgentDatabaseByPath,
+  closeOpenClawAgentDatabaseByPathAsync,
   isOpenClawAgentDatabaseOpen,
 } from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -217,7 +217,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
     deferredWarnings,
     found: pending.reduce((count, item) => count + item.sessionKeys.length, 0),
     scannedStores: targets.length,
-    apply(assertCurrent?: (target: ExistingAgentDatabaseTarget) => void): number {
+    async apply(assertCurrent?: (target: ExistingAgentDatabaseTarget) => void): Promise<number> {
       let repaired = 0;
       for (const { target, scope, sessionKeys, identity } of pending) {
         const wasOpen = isOpenClawAgentDatabaseOpen(target.sqlitePath);
@@ -238,7 +238,8 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           });
         } finally {
           if (!wasOpen) {
-            closeOpenClawAgentDatabaseByPath(target.sqlitePath);
+            // Drain resource revocation before the next repair reopens this database.
+            await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
           }
         }
       }
@@ -253,7 +254,7 @@ export async function repairCanonicalSessionEntries(
   const plan = await prepareSessionEntryRepairs({ ...params, source: "canonical" });
   return {
     found: plan.found,
-    repaired: params.apply ? plan.apply() : 0,
+    repaired: params.apply ? await plan.apply() : 0,
     scannedStores: plan.scannedStores,
   };
 }
@@ -364,7 +365,7 @@ export async function repairLegacySessionEntryStates(params: {
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");
-      report.repaired = plan.apply(assertTargetCurrent);
+      report.repaired = await plan.apply(assertTargetCurrent);
       if (repairedIsoEndedAt > 0) {
         note(
           `Normalized ISO-8601 endedAt timestamps for ${repairedIsoEndedAt} durable session row(s).`,
