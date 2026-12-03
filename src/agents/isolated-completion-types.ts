@@ -1,6 +1,7 @@
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "./harness/types.js";
 import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 
@@ -13,6 +14,8 @@ export type RunIsolatedCompletionParams = {
   model: string;
   /** Explicit credential owner. CLI and harness paths must not replace it with another profile. */
   authProfileId?: string;
+  /** Read view for the Gateway's one-shot check of a selected saved account. */
+  probeAuthStore?: AuthProfileStore;
   agentId?: string;
   agentDir?: string;
   workspaceDir?: string;

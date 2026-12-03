@@ -194,8 +194,9 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         modelCandidates: modelCandidatesFromConfig(cfg, scope.agentId),
         options: {
           provider,
-          ...(profileId ? { profileIds: [profileId] } : {}),
-          ...(!profileId ? { includeDirectKeys: true } : {}),
+          ...(profileId
+            ? { profileIds: [profileId], checkSelectedProfile: provider === "anthropic" }
+            : { includeDirectKeys: true }),
           timeoutMs,
           concurrency: PROBE_CONCURRENCY,
         },

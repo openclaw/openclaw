@@ -142,6 +142,7 @@ export type AuthProfileFailureReduction = {
   observedAt: number;
   reason: AuthProfileFailureReason;
   modelId?: string;
+  sharedRateLimit?: boolean;
   retryAfterMs?: number;
   whamResult: WhamCooldownProbeResult | null;
   probeEligible: boolean;
@@ -193,7 +194,14 @@ export function reduceAuthProfileFailure(
     currentWhamResult?.available && stored?.blockedReason === "subscription_limit"
       ? reconcileWhamBlock(stored, currentWhamResult, now)
       : (stored ?? {});
-  const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
+  const computed = computeNextProfileUsageStats({
+    existing,
+    now,
+    reason,
+    modelId,
+    retryAfterMs,
+    sharedRateLimit: input.sharedRateLimit,
+  });
   return currentWhamResult
     ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
     : computed;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 /**
  * Fresh, prompt-only inference through the selected runtime.
@@ -26,6 +27,7 @@ import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
+import { fingerprintResolvedProviderAuth } from "./execution-auth-binding.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
   AgentHarnessIsolatedCompletionAuthorization,
@@ -61,6 +63,7 @@ import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
 } from "./prepared-model-runtime.js";
+import { getModelProviderRequestTransport } from "./provider-request-config.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
@@ -265,6 +268,15 @@ async function runIsolatedCompletionOwned(
         explicitRuntimeOverride: request.agentHarnessRuntimeOverride,
         ...context,
       });
+      if (
+        request.probeAuthStore &&
+        (cliOwner || !selection.builtIn || !request.authProfileId || provider !== input.provider)
+      ) {
+        throw new IsolatedCompletionError(
+          "unsupported",
+          "The check requires the selected host credential and model.",
+        );
+      }
       if (cliOwner) {
         return await withTempWorkspace(
           { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-isolated-completion-" },
@@ -449,6 +461,9 @@ async function runIsolatedCompletionOwned(
             modelId: request.model,
             agentDir,
             profileId: authProfileId,
+            ...(request.probeAuthStore
+              ? { authStore: request.probeAuthStore, modelIdSource: "selected" }
+              : {}),
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
             skipAgentDiscovery: true,
@@ -466,6 +481,39 @@ async function runIsolatedCompletionOwned(
           throw new Error(`Isolated completion preparation failed: ${prepared.error}`, {
             cause: prepared.cause,
           });
+        }
+        if (request.probeAuthStore) {
+          const { auth, model } = prepared;
+          const profile = authProfileId
+            ? request.probeAuthStore.profiles[authProfileId]
+            : undefined;
+          const savedBearer =
+            profile?.type === "oauth"
+              ? profile.access
+              : profile?.type === "token"
+                ? profile.token
+                : undefined;
+          const transport = getModelProviderRequestTransport(model);
+          if (
+            auth.profileId !== request.authProfileId ||
+            !savedBearer ||
+            (auth.mode !== "oauth" && auth.mode !== "token") ||
+            !isAnthropicOAuthApiKey(auth.apiKey) ||
+            fingerprintResolvedProviderAuth(auth) !==
+              fingerprintResolvedProviderAuth({ ...auth, apiKey: savedBearer }) ||
+            model.provider !== "anthropic" ||
+            model.id !== request.model ||
+            model.api !== "anthropic-messages" ||
+            (transport?.auth && transport.auth.mode !== "provider-default") ||
+            Object.keys({ ...model.headers, ...transport?.headers }).some((name) =>
+              /^(?:authorization|x-api-key|api-key)$/iu.test(name),
+            )
+          ) {
+            throw new IsolatedCompletionError(
+              "unsupported",
+              "The check cannot verify this credential and model without substitution.",
+            );
+          }
         }
         return { owner: "host", ...prepared };
       };
@@ -644,8 +692,20 @@ async function runIsolatedCompletionOwned(
         result = await (diagnostics ? diagnostics.dispatch("harness", dispatch) : dispatch());
         execution.assertCurrent?.();
       }
+      const text = requireIsolatedAssistantText(result.assistant);
+      if (
+        request.probeAuthStore &&
+        ((result.assistant.responseModel !== request.model &&
+          result.assistant.responseModel?.replace(/-\d{8}$/u, "") !== request.model) ||
+          result.assistant.diagnostics?.some((event) => event.type === "provider_fallback"))
+      ) {
+        throw new IsolatedCompletionError(
+          "output-rejected",
+          "The provider did not confirm the checked model.",
+        );
+      }
       return {
-        text: requireIsolatedAssistantText(result.assistant),
+        text,
         provider: result.assistant.provider,
         model: result.assistant.model,
         owner: { kind: "harness", id: harness.id },

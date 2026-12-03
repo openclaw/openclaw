@@ -436,6 +436,7 @@ export async function handleEmbeddedAssistantFailure(input: {
         reason: assistantProfileFailureReason,
         modelId,
         retryAfterMs: assistantSignal?.retryAfterMs,
+        failureMessage: assistantSignal?.message,
       });
     } catch (err) {
       log.warn(`profile failure mark failed: ${String(err)}`);

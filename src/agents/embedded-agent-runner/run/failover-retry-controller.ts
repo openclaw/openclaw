@@ -142,6 +142,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     profileId?: string;
     reason?: AuthProfileFailureReason | null;
     modelId?: string;
+    failureMessage?: string;
     retryAfterMs?: number;
   }) => {
     const { profileId, reason } = failure;
@@ -174,6 +175,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       await markAuthProfileFailure({
         ...failureParams,
         profileId,
+        failureMessage: failure.failureMessage,
       });
       return;
     }
@@ -494,6 +496,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
             profileId: preparedRuntime.snapshot().lastProfileId,
             reason: resolveProfileFailureReason("rate_limit", { transientRateLimit: true }),
             modelId,
+            failureMessage: retry.message,
             retryAfterMs: retry.retryAfterMs,
           });
         } catch (error) {

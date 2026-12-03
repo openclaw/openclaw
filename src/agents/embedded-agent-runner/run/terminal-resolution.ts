@@ -488,6 +488,7 @@ async function completeEmbeddedRun(
           profileId: input.authProfileId,
           reason: input.assistantProfileFailureReason,
           modelId: input.modelId,
+          failureMessage: assistant?.errorMessage,
           retryAfterMs: assistant && buildAssistantFailoverSignal(assistant).retryAfterMs,
         });
       } catch (bookkeepingError) {

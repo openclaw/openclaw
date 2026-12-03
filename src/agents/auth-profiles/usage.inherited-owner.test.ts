@@ -35,7 +35,11 @@ import {
 } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
 import { isProfileInCooldown } from "./usage-state.js";
-import { markAuthProfileBlockedUntil, markAuthProfileFailure } from "./usage.js";
+import {
+  markAuthProfileBlockedUntil,
+  markAuthProfileFailure,
+  prepareAuthProfileModelProbe,
+} from "./usage.js";
 
 const PRIMARY_ID = "openai:primary";
 const BACKUP_ID = "openai:backup";
@@ -187,6 +191,90 @@ describe("inherited auth-profile usage persistence", () => {
       }
     },
   );
+
+  it("settles only the checked model's cooldown in the inherited credential owner", async () => {
+    const until = Date.now() + 3_600_000;
+    const history = {
+      errorCount: 2,
+      failureCounts: { timeout: 2 },
+      lastRateLimitAt: until - 3_600_000,
+      blockedUntil: until,
+      blockedModel: "other",
+      blockedScope: "model" as const,
+      blockedReason: "subscription_limit" as const,
+    };
+    const cooldown = {
+      cooldownModel: "checked",
+      cooldownReason: "rate_limit" as const,
+      cooldownUntil: until,
+      rateLimitReset: { model: "checked", at: until },
+    };
+    const usageStats = { [PRIMARY_ID]: { ...cooldown, ...history }, [BACKUP_ID]: cooldown };
+    writeMainStore({ ...createMainStore(), usageStats });
+    const probe = prepareAuthProfileModelProbe({
+      store: ensureAuthProfileStore(childAgentDir),
+      agentDir: childAgentDir,
+      profileId: PRIMARY_ID,
+      modelId: "checked",
+    });
+    expect(probe.authStore.usageStats?.[PRIMARY_ID]).toEqual(history);
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
+    await probe.settle?.();
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual({
+      [PRIMARY_ID]: history,
+      [BACKUP_ID]: cooldown,
+    });
+    expect(loadPersistedAuthProfileStore(childAgentDir)?.usageStats?.[PRIMARY_ID]).toBeUndefined();
+  });
+
+  it("retains shared provider floors after an owner reload without cooling sibling models", async () => {
+    const profileId = "anthropic:limited";
+    const modelId = "checked";
+    writeMainStore({
+      version: 1,
+      profiles: { [profileId]: { type: "api_key", provider: "anthropic", key: "fixture-key" } },
+    });
+    const store = ensureAuthProfileStore(childAgentDir);
+    const mark = (failureMessage: string, retryAfterMs: number) =>
+      markAuthProfileFailure({
+        store,
+        profileId,
+        modelId,
+        agentDir: childAgentDir,
+        reason: "rate_limit",
+        failureMessage,
+        retryAfterMs,
+      });
+    const readSharedFloor = () => {
+      const reloaded = loadPersistedAuthProfileStore(mainAgentDir);
+      const stats = reloaded?.usageStats?.[profileId];
+      if (!reloaded || !stats?.lastRateLimitAt) {
+        throw new Error("Missing persisted rate-limit observation");
+      }
+      expect(isProfileInCooldown(reloaded, profileId, undefined, modelId)).toBe(true);
+      expect(isProfileInCooldown(reloaded, profileId, undefined, "sibling")).toBe(false);
+      const probe = prepareAuthProfileModelProbe({ store: reloaded, profileId, modelId });
+      expect(probe.settle).toBeUndefined();
+      return { stats, observedAt: stats.lastRateLimitAt };
+    };
+    await mark("429 Too many requests", 60_000);
+    expect(store.usageStats?.[profileId]?.rateLimitReset?.model).toBe(modelId);
+
+    for (const [message, delay] of [
+      ["429 Workspace request limit exceeded", 30_000],
+      ["429 Provider-wide rate limit exceeded", 120_000],
+    ] as const) {
+      await mark(message, delay);
+      const { stats, observedAt } = readSharedFloor();
+      expect(stats.cooldownUntil).toBeGreaterThanOrEqual(observedAt + delay);
+      expect(stats.rateLimitReset).toEqual({ at: stats.cooldownUntil });
+    }
+
+    await mark("429 Too many requests", 180_000);
+    const { stats, observedAt } = readSharedFloor();
+    expect(stats.cooldownUntil).toBe(observedAt + 180_000);
+    expect(stats.rateLimitReset).toEqual({ at: stats.cooldownUntil });
+  });
 
   it("keeps selected personal health in its owner without publishing credentials or selection", async () => {
     writeMainStore();

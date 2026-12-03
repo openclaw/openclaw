@@ -164,6 +164,31 @@ export function isBlockedWindowActiveForModel(
   );
 }
 
+/** One model reply can disprove only its own transient window, never a shared or disabled floor. */
+export function projectVerifiedModelCooldownRecovery(
+  stats: ProfileUsageStats | undefined,
+  modelId: string,
+  now = Date.now(),
+): ProfileUsageStats | undefined {
+  if (
+    stats?.cooldownReason !== "rate_limit" ||
+    stats.cooldownModel !== modelId ||
+    stats.cooldownClassification ||
+    (stats.rateLimitReset && stats.rateLimitReset.model !== modelId) ||
+    !isActiveUnusableWindow(stats.cooldownUntil, now) ||
+    isBlockedWindowActiveForModel(stats, now, modelId) ||
+    isActiveUnusableWindow(stats.disabledUntil, now)
+  ) {
+    return undefined;
+  }
+  const recovered = { ...stats };
+  for (const field of cooldownFields) {
+    delete recovered[field];
+  }
+  // A session pinned to a fallback uses lastRateLimitAt to return to a recovered primary.
+  return recovered;
+}
+
 function isBlockScopedToDifferentModel(
   stats: Pick<ProfileUsageStats, "blockedModel" | "blockedScope">,
   forModel?: string | null,

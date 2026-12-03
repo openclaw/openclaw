@@ -157,6 +157,7 @@ async function settleCliAuthProfile(params: {
           : undefined,
     });
     if (reason) {
+      const failureMessage = formatErrorMessage(error);
       await markAuthProfileFailure({
         store: params.store,
         profileId: params.profileId,
@@ -165,7 +166,8 @@ async function settleCliAuthProfile(params: {
         agentDir: params.agentDir,
         runId: params.terminal.runId,
         modelId: params.terminal.modelId,
-        retryAfterMs: resolveRetryAfterMs(formatErrorMessage(error), Date.now(), error),
+        failureMessage,
+        retryAfterMs: resolveRetryAfterMs(failureMessage, Date.now(), error),
       });
     }
   } catch (error) {

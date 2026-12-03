@@ -135,12 +135,22 @@ export function hasLongWindowRateLimitEvidence(message: string | undefined): boo
   );
 }
 
+const ORGANIZATION_MINUTE_LIMIT =
+  /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i;
+
 /** Explicit shared token-bucket exhaustion, distinct from per-request throttling. */
 export function hasOrganizationTpmRateLimitEvidence(message: string | undefined): boolean {
-  const unit = message?.match(
-    /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i,
-  )?.[1];
-  return unit?.toLowerCase() === "tokens";
+  return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
+}
+
+export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
+  return Boolean(
+    message &&
+    (ORGANIZATION_MINUTE_LIMIT.test(message) ||
+      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
+        message,
+      )),
+  );
 }
 
 /** Classify provider rate-limit text without deciding a caller's retry policy. */

@@ -9,7 +9,11 @@ import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook
 import { bindModelLlmRuntime } from "./model-runtime-binding.js";
 import { withModelTransportContext } from "./model-transport-context.js";
 import { admitProviderRateLimitStream } from "./provider-rate-limit-stream.js";
-import { withProviderRateLimitRetryDeadline } from "./provider-rate-limit.js";
+import {
+  claimTargetedProbeFetch,
+  withProviderRateLimitRetryDeadline,
+  withTargetedRateLimitProbe,
+} from "./provider-rate-limit.js";
 import { complete, completeSimple, streamSimple } from "./stream.js";
 import { createAssistantMessageEventStream } from "./utils/event-stream.js";
 
@@ -328,6 +332,94 @@ it("merges credentials identified by the same organization and extends queued wa
   await vi.advanceTimersByTimeAsync(250);
   await expect(Promise.all([first, second])).resolves.toEqual([message, message]);
   await vi.advanceTimersByTimeAsync(60_000);
+});
+
+it("retires an unknown-scope gate only after one verified physical completion", async () => {
+  const { model, message, providerStream, run } = createCompletionRuntime();
+  const options = { apiKey: "synthetic-targeted-key" };
+  const throttled: AssistantMessage = {
+    ...message,
+    stopReason: "error",
+    errorMessage: "429 Too many requests",
+    retryAfterMs: 3_600_000,
+  };
+  // An already-sent ordinary request can report its own 429 during verification.
+  const pending = createAssistantMessageEventStream();
+  const started = Promise.withResolvers<void>();
+  providerStream.mockImplementationOnce(() => {
+    started.resolve();
+    return pending;
+  });
+  const earlierRequest = run(options);
+  await started.promise;
+  providerStream.mockImplementationOnce(() => responseStream(throttled));
+  await run(options);
+  providerStream.mockClear();
+  await expect(run(options)).rejects.toMatchObject({ status: 429 });
+  await expect(
+    withTargetedRateLimitProbe(async () => {
+      await run(options);
+      return run({ apiKey: "synthetic-other-target" });
+    }),
+  ).rejects.toThrow("second provider request");
+  await expect(run(options)).rejects.toMatchObject({ status: 429 });
+  expect(providerStream).toHaveBeenCalledOnce();
+
+  await expect(
+    withTargetedRateLimitProbe(async () => {
+      const accepted = await run(options);
+      claimTargetedProbeFetch(model);
+      pending.end({ ...throttled, retryAfterMs: 30_000 });
+      await earlierRequest;
+      return accepted;
+    }),
+  ).rejects.toThrow("new limit");
+  await expect(run(options)).rejects.toMatchObject({ status: 429 });
+
+  // A delegating transport carries the first admission; it is not a second check.
+  await expect(
+    withTargetedRateLimitProbe(async () => {
+      const stream = await admitProviderRateLimitStream(model, options, (admitted) =>
+        streamSimple(model, emptyContext, admitted),
+      );
+      const result = await stream.result();
+      claimTargetedProbeFetch(model);
+      return result;
+    }),
+  ).resolves.toEqual(message);
+  await expect(run(options)).resolves.toEqual(message);
+  expect(providerStream).toHaveBeenCalledTimes(4);
+});
+
+it.each([
+  ["explicit-organization", "429 Too many requests"],
+  ["organization-tpm", "Rate limit reached in organization on tokens per minute (TPM)."],
+  ["organization-quota", "This request would exceed your organization's rate limit."],
+  ["queued-account", "429 Too many requests"],
+])("preserves a %s rate limit during a targeted check", async (scope, errorMessage) => {
+  const { message, providerStream, run } = createCompletionRuntime();
+  const options = {
+    apiKey: `synthetic-protected-${scope}`,
+    headers:
+      scope === "explicit-organization" ? { "OpenAI-Organization": "org-protected" } : undefined,
+  };
+  vi.useFakeTimers();
+  providerStream.mockImplementationOnce(() =>
+    responseStream({ ...message, stopReason: "error", errorMessage, retryAfterMs: 3_600_000 }),
+  );
+  await run(options);
+  providerStream.mockClear();
+  const ordinary = scope === "queued-account" ? run({ ...options, maxRetryDelayMs: 0 }) : undefined;
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(withTargetedRateLimitProbe(() => run(options))).rejects.toMatchObject({
+    status: 429,
+  });
+  expect(providerStream).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(3_660_001);
+  if (ordinary) {
+    await expect(ordinary).resolves.toEqual(message);
+    expect(providerStream).toHaveBeenCalledOnce();
+  }
 });
 
 it("returns excessive shared floors to failover, including a floor extended while queued", async () => {

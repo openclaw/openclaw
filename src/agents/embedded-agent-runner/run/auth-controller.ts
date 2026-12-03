@@ -338,6 +338,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         agentDir: params.agentDir,
         runId: params.runId,
         modelId: params.modelId,
+        failureMessage: errorText,
         retryAfterMs: resolveRetryAfterMs(errorText, Date.now(), error),
       });
     } catch (markError) {
