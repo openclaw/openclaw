@@ -71,32 +71,51 @@ function needsFullText(message: GatewayTranscriptMessage): boolean {
   return meta?.truncated === true && !meta.truncatedField;
 }
 
+type ReplayPage = {
+  messages?: GatewayTranscriptMessage[];
+  sessionId?: string;
+  deltaCursor?: string;
+  sessionInfo?: { activeLeafEntryId?: string | null };
+  totalMessages?: number;
+  olderCursor?: string;
+  windowReset?: boolean;
+  hasMore?: boolean;
+  nextOffset?: number;
+};
+
 export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey: string) {
+  const readPage = (window: { cursor?: string; offset?: number; limit?: number } = {}) =>
+    gateway.request<ReplayPage>("chat.history", { sessionKey, maxChars: 500_000, ...window });
+  const first = await readPage();
   const pages: ReplayChunk[][] = [];
+  let page = first;
+  let offset = 0;
   let cursor: string | undefined;
-  do {
-    const page = await gateway.request<{
-      messages?: GatewayTranscriptMessage[];
-      sessionId?: string;
-      olderCursor?: string;
-      windowReset?: boolean;
-      hasMore?: boolean;
-    }>("chat.history", { sessionKey, cursor, maxChars: 500_000 });
-    if (page.windowReset) {
+  let readFullMessage = false;
+  for (;;) {
+    if (page.windowReset || page.sessionId !== first.sessionId) {
       throw new Error("Gateway history changed during replay");
     }
+    const rows = (page.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
+    // An exact read returns every fragment of the source row, including its inline siblings.
+    const references = new Set(rows.filter(needsFullText).map((m) => m["__openclaw"]?.id));
+    const emitted = new Set<string>();
     const chunks: ReplayChunk[] = [];
-    for (let message of page.messages ?? []) {
-      if (message.role !== "user" && message.role !== "assistant") {
-        continue;
-      }
-      if (needsFullText(message)) {
+    for (let message of rows) {
+      const id = message["__openclaw"]?.id;
+      if (references.has(id)) {
+        if (!id) {
+          throw new Error("Missing Gateway history reference");
+        }
+        if (emitted.has(id)) {
+          continue;
+        }
         const full = await gateway.request<{ ok: boolean; message?: GatewayTranscriptMessage }>(
           "chat.message.get",
           {
             sessionKey,
             sessionId: page.sessionId,
-            messageId: message["__openclaw"]?.id,
+            messageId: id,
             maxChars: CHAT_MESSAGE_MAX_CHARS,
           },
         );
@@ -104,15 +123,35 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
           throw new Error("Full Gateway message unavailable for replay");
         }
         message = full.message;
+        emitted.add(id);
+        readFullMessage = true;
       }
       chunks.push(...extractReplayChunks(message));
     }
     pages.push(chunks);
-    if ((cursor && cursor === page.olderCursor) || (page.hasMore && !page.olderCursor)) {
-      throw new Error("Gateway history did not return a usable older page");
+    if (page.olderCursor && page.olderCursor !== cursor) {
+      cursor = page.olderCursor;
+      page = await readPage({ cursor });
+    } else if (page.hasMore && page.nextOffset !== undefined && page.nextOffset > offset) {
+      offset = page.nextOffset;
+      page = await readPage({ offset });
+    } else if (page.hasMore || page.olderCursor) {
+      throw new Error("Gateway history did not advance during replay");
+    } else {
+      break;
     }
-    cursor = page.olderCursor;
-  } while (cursor);
-  // Finish the read before emitting: ACP cannot retract a partial or stale replay.
+  }
+  // Like transcript export, verify the current tail before publishing a multi-read snapshot.
+  if (pages.length > 1 || readFullMessage) {
+    const tail = await readPage({ limit: 1 });
+    if (
+      tail.sessionId !== first.sessionId ||
+      tail.totalMessages !== first.totalMessages ||
+      tail.deltaCursor !== first.deltaCursor ||
+      tail.sessionInfo?.activeLeafEntryId !== first.sessionInfo?.activeLeafEntryId
+    ) {
+      throw new Error("Gateway history changed during replay");
+    }
+  }
   return pages.reverse().flat();
 }
