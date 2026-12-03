@@ -44,9 +44,9 @@ const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
 
 type ErrorPayload = Record<string, unknown>;
 
-// Channel users cannot open the review dialog; each surface gets a step it can take.
+// One sentence for every surface: the Control UI has Reset chat, channels have /reset.
 const PROVIDER_PRECAUTION_NOTICE =
-  "Chat stopped as a precaution. Review the findings in the Control UI, or send /reset to start over.";
+  "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
 // Older transcripts retain only the error code, so this copy is a live producer too.
 const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
   "The provider stopped this request as a safety precaution (misalignment).";

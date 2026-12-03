@@ -116,7 +116,7 @@ export function resolveSessionWorkStartBlock(
       if (!options?.providerReviewAcknowledgment) {
         return new SessionWorkStartError(
           "provider_review",
-          `Session "${sessionKey}" is paused as a precaution. Review the provider findings in the Control UI, or send /reset to start over.`,
+          `Session "${sessionKey}" is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).`,
         );
       }
       assertProviderReviewAcknowledgment(options.providerReviewAcknowledgment, {

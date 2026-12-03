@@ -299,7 +299,7 @@ export async function assertSessionProviderReviewWorkStart(params: {
     }
   } else if (entry?.providerReview) {
     throw new Error(
-      "This session is paused as a precaution. Review the provider findings in the Control UI, or send /reset to start over.",
+      "This session is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
     );
   }
 }

@@ -159,7 +159,7 @@ describe("provider review thread", () => {
     // A replaced or missing binding cannot reach the reviewed turn; only a fresh lifecycle can.
     for (const replaced of [{ threadId: "replacement-thread" }, undefined]) {
       expect(() => assertReviewedThread(acknowledgment("reviewed-thread"), replaced)).toThrow(
-        "This chat's Codex thread is not the thread the provider reviewed, so it can't continue. Choose Reset chat, send /reset, or start a new chat.",
+        "This chat's Codex thread isn't the one the provider reviewed. Reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
       );
     }
   });

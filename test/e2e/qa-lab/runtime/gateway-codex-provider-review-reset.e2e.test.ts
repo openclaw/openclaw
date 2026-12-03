@@ -182,7 +182,7 @@ it(
       const failed = await describe();
       expect(failed.providerReview).toMatchObject({ id: paused.providerReview!.id });
       expect(failed.lastRunError).toBe(
-        "This chat's Codex thread is not the thread the provider reviewed, so it can't continue. Choose Reset chat, send /reset, or start a new chat.",
+        "This chat's Codex thread isn't the one the provider reviewed. Reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
       );
       expect(await turnStarts()).toHaveLength(1);
 
