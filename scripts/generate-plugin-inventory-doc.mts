@@ -806,18 +806,17 @@ function renderCapabilityTable(records: PluginRecord[], id: CapabilityTableId) {
         : installHref
           ? `[Install separately](${installHref})`
           : "Install separately";
-    return [
-      `\`${provider}\``,
-      pluginReferenceLabel(record),
-      availability,
-      ...(hasModels ? [model ? `\`${model}\`` : "Not declared"] : []),
-    ];
+    const cell = [`\`${provider}\``, pluginReferenceLabel(record), availability];
+    if (hasModels) {
+      cell.push(model ? `\`${model}\`` : "Not declared");
+    }
+    return cell;
   });
   const widths = headers.map((header, index) =>
-    Math.max(header.length, ...cells.map((row) => row[index].length)),
+    Math.max(header.length, ...cells.map((row) => row[index]?.length ?? 0)),
   );
   const table = [headers, widths.map((width) => "-".repeat(width)), ...cells].map(
-    (row) => `| ${row.map((cell, index) => cell.padEnd(widths[index])).join(" | ")} |`,
+    (row) => `| ${row.map((cell, index) => cell.padEnd(widths[index] ?? 0)).join(" | ")} |`,
   );
   return [
     "<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->",
@@ -842,8 +841,8 @@ function* capabilityPages(records: PluginRecord[]) {
       if (
         startIndex === -1 ||
         endIndex === -1 ||
-        content.indexOf(start, startIndex + start.length) !== -1 ||
-        content.indexOf(end, endIndex + end.length) !== -1
+        content.includes(start, startIndex + start.length) ||
+        content.includes(end, endIndex + end.length)
       ) {
         throw new Error(`${relativePath}: expected one ${id} generated region.`);
       }
