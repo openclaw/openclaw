@@ -1163,7 +1163,6 @@ const enSettings = {
       unifiedDescription: "Connect local runtimes or cloud APIs for {agent}.",
       local: "Local models",
       remote: "Remote providers",
-      search: "Search local runtimes or cloud providers…",
       advanced: "Advanced setup",
       scan: "Scan",
       scanning: "Scanning…",

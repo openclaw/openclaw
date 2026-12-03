@@ -242,12 +242,8 @@ export function ProviderCatalog(props: {
             class="settings-input"
             data-models-catalog-search
             autocomplete="off"
-            aria-label={t(
-              props.renderLocal ? "modelProviders.catalog.search" : "modelProviders.search",
-            )}
-            placeholder={t(
-              props.renderLocal ? "modelProviders.catalog.search" : "modelProviders.search",
-            )}
+            aria-label={t("modelProviders.search")}
+            placeholder={t("modelProviders.search")}
             value={query()}
             onInput={(event) => setDraft(event.currentTarget.value)}
           />

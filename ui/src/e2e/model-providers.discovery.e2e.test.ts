@@ -46,11 +46,12 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
       const localGroup = page.getByRole("button", { name: /local models/i });
-      const search = page.locator("[data-models-catalog-search]");
+      const search = page.getByRole("searchbox", { name: "Search providers…", exact: true });
       const localCard = page.locator('[data-models-catalog-provider="local-extra"]');
       const remoteCard = page.locator('[data-models-catalog-provider="openrouter"]');
       await localCard.getByText("Detected", { exact: true }).waitFor();
       expect(await remoteCard.isVisible()).toBe(false);
+      expect(await search.getAttribute("placeholder")).toBe("Search providers…");
       await expect
         .poll(() => search.evaluate((input) => input === document.activeElement))
         .toBe(true);
