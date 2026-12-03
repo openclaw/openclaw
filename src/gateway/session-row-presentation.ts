@@ -46,7 +46,7 @@ import {
   prepareSessionRowSharing,
   type SessionRowReadView,
 } from "./session-row-prepared-read.js";
-import type * as records from "./session-row-projection-record.js";
+import * as records from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
   prepareSessionRowPublicationView,
@@ -147,6 +147,27 @@ export function shareSidebarSessionRows(
   return shared;
 }
 
+/** Only physical ancestors of a live candidate can acquire its activity. */
+function readExecutionAncestorIds(
+  projection: SessionRowProjection,
+  candidates: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const pending = projection
+    .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
+    .filter((row) => isSubagentSessionKey(row.key));
+  const ancestors = new Set<string>();
+  for (const child of pending) {
+    for (const parent of projection.readLinkedWorkParents(child)) {
+      const id = records.identity(parent);
+      if (!ancestors.has(id)) {
+        ancestors.add(id);
+        pending.push(parent);
+      }
+    }
+  }
+  return ancestors;
+}
+
 /** Sharing decisions remain recipient-local; only their identical presented results are reused. */
 export function prepareSessionRowPublication(
   projection: SessionRowProjection,
@@ -183,10 +204,7 @@ export function prepareSessionRowPublication(
           recipient,
           runStates,
           subagentRuns,
-          (candidates) =>
-            projection
-              .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
-              .some((row) => isSubagentSessionKey(row.key)),
+          (candidates) => readExecutionAncestorIds(projection, candidates),
         ));
       },
     };
@@ -221,7 +239,7 @@ export function prepareProjectedSessionPresentation(
   recipient = prepareSessionRowRecipient(projection, client),
   sharedActiveRuns?: ActiveRunStates,
   subagentRuns = recipient.rowContext.subagentRuns.atTime(now),
-  hasStoredSubagentCandidate?: (identities: ReadonlySet<string>) => boolean,
+  readExecutionAncestors?: (identities: ReadonlySet<string>) => ReadonlySet<string>,
 ) {
   let activeRuns = sharedActiveRuns;
   const { cfg, policyConfig, rowContext, presentFastMode, publicationState, sharing } = recipient;
@@ -290,24 +308,24 @@ export function prepareProjectedSessionPresentation(
   let executingCandidates: ReadonlySet<string> | undefined;
   const executionCandidates = () =>
     (executingCandidates ??= projectRun?.candidateSessionIdsOrKeys?.());
-  let possibleChildExecution: boolean | undefined;
-  const mayHaveChildExecution = () => {
-    if (possibleChildExecution !== undefined) {
-      return possibleChildExecution;
-    }
+  const isExecutionCandidate = (row: { key: string; entry: { sessionId: string } }) => {
     const candidates = executionCandidates();
-    if (!candidates) {
-      return (possibleChildExecution = projectRun !== undefined);
+    return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId);
+  };
+  let executionAncestors: ReadonlySet<string> | undefined;
+  const mayHaveChildExecution = (
+    record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
+  ) => {
+    const candidates = executionCandidates();
+    if (!projectRun || candidates?.size === 0) {
+      return false;
     }
-    for (const key of candidates) {
-      if (isSubagentSessionKey(key)) {
-        return (possibleChildExecution = true);
-      }
+    // Callers supplying only an exact projector cannot disprove a candidate.
+    if (!candidates || !readExecutionAncestors) {
+      return true;
     }
-    // A native operation can be indexed by session ID only. Resolve just the
-    // live identities before doing any work on unrelated historical families.
-    return (possibleChildExecution =
-      candidates.size > 0 && (hasStoredSubagentCandidate?.(candidates) ?? true));
+    executionAncestors ??= readExecutionAncestors(candidates);
+    return executionAncestors.has(records.identity(record));
   };
   const childExecution = (link: {
     key: string;
@@ -315,12 +333,7 @@ export function prepareProjectedSessionPresentation(
     agentId?: string;
     storePath?: string;
   }) => {
-    const candidates = executionCandidates();
-    if (
-      !projectRun ||
-      !isSubagentSessionKey(link.key) ||
-      (candidates && !candidates.has(link.key) && !candidates.has(link.entry.sessionId))
-    ) {
+    if (!projectRun || !isSubagentSessionKey(link.key) || !isExecutionCandidate(link)) {
       return undefined;
     }
     return projectRun({
@@ -346,7 +359,7 @@ export function prepareProjectedSessionPresentation(
           now,
           entryFilter ? canReadLinkedEntry : undefined,
           publishedLinks,
-          mayHaveChildExecution() ? activeChild : undefined,
+          mayHaveChildExecution(record) ? activeChild : undefined,
         )
       : undefined;
     return {
@@ -518,7 +531,7 @@ export function prepareProjectedSessionPresentation(
     if (!temporal.directActive && !childActivity.hasDirectlyWorkingChild) {
       const aggregate = temporal.fields.hasActiveSubagentRun || childActivity.hasActiveSubagentRun;
       const links = record.materialized.source.childLinks;
-      const physical = !aggregate && Boolean(links?.length) && mayHaveChildExecution();
+      const physical = !aggregate && Boolean(links?.length) && mayHaveChildExecution(record);
       if ((entryFilter && aggregate) || physical) {
         const admitted = excludedChildKeys?.size
           ? links?.filter((link) => !excludedChildKeys.has(link.key))
@@ -730,6 +743,9 @@ export function prepareProjectedSessionPresentation(
     canReadLinkedEntry: entryFilter ? canReadLinkedEntry : undefined,
     subagentDescendants,
     active,
+    activeCandidate(record: Parameters<typeof active>[0]) {
+      return isExecutionCandidate(record) ? active(record) : undefined;
+    },
     sharing,
     target,
     present(captured: records.MaterializedRow, options = DEFAULT_PRESENTATION_OPTIONS) {

@@ -90,6 +90,7 @@ function fixture(
   list: (params: Record<string, unknown>) => SessionsListResult | Promise<SessionsListResult>,
   readHistory: (params: Record<string, unknown>) => unknown,
   readNative: (params: Record<string, unknown>) => unknown = () => ({ session: null }),
+  resolveReference?: (params: Record<string, unknown>) => unknown,
 ) {
   const subscriptions = new Set<string>();
   const released = createDeferred();
@@ -108,6 +109,7 @@ function fixture(
     "sessions.abort": () => ({ aborted: true }),
     "sessions.list": list,
     "sessions.describe": readNative,
+    ...(resolveReference ? { "sessions.resolve": resolveReference } : {}),
     "chat.history": readHistory,
   };
   const request = vi.fn((method: string, params?: unknown): unknown => {
@@ -476,6 +478,15 @@ describe("Subagents panel data ownership", () => {
         force: true,
       });
       await started.promise;
+      if (change === "successor") {
+        const deletion = vi
+          .spyOn(f.sessions, "deletionState")
+          .mockImplementation((key, _agent, id) =>
+            key === selected.key && (!id || id === selected.sessionId) ? "confirmed" : undefined,
+          );
+        onTestFinished(() => deletion.mockRestore());
+        expect(f.data.confirmedDetailDeletion(selected.key)).toBe(false);
+      }
       expect(f.data.hasCompleteRoster).toBe(false);
       expect(f.data.detailAbsent(selected.key)).toBe(false);
       const descriptor =
@@ -491,13 +502,7 @@ describe("Subagents panel data ownership", () => {
       await f.when(() => f.changed.mock.calls.length > published);
       expect(f.data.detailAbsent(selected.key)).toBe(change !== "successor");
       if (change === "successor") {
-        const deletion = vi
-          .spyOn(f.sessions, "deletionState")
-          .mockImplementation((_key, _agent, sessionId) =>
-            sessionId === selected.sessionId ? "confirmed" : undefined,
-          );
         expect(f.data.confirmedDetailDeletion(selected.key)).toBe(false);
-        deletion.mockRestore();
       }
     },
   );
@@ -681,6 +686,100 @@ describe("Subagents panel data ownership", () => {
       expect(reads).toBe(2);
       expect(f.data.hasCompleteRoster).toBe(false);
       expect(histories()).toBe(previousHistories);
+    },
+  );
+
+  it("confirms hidden exact-read failures through scoped discovery while retaining inconclusive detail", async () => {
+    const selected = child("private", { childOwnerSessionKeys: [parentKey] });
+    let accessible = true;
+    const resolveReference = vi.fn(() =>
+      accessible ? { ok: true, key: selected.key, agentId: selected.agentId } : { ok: false },
+    );
+    const f = fixture(
+      ({ subagentView }) =>
+        subagentView === "finished"
+          ? page([child("held")], { hasMore: true, nextOffset: 1, totalCount: 22 })
+          : page([]),
+      () => history(selected),
+      ({ key }) => {
+        if (key === selected.key) {
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "Session request rejected",
+          });
+        }
+        return { session: null };
+      },
+      resolveReference,
+    );
+    await ready(f);
+    f.data.inspect(selected.key, selected.agentId);
+    await vi.waitFor(() =>
+      expect(resolveReference).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reference: { key: selected.key },
+          agentId: selected.agentId,
+          allowMissing: true,
+        }),
+      ),
+    );
+    expect(f.data.detailAbsent(selected.key)).toBe(false);
+    accessible = false;
+    f.connection.publishEvent("sessions.changed", {
+      sessionKey: selected.key,
+      agentId: selected.agentId,
+      reason: "owner",
+      ts: Date.now(),
+    });
+    await vi.waitFor(() => expect(f.data.detailAbsent(selected.key)).toBe(true));
+  });
+
+  it.each(["foreign root", "cycle"])(
+    "follows an off-page coordinator and rechecks a move to a %s",
+    async (move) => {
+      const coordinator = child("unlisted-coordinator");
+      const selected = runningChild("unlisted-worker", {
+        childOwnerSessionKeys: [coordinator.key],
+      });
+      let root = parentKey;
+      const owners: string[] = [];
+      const f = fixture(
+        ({ subagentView }) =>
+          subagentView === "finished"
+            ? page([child("held")], { hasMore: true, nextOffset: 1, totalCount: 22 })
+            : page([]),
+        () => history(selected),
+        ({ key }) => {
+          if (key === selected.key) {
+            return { session: selected };
+          }
+          if (key === coordinator.key) {
+            owners.push(key);
+            return { session: { ...coordinator, childOwnerSessionKeys: [root] } };
+          }
+          return { session: null };
+        },
+      );
+      await ready(f);
+      f.data.sync({
+        sessionKey: parentKey,
+        agentId: "main",
+        presented: true,
+        includeDescendants: true,
+      });
+      f.data.inspect(selected.key, selected.agentId);
+      await vi.waitFor(() => expect(owners).toHaveLength(1));
+      expect(f.data.detailAbsent(selected.key)).toBe(false);
+      root = move === "cycle" ? selected.key : otherParentKey;
+      f.connection.publishEvent("sessions.changed", {
+        sessionKey: coordinator.key,
+        agentId: coordinator.agentId,
+        reason: "patch",
+        ts: Date.now(),
+      });
+      await vi.waitFor(() => expect(f.data.detailAbsent(selected.key)).toBe(true));
+      expect(f.data.hasCompleteRoster).toBe(false);
+      expect(owners).toHaveLength(2);
     },
   );
 
@@ -1383,6 +1482,44 @@ describe("Subagents panel data ownership", () => {
     expect(view(f)?.activity).toBeUndefined();
     expect(f.changed).toHaveBeenCalledOnce();
   });
+});
+
+it("a restored prefix joins a smaller pending first read and gets one covering page", async () => {
+  const rows = Array.from({ length: 35 }, (_, i) => child(`shared-${i}`));
+  const gate = createDeferred();
+  const started = createDeferred();
+  const limits: number[] = [];
+  const f = fixture(
+    async ({ limit }) => {
+      const count = Number(limit);
+      limits.push(count);
+      if (limits.length === 1) {
+        started.resolve();
+        await gate.promise;
+      }
+      return page(rows.slice(0, count), {
+        totalCount: rows.length,
+        hasMore: count < rows.length,
+        nextOffset: count,
+      });
+    },
+    () => ({}),
+  );
+  const query = { ...childSessionListQuery(parentKey, 10), subagentView: "finished" as const };
+  const first = f.sessions.observeList(query, () => {});
+  const firstRead = first.refresh();
+  await started.promise;
+  const restored = f.sessions.observeList(query, () => {});
+  onTestFinished(() => {
+    gate.resolve();
+    restored.dispose();
+    first.dispose();
+  });
+  const covering = restored.refresh({ minimumRows: 20 });
+  gate.resolve();
+  await Promise.all([firstRead, covering]);
+  expect(limits).toEqual([10, 20]);
+  expect(f.sessions.listSnapshot(query).result?.sessions).toHaveLength(20);
 });
 
 it("restores requested page depth across hiding on the same session and connection", async () => {
