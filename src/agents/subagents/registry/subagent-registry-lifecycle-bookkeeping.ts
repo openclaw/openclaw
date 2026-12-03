@@ -80,7 +80,7 @@ export async function completeCleanupBookkeeping(
       });
     };
     // The admitted tails report their own failures after bookkeeping has committed.
-    if (!cleanupParams.preserveTranscript) {
+    if (!cleanupParams.preserveTranscript && !entry.completion?.preserveTranscript) {
       runCleanupTail("session cleanup", () =>
         removeInternalSessionEffectsSession(entry.execution.transcriptTarget),
       );

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
+import { isInternalSessionEffectsKey } from "../../../config/sessions/internal-session-key.js";
 import { captureSessionWatcherStorePaths } from "../../../config/sessions/session-store-path.js";
 import {
   getAgentEventLifecycleGeneration,
@@ -352,7 +353,13 @@ function planTerminalCompletion(
   },
 ) {
   const params = context.options;
-  if (isCompletionHeldByYield(currentEntry, completeParams)) {
+  if (
+    isCompletionHeldByYield(currentEntry, completeParams) ||
+    // A crash without a worker-confirmed result cannot replace an operator Stop.
+    (completeParams.restartResult === "unconfirmed" &&
+      (currentEntry.killIntent !== undefined ||
+        currentEntry.endedReason === SUBAGENT_ENDED_REASON_KILLED))
+  ) {
     return undefined;
   }
   const entry = structuredClone(currentEntry);
@@ -540,6 +547,14 @@ function planTerminalCompletion(
   }
 
   const completion = ensureCompletionState(entry);
+  const transcriptKey = entry.execution.transcriptTarget?.sessionKey;
+  if (
+    completeParams.restartResult &&
+    transcriptKey &&
+    !isInternalSessionEffectsKey(transcriptKey)
+  ) {
+    completion.preserveTranscript = true;
+  }
   if (completeParams.completionSnapshot) {
     completion.resultText = completeParams.completionSnapshot.resultText;
     completion.capturedAt = completeParams.completionSnapshot.capturedAt;

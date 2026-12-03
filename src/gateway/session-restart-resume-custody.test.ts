@@ -1,10 +1,12 @@
 import { expect, it, vi } from "vitest";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { settleRestartInterruptedSubagentRun } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import { observeRootWork } from "../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -30,7 +32,7 @@ type WokenAs = { profileId?: string; scopes?: readonly string[] };
 
 /** Restores one owed child after a restart and returns the authority its woken parent turn had. */
 async function deliverOwedNoticeAfterRestart(params: {
-  state: "completed" | "interrupted";
+  state: "completed" | "interrupted" | "saved-final";
   createdActor?: InternalSessionEntry["createdActor"];
   requesterOperatorSource?: QueuedOperatorRecoverySource;
   context: GatewayRequestContext;
@@ -49,9 +51,27 @@ async function deliverOwedNoticeAfterRestart(params: {
     ...(params.createdActor ? { createdActor: params.createdActor } : {}),
   };
   replaceSessionEntrySync({ ...target, sessionKey }, entry);
+  const childKey = "agent:main:subagent:finished-child";
+  const childTarget = { ...target, sessionKey: childKey, sessionId: "child-transcript" };
+  const finalAt = Math.floor(performance.timeOrigin) - 1_000;
+  if (state === "saved-final") {
+    replaceSessionEntrySync(childTarget, { sessionId: childTarget.sessionId, updatedAt: finalAt });
+    const transcript = await SessionManager.openAsync(childTarget);
+    await transcript.appendMessageAsync({
+      ...makeAgentAssistantMessage({
+        content: [{ type: "text", text: "Recovered saved child answer" }],
+        stopReason: "stop",
+        timestamp: finalAt,
+      }),
+      __openclaw: { runId: "owed-completion", runTerminal: true },
+    });
+  }
   const child = createSubagentRunRecord({
     runId: "owed-completion",
-    childSessionKey: "agent:main:subagent:finished-child",
+    childSessionKey: childKey,
+    ...(state === "saved-final"
+      ? { execution: { status: "running" as const, transcriptTarget: childTarget } }
+      : {}),
     requesterSessionKey: sessionKey,
     requesterAgentId: "main",
     requesterStorePath: target.storePath,
@@ -103,10 +123,13 @@ async function deliverOwedNoticeAfterRestart(params: {
             profileId: client?.internal?.operatorRunAuthority?.profileId,
             scopes: client?.connect.scopes,
           };
-          if (notice.outcome?.status !== "error") {
+          if (state === "saved-final") {
+            received.push(notice.outcome?.status ?? "missing outcome");
+          } else if (notice.outcome?.status !== "error") {
             throw new Error("Missing interrupted outcome");
+          } else {
+            received.push(notice.outcome.error!);
           }
-          received.push(notice.outcome.error!);
           return "delivered";
         },
       },
@@ -124,7 +147,6 @@ async function deliverOwedNoticeAfterRestart(params: {
           runId: child.runId,
           entry: subagentRuns.get(child.runId)!,
           complete: controller.completeSubagentRun,
-          now: Date.now(),
         });
       } finally {
         await drain();
@@ -133,9 +155,18 @@ async function deliverOwedNoticeAfterRestart(params: {
     expect(await settle()).toBe(false);
     await recover();
     await settle();
-    expect(received).toEqual([
-      "The Gateway stopped before this subagent finished. Its run did not survive the restart; inspect its saved work before retrying.",
-    ]);
+    expect(await settle()).toBe(false);
+    if (state === "saved-final") {
+      expect(received).toEqual(["ok"]);
+      expect(subagentRuns.get(child.runId)?.completion?.terminalReply).toEqual({
+        disposition: "visible",
+        text: "Recovered saved child answer",
+      });
+    } else {
+      expect(received).toEqual([
+        "The Gateway stopped before this subagent finished. Its run did not survive the restart; inspect its saved work before retrying.",
+      ]);
+    }
     expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
     return wokenAs;
   } finally {
@@ -146,6 +177,7 @@ async function deliverOwedNoticeAfterRestart(params: {
 it.each([
   { state: "completed", requester: "profile" },
   { state: "interrupted", requester: "profile" },
+  { state: "saved-final", requester: "profile" },
   { state: "interrupted", requester: "unattributed" },
 ] as const)(
   "delivers a restored $state child's owed notice after its legacy $requester requester settled",
@@ -160,7 +192,7 @@ it.each([
           ? { createdActor: { type: "human", source: "profile", id: person.id } }
           : {}),
       });
-      if (state === "interrupted") {
+      if (state !== "completed") {
         // A row without a saved requester uses the session principal, else the System write
         // baseline, never admin.
         expect(wokenAs).toMatchObject(
