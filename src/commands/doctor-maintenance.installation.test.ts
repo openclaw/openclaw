@@ -188,6 +188,7 @@ async function runInstallationCase(params: {
   tokenRecovery?: "success" | "writer-unavailable" | "no-consent";
   revoked?: "unchanged" | "restored" | "unclassified";
   initiallyStopped?: boolean;
+  activeUpdateBeforeAdmission?: boolean;
   nativePolicy?:
     | "disabled-before"
     | "disabled-during"
@@ -529,6 +530,9 @@ async function runInstallationCase(params: {
       const authWorkerOpen = pairedDeviceDatabasePath
         ? vi.spyOn(sqliteWorkerStores, "openSharedStateSqliteWorkerStore")
         : undefined;
+      const activeUpdate = params.activeUpdateBeforeAdmission
+        ? createUpdateRun({ trigger: "cli", origin: { driver: readUpdateRunDriver() } })
+        : undefined;
       const admission = beginDoctorMaintenance({
         root: mocks.activeRoot,
         options: {
@@ -539,6 +543,12 @@ async function runInstallationCase(params: {
         },
         runtime,
       });
+      if (activeUpdate) {
+        await expect(admission).rejects.toThrow(activeUpdate.runId);
+        expect(events).toEqual([]);
+        expect(running).toBe(false);
+        return;
+      }
       if (pairedDeviceDatabasePath && authWorkerOpen) {
         const openedAuthWorkers = () =>
           authWorkerOpen.mock.settledResults.flatMap((result) =>
@@ -818,6 +828,7 @@ it.each<InstallationCase>([
   { platform: "linux", tokenRecovery: "writer-unavailable", installFails: false },
   { platform: "linux", tokenRecovery: "no-consent", installFails: false },
   { platform: "linux", initiallyStopped: true },
+  { platform: "linux", initiallyStopped: true, activeUpdateBeforeAdmission: true },
   { platform: "linux", definitionRepairBlocked: true },
   { platform: "linux", restorationInspectionFailure: "unknown-runtime" },
   { platform: "linux", inspectionScenario: "slow-admission" },

@@ -466,7 +466,8 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         }
         assertDoctorMaintenanceInspection(inspection, env);
         serviceUpdateVerdict = inspection.serviceUpdateVerdict;
-        if (inspection.serviceUpdateVerdict?.kind !== "absent" && inspection.offline !== true) {
+        // Package replacement runs after the managed service stops, outside the service lock.
+        if (inspection.serviceUpdateVerdict?.kind !== "absent") {
           assertAuthority(() => {
             const admitted = resolveDoctorUpdateAdmission(env);
             // Storage guards can run inside a transaction; receipts belong to service admission.
