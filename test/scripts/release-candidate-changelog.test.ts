@@ -8,6 +8,7 @@ import {
   validateCandidateChangelog,
 } from "../../scripts/lib/release-candidate-changelog.mts";
 import { validateStableCarry } from "../../scripts/lib/release-stable-carry.mts";
+import { loadPublicationReleaseNotes } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureGit } from "./release-publish.test-support.js";
 
@@ -130,6 +131,28 @@ describe("candidate publication changelog scope", () => {
     expect(() => publish(mixed)).toThrow("non-version changes: package.json");
     f.writeSelected(clean, clean, false, mixed);
     publish(f.commit());
+  });
+
+  it("uses pinned tooling notes only when the record covers the exact frozen candidate", () => {
+    const f = createFixture();
+    f.write("src/product.ts", "export const enabled = true;");
+    const candidate = f.commit();
+    const input = {
+      rootDir: f.root,
+      repository: "example/project",
+      tag: "v" + version,
+      targetSha: candidate,
+      toolingRoot: f.root,
+    };
+    expect(() => checkFinalReleaseNotes(input)).toThrow("do not cover the final code");
+    f.writeSelected(clean + " Refreshed notes.", clean, false, candidate);
+    expect(() => checkFinalReleaseNotes(input)).toThrow("do not cover the final code");
+    f.commit();
+    expect(() => checkFinalReleaseNotes(input)).not.toThrow();
+    expect(loadPublicationReleaseNotes(input).section).toContain("Refreshed notes.");
+    expect(loadPublicationReleaseNotes({ ...input, toolingRoot: undefined }).section).not.toContain(
+      "Refreshed notes.",
+    );
   });
 
   it.each([true, false])("ignores archived bot credits with split=%s", (split) => {
