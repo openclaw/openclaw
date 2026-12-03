@@ -185,6 +185,111 @@ function messageFields(body: string) {
   return { body, bodyForAgent: body, rawBody: body, commandBody: body };
 }
 
+it.each([
+  {
+    name: "a Format-menu hyperlink",
+    text: "Please inspect Moon Jelly Manual.",
+    formattedText: "Please inspect <https://example.invalid/moon-jelly|Moon Jelly Manual>.",
+    expectedRaw: "Please inspect Moon Jelly Manual.",
+    expectedAgent:
+      "Please inspect Moon Jelly Manual.\n\n<https://example.invalid/moon-jelly|Moon Jelly Manual>",
+  },
+  {
+    name: "hyperlinks after removing the app mention",
+    text: "@App compare Manual and Manual",
+    argumentText: " compare Manual and Manual ",
+    formattedText:
+      "<users/app> compare <https://example.invalid/first|Manual> and <https://example.invalid/second|Manual>",
+    expectedRaw: "compare Manual and Manual",
+    expectedAgent:
+      "compare Manual and Manual\n\n<https://example.invalid/first|Manual>\n<https://example.invalid/second|Manual>",
+  },
+  {
+    name: "hyperlink metadata without changing command arguments",
+    text: "@App /compact consult Moon Jelly Manual",
+    argumentText: " /compact consult Moon Jelly Manual ",
+    formattedText:
+      "<users/app> /compact consult <https://example.invalid/moon-jelly|Moon Jelly Manual>",
+    expectedRaw: "/compact consult Moon Jelly Manual",
+    expectedAgent:
+      "/compact consult Moon Jelly Manual\n\n<https://example.invalid/moon-jelly|Moon Jelly Manual>",
+  },
+  {
+    name: "plain text without formattedText",
+    text: "  ordinary text  ",
+    expectedRaw: "ordinary text",
+    expectedAgent: "ordinary text",
+  },
+  {
+    name: "mention-stripped text without hyperlinks",
+    text: "@App hello",
+    argumentText: " hello ",
+    formattedText: "<users/app> *hello*",
+    expectedRaw: "hello",
+    expectedAgent: "hello",
+  },
+  {
+    name: "a plain URL with native auto-link formatting",
+    text: "See https://example.invalid/moon-jelly",
+    formattedText: "See <https://example.invalid/moon-jelly>",
+    expectedRaw: "See https://example.invalid/moon-jelly",
+    expectedAgent: "See https://example.invalid/moon-jelly",
+  },
+  {
+    name: "link markup already present in the selected text",
+    text: "See <https://example.invalid/moon-jelly|Manual>",
+    formattedText: "See <https://example.invalid/moon-jelly|Manual>",
+    expectedRaw: "See <https://example.invalid/moon-jelly|Manual>",
+    expectedAgent: "See <https://example.invalid/moon-jelly|Manual>",
+  },
+])("preserves inbound text for $name", async (fixture) => {
+  const { buildContext, dispatch, runTurn } = createHarness();
+  const message = {
+    name: "spaces/fixture/messages/links",
+    sender: { name: "users/fixture", type: "HUMAN" },
+    text: fixture.text,
+    argumentText: fixture.argumentText,
+    formattedText: fixture.formattedText,
+  };
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/fixture", spaceType: "DIRECT_MESSAGE" },
+    message,
+  });
+
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      message: {
+        body: fixture.expectedAgent,
+        bodyForAgent: fixture.expectedAgent,
+        rawBody: fixture.expectedRaw,
+        commandBody: fixture.expectedRaw,
+      },
+    }),
+  );
+  expect(readGoogleChatTestIngest(runTurn)).toMatchObject({
+    rawText: fixture.expectedRaw,
+    textForAgent: fixture.expectedAgent,
+    textForCommands: fixture.expectedRaw,
+  });
+  expect(accessMocks.applyGoogleChatInboundAccessPolicy).toHaveBeenCalledWith(
+    expect.objectContaining({ rawBody: fixture.expectedRaw }),
+  );
+});
+
+it("keeps an explicitly empty argumentText from becoming a turn via formattedText", async () => {
+  const { dispatch, runTurn } = createHarness();
+  const message = {
+    name: "spaces/fixture/messages/empty",
+    sender: { name: "users/fixture", type: "HUMAN" },
+    text: "@App",
+    argumentText: "",
+    formattedText: "<users/app>",
+  };
+  await dispatch({ type: "MESSAGE", space: { name: "spaces/fixture", type: "DM" }, message });
+  expect(runTurn).not.toHaveBeenCalled();
+});
+
 it("suppresses bot loops before creating typing messages", async () => {
   const eventTimeMs = Date.parse("2026-03-22T00:00:00.000Z");
   const accountId = `bot-loop-typing-${eventTimeMs}`;

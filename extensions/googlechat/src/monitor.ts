@@ -230,12 +230,19 @@ async function processGoogleChatEvent(
     ? space.displayName || `space:${spaceId}`
     : senderName || `user:${senderId}`;
   const timestampMs = resolveGoogleChatTimestampMs(event.eventTime);
+  // Format-menu links can have only their label in text/argumentText. Preserve their
+  // destinations for the agent without changing mention-stripped command input.
+  const formattedLinks = (
+    message.formattedText?.match(/<(?:https?:\/\/|mailto:)[^<>\s|]+\|[^<>]+>/gi) ?? []
+  ).filter((link) => !rawBody.includes(link));
+  const bodyForAgent =
+    formattedLinks.length > 0 ? `${rawBody}\n\n${formattedLinks.join("\n")}` : rawBody;
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg: config, route });
   const body = buildEnvelope({
     channel: "Google Chat",
     from: fromLabel,
     timestamp: timestampMs,
-    body: rawBody,
+    body: bodyForAgent,
   });
 
   const replyThreadName = isGroup ? message.thread?.name : undefined;
@@ -272,7 +279,7 @@ async function processGoogleChatEvent(
     },
     message: {
       body,
-      bodyForAgent: rawBody,
+      bodyForAgent,
       rawBody,
       commandBody: rawBody,
     },
@@ -372,7 +379,7 @@ async function processGoogleChatEvent(
           id: message.name ?? spaceId,
           timestamp: timestampMs,
           rawText: rawBody,
-          textForAgent: rawBody,
+          textForAgent: bodyForAgent,
           textForCommands: rawBody,
           raw: message,
         }),
