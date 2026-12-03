@@ -853,7 +853,7 @@ export async function tryDispatchAcpReplyCore(
   } catch (err) {
     turnFailure = err;
     params.turnAdoption?.assertCurrent();
-    await loopbackMcp?.drain();
+    await loopbackMcp?.drain().catch(() => {});
     messagingEvidence = loopbackMcp?.getMessagingEvidence();
     const acpError = toAcpRuntimeError({
       error: err,

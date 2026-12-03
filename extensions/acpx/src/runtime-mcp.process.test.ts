@@ -399,6 +399,7 @@ it("keeps a newer overlapping oneshot MCP registration when the older handle clo
       ],
     };
     const older = await runtime.ensureSession(target);
+    await runtime.prepareFreshSession(target);
     const newer = await runtime.ensureSession({
       ...target,
       mcpServers: [{ ...target.mcpServers[0], env: [{ name: "OWNER", value: "newer" }] }],
@@ -427,5 +428,35 @@ it("cleans up its MCP registration when ensureSession fails", async () => {
     await expect(runtime.ensureSession(target)).rejects.toThrow();
     const registrations = Reflect.get(runtime, "sessionMcpServersByKey") as Map<string, unknown>;
     expect(registrations.has("session-mcp-launch-failure")).toBe(false);
+  });
+});
+
+it("keeps an older handle MCP registration when an overlapping ensureSession fails", async () => {
+  await withProcessRuntime("acpx-session-mcp-overlap-failure", async ({ runtime }) => {
+    const live = await runtime.ensureSession({
+      ...fixtureSession("session-mcp-overlap-failure", "oneshot"),
+      agentId: "main",
+      mcpServers: mcpServers("main", "session-mcp-overlap-failure"),
+    });
+    await expect(
+      runtime.ensureSession({
+        ...fixtureSession("session-mcp-overlap-failure", "oneshot"),
+        agentId: "main",
+        agentCommand: ["missing-acp-executable-openclaw-test"],
+        mcpServers: [
+          {
+            name: "user-server",
+            command: process.execPath,
+            args: ["-e", "process.exit(0)"],
+            env: [{ name: "OWNER", value: "failed-overlap" }],
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+    const result = await promptJson(runtime, live, "live after failed overlap", "live-overlap");
+    expect(result.mcpServers).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "user-server" })]),
+    );
+    await runtime.close({ handle: live, reason: "live handle complete" });
   });
 });

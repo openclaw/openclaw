@@ -386,9 +386,12 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   >();
   private readonly sessionMcpServersByKey = new Map<
     string,
-    { owner: symbol; servers: readonly AcpRuntimeMcpServer[] }
+    Map<symbol, readonly AcpRuntimeMcpServer[]>
   >();
-  private readonly sessionMcpRegistrationOwners = new WeakMap<object, symbol>();
+  private readonly sessionMcpRegistrationOwners = new WeakMap<
+    object,
+    { key: string; owner: symbol; servers: readonly AcpRuntimeMcpServer[] }
+  >();
   private readonly probe: AcpxRuntimeProbe;
   private readonly pluginToolsMcpBridgeEnabled: boolean;
   private readonly openclawToolsMcpBridgeEnabled: boolean;
@@ -462,7 +465,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             const injectedServers = this.mcpHttpBridgeEnabled
               ? (this.sessionMcpServersScope.getStore() ??
                 (target?.sessionKey
-                  ? this.sessionMcpServersByKey.get(target.sessionKey)?.servers
+                  ? [...(this.sessionMcpServersByKey.get(target.sessionKey)?.values() ?? [])].at(-1)
                   : undefined))
               : undefined;
             if (injectedServers?.length) {
@@ -1025,15 +1028,18 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const bridgeSessionKey =
       resolveBridgeSession(logicalInput)?.sessionKey ?? logicalInput.sessionKey;
     const registrationOwner = Symbol("acpx-session-mcp-registration");
+    const registeredServers = logicalInput.mcpServers ?? [];
     if (bridgeSessionKey) {
-      this.sessionMcpServersByKey.set(bridgeSessionKey, {
-        owner: registrationOwner,
-        servers: logicalInput.mcpServers ?? [],
-      });
+      let entries = this.sessionMcpServersByKey.get(bridgeSessionKey);
+      if (!entries) {
+        entries = new Map();
+        this.sessionMcpServersByKey.set(bridgeSessionKey, entries);
+      }
+      entries.set(registrationOwner, registeredServers);
     }
     let handle: OpenClawRuntimeHandle;
     try {
-      handle = await this.sessionMcpServersScope.run(logicalInput.mcpServers ?? [], () =>
+      handle = await this.sessionMcpServersScope.run(registeredServers, () =>
         this.runWithLaunchLease({
           agent: restoredInput.agent,
           sessionKey: ensureInput.sessionKey,
@@ -1056,11 +1062,12 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         }),
       );
     } catch (error) {
-      if (
-        bridgeSessionKey &&
-        this.sessionMcpServersByKey.get(bridgeSessionKey)?.owner === registrationOwner
-      ) {
-        this.sessionMcpServersByKey.delete(bridgeSessionKey);
+      if (bridgeSessionKey) {
+        const entries = this.sessionMcpServersByKey.get(bridgeSessionKey);
+        entries?.delete(registrationOwner);
+        if (entries && entries.size === 0) {
+          this.sessionMcpServersByKey.delete(bridgeSessionKey);
+        }
       }
       throw error;
     }
@@ -1070,7 +1077,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       ...(appliedModel ? { appliedModel } : {}),
       ...(dropInheritedCodexMax ? { appliedThinking: { kind: "dropped" as const } } : {}),
     };
-    this.sessionMcpRegistrationOwners.set(ownedHandle, registrationOwner);
+    if (bridgeSessionKey) {
+      this.sessionMcpRegistrationOwners.set(ownedHandle, {
+        key: bridgeSessionKey,
+        owner: registrationOwner,
+        servers: registeredServers,
+      });
+    }
     return ownedHandle;
   }
 
@@ -1107,26 +1120,29 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const turnPromise = this.runWithOperationSnapshot(input.handle, (snapshot) => {
       const { command, generation } = snapshot;
       const delegate = this.resolveDelegateForOperationSnapshot(input.handle, snapshot);
+      const registration = this.sessionMcpRegistrationOwners.get(input.handle);
       return this.sessionScope.run(resolveBridgeSession(input.handle), () =>
-        acpxOperationScope.run({ generation }, () =>
-          withTurnDiagnostics(command, async () => {
-            const release = this.generationRegistry.retainGenerationOperation(
-              generation,
-              snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource,
-            );
-            try {
-              const turn = delegate.startTurn({
-                ...toAcpxResourceInput(input),
-                // OpenClaw owns deadlines; ACPX must not complete partial output.
-                timeoutMs: 0,
-              });
-              void turn.result.then(release, release);
-              return { command, turn };
-            } catch (error) {
-              release();
-              throw error;
-            }
-          }),
+        this.sessionMcpServersScope.run(registration ? registration.servers : undefined, () =>
+          acpxOperationScope.run({ generation }, () =>
+            withTurnDiagnostics(command, async () => {
+              const release = this.generationRegistry.retainGenerationOperation(
+                generation,
+                snapshot.record?.acpxRecordId ?? input.handle.acpxRecordId ?? generation.resource,
+              );
+              try {
+                const turn = delegate.startTurn({
+                  ...toAcpxResourceInput(input),
+                  // OpenClaw owns deadlines; ACPX must not complete partial output.
+                  timeoutMs: 0,
+                });
+                void turn.result.then(release, release);
+                return { command, turn };
+              } catch (error) {
+                release();
+                throw error;
+              }
+            }),
+          ),
         ),
       );
     });
@@ -1379,14 +1395,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         } finally {
           await cleanup();
         }
-        const bridgeSessionKey =
-          resolveBridgeSession(input.handle)?.sessionKey ?? input.handle.sessionKey;
-        const registrationOwner = this.sessionMcpRegistrationOwners.get(input.handle);
-        if (
-          registrationOwner &&
-          this.sessionMcpServersByKey.get(bridgeSessionKey)?.owner === registrationOwner
-        ) {
-          this.sessionMcpServersByKey.delete(bridgeSessionKey);
+        const registration = this.sessionMcpRegistrationOwners.get(input.handle);
+        if (registration) {
+          const entries = this.sessionMcpServersByKey.get(registration.key);
+          entries?.delete(registration.owner);
+          if (entries && entries.size === 0) {
+            this.sessionMcpServersByKey.delete(registration.key);
+          }
         }
         // Oneshot sessions can share the logical key without sharing physical
         // records. Closing one handle cannot retire another record's live lane.

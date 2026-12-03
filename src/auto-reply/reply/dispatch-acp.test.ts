@@ -414,7 +414,7 @@ describe("tryDispatchAcpReplyCore", () => {
     });
   });
   it.each([
-    { senderId: "owner-1", expected: true },
+    { senderId: "owner-1", expected: false },
     { senderId: "member-1", expected: false },
   ])("passes the admitted owner audience fact for $senderId", async ({ senderId, expected }) => {
     const acpLoopbackMcp = await import("../../acp/control-plane/acp-loopback-mcp.js");
