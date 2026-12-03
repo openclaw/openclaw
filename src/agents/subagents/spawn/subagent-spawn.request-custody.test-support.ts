@@ -77,7 +77,11 @@ export function registerRequestCustodySpawnCases(options: RequestCustodySpawnCas
         expect(subagentRuns.get(childRunId)?.execution.status).toBe("queued");
         expect(owners.every((owner) => !owner.signal.aborted)).toBe(true);
         const stopped = requireLastRespondCall(await stop("request-owner"));
-        expect(stopped.slice(0, 2)).toEqual([true, { ok: true, aborted: true, runIds: [] }]);
+        // The original request's run ended; Stop cancels its retained commands and names it.
+        expect(stopped.slice(0, 2)).toEqual([
+          true,
+          { ok: true, aborted: true, runIds: [original.runId] },
+        ]);
         expect(subagentRuns.get(childRunId)).toMatchObject({
           requesterTurnRunId: parentRunId,
           execution: { status: "terminal" },
