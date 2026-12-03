@@ -304,9 +304,6 @@ async function candidateInputs(ctx: ReleaseContext): Promise<Map<string, string>
   if (options.pluginSdkApiAcknowledgement) {
     args.push("--plugin-sdk-api-acknowledgement", options.pluginSdkApiAcknowledgement);
   }
-  if (options.pickFollowUpAcknowledgement) {
-    args.push("--pick-follow-up-acknowledgement", options.pickFollowUpAcknowledgement);
-  }
   const result = await ctx.run("pnpm", args, { allowFailure: true });
   if (result.exitCode !== 0) {
     const output = `${result.stdout}\n${result.stderr}`;
@@ -314,15 +311,9 @@ async function candidateInputs(ctx: ReleaseContext): Promise<Map<string, string>
       /(?:--plugin-sdk-api-acknowledgement\s+|Plugin SDK API[^\n]*?\b)([a-f0-9]{8})\b/iu.exec(
         output,
       )?.[1];
-    const pickFollowUps = /--pick-follow-up-acknowledgement\s+([a-f0-9]{8})\b/u.exec(output)?.[1];
     throw new ReleaseRefusal(
       `Candidate validation failed:\n${output.trim().split("\n").slice(-20).join("\n")}`,
-      [
-        ctx.resume("publish", [
-          ...(digest ? ["--plugin-sdk-api-acknowledgement", digest] : []),
-          ...(pickFollowUps ? ["--pick-follow-up-acknowledgement", pickFollowUps] : []),
-        ]),
-      ],
+      [ctx.resume("publish", digest ? ["--plugin-sdk-api-acknowledgement", digest] : [])],
     );
   }
   const synthetic = {

@@ -141,7 +141,6 @@ export type ReleaseOptions = {
   confirmCutSha?: string;
   toolingSha?: string;
   pluginSdkApiAcknowledgement?: string;
-  pickFollowUpAcknowledgement?: string;
   macosPreflightRunId?: string;
   macosValidateRunId?: string;
 };
@@ -267,7 +266,6 @@ export function resumeCommand(
     ["confirm-cut-sha", options.confirmCutSha],
     ["tooling-sha", options.toolingSha],
     ["plugin-sdk-api-acknowledgement", options.pluginSdkApiAcknowledgement],
-    ["pick-follow-up-acknowledgement", options.pickFollowUpAcknowledgement],
     ["macos-preflight-run-id", phase === "macos" ? options.macosPreflightRunId : undefined],
     ["macos-validate-run-id", phase === "macos" ? options.macosValidateRunId : undefined],
   ];

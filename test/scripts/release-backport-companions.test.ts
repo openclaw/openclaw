@@ -143,38 +143,43 @@ describe("release-backport-companions", () => {
     });
   });
 
-  it("reports main commits that name a pick after it was picked until the release line names them", () => {
+  it("keeps mentions advisory and reopens only the affected companion decision", () => {
     const repo = fixture();
-    const at = (second: number, args: string[]) =>
-      execFileSync("git", args, {
-        cwd: repo.root,
-        encoding: "utf8",
-        env: { ...process.env, GIT_COMMITTER_DATE: `2026-01-01T00:00:${second}Z` },
-      });
-    const empty = (second: number, message: string) => {
-      at(second, ["commit", "-q", "--allow-empty", "-m", message]);
-      return git(repo.root, ["rev-parse", "HEAD"]);
-    };
+    const file = "scripts/prometheus-ipc-producer.mjs";
+    git(repo.root, ["switch", "-qc", "line", repo.baseline]);
+    git(repo.root, ["cherry-pick", "-x", repo.selected]);
     git(repo.root, ["switch", "-q", "main"]);
-    empty(10, `test: cover ${repo.selected.slice(0, 12)} before it is picked`);
-    git(repo.root, ["switch", "-q", "-c", "line", repo.baseline]);
-    at(20, ["cherry-pick", "-x", repo.selected]);
-    const pick = git(repo.root, ["rev-parse", "HEAD"]);
-    git(repo.root, ["switch", "-q", "main"]);
-    const undo = empty(30, `fix: end the producer\n\nUndo of ${repo.selected.slice(0, 8)}.`);
-    const followUps = () => {
+    const reference = commit(repo.root, `test: compare against ${repo.selected}`, {
+      proof: "comparison",
+    });
+    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
+      [file]: "corrected\n",
+    });
+    const guard = commit(repo.root, "guard the caller", { caller: "guarded" });
+    const status = (sha: string) => {
       const result = audit(repo.root, { candidate: "line", "scan-end": "main" });
       expect(result.status, result.stderr).toBe(0);
-      return JSON.parse(result.stdout);
+      return JSON.parse(result.stdout).followUps.find((row: { sha: string }) => row.sha === sha)
+        ?.disposition;
     };
-
-    expect(followUps()).toMatchObject({
-      digest: expect.stringMatching(/^[a-f0-9]{8}$/u),
-      followUps: [{ sha: undo, subject: "fix: end the producer", source: repo.selected, pick }],
-    });
     git(repo.root, ["switch", "-q", "line"]);
-    empty(40, `chore: leave ${undo.slice(0, 12)} out, the producer stays`);
-    expect(followUps()).toMatchObject({ digest: "", followUps: [] });
+    commit(repo.root, `chore: compared with ${correction}`, { notes: "freeze" });
+    expect(status(reference)).toBe("lead");
+    expect(status(correction)).toBe("missing");
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${correction} not-applicable producer disabled on this line\nBackport-companion: ${repo.selected} ${guard} missing caller still unguarded`,
+      { notes: "decision" },
+    );
+    commit(repo.root, "refresh release notes", { notes: "final" });
+    expect(status(correction)).toBe("not-applicable");
+    commit(repo.root, "enable producer", { [file]: "selected\nenabled\n" });
+    expect(status(correction)).toBe("missing");
+    commit(repo.root, "adapt producer repair", { [file]: "corrected\n" });
+    expect(status(correction)).toBe("present-equivalent");
+    expect(status(guard)).toBe("missing");
+    commit(repo.root, "protect release caller", { caller: "guarded" });
+    expect(status(guard)).toBe("present-equivalent");
   });
 
   it("rejects a selected commit already included in the pinned baseline", () => {

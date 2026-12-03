@@ -60,7 +60,6 @@ import {
   isPluginSdkApiAcknowledgement,
   validatePluginSdkApiReleaseEvidence,
 } from "./plugin-sdk-api-release-evidence.mjs";
-import { findPickFollowUps, formatPickFollowUps } from "./release-backport-companions.mjs";
 import { runReleasePublishPreflight } from "./release-publish-preflight.mts";
 import { runReleaseToolingGh, verifyReleaseToolingIdentity } from "./release-tooling-identity.mjs";
 import { formatShippedBaselineExclusions } from "./render-github-release-notes.mts";
@@ -183,8 +182,6 @@ Options:
   --npm-preflight-run <id>            Must match the selected Full Release Validation run.
   --plugin-sdk-api-acknowledgement <digest>
                                       8-character digest from the Plugin SDK API diff report.
-  --pick-follow-up-acknowledgement <digest>
-                                      8-character digest of the reviewed main follow-ups to picked commits.
   --windows-node-tag <tag>            Optional exact Windows Node tag for postpublish asset promotion.
   --skip-dispatch                    Require an admitted Full Release Validation run.
   --skip-local-generated-check        Do not run local generated release baseline checks.
@@ -247,7 +244,6 @@ export function parseArgs(argv: string[]) {
     fullReleaseRunId: "",
     npmPreflightRunId: "",
     pluginSdkApiAcknowledgement: "",
-    pickFollowUpAcknowledgement: "",
     windowsNodeTag: "",
     windowsNodeInstallerDigests: "",
     outputDir: "",
@@ -269,7 +265,6 @@ export function parseArgs(argv: string[]) {
           ["--full-release-run", "fullReleaseRunId"],
           ["--npm-preflight-run", "npmPreflightRunId"],
           ["--plugin-sdk-api-acknowledgement", "pluginSdkApiAcknowledgement"],
-          ["--pick-follow-up-acknowledgement", "pickFollowUpAcknowledgement"],
           ["--windows-node-tag", "windowsNodeTag"],
           ["--telegram-provider-mode", "telegramProviderMode"],
           ["--provider", "provider"],
@@ -2253,20 +2248,6 @@ async function main() {
   run("git", ["fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"], {
     capture: true,
   });
-  // Each pick was audited when it was made; main may have undone or repaired it since.
-  const pickFollowUps = findPickFollowUps({
-    candidate: targetSha,
-    scanEnd: "refs/remotes/origin/main",
-  });
-  if (pickFollowUps.digest && pickFollowUps.digest !== options.pickFollowUpAcknowledgement) {
-    const reason = `${formatPickFollowUps(pickFollowUps)}\nPick each one that this release needs, or name it with its reason in a release commit message. Acknowledge the rest with their digest.`;
-    if (!options.tag.includes("-beta.")) {
-      throw formatRequiredCandidateFlagsFailure([
-        { flag: "--pick-follow-up-acknowledgement", value: pickFollowUps.digest, reason },
-      ]);
-    }
-    console.log(reason);
-  }
   const fullValidationEvidence = await authenticateFullReleaseValidationEvidence({
     run: fullRun,
     manifest: fullManifest,

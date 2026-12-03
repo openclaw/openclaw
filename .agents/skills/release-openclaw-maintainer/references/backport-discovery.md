@@ -198,10 +198,18 @@ pnpm release:backport-companions -- \
   --scan-end <pinned-main-sha>
 ```
 
-`pnpm release:candidate` runs the same scan against refreshed `origin/main` and
-stops a stable tag on each listed commit until it is picked, named with its
-reason in a release commit message, or acknowledged by the printed digest. A
-beta prerelease only prints the list.
+Publication preflight runs this scan for the checklist and direct recovery or
+fast-track. SHA and source PR references are leads, including comparisons and
+forward-ports. Stable stops only on a missing correction; beta reports it.
+The scan can prove a named repair removes picked lines the candidate still
+contains. Inspect other leads in the existing companion audit.
+
+When recording a reviewed ledger decision in the release commit body, use
+`Backport-companion: <source-sha> <correction-sha> <disposition> <reason>`
+with full SHAs and evidence for `carried` (selected and applied),
+`present-equivalent`, `missing`, or `not-applicable`. A bare mention is not a
+decision. The same row carries forward across unrelated commits; changes to
+the pick or correction's files reopen it. A new correction needs its own evidence.
 
 Read callers and sibling consumers too. For an IPC-readiness consumer, check
 that the baseline's fixture producer emits the expected receipt and preserves
