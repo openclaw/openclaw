@@ -121,10 +121,11 @@ suite.define(() => {
         };
         const pageKeys = async () => (await sidebarState()).keys;
         const settledResearchRevision = async () => (await sidebarState()).revision;
-        // The list-level Load more sessions control belongs to the flat list.
-        await page.addInitScript(() =>
-          localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
-        );
+        // This tests manual paging after refresh, not the flat footer’s automatic scroll read.
+        await page.addInitScript(() => {
+          localStorage.setItem("openclaw:sidebar:sessions:grouping", "none");
+          localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "people");
+        });
         await page.goto(`${suite.server.baseUrl}chat`);
         await filter("Archived");
         for (const target of targets) {
