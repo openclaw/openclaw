@@ -368,6 +368,32 @@ describe("MCP HTTP work ownership", () => {
     expect(adminDispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("cancels accepted tool work before draining the listener", async () => {
+    const started = createDeferred();
+    const cancelled = createDeferred();
+    const release = createDeferred();
+    execute.mockImplementationOnce((_id, _args, signal: AbortSignal) => {
+      signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+      started.resolve();
+      return Promise.race([cancelled.promise, release.promise]).then(() => completed);
+    });
+    await ensureMcpLoopbackServer();
+    const request = callTool();
+    let close: Promise<void> | undefined;
+    try {
+      await started.promise;
+      close = closeMcpLoopbackServer();
+      const deadline = AbortSignal.timeout(1_000);
+      const timedOut = new Promise<boolean>((resolve) => {
+        deadline.addEventListener("abort", () => resolve(true), { once: true });
+      });
+      expect(await Promise.race([cancelled.promise.then(() => false), timedOut])).toBe(false);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([request, close]);
+    }
+  });
+
   it("joins accepted tool cleanup without closing a replacement listener", async () => {
     const releaseCleanup = createDeferred();
     const cleanupStarted = createDeferred();
