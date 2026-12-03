@@ -5,6 +5,7 @@ import { buildBaseHints } from "../../src/config/schema.hints.js";
 import { PUBLIC_SESSION_COPY } from "../../src/shared/public-session-copy.ts";
 import { configHintTranslationKey } from "../../ui/src/i18n/lib/config-hint-translation.ts";
 import { registerAboutEnglish } from "../../ui/src/i18n/locales/en-about.ts";
+import { registerAccessEnglish } from "../../ui/src/i18n/locales/en-access.ts";
 import { registerActivityEnglish } from "../../ui/src/i18n/locales/en-activity.ts";
 import { registerAgentCreationEnglish } from "../../ui/src/i18n/locales/en-agent-creation.ts";
 import { registerAgentsHomeEnglish } from "../../ui/src/i18n/locales/en-agents-home.ts";
@@ -230,6 +231,7 @@ const sourceFiles = [
   "en-new-session-setup.ts",
   "en-openclaw-id.ts",
   "en-openclaw-id-dialogs.ts",
+  "en-access.ts",
   "en-plugin-consent.ts",
   "en-plugin-management.ts",
   "en-portals.ts",
@@ -791,6 +793,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerNewSessionSetupEnglish.catalog,
     registerOpenClawIdEnglish.catalog,
     registerOpenClawIdDialogsEnglish.catalog,
+    registerAccessEnglish.catalog,
     registerPluginConsentEnglish.catalog,
     registerPluginManagementEnglish.catalog,
     registerPortalsEnglish.catalog,

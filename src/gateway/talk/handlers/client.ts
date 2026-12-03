@@ -69,6 +69,7 @@ import { formatForLog } from "../../ws-log.js";
 import { prepareTalkAgentConsultTranscript } from "../agent-consult-transcript.js";
 import { prepareTalkClientControlAuthority } from "../client-agent-consult.js";
 import {
+  assertTalkClientVoiceConsultSupported,
   closeTalkClientGatewayControlSession,
   sendTalkClientGatewayControlSpeech,
 } from "../client-gateway-control.js";
@@ -297,7 +298,9 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             { agentId, sessionKey: params.sessionKey, voiceSessionId },
             physicalSource,
           );
-          if (origin === "relay" && (!relaySessionId || !connId)) {
+          if (origin === "client") {
+            assertTalkClientVoiceConsultSupported(voiceSessionId);
+          } else if (!relaySessionId || !connId) {
             throw new Error(
               "relay-owned voice sessions require relaySessionId and connection ownership",
             );
