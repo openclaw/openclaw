@@ -36,10 +36,6 @@ const refusalCauses = {
     why: "Your role on this Gateway does not allow it.",
     nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
   },
-  "model-not-in-role": {
-    why: "Your role on this Gateway does not allow the model this conversation uses.",
-    nextStep: "Ask a Gateway admin to add a model this agent can use to your role.",
-  },
   "owner-only": {
     why: "It needs the Gateway owner's authority, and this turn does not run with it.",
     nextStep: "Ask the Gateway owner to do it.",

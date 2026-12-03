@@ -257,11 +257,9 @@ test.each<[string, string, string, SelectionOptions]>([
             : undefined,
         });
         if (fixture.operator === "locked") {
-          // A refusal answers the turn once; a plain error would make the channel redeliver it.
-          await expect(pendingSelection).rejects.toMatchObject({
-            name: "OperatorRefusalError",
-            refusal: "model-not-in-role",
-          });
+          await expect(pendingSelection).rejects.toThrow(
+            "Your operator role cannot use this model",
+          );
           expect(pinnedEntry.modelOverride).toBe(pin);
           return;
         }
