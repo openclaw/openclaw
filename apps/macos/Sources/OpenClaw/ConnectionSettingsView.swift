@@ -117,7 +117,6 @@ struct ConnectionSettingsView: View {
                         .font(.headline)
                     self.statusSubtitle
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -209,16 +208,15 @@ struct ConnectionSettingsView: View {
     @ViewBuilder
     private var statusSubtitle: some View {
         if self.protectedTokenFailure != nil {
-            if let readiness = self.additionalReadinessFailure { Text(readiness) }
+            if let readiness = self.additionalReadinessFailure { Text(readiness).foregroundStyle(.secondary) }
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 Text(String(localized: "OpenClaw can't connect because this app can't read its saved sign-in details."))
-                Link(ControlChannel.tokenHelpTitle, destination: ControlChannel.tokenHelpURL)
-                    .buttonStyle(.link)
+                    .foregroundStyle(.secondary)
+                StatusHelpLink(title: Text(ControlChannel.tokenHelpTitle), destination: ControlChannel.tokenHelpURL)
                     .fixedSize()
-                    .environment(\.openURL, AppActivation.shared.openURLAction)
             }
         } else {
-            Text(self.connectionStatusSubtitle)
+            Text(self.connectionStatusSubtitle).foregroundStyle(.secondary)
         }
     }
 
