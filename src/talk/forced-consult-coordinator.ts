@@ -45,16 +45,6 @@ type RealtimeVoiceForcedConsultNativeMatch<TContext = unknown> =
       handle: RealtimeVoiceForcedConsultHandle<TContext>;
     };
 
-type RealtimeVoiceForcedConsultNativeRecordOptions<TContext> = {
-  /**
-   * Forced consult the caller scheduled for the utterance this native call answers. While it
-   * still waits for its delay, a call whose wording matches no consult rides along with it
-   * instead of running a second consult for the same utterance; the forced consult starts
-   * right away. Once it has started, the call is an ordinary native consult.
-   */
-  sameUtterance?: RealtimeVoiceForcedConsultHandle<TContext>;
-};
-
 type RealtimeVoiceForcedConsultNativeRecentOptions = {
   /** Treat native calls without readable questions as recent generic consults. */
   allowUnknownQuestion?: boolean;
@@ -68,9 +58,6 @@ export type RealtimeVoiceForcedConsultCoordinator<TContext = unknown> = ReturnTy
 type StoredForcedConsult<TContext> = {
   handle: RealtimeVoiceForcedConsultHandle<TContext>;
   nativeCallIds: Set<string>;
-  /** Native calls riding along on caller evidence rather than on matching wording. */
-  ridingCallIds: Set<string>;
-  run?: (handle: RealtimeVoiceForcedConsultHandle<TContext>) => void;
   questions: string[];
   pending: boolean;
   started: boolean;
@@ -176,39 +163,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
 
   const getStored = (handle: RealtimeVoiceForcedConsultHandle<TContext>) => state.get(handle.id);
 
-  // The riding call is neither remembered as wording nor recorded as a recent native consult:
-  // the consult stays the person's own utterance, and a later transcript that happens to match
-  // the model's wording still gets its own consult.
-  const rideAlong = (
-    nativeCallId: string,
-    question: string | undefined,
-    sameUtterance: RealtimeVoiceForcedConsultHandle<TContext> | undefined,
-  ) => {
-    const riding = [...state.values()].find((candidate) =>
-      candidate.ridingCallIds.has(nativeCallId),
-    );
-    if (riding) {
-      // A replayed call stays with the consult it already rides.
-      return riding;
-    }
-    const stored = sameUtterance && getStored(sameUtterance);
-    // Only a consult that still waits for its delay takes a rider.
-    if (!stored || stored.handle !== sameUtterance || !stored.timer || findMatching(question)) {
-      return undefined;
-    }
-    stored.nativeCallIds.add(nativeCallId);
-    stored.ridingCallIds.add(nativeCallId);
-    // The model reached for the consult itself, so start the scheduled one now.
-    stored.run?.(stored.handle);
-    if (stored.started && state.get(stored.handle.id) === stored) {
-      return stored;
-    }
-    // The consult did not start: its timer stays armed and the call is an ordinary native consult.
-    stored.nativeCallIds.delete(nativeCallId);
-    stored.ridingCallIds.delete(nativeCallId);
-    return undefined;
-  };
-
   return {
     prepare(question: string, prepareOptions?: { context?: TContext; id?: string }) {
       const trimmed = question.trim();
@@ -231,7 +185,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       state.set(handle.id, {
         handle,
         nativeCallIds: new Set(),
-        ridingCallIds: new Set(),
         questions: [trimmed],
         pending: true,
         started: false,
@@ -250,7 +203,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       if (!stored || !stored.pending || stored.timer) {
         return;
       }
-      stored.run = run;
       stored.timer = setTimer(
         () => {
           stored.timer = undefined;
@@ -295,17 +247,8 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
     recordNativeConsult(
       args: unknown,
       nativeCallId?: string,
-      recordOptions: RealtimeVoiceForcedConsultNativeRecordOptions<TContext> = {},
     ): RealtimeVoiceForcedConsultNativeMatch<TContext> {
       const question = readRealtimeVoiceConsultQuestion(args);
-      const riding = nativeCallId
-        ? rideAlong(nativeCallId, question, recordOptions.sameUtterance)
-        : undefined;
-      if (riding) {
-        return riding.cancelled || riding.delivered
-          ? { kind: "already_delivered", question, handle: riding.handle }
-          : { kind: "in_flight", question, handle: riding.handle };
-      }
       recordRecentNativeConsult(question);
       // Native calls win over scheduled forced calls when they match a pending
       // question; the pending timer is cleared and the handle remains for dedupe.
@@ -366,25 +309,6 @@ export function createRealtimeVoiceForcedConsultCoordinator<TContext = unknown>(
       stopPending(stored);
       stored.cancelled = true;
       scheduleCleanup(stored);
-    },
-    /**
-     * Detach a riding native call the provider cancelled. Returns false for any other call,
-     * whose cancellation cancels its consult as before.
-     */
-    releaseRidingNativeCall(
-      handle: RealtimeVoiceForcedConsultHandle<TContext>,
-      nativeCallId: string,
-    ): boolean {
-      const stored = getStored(handle);
-      if (!stored?.ridingCallIds.delete(nativeCallId)) {
-        return false;
-      }
-      stored.nativeCallIds.delete(nativeCallId);
-      return true;
-    },
-    /** Whether a native call rides this consult, so the model already waits for its result. */
-    hasRidingNativeCall(handle: RealtimeVoiceForcedConsultHandle<TContext>): boolean {
-      return (getStored(handle)?.ridingCallIds.size ?? 0) > 0;
     },
     isCancelled(handle: RealtimeVoiceForcedConsultHandle<TContext>) {
       return getStored(handle)?.cancelled === true;

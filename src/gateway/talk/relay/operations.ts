@@ -453,18 +453,6 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   ) {
     return undefined;
   }
-  if (
-    forcedConsult &&
-    session.harness.forcedConsults.releaseRidingNativeCall(forcedConsult, providerCallId)
-  ) {
-    // The consult belongs to the person's utterance and keeps running; only the model's own
-    // call is gone, so the result is spoken through the forced-consult prompt instead.
-    session.toolCalls.markAgentCompleted([mappedRelayCallId]);
-    session.toolCalls.markProviderCompleted([providerCallId]);
-    session.providerToolCallIds.delete(mappedRelayCallId);
-    session.relayToolCallIdsByProviderId.delete(providerCallId);
-    return undefined;
-  }
   if (forcedConsult) {
     session.harness.forcedConsults.markCancelled(forcedConsult);
     if (!session.toolCalls.markCancelled([relayCallId], ensureRelayTurn(session))) {

@@ -12,7 +12,6 @@ import type {
   ClientVoiceSessionWriter,
 } from "../../../talk/client-voice-session-source.js";
 import type { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
-import type { RealtimeVoiceForcedConsultHandle } from "../../../talk/forced-consult-coordinator.js";
 import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
 import type {
   RealtimeVoiceAudioClearReason,
@@ -309,8 +308,6 @@ export type RelaySession = {
   // Keep a forced terminal result open while late matching native ids join it.
   // Delivery/cancellation closes the state only after every current id accepts.
   forcedTerminalProviderResults: Map<string, ForcedTerminalProviderResult>;
-  // Forced consult of the latest final user transcript; forgotten when the person speaks again.
-  utteranceForcedConsult?: RealtimeVoiceForcedConsultHandle;
   // Turn cancellation invalidates async acceptance callbacks from the prior turn.
   toolResultEpoch: number;
   voiceConfig?: OpenClawConfig;
@@ -564,7 +561,6 @@ export function resetTalkRealtimeRelayContinuity(
   session.pendingWorkingToolResults.clear();
   session.forcedTerminalProviderResults.clear();
   session.harness.forcedConsults.clear();
-  session.utteranceForcedConsult = undefined;
   // Reconnecting resets provider audio/tool state, not accepted agent work.
   retireRelayAgentRuns(session);
   const turnId = session.harness.talk.activeTurnId;

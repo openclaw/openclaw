@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
 const CONSULT = "openclaw_agent_consult";
+const ANSWER = "It starts at 3.";
 const CONSULT_TOOL: RealtimeVoiceTool = {
   type: "function",
   name: CONSULT,
@@ -68,7 +69,7 @@ async function connectBridge(model = "gemini-3.8-live") {
         .map(([event]) => event.itemId),
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
-    final: (callId: string) => void bridge.submitToolResult(callId, { text: "It starts at 3." }),
+    final: (callId: string, text = ANSWER) => void bridge.submitToolResult(callId, { text }),
   };
 }
 type Results = Awaited<ReturnType<typeof connectBridge>>;
@@ -78,6 +79,25 @@ function sent(): unknown[] {
     const { id, scheduling, willContinue } = params.functionResponses[0];
     return [id, scheduling, willContinue];
   });
+}
+/** Call id, scheduling and text of every answer sent, in order: who got which answer. */
+function answers(): unknown[] {
+  return sendToolResponse.mock.calls
+    .map(([params]) => params.functionResponses[0])
+    .filter((response) => response.willContinue !== true)
+    .map((response) => [response.id, response.scheduling, response.response.text]);
+}
+/** The transport drops and resumes, but is not set up yet: results wait for `setupComplete`. */
+async function dropTransport(): Promise<void> {
+  receive({ sessionResumptionUpdate: { resumable: true, newHandle: "resume-1" } });
+  connect.mockImplementationOnce(async ({ callbacks }: LiveConnectParameters) => {
+    callbacks.onopen?.();
+    return { close: vi.fn(), sendClientContent: vi.fn(), sendToolResponse };
+  });
+  connect.mock.calls
+    .at(-1)?.[0]
+    .callbacks.onclose?.(new CloseEvent("close", { code: 1011, reason: "temporary" }));
+  await vi.advanceTimersByTimeAsync(250);
 }
 
 afterEach(() => {
@@ -129,6 +149,9 @@ describe("Google Live repeated consult call", () => {
     results.working("first");
 
     expect(sent().slice(INTERIMS.length)).toEqual(INTERIMS);
+    for (const [params] of sendToolResponse.mock.calls) {
+      expect(params.functionResponses[0].response).toEqual({ status: "working" });
+    }
   });
 
   it.each([
@@ -186,6 +209,34 @@ describe("Google Live repeated consult call", () => {
     expect(results.started()).toEqual(["first", "second"]);
   });
 
+  it("runs a consult of its own when two identical consults are already working", async () => {
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    callConsult("second", ASKED);
+    results.working("first");
+    results.working("second");
+    callConsult("third", ASKED);
+
+    expect(results.started()).toEqual(["first", "second", "third"]);
+  });
+
+  it("runs a consult of its own after an interruption whose transcript only follows the call", async () => {
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    receive({ serverContent: { interrupted: true } });
+    callConsult("second", ASKED);
+    receive({ serverContent: { inputTranscription: { text: ASKED } } });
+    results.final("first", "Three.");
+    results.final("second", "Four by now.");
+
+    expect(results.started()).toEqual(["first", "second"]);
+    expect(answers()).toEqual([
+      ["first", "WHEN_IDLE", "Three."],
+      ["second", "WHEN_IDLE", "Four by now."],
+    ]);
+  });
+
   it("answers the first call even when the repeat can no longer be reached", async () => {
     const results = await connectRepeated();
     sendToolResponse.mockImplementationOnce(() => undefined);
@@ -210,58 +261,127 @@ describe("Google Live repeated consult call", () => {
     ["both calls", ["first", "repeated"], ["first"], []],
   ] as const)(
     "keeps the consult until no call is left when the provider cancels %s",
-    async (_case, cancelledIds, cancelledConsults, answers) => {
+    async (_case, cancelledIds, cancelledConsults, expected) => {
       const results = await connectRepeated();
 
       receive({ toolCallCancellation: { ids: [...cancelledIds] } });
-      if (answers.length > 0) {
+      if (expected.length > 0) {
         results.final("first");
       }
 
       // The host is told about the call it knows, never about the repeat.
       expect(results.cancelled()).toEqual(cancelledConsults);
-      expect(sent()).toEqual([...INTERIMS, ...answers]);
+      expect(sent()).toEqual([...INTERIMS, ...expected]);
     },
   );
 
   it.each([
-    ["the first call", ["first"], ["first"], [["repeated", "WHEN_IDLE", undefined]]],
-    ["the repeat", ["repeated"], [], [["first", "WHEN_IDLE", undefined]]],
+    ["the first call", ["first"], [], [["repeated", "WHEN_IDLE", ANSWER]]],
+    ["the repeat", ["repeated"], [], [["first", "WHEN_IDLE", ANSWER]]],
     ["both calls", ["first", "repeated"], ["first"], []],
     [
       "no call",
       [],
       [],
       [
-        ["first", "WHEN_IDLE", undefined],
-        ["repeated", "WHEN_IDLE", undefined],
+        ["first", "WHEN_IDLE", ANSWER],
+        ["repeated", "SILENT", ANSWER],
       ],
     ],
   ] as const)(
-    "keeps an answer that waits for a reconnect speakable when the provider cancels %s",
-    async (_case, cancelledIds, cancelledConsults, answers) => {
+    "asks one remaining call to speak an answer that waited for a reconnect when the provider cancels %s",
+    async (_case, cancelledIds, cancelledConsults, expected) => {
       vi.useFakeTimers();
       const results = await connectRepeated();
-      receive({ sessionResumptionUpdate: { resumable: true, newHandle: "resume-1" } });
-      // The resumed transport opens but is not set up yet, so the answer waits in the queue.
-      connect.mockImplementationOnce(async ({ callbacks }: LiveConnectParameters) => {
-        callbacks.onopen?.();
-        return { close: vi.fn(), sendClientContent: vi.fn(), sendToolResponse };
-      });
-      connect.mock.calls
-        .at(-1)?.[0]
-        .callbacks.onclose?.(new CloseEvent("close", { code: 1011, reason: "temporary" }));
-      await vi.advanceTimersByTimeAsync(250);
+      await dropTransport();
       results.final("first");
+      // The host is done with the call: a late result must not follow the answer.
+      results.working("first");
 
       receive({ toolCallCancellation: { ids: [...cancelledIds] } });
       receive({ setupComplete: {} });
 
-      // The host is told about the call it knows, never about the repeat.
+      // The host is told once no call is left to answer, and never about the repeat alone.
       expect(results.cancelled()).toEqual(cancelledConsults);
-      expect(sent()).toEqual([...INTERIMS, ...answers]);
+      expect(sent().slice(0, INTERIMS.length)).toEqual(INTERIMS);
+      expect(answers()).toEqual(expected);
+      expect(sent()).toHaveLength(INTERIMS.length + expected.length);
     },
   );
+
+  it("gives the repeat the answer when the reconnect queue had room for one copy and the first call is cancelled", async () => {
+    vi.useFakeTimers();
+    const results = await connectRepeated();
+    callConsult("other", "What is planned?");
+    await dropTransport();
+    // The queue holds 1,024 responses: one slot is left.
+    for (let queued = 0; queued < 1_023; queued += 1) {
+      results.working("other");
+    }
+    results.final("first");
+
+    receive({ toolCallCancellation: { ids: ["first"] } });
+    receive({ setupComplete: {} });
+
+    expect(results.cancelled()).toEqual([]);
+    expect(answers()).toEqual([["repeated", "WHEN_IDLE", ANSWER]]);
+  });
+
+  it("sends each answer that waited for a reconnect to the calls of its own consult", async () => {
+    vi.useFakeTimers();
+    const results = await connectRepeated();
+    callConsult("other", "What is planned?");
+    results.working("other");
+    callConsult("other-repeated", "What is planned?");
+    await dropTransport();
+    results.final("other", "A release.");
+    results.final("first", "Three.");
+
+    receive({ toolCallCancellation: { ids: ["other"] } });
+    receive({ setupComplete: {} });
+
+    expect(results.cancelled()).toEqual([]);
+    expect(answers()).toEqual([
+      ["other-repeated", "WHEN_IDLE", "A release."],
+      ["first", "WHEN_IDLE", "Three."],
+      ["repeated", "SILENT", "Three."],
+    ]);
+  });
+
+  it("still sends the next waiting answer when a repeat cannot be reached after the reconnect", async () => {
+    vi.useFakeTimers();
+    const results = await connectRepeated();
+    callConsult("other", "What is planned?");
+    await dropTransport();
+    results.final("first", "Three.");
+    results.final("other", "A release.");
+    sendToolResponse.mockImplementationOnce(() => undefined);
+    failNextSend();
+    receive({ setupComplete: {} });
+
+    // The failed attempt for the repeat is listed too.
+    expect(answers()).toEqual([
+      ["first", "WHEN_IDLE", "Three."],
+      ["repeated", "SILENT", "Three."],
+      ["other", "WHEN_IDLE", "A release."],
+    ]);
+  });
+
+  it("frees the reconnect queue slot of an answer whose calls are all cancelled", async () => {
+    vi.useFakeTimers();
+    const results = await connectRepeated();
+    callConsult("other", "What is planned?");
+    await dropTransport();
+    results.final("first");
+    for (let queued = 0; queued < 1_023; queued += 1) {
+      results.working("other");
+    }
+    receive({ toolCallCancellation: { ids: ["first", "repeated"] } });
+
+    expect(() => results.final("other", "A release.")).not.toThrow();
+    receive({ setupComplete: {} });
+    expect(answers()).toEqual([["other", "WHEN_IDLE", "A release."]]);
+  });
 
   it("does not join a repeat to a call from before a reconnect without resumption", async () => {
     vi.useFakeTimers();
