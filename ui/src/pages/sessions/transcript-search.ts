@@ -17,7 +17,8 @@ export type TranscriptSearchState = {
   transcriptSearch: Promise<TranscriptSearchResult | null> | null;
   /**
    * Sessions related by meaning, excluding sessions with literal matches. Settles
-   * after the literal search and never rejects: failures produce no results.
+   * after the literal search, at most `RELATED_REVEAL_GRACE_MS` later, and never
+   * rejects: failures and late answers produce no results.
    */
   transcriptRelatedSearch: Promise<readonly RelatedSessionHit[]> | null;
 };
@@ -77,6 +78,13 @@ export function createTranscriptSearch(host: {
   };
 }
 
+/**
+ * How long the literal results wait for related sessions once they settle. Both
+ * render in one loading boundary so late related results never push the session
+ * list down; an answer that misses the window is dropped for that search.
+ */
+export const RELATED_REVEAL_GRACE_MS = 750;
+
 // The literal results own the page; related sessions are an optional tail. Any
 // semantic failure, including a Gateway without semantic search, renders nothing.
 function searchRelated(
@@ -91,7 +99,14 @@ function searchRelated(
     query,
     listOptions,
   }).catch(() => null);
-  return Promise.all([literal.catch(() => null), semantic]).then(
+  const settledLiteral = literal.catch(() => null);
+  const revealDeadline = settledLiteral.then(
+    () =>
+      new Promise<null>((resolve) => {
+        setTimeout(() => resolve(null), RELATED_REVEAL_GRACE_MS);
+      }),
+  );
+  return Promise.all([settledLiteral, Promise.race([semantic, revealDeadline])]).then(
     ([literalResult, semanticResult]) =>
       isCurrent()
         ? selectRelatedSessionHits(

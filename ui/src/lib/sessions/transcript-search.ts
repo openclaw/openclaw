@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type {
   SessionsSearchResult,
   SessionsSearchSemanticHit,
@@ -52,7 +53,19 @@ export async function searchVisibleSessionTranscripts(params: {
   });
 }
 
-/** Meaning-based recall over the same visible roster as the literal transcript search. */
+// Keyed by the connection's hello so a reconnect, which may reach an upgraded or
+// reconfigured Gateway, asks again.
+const semanticSearchUnsupported = new WeakSet<object>();
+
+function isSemanticModeRejected(error: unknown): boolean {
+  // A Gateway that predates semantic mode rejects the unknown `mode` parameter.
+  return error instanceof GatewayProtocolRequestError && error.gatewayCode === "INVALID_REQUEST";
+}
+
+/**
+ * Meaning-based recall over the same visible roster as the literal transcript search.
+ * After a `disabled` answer or a rejected `mode`, the same connection stops asking.
+ */
 export async function searchVisibleSessionsSemantic(params: {
   client: GatewayBrowserClient;
   query: string;
@@ -62,12 +75,30 @@ export async function searchVisibleSessionsSemantic(params: {
   if (params.isCurrent && !params.isCurrent()) {
     return { results: [], semanticResults: [], sessions: [] };
   }
-  return params.client.request<VisibleSessionSemanticSearchResult>("sessions.search", {
-    query: params.query,
-    limit: 25,
-    mode: "semantic",
-    scope: visibleSessionSearchScope(params.listOptions),
-  });
+  const connection = params.client.hello;
+  if (connection && semanticSearchUnsupported.has(connection)) {
+    return { results: [], semanticResults: [], semantic: "disabled", sessions: [] };
+  }
+  try {
+    const result = await params.client.request<VisibleSessionSemanticSearchResult>(
+      "sessions.search",
+      {
+        query: params.query,
+        limit: 25,
+        mode: "semantic",
+        scope: visibleSessionSearchScope(params.listOptions),
+      },
+    );
+    if (connection && result.semantic === "disabled") {
+      semanticSearchUnsupported.add(connection);
+    }
+    return result;
+  } catch (error) {
+    if (connection && isSemanticModeRejected(error)) {
+      semanticSearchUnsupported.add(connection);
+    }
+    throw error;
+  }
 }
 
 export type RelatedSessionHit = {

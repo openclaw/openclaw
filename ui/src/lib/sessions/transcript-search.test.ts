@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { SESSION_SEARCH_SCOPE } from "./session-requests.ts";
@@ -54,6 +55,74 @@ describe("searchVisibleSessionsSemantic", () => {
     });
     expect(request).not.toHaveBeenCalled();
     expect(selectRelatedSessionHits(result, new Set())).toEqual([]);
+  });
+
+  function connectedClient(request: Parameters<typeof createTestGatewayClient>[0]) {
+    const client = createTestGatewayClient(request);
+    let hello = {};
+    Object.defineProperty(client, "hello", { configurable: true, get: () => hello });
+    return {
+      client,
+      reconnect: () => {
+        hello = {};
+      },
+    };
+  }
+
+  it("stops asking a connection whose Gateway reports semantic search disabled", async () => {
+    const request = vi.fn(async () => ({ results: [], semanticResults: [], semantic: "disabled" }));
+    const { client, reconnect } = connectedClient(request);
+    const search = () =>
+      searchVisibleSessionsSemantic({
+        client,
+        query: "heating",
+        listOptions: SESSION_SEARCH_SCOPE,
+      });
+
+    await search();
+    expect(await search()).toMatchObject({ semantic: "disabled", semanticResults: [] });
+    expect(request).toHaveBeenCalledTimes(1);
+
+    reconnect();
+    await search();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops asking a Gateway that rejects the semantic mode parameter", async () => {
+    const request = vi.fn(async () => {
+      throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "invalid params" });
+    });
+    const { client } = connectedClient(request);
+    const search = () =>
+      searchVisibleSessionsSemantic({
+        client,
+        query: "heating",
+        listOptions: SESSION_SEARCH_SCOPE,
+      });
+
+    await expect(search()).rejects.toThrow("invalid params");
+    expect(await search()).toMatchObject({ semantic: "disabled" });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps asking after a transient failure", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ results: [], semanticResults: [], semantic: "unavailable" })
+      .mockRejectedValueOnce(new GatewayRequestError({ code: "UNAVAILABLE", message: "busy" }))
+      .mockResolvedValueOnce({ results: [], semanticResults: [], semantic: "ok" });
+    const { client } = connectedClient(request);
+    const search = () =>
+      searchVisibleSessionsSemantic({
+        client,
+        query: "heating",
+        listOptions: SESSION_SEARCH_SCOPE,
+      });
+
+    await search();
+    await expect(search()).rejects.toThrow("busy");
+    expect(await search()).toMatchObject({ semantic: "ok" });
+    expect(request).toHaveBeenCalledTimes(3);
   });
 });
 

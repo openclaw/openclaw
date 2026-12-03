@@ -308,10 +308,22 @@ export function createControlUiMockResponses(
       : [];
     const limit = typeof params.limit === "number" ? params.limit : 10;
     const results = hits.slice(0, limit);
-    const matchedKeys = new Set(results.map((hit) => hit.sessionKey));
+    // Semantic answers name sessions without message hits; apply the same membership.
+    const semanticResults = Array.isArray(response.semanticResults)
+      ? response.semanticResults
+          .filter(
+            (hit): hit is Record<string, unknown> & { sessionKey: string } =>
+              isRecord(hit) && typeof hit.sessionKey === "string" && rows.has(hit.sessionKey),
+          )
+          .slice(0, limit)
+      : undefined;
+    const matchedKeys = new Set(
+      [...results, ...(semanticResults ?? [])].map((hit) => hit.sessionKey),
+    );
     return {
       ...response,
       results,
+      ...(semanticResults ? { semanticResults } : {}),
       sessions: [...rows.values()].filter((row) => matchedKeys.has(row.key)),
       ...(hits.length > limit ? { truncated: true } : {}),
     };

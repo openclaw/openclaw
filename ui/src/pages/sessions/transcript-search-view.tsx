@@ -3,6 +3,7 @@ import { createDeferred } from "@solidjs/signals";
 import {
   createMemo,
   createSignal,
+  createUniqueId,
   Errored,
   For,
   isPending,
@@ -187,12 +188,10 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
           }
         >
           <TranscriptSearchContent {...props} />
+          {/* One boundary: related sessions arrive with the literal matches, never after them. */}
+          <TranscriptRelatedResults {...props} />
         </Loading>
       </Errored>
-      {/* Its own boundary: literal matches never wait for meaning-based results. */}
-      <Loading>
-        <TranscriptRelatedResults {...props} />
-      </Loading>
     </section>
   );
 }
@@ -319,15 +318,12 @@ function TranscriptRelatedResults(props: TranscriptSearchViewProps) {
   // A repeated search keeps the settled related sessions until its answer arrives.
   const related = createDeferred(() => props.transcriptRelatedSearch);
   const entries = createMemo(() => related() ?? []);
+  const headingId = createUniqueId();
   return (
     <Show when={entries().length > 0}>
-      <div
-        class="sessions-transcript-search__results"
-        role="group"
-        aria-label={t("sessionsView.transcriptSearchRelated")}
-      >
+      <div class="sessions-transcript-search__results" role="group" aria-labelledby={headingId}>
         <div class="sessions-transcript-search__summary">
-          <strong>{t("sessionsView.transcriptSearchRelated")}</strong>
+          <strong id={headingId}>{t("sessionsView.transcriptSearchRelated")}</strong>
         </div>
         <div class="sessions-transcript-search__list">
           <For each={entries()}>

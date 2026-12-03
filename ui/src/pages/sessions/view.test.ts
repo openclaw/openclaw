@@ -786,14 +786,19 @@ describe("sessions transcript related results", () => {
       (link) => link.textContent?.includes("Boiler service"),
     );
 
-  it("renders literal matches while related sessions are pending", async () => {
+  it("reveals literal matches and related sessions together", async () => {
+    const pending = createDeferred<typeof related>();
     render({
       transcriptSearchQuery: "heating",
       transcriptSearch: Promise.resolve(literal),
-      transcriptRelatedSearch: createDeferred<never>().promise,
+      transcriptRelatedSearch: pending.promise,
     });
+    await vi.waitFor(() => expect(container.textContent).toContain("Searching"));
+    // Late related sessions would push the session list down; nothing renders early.
+    expect(container.textContent).not.toContain("heating starts at six");
+    pending.resolve(related);
     await vi.waitFor(() => expect(container.textContent).toContain("heating starts at six"));
-    expect(container.textContent).not.toContain("Related by meaning");
+    expect(relatedLink()).toBeDefined();
   });
 
   it("opens a related session like its roster row", async () => {
@@ -808,7 +813,10 @@ describe("sessions transcript related results", () => {
     });
     await vi.waitFor(() => expect(relatedLink()).toBeDefined());
     const group = relatedLink()!.closest('[role="group"]');
-    expect(group?.getAttribute("aria-label")).toBe("Related by meaning");
+    const labelId = group?.getAttribute("aria-labelledby");
+    expect(labelId && container.querySelector(`[id="${labelId}"]`)?.textContent).toBe(
+      "Related by meaning",
+    );
     expect(relatedLink()!.textContent).toContain("radiator plan for winter");
     expect(relatedLink()!.getAttribute("href")).not.toContain("message=");
     // The related group follows the literal matches.

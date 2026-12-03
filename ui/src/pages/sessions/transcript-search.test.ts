@@ -3,7 +3,11 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
-import { createTranscriptSearch, type TranscriptSearchState } from "./transcript-search.ts";
+import {
+  createTranscriptSearch,
+  RELATED_REVEAL_GRACE_MS,
+  type TranscriptSearchState,
+} from "./transcript-search.ts";
 
 const row = (key: string): GatewaySessionRow => ({ key, kind: "direct", sessionId: key });
 const literalResult = (sessionKey: string) => ({
@@ -92,6 +96,24 @@ describe("transcript related sessions", () => {
     });
     semantic.resolve(semanticResult("ok", ["agent:main:related"]));
     await expect(state.transcriptRelatedSearch).resolves.toHaveLength(1);
+  });
+
+  it("drops a related answer that misses the reveal window after literal results", async () => {
+    vi.useFakeTimers();
+    try {
+      const semantic = createDeferred<unknown>();
+      const { state, search } = harness((params) =>
+        isSemantic(params) ? semantic.promise : literalResult("agent:main:literal"),
+      );
+      search.update("heating");
+      await search.run();
+      const related = state.transcriptRelatedSearch;
+      await vi.advanceTimersByTimeAsync(RELATED_REVEAL_GRACE_MS);
+      semantic.resolve(semanticResult("ok", ["agent:main:related"]));
+      await expect(related).resolves.toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
