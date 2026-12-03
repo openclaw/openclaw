@@ -917,6 +917,15 @@ final class GatewayProcessManager {
         return "Gateway listener found on port \(port) but health check failed: \(message)"
     }
 
+    private func isGatewayTokenAuthFailure(_ error: Error) -> Bool {
+        guard let detail = (error as? GatewayConnectAuthError)?.detail else { return false }
+        return detail == .authTokenMissing ||
+            detail == .authTokenMismatch ||
+            detail == .authTokenNotConfigured
+    }
+}
+
+extension GatewayProcessManager {
     private static func tokenRejectionReason(port: Int) -> String {
         """
         Gateway on port \(port) rejected auth. Set gateway.auth.token to match the running gateway \
@@ -932,15 +941,6 @@ final class GatewayProcessManager {
         return reason
     }
 
-    private func isGatewayTokenAuthFailure(_ error: Error) -> Bool {
-        guard let detail = (error as? GatewayConnectAuthError)?.detail else { return false }
-        return detail == .authTokenMissing ||
-            detail == .authTokenMismatch ||
-            detail == .authTokenNotConfigured
-    }
-}
-
-extension GatewayProcessManager {
     func gatewayReadinessContext(
         purpose: GatewayReadinessPurpose,
         port: Int,
