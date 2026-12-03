@@ -9,6 +9,7 @@ import {
   resolveDraftModelTarget,
   resolveDraftDevicePlacementUnsupportedReason,
   resolveDraftCloudRuntimeUnsupportedReason,
+  type NewSessionModelMetadata,
 } from "./model-target.ts";
 
 registerNewSessionSetupEnglish();
@@ -78,6 +79,7 @@ export function resolveHostEnvironmentChoice(
 export function environmentPlacementRuntime(control: NewSessionModelSelection) {
   return control.hostEnvironmentRuntime()?.runtime ?? control.resolveAgentRuntime();
 }
+
 export function environmentDeviceDisabledReason(control: NewSessionModelSelection) {
   return (
     control.hostEnvironmentDisabledReason() ??
@@ -92,4 +94,47 @@ export function environmentCloudDisabledReason(
     control.hostEnvironmentDisabledReason() ??
     resolveDraftCloudRuntimeUnsupportedReason(environmentPlacementRuntime(control), profile)
   );
+}
+
+/** The facts a draft's host-environment accessors need; the control owns them. */
+export type HostEnvironmentSource = {
+  metadata: NewSessionModelMetadata;
+  catalog: ModelCatalogEntry[];
+  currentModel: string;
+  runtime: ModelCatalogEntry["agentRuntime"];
+};
+
+/** The draft's host-environment facts; the control owns the catalog and selection state. */
+export function draftHostedEnvironmentsLoading(metadata: NewSessionModelMetadata) {
+  return !metadata.hasSnapshot && metadata.status !== "error";
+}
+
+export function draftHostedEnvironments(
+  metadata: NewSessionModelMetadata,
+  catalog: ModelCatalogEntry[],
+  currentModel: string,
+) {
+  return resolveHostedEnvironments(
+    catalog,
+    currentModel,
+    metadata.status === "ready" && !metadata.retired && !metadata.displayOnly,
+  );
+}
+
+export function draftHostEnvironmentRuntime(
+  metadata: NewSessionModelMetadata,
+  catalog: ModelCatalogEntry[],
+  currentModel: string,
+  runtime: ModelCatalogEntry["agentRuntime"],
+) {
+  return metadata.retired || metadata.displayOnly || !runtime?.workspaceEnvironment
+    ? undefined
+    : resolveHostEnvironmentChoice(catalog, currentModel);
+}
+
+export function draftHostEnvironmentDisabledReason(
+  runtime: ModelCatalogEntry["agentRuntime"],
+  choice: ReturnType<typeof resolveHostEnvironmentChoice>,
+) {
+  return runtime?.workspaceEnvironment && !choice ? t("newSession.hostModelRequired") : undefined;
 }

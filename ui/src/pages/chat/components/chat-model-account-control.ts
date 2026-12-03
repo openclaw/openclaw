@@ -124,6 +124,11 @@ export function renderChatModelAccountControl(
      */
     showSharedProfiles?: boolean;
     onSelectShared?: (authProfileId: string) => Promise<boolean>;
+    /**
+     * The menu opens with facts its owner may still need to load (for example the
+     * provider's shared profiles); the owner publishes them on this signal.
+     */
+    onOpen?: () => void;
     onAutomatic?: () => void;
     onManage?: () => void;
   },
@@ -245,6 +250,12 @@ export function renderChatModelAccountControl(
   const toggleAccounts = () => {
     currentInventory.open = !currentInventory.open;
     if (currentInventory.open) {
+      // The owner lands facts the menu still needs (for example the provider's shared profiles).
+      params.onOpen?.();
+      // Reopening retries an empty inventory after a failed load; loaded pages are reused.
+      if (currentInventory.accounts.length === 0 && !currentInventory.loading) {
+        void loadAccounts(currentInventory, client);
+      }
       accountPrefetch(currentInventory, client)?.();
     }
   };
