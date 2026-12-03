@@ -15,6 +15,9 @@ export const resolveBuiltInModelProfile = prepareOpenClawModelProfiles(
 
 const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
 
+/** Embedded tool presentation can use these defaults even when inference is native-owned. */
+export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
+
 /** Shared defaults for callers that resolve Tool Search without a selected model. */
 export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(
   toolSearchDefaultsSchema.parse(builtInBase.toolSearch.defaults),

@@ -1033,4 +1033,3 @@ export function scheduleGatewayRestart(opts?: {
   armPendingRestartTimer(requestedDueAt, nowMs);
   return result(Math.max(0, requestedDueAt - nowMs), false, opts?.emitHooks !== undefined);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

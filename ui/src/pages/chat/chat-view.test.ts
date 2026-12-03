@@ -3741,7 +3741,6 @@ describe("right-click Reply", () => {
     ).toEqual(["Reply", "Copy as markdown"]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("chat transcript rendering cache", () => {
   it.each(["history", "stream", "continuation"] as const)(

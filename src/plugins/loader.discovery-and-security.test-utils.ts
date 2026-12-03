@@ -1684,4 +1684,3 @@ describe("loadOpenClawPlugins", () => {
     expect(record?.status).toBe("loaded");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

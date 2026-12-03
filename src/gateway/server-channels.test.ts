@@ -2802,4 +2802,3 @@ describe("server-channels auto restart", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

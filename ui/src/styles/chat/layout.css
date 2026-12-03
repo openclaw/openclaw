@@ -3065,7 +3065,7 @@ openclaw-chat-ci-details {
 .chat-pr-mobile__group,
 .chat-sharing-options,
 .chat-sharing-mobile__group,
-.session-automation-mobile__group {
+:where(.session-automation-mobile__group) {
   border-radius: var(--radius-lg);
   background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
 }
