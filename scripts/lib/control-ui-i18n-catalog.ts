@@ -457,6 +457,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
                       "publicConfirmEnable",
                       "publicEnabled",
                       "publicDisabled",
+                      "workStopUnconfirmed",
                     ]
                   : [];
     for (const name of coldKeys) {

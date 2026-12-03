@@ -212,12 +212,17 @@ export async function stopSessionExecProcesses(
 export function captureExecRequestCancellation(
   target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
+  options?: { includeIndependentServices?: boolean },
 ) {
   const queued = peekExecRequestSystemEventEntries(target);
   const initialSessions = listExecSessionsForCancellation();
+  const sessionOwners = (session: ProcessSession) => [
+    ...(readExecRequestOwners(session) ?? []),
+    ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
+  ];
   const residualOwners = [
     ...initialSessions.flatMap((session) =>
-      !session.exited || session.finalizing ? (readExecRequestOwners(session) ?? []) : [],
+      !session.exited || session.finalizing ? sessionOwners(session) : [],
     ),
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
@@ -225,7 +230,7 @@ export function captureExecRequestCancellation(
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   const matching = (session: ProcessSession) =>
-    readExecRequestOwners(session)?.some((owner) => owners.has(owner)) === true;
+    sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);
   let cancelled = false;
   return {
@@ -270,10 +275,10 @@ export function captureExecRequestCancellation(
       // captured records even if output eviction precedes this cleanup verdict.
       const sessions = [
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
-      ].filter((session) =>
-        readExecRequestOwners(session)?.some((owner) => stoppedOwners.has(owner)),
+      ].filter((session) => sessionOwners(session).some((owner) => stoppedOwners.has(owner)));
+      const pending = sessions.map((session) =>
+        session.adopted ? session.adopted.stop().then(() => {}) : waitForExecSession(session),
       );
-      const pending = sessions.map(waitForExecSession);
       for (const owner of stoppedOwners) {
         for (const settlement of owner.pendingProcesses) {
           pending.push(settlement);

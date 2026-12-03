@@ -749,7 +749,6 @@ src/gateway/auth-policy.ts	2
 src/gateway/board-view-ticket.ts	2
 src/gateway/boot.ts	1
 src/gateway/channel-avatar-http.ts	4
-src/gateway/chat-abort-stop-work.ts	1
 src/gateway/chat-abort.ts	2
 src/gateway/chat-display-projection.core.ts	3
 src/gateway/chat-history-page-cursor.ts	2
@@ -947,7 +946,7 @@ src/gateway/server-methods/sessions-reactions.ts	2
 src/gateway/server-methods/sessions-read-by-key.ts	6
 src/gateway/server-methods/sessions-read.ts	6
 src/gateway/server-methods/sessions-rewind.ts	9
-src/gateway/server-methods/sessions-search-projected.ts	2
+src/gateway/server-methods/sessions-search-projected.ts	6
 src/gateway/server-methods/sessions-sharing-authority.ts	7
 src/gateway/server-methods/sessions-sharing.ts	14
 src/gateway/server-methods/sessions-suggestions-access.ts	6
@@ -1211,7 +1210,7 @@ src/infra/doctor-capture-reuse.ts	2
 src/infra/exec-approval-text-sanitize.ts	1
 src/infra/exec-approvals-authorization.kernel.ts	10
 src/infra/exec-approvals-cron-policy.ts	1
-src/infra/exec-request-context.ts	28
+src/infra/exec-request-context.ts	24
 src/infra/gateway-lock-recovery-postgres.ts	1
 src/infra/gateway-owner-lease.ts	1
 src/infra/install-package-dir.ts	1
