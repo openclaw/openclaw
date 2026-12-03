@@ -115,11 +115,12 @@ export async function prepareEmbeddedCompactionSession(
   const settings = settingsManager.getCompactionSettings();
   // Preparation reads the whole active window in one worker task; it gets the compaction budget.
   const readTimeoutMs = resolveCompactionTimeoutMs(params.config);
-  // Rejected-history recovery reuses the manual `/compact` preparation (minimum-tail fallback).
+  // Rejected-history recovery prepares as `/compact` does and keeps only the newest turn,
+  // because the rejected row usually sits in the configured recent tail.
   const manualPreparation = runtime.trigger === "manual" || accounting?.manualPreparation === true;
   const work = {
     itemId: runtime.diagId,
-    settings,
+    settings: accounting?.manualPreparation ? { ...settings, keepRecentTokens: 0 } : settings,
     // The SDK's explicit automatic-compaction entry point also prepares in manual mode.
     mode: "manual" as const,
     requestState:

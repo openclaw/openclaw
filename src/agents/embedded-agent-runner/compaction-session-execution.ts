@@ -546,6 +546,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                     requestFromEntryId: accountingRecorder?.requestFromEntryId,
                     pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                     requestRequiresCompaction: accountingRecorder?.requestRequiresCompaction,
+                    minimumTail: accountingRecorder?.manualPreparation,
                     onSummaryReady: () => {
                       summaryReady = true;
                     },

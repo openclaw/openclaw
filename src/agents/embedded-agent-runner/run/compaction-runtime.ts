@@ -96,7 +96,7 @@ type RecoveryCompactionRequest = {
   attempt: number;
   maxAttempts: number;
   currentTokenCount?: number;
-  /** Compact as `/compact` does (minimum tail), so a rejected earlier row cannot stay in the tail. */
+  /** Prepare as `/compact` does with its minimum tail, so a rejected earlier row is summarized. */
   manualPreparation?: true;
 };
 
