@@ -212,7 +212,6 @@ export function ModelProviders(props: ModelProvidersViewProps) {
         providers={props.catalogProviders}
         connected={connected()}
         first={first() === true}
-        agentLabel={props.credentialAgentLabel}
         disabled={
           configMutationDisabled(props) ||
           props.loginBusy ||
