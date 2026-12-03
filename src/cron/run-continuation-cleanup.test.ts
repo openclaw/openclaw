@@ -73,6 +73,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("retains a pinned continuation when it is idle", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const context = await seedContinuation();
+    const entry = loadSessionEntry(exact);
+    expect(entry).toBeDefined();
+    await upsertSessionEntryCore(exact, {
+      ...entry,
+      sessionId: "run-123",
+      updatedAt: 2,
+      pinnedAt: 0,
+    });
+    await removeCronRunContinuationSessionIfIdle(exact.sessionKey, undefined, context);
+    expect(loadSessionEntry(exact)?.pinnedAt).toBe(0);
+    expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
+  });
+});
+
 it.each(writers)("retains the alias while a $name enqueue owns admission", async ({ enqueue }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const context = await seedContinuation();
