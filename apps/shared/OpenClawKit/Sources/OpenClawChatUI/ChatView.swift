@@ -446,10 +446,7 @@ extension OpenClawChatView {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
-                ChatNativeTranscriptFooter(
-                    last: transcript.rows.last,
-                    showsWorking: self.showsWorkingIndicator,
-                    statusRoom: self.answerStatusRoom)
+                ChatNativeTranscriptFooter()
             }
             .listStyle(.plain)
             .contentMargins(.top, 6, for: .scrollContent)
@@ -734,11 +731,12 @@ extension OpenClawChatView {
             hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         ChatNativeTranscriptRows(
-            end: ChatAssistantListCell.LiveEnd(cells, runID: liveRun),
+            end: ChatAssistantListCell.LiveEnd(cells, runID: liveRun ?? self.answerStatusRoom?.run),
             spacing: ChatRowSpacing(cells, peers: inputs.peers),
             readingPosition: self.scroll.readingPosition,
             showsAvatar: self.showsAssistantAvatars,
             showsWorking: self.showsWorkingIndicator,
+            statusRoom: self.answerStatusRoom,
             hasAnswer: self.hasVisibleStreamingAssistantText,
             hasPendingTool: liveRun.flatMap { inputs.liveToolCalls[$0] }?.contains { !$0.isComplete } == true)
         { cell in

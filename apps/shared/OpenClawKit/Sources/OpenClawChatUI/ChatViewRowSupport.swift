@@ -78,25 +78,10 @@ struct ChatLiveAssistantText<Content: View>: View {
 }
 
 #if os(iOS)
-/// The finished answer keeps the space its working line occupied; an unrelated turn does not.
 struct ChatNativeTranscriptFooter: View {
-    let last: ChatTranscriptRow?
-    let showsWorking: Bool
-    let statusRoom: (run: String, height: CGFloat)?
-
     var body: some View {
-        let held: CGFloat = if !self.showsWorking, let room = self.statusRoom,
-                               case let .message(answer)? = self.last,
-                               answer.isCompletedReply, answer.workRunID == room.run
-        {
-            // The stack's gap disappears with the indicator. Its hit padding already
-            // came from the bottom margin and does not need to be held twice.
-            max(
-                0,
-                room.height + OpenClawChatView.Layout.runContentSpacing - ChatTypingIndicatorBubble.inspectionPadding)
-        } else { 0 }
         Color.clear
-            .frame(height: OpenClawChatView.Layout.messageListPaddingBottom + 1 + held)
+            .frame(height: OpenClawChatView.Layout.messageListPaddingBottom + 1)
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
@@ -109,13 +94,14 @@ struct ChatNativeTranscriptRows<Content: View>: View {
     let readingPosition: ChatReadingPosition
     let showsAvatar: Bool
     let showsWorking: Bool
+    let statusRoom: (run: String, height: CGFloat)?
     let hasAnswer: Bool
     let hasPendingTool: Bool
     @ViewBuilder let content: (ChatAssistantListCell) -> Content
 
     var body: some View {
         ForEach(self.end.history) { cell in self.row(cell) }
-        if self.end.live != nil {
+        if self.end.live != nil || self.end.settledAnswer != nil {
             let slots = self.end.slots(hasAnswer: self.hasAnswer, hasPendingTool: self.hasPendingTool)
             VStack(spacing: 0) {
                 if let activity = slots.activity {
@@ -123,9 +109,22 @@ struct ChatNativeTranscriptRows<Content: View>: View {
                 }
             }
             VStack(spacing: 0) {
-                if let tail = slots.tail { self.row(tail) }
+                if let tail = slots.tail {
+                    self.row(tail)
+                        .padding(.bottom, self.heldStatusHeight(for: tail))
+                }
             }
         }
+    }
+
+    /// Resize the answer and its reserved space together, not in two independently
+    /// self-sizing List cells. The working bubble borrowed its hit padding from the row.
+    private func heldStatusHeight(for tail: ChatAssistantListCell) -> CGFloat {
+        guard let room = self.statusRoom, tail.group.runID == room.run,
+              self.end.settledAnswer != nil || !self.showsWorking else { return 0 }
+        return max(
+            0,
+            room.height + OpenClawChatView.Layout.runContentSpacing - ChatTypingIndicatorBubble.inspectionPadding)
     }
 
     private func row(_ cell: ChatAssistantListCell, replacingWorking: Bool = false) -> some View {

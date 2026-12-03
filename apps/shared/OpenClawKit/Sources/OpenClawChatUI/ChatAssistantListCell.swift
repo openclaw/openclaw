@@ -22,6 +22,7 @@ struct ChatAssistantListCell: Identifiable {
         var history: ArraySlice<ChatAssistantListCell>
         var receipt: ChatAssistantListCell?
         var live: ChatAssistantListCell?
+        var settledAnswer: ChatAssistantListCell?
 
         /// A result replaces the working label in the same row. Words or a subsequent call
         /// get a separate row below the receipt; don't leave the old Running label there.
@@ -29,14 +30,22 @@ struct ChatAssistantListCell: Identifiable {
             hasAnswer: Bool,
             hasPendingTool: Bool) -> (activity: ChatAssistantListCell?, tail: ChatAssistantListCell?)
         {
+            if let settledAnswer { return (self.receipt, settledAnswer) }
             let needsTail = hasAnswer || (self.receipt != nil && hasPendingTool)
             return (self.receipt ?? (needsTail ? nil : self.live), needsTail ? self.live : nil)
         }
 
         init(_ cells: [ChatAssistantListCell], runID: String?) {
             self.history = cells[...]
-            guard self.history.last?.id == .live else { return }
-            self.live = self.history.popLast()
+            if self.history.last?.id == .live {
+                self.live = self.history.popLast()
+            } else if let runID, case let .row(.message(message))? = self.history.last?.part,
+                      message.isCompletedReply, message.workRunID == runID
+            {
+                // The same two List cells host the final Markdown and its last tool. Moving
+                // either into the history ForEach makes List delete and remeasure them.
+                self.settledAnswer = self.history.popLast()
+            } else { return }
             guard let runID, let last = self.history.last, last.part?.runID == runID,
                   case let .row(row) = last.part else { return }
             switch row {

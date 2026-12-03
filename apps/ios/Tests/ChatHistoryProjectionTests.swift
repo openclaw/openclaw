@@ -129,6 +129,12 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(ChatMessageVisibleText.visibleText(in: answer), "The route is ready.")
         XCTAssertTrue(answer.hasWorkReplyContent)
         XCTAssertEqual(answer.workRunID, "route")
+        let finalCells = list.project(rows: settled.rows, model: model, liveRunID: nil, hasLive: false, search: false)
+        let final = ChatAssistantListCell.LiveEnd(finalCells, runID: "route")
+        let slots = final.slots(hasAnswer: false, hasPendingTool: false)
+        XCTAssertEqual(final.history.map(\.id), afterReceipt.history.map(\.id))
+        XCTAssertEqual(slots.activity?.id, afterReceipt.receipt?.id)
+        XCTAssertEqual(slots.tail?.id, .row(answer.presentationID))
     }
 
     func testLiveRunTransitionsReusePreparedHistoryUntilMessagesChange() {
