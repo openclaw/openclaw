@@ -102,7 +102,7 @@ it("shows a fixed retry headline when the model connection drops mid-request", a
                   modelWaits.push({ phase: payload.phase, progressText: payload.progressText });
                 }
               },
-            },
+            } satisfies GetReplyOptions,
             sessionCtx: {},
             typingSignals: { signalToolStart: async () => {} },
           } as unknown as AgentTurnParams,
