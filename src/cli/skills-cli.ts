@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { listAgentIds } from "../agents/agent-scope.js";
 import { captureRuntimeConfigAsyncReader, readBestEffortConfig } from "../config/config.js";
@@ -404,7 +405,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             config: target.config,
             signal: getAsyncWorkSignal(),
           });
-          if (results.some((result) => result.ok && result.changed)) {
+          if (results.some((result) => result.ok)) {
             await refreshLocalGatewaySkills(target);
           }
           let failed = false;
@@ -424,7 +425,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
               );
               continue;
             }
-            defaultRuntime.log(`${result.slug} already at ${result.version}`);
+            defaultRuntime.log(`Reinstalled ${result.slug}@${result.version}`);
           }
           if (failed) {
             defaultRuntime.exit(1);
@@ -581,6 +582,39 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
       );
       if (!skillFound && !signal?.aborted) {
         defaultRuntime.exit(1);
+      }
+    });
+
+  skills
+    .command("lint")
+    .description("Find missing file references in a local agent’s skills")
+    .argument(
+      "[project-directory]",
+      "Include skills and source files from this execution workspace",
+    )
+    .option("--agent <id>", "Select the agent whose skills to lint")
+    .option("--json", "Output as JSON", false)
+    .action(async (directory: string | undefined, opts: { json?: boolean }, command: Command) => {
+      const { lintAgentSkills } = await import("./skills-lint.js");
+      const report = await lintAgentSkills(
+        resolveOptionFromCommand<string>(command, "agent"),
+        directory,
+      );
+      const { skills: count, findings } = report;
+      if (hasJsonOutput(opts)) {
+        defaultRuntime.writeJson(report);
+      } else {
+        const lines = findings.map(
+          ({ skill, file, line, target }) => terminalText`${skill} (${file}:${line}): ${target}`,
+        );
+        const missing = findings.length
+          ? `${findings.length} missing file reference${findings.length === 1 ? "" : "s"}.`
+          : "No missing file references.";
+        lines.push(`Checked ${count} skill${count === 1 ? "" : "s"}. ${missing}`);
+        defaultRuntime.writeStdout(lines.join("\n") + "\n");
+      }
+      if (findings.length) {
+        exitCliAfterOutput(defaultRuntime, 1);
       }
     });
 

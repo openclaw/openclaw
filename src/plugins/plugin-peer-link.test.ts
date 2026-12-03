@@ -671,4 +671,56 @@ describe("plugin peer links", () => {
       expectHostLink(linkPath);
     },
   );
+
+  it.runIf(process.platform !== "win32")(
+    "repairs a registered plugin whose saved install path is spelled through a symlink",
+    async () => {
+      const root = makeTempDir();
+      const { packageDir, linkPath } = peerFixture("stale-link", true, root);
+      // The ledger kept the spelling from install time, e.g. a renamed home kept as a symlink.
+      const aliasRoot = path.join(makeTempDir(), "old-home");
+      fs.symlinkSync(root, aliasRoot, "dir");
+      const result = await reconcileRegisteredOpenClawHostLinks({
+        extensionsDir: path.dirname(packageDir),
+        installRecords: {
+          "peer-plugin": {
+            source: "npm",
+            installPath: path.join(aliasRoot, "extensions", "peer-plugin"),
+          },
+        },
+        mode: "repair",
+      });
+
+      expect(result.repaired).toBe(1);
+      expectHostLink(linkPath);
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each(["outside the extensions root", "another plugin"])(
+    "refuses a saved install path that resolves to %s",
+    async (destination) => {
+      const { packageDir, extensionsDir } = peerFixture("stale-link", true);
+      const target = peerFixture("stale-link");
+      if (destination === "another plugin") {
+        const otherDir = path.join(extensionsDir, "other-plugin");
+        fs.renameSync(target.packageDir, otherDir);
+        target.packageDir = otherDir;
+        target.linkPath = path.join(otherDir, "node_modules", "openclaw");
+      }
+      const savedPath = path.join(makeTempDir(), "saved-plugin");
+      fs.symlinkSync(target.packageDir, savedPath, "dir");
+      const warnings: string[] = [];
+      const result = await reconcileRegisteredOpenClawHostLinks({
+        ...registeredRepair(packageDir),
+        installRecords: { "peer-plugin": { source: "npm", installPath: savedPath } },
+        logger: { warn: (message) => warnings.push(message) },
+      });
+
+      expect(result.repaired).toBe(0);
+      expect(fs.readlinkSync(target.linkPath)).toBe(target.oldHost);
+      expect(warnings).toEqual([
+        `Skipped registered plugin peer-plugin: ${destination === "another plugin" ? "resolves to another plugin" : destination}.`,
+      ]);
+    },
+  );
 });

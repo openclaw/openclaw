@@ -92,7 +92,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
   ]);
 }
 
-export function resolveFollowupReplyDeliveryKey(run: FollowupRun): string {
+export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): string {
   return JSON.stringify([
     channelRouteDedupeKey({
       channel: run.originatingChannel,
@@ -100,6 +100,7 @@ export function resolveFollowupReplyDeliveryKey(run: FollowupRun): string {
       accountId: run.originatingAccountId,
       threadId: run.originatingThreadId,
     }),
+    run.originatingDeliveryTo ?? "",
     resolveFollowupReplyAnchor(run) ?? "",
     run.originatingReplyToMode ?? "",
     normalizeChatType(run.originatingChatType) ?? "",
@@ -248,8 +249,14 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
     return undefined;
   }
   const replyToId = normalizeOptionalString(run.originatingReplyToId);
-  if (replyToId || normalizeMessageChannel(run.originatingChannel) !== "slack") {
+  if (replyToId) {
     return replyToId;
+  }
+  if (run.originatingReplyThreading?.implicitCurrentMessage === "allow") {
+    return resolveFollowupSourceMessageId(run);
+  }
+  if (normalizeMessageChannel(run.originatingChannel) !== "slack") {
+    return undefined;
   }
   const threadId = run.originatingThreadId;
   const hasRoutedThread =
@@ -430,15 +437,17 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
   };
 }
 
-export function getFollowupOriginRouting(source: FollowupRun) {
+export function getFollowupOriginRouting(source: InternalFollowupRun) {
   return {
     originatingChannel: source.originatingChannel,
     originatingTo: source.originatingTo,
+    originatingDeliveryTo: source.originatingDeliveryTo,
     originatingAccountId: source.originatingAccountId,
     originatingThreadId: source.originatingThreadId,
     originatingChatId: source.originatingChatId,
     originatingReplyToId: source.originatingReplyToId,
     originatingReplyToMode: source.originatingReplyToMode,
+    originatingReplyThreading: source.originatingReplyThreading,
     originatingChatType: source.originatingChatType,
   };
 }

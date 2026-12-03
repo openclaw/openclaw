@@ -3,7 +3,7 @@ import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setReplyPayloadMetadata, isRenderablePayload } from "../reply-payload.js";
 import type { OriginatingChannelType } from "../templating.js";
-import type { ReplyPayload } from "../types.js";
+import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import {
@@ -21,13 +21,16 @@ import {
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
+  currentMessageId?: string;
   implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
   originatingChannel?: string;
   originatingChatType?: string | null;
   originatingReplyToMode?: ReplyToMode;
+  originatingReplyThreading?: ReplyThreadingPolicy;
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
 };
 
@@ -40,12 +43,26 @@ type FollowupDeliveryOptions = {
   onDeliveredTerminalDuplicate?: () => void;
 };
 
+export function resolveFollowupImplicitReply(
+  run: AdmittedFollowupTurn["queued"],
+  sourceId: string | undefined,
+) {
+  const reply = run.queuedOriginReply;
+  return reply &&
+    reply.replyToId === sourceId &&
+    run.originatingReplyThreading?.implicitCurrentMessage !== "deny"
+    ? reply
+    : undefined;
+}
+
 export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
+  const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
   return {
     cfg: turn.config,
+    currentMessageId,
     // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
     implicitReplyToId:
-      !turn.queued.originatingReplyToId && resolveFollowupSourceMessageId(turn.queued)
+      !turn.queued.originatingReplyToId && currentMessageId
         ? resolveFollowupReplyAnchor(turn.queued)
         : undefined,
     messageProvider: turn.queued.run.messageProvider,
@@ -53,7 +70,9 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
     originatingChannel: turn.queued.originatingChannel,
     originatingChatType: turn.queued.originatingChatType,
     originatingReplyToMode: turn.queued.originatingReplyToMode,
+    originatingReplyThreading: turn.queued.originatingReplyThreading,
     originatingTo: turn.queued.originatingTo,
+    originatingDeliveryTo: turn.queued.originatingDeliveryTo,
     originatingThreadId: turn.queued.originatingThreadId,
   };
 }
@@ -96,12 +115,15 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
             applyReplyTagsToPayload({
               payload,
               replyToMode,
+              currentMessageId: params.currentMessageId,
               implicitReplyToId: params.implicitReplyToId,
-              // Slack starts a thread on the first eligible DM reply, even in batched mode.
+              // Slack threads the first eligible direct or group DM reply, even in batched mode.
               replyThreading:
-                replyToChannel === "slack" && params.originatingChatType === "direct"
+                params.originatingReplyThreading ??
+                (replyToChannel === "slack" &&
+                (params.originatingChatType === "direct" || params.originatingChatType === "group")
                   ? { implicitCurrentMessage: "allow" }
-                  : undefined,
+                  : undefined),
             }),
             {
               replyDelivery,
@@ -113,6 +135,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         messageProvider: replyMessageProvider,
         messagingToolSentTargets: options.sentTargets,
         originatingTo: params.originatingTo,
+        originatingDeliveryTo: params.originatingDeliveryTo,
         originatingThreadId: params.originatingThreadId,
         accountId,
         sentMediaUrls: options.sentMediaUrls,

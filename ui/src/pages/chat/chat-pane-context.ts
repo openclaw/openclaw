@@ -338,7 +338,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       draftOwnerChanged ||
       (snapshot.phase === "connected" &&
         !readSessionMethodAccess(snapshot, {
-          method: "sessions.groups.put",
+          method: "sessions.groups.create",
           requiredScope: "operator.write",
         }).allowed)
     ) {

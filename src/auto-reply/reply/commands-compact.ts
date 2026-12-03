@@ -210,6 +210,7 @@ export async function handleCompactCommand(
       preempt: {
         activeRun: "abort-if-abortable",
         waitingInputs: "keep",
+        cause: "compact",
         shouldPreempt: () => {
           failure ??= authorityFailure();
           if (failure) {
@@ -349,8 +350,7 @@ export async function handleCompactCommand(
             toolOverrides: expectedSession.toolOverrides,
             provider: params.provider,
             model: params.model,
-            authProfileId:
-              runTarget.cliSessionBinding?.authProfileId ?? expectedSession.authProfileOverride,
+            authProfileId: expectedSession.authProfileOverride,
             authProfileIdSource: resolveCollapsedSessionAuthPinSource(expectedSession),
             contextTokenBudget,
             currentTokenCount: runtime.resolveFreshSessionTotalTokens(prepared.entry),

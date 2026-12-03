@@ -1,12 +1,10 @@
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunStep } from "../infra/update-run-record.js";
-import {
-  finishUpdateRunAsync,
-  recordUpdateRunStepAsync,
-  recordUpdateRunVerificationAsync,
-} from "../infra/update-run-write.async.js";
+import { settleTrialHistory } from "../infra/update-run-trial.js";
+import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -17,7 +15,7 @@ import {
   collectReleases,
   readTrial,
   readUpdateLock,
-  releaseUpdateLock,
+  retireDeadUpdateLock,
   resolvePrefix,
   writeTrial,
   type Trial,
@@ -63,6 +61,7 @@ export function schedulePluginMaintenance(): void {
           root,
           node: process.execPath,
           env: process.env,
+          windowsBoot: process.platform === "win32",
           channel: resolveEffectiveUpdateChannel({
             configChannel: storedChannel,
             currentVersion: VERSION,
@@ -98,21 +97,19 @@ export function schedulePluginMaintenance(): void {
         if (getAsyncWorkSignal()?.aborted) {
           return;
         }
-        const nextAction =
-          pluginIds.length > 0
-            ? `openclaw plugins reload ${pluginIds.join(" ")}`
-            : "openclaw plugins update --all";
+        const { fact } = createPluginMaintenanceRetry(
+          pluginIds.length ? "reload" : "update",
+          pluginIds,
+        );
         step = {
           ...step,
           step: "plugins",
           status: "failed",
           endedAtMs: Date.now(),
-          detail: redactSensitiveText(
-            [step?.detail, String(error), `Run \`${nextAction}\` to retry activation.`]
-              .filter(Boolean)
-              .join("\n"),
-            { mode: "tools" },
-          ),
+          failureFacts: [fact],
+          detail: redactSensitiveText([step?.detail, String(error)].filter(Boolean).join("\n"), {
+            mode: "tools",
+          }),
         };
       }
       // History is only an output: ordinary boots neither create runs nor send notices.
@@ -128,7 +125,7 @@ export function schedulePluginMaintenance(): void {
       } else if (step.detail) {
         // A successful child can defer repair. With no writable history step,
         // its warning detail is the operator's only recovery guidance.
-        log.warn(step.detail);
+        log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
       }
     }, getAsyncWorkSignal()),
   );
@@ -153,10 +150,12 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   // Ready releases prune by owned path; stale updater records do not gate preparation.
   void collectReleases(prefix).catch(() => undefined);
+  // An app-published trial has no ledger run; its app reports the outcome.
+  const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
     trial?.outcome &&
-    trial.runId &&
-    (!trial.reported || (await getUpdateRunAsync(trial.runId))?.status === "running")
+    run &&
+    (!trial.reported || run.status === "running" || !run.verification.coreReady)
   ) {
     const outcome = trial.outcome;
     const buildId = resolveRuntimeServiceBuildId();
@@ -171,41 +170,19 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     // The terminal trial handed ownership to this Gateway, not its expired preparer.
     const preparationLock = await readUpdateLock(prefix);
     if (preparationLock?.dead) {
-      await releaseUpdateLock(prefix);
+      await retireDeadUpdateLock(preparationLock, prefix);
     }
-    await recordUpdateRunVerificationAsync(trial.runId, {
+    const finished = await settleTrialHistory(trial, {
       runningVersion: VERSION,
       ...(buildId ? { runningBuildId: buildId } : {}),
       booted: true,
       serviceRunning: true,
       coreReady: true,
-      ...(outcome.status === "succeeded"
-        ? { versionMatch: true }
-        : {
-            rollbackOutcome: {
-              status: "succeeded",
-              reason: outcome.reason ?? "new build failed to start",
-            },
-          }),
+      ...(outcome.status === "succeeded" ? { versionMatch: true } : {}),
     });
-    if (outcome.status === "rolled-back" && outcome.stderrTail) {
-      const stderrTail = redactSensitiveText(outcome.stderrTail, { mode: "tools" });
-      await recordUpdateRunStepAsync(trial.runId, {
-        step: "diagnostic:startup",
-        status: "completed",
-        detail: stderrTail,
-        stderrTail,
-      });
+    if (!finished) {
+      return;
     }
-    const finished = await finishUpdateRunAsync(
-      trial.runId,
-      outcome.status === "succeeded"
-        ? { status: "succeeded", after: { version: VERSION, buildId } }
-        : {
-            status: "failed",
-            reason: `${outcome.reason ?? "The new version did not start"}; v${VERSION} is still running`,
-          },
-    );
     wakeUpdateRunWatcher(trial.runId);
     if (finished.steps.some((step) => step.step === "notice:ack" && step.status === "completed")) {
       const { createUpdateRunNotifier } = await import("../gateway/update-run-notice.runtime.js");
@@ -216,22 +193,15 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     return;
   }
   // Preparation refuses an active trial after taking its lock.
-  switch (trial?.phase) {
-    case "pending":
-    case "trial":
-    case "restoring":
-      return;
-    case undefined:
-    case "committed":
-    case "rolled-back":
-      break;
+  if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
+    return;
   }
   const lock = await readUpdateLock(prefix);
   if (lock?.dead) {
     if ((await getUpdateRunAsync(lock.runId))?.status === "running") {
       await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
     }
-    await releaseUpdateLock(prefix);
+    await retireDeadUpdateLock(lock, prefix);
   }
 }
 

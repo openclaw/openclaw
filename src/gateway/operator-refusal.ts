@@ -1,5 +1,17 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
+import { hasGatewayAdminScope } from "./operator-scopes.js";
+
+/** Explicit input attribution belongs to the producing host or an admin, not a write grant. */
+export function gatewayInputOriginScopeError(
+  client: Parameters<typeof hasGatewayAdminScope>[0],
+  trustedSystemInput: boolean | undefined,
+  fields: "system provenance" | "originating route",
+): string | undefined {
+  return trustedSystemInput || hasGatewayAdminScope(client)
+    ? undefined
+    : `${fields} fields require admin scope`;
+}
 
 const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 
@@ -32,6 +44,10 @@ const refusalCauses = {
   "agent-not-in-role": {
     why: "Your role on this Gateway does not include this agent.",
     nextStep: "Choose an allowed agent, or ask a Gateway admin to add it to your role.",
+  },
+  "sandbox-required": {
+    why: "Your role requires a sandboxed session.",
+    nextStep: "Create a new sandboxed session, then start the task there.",
   },
   "tool-policy-denies": {
     why: "This session's current tool policy does not allow it.",
@@ -71,10 +87,36 @@ const refusalCauses = {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
+  "automation-channel-settings": {
+    why: "An agent created this automation in a conversation, so it cannot change channel settings.",
+    nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  },
+  "automation-command-admin-only": {
+    why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
+  "automation-agent-admin-only": {
+    why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
+    nextStep: "Ask one of them in chat, or use the Automations page.",
+  },
   "automation-account-unrecorded": {
     why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
     nextStep:
       "Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+  },
+  "automation-owner-unrecorded": {
+    why: "The automation's human owner is not recorded.",
+    nextStep:
+      "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-owner-catalog-unavailable": {
+    why: "The automation's human owner could not be checked because the profile catalog is not ready.",
+    nextStep: "Retry when the Gateway is ready.",
+  },
+  "automation-owner-removed": {
+    why: "The automation's human owner no longer exists.",
+    nextStep:
+      "Ask an administrator to select a new owner on the Automations page before running it again.",
   },
   "workspace-not-owned": {
     why: "Only the person who started this conversation or an administrator can restore its workspace.",

@@ -218,6 +218,7 @@ export function clearSessionResetRuntimeState(
   }
   const cleared = clearSessionQueues(
     keys,
+    opts.cause === "deleted" ? "delete" : "reset",
     opts.controllerTarget,
     opts.preserveControllerInputs ? [] : undefined,
     opts.assertCurrent,

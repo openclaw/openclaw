@@ -9,6 +9,7 @@ import {
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -515,12 +516,25 @@ describe("runSessionBackfill", () => {
     }
   });
 
-  it("stages idempotently, converges duplicate facts, and rolls back staged artifacts", async () => {
+  it("imports overlapping live and archived turns once, coalesces facts, and rolls back", async () => {
     const workspaceDir = await createIsolatedWorkspace("apply-");
+    const morning = ownerMessage("The preferred editor is Nova", "2026-03-01T10:00:00.000Z");
     await seedCanonicalTranscript("repeat", [
-      ownerMessage("The preferred editor is Nova", "2026-03-01T10:00:00.000Z"),
+      morning,
       ownerMessage("The preferred editor is Nova", "2026-03-01T11:00:00.000Z"),
     ]);
+
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "repeat.jsonl.deleted.2026-04-02T12-00-00.000Z",
+    );
+    const records = await readSessionTranscriptEvents({
+      sessionId: "repeat",
+      sessionKey: "agent:main:session-backfill:repeat",
+    });
+    await writeTranscript(archive, [morning]); // A distinct archive-only turn with the same text and time.
+    const copies = records.slice(1).map((record) => JSON.stringify(record));
+    await fs.appendFile(archive, copies.join("\n") + "\n");
 
     const first = await runBackfill(workspaceDir, {
       apply: true,
@@ -533,6 +547,13 @@ describe("runSessionBackfill", () => {
     expect(first.stagedEntries).toBe(1);
     expect(afterFirst).toHaveLength(1);
     expect(afterFirst[0]?.snippet).toBe("The preferred editor is Nova");
+
+    const corpus = await fs.readFile(path.join(workspaceDir, afterFirst[0]!.path), "utf8");
+    expect(corpus.trimEnd().split("\n").toSorted()).toEqual([
+      "[main/sessions/main/repeat#L2] User: The preferred editor is Nova",
+      "[main/sessions/main/repeat#L3] User: The preferred editor is Nova",
+      "[main/sessions/main/repeat.jsonl.deleted.2026-04-02T12-00-00.000Z#L1] User: The preferred editor is Nova",
+    ]);
 
     const second = await runBackfill(workspaceDir, {
       apply: true,
@@ -563,7 +584,7 @@ describe("runSessionBackfill", () => {
       nowMs: Date.parse("2026-03-02T12:00:00.000Z"),
     });
     const afterReapply = await readShortTermRecallEntries({ workspaceDir });
-    expect(reapplied.candidateCount).toBe(2);
+    expect(reapplied.candidateCount).toBe(3);
     expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
   });
 

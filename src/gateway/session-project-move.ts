@@ -1,9 +1,13 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
 import { isUnboundProjectSession } from "../config/sessions/session-project-eligibility.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   captureSessionTarget,
   runSessionMutation,
@@ -35,6 +39,8 @@ import {
   canRunSessionWorktreeSetup,
   prepareSessionWorktree,
 } from "./session-worktree-preparation.js";
+
+const log = createSubsystemLogger("gateway/project-move");
 
 /** Prepare the checkout under the mover's authority, then publish the project and file roots together. */
 export async function moveSessionIntoProject(params: {
@@ -113,7 +119,7 @@ export async function moveSessionIntoProject(params: {
     }
   };
   assertCurrent();
-  return runSessionMutation({
+  const { projectName, ...moved } = await runSessionMutation({
     target: captureSessionTarget({
       storeScope: target.storePath,
       sessionKey: target.sessionKey,
@@ -228,6 +234,7 @@ export async function moveSessionIntoProject(params: {
         return {
           status: "moved" as const,
           projectId: project.id,
+          projectName: project.displayName,
           branch: worktree.branch,
           ...(carried
             ? { carried: { commit: carried.commit, unsavedFiles: carried.unsavedFiles } }
@@ -240,4 +247,29 @@ export async function moveSessionIntoProject(params: {
       }
     },
   });
+  // The move already committed; a missing divider in the chat is the accepted cost of a failed note.
+  try {
+    const chat = { ...target, sessionId: entry.sessionId };
+    const noted = await runWithoutOwnedSessionTranscriptWrites(() =>
+      appendSessionTranscriptReport(chat, {
+        kind: "custom",
+        customTypes: ["openclaw.project-move"],
+        selectReport: () => ({
+          customType: "openclaw.project-move",
+          content: `Moved to the ${projectName} project`,
+          display: true,
+          excludeFromContext: true,
+          details: { projectName },
+        }),
+      }),
+    );
+    if (noted.ok) {
+      await publishTranscriptUpdate(chat);
+    } else {
+      log.warn(`project move note was not added to the chat: ${noted.error.code}`);
+    }
+  } catch (error) {
+    log.warn(`project move note was not added to the chat: ${String(error)}`);
+  }
+  return moved;
 }

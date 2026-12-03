@@ -60,6 +60,7 @@ import {
   warnUnresolvedConfiguredModel,
 } from "./model-selection-warnings.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
+import { ToolAuthorizationError } from "./tool-input-error.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 
 export { resolvePrimaryStringValue as normalizeModelSelection } from "@openclaw/normalization-core/string-coerce";
@@ -599,15 +600,11 @@ export function resolveConfiguredRouteModelLabel(params: {
       : (configuredRef ?? "");
   // Preserve an authored namespace only when it resolves to the same model.
   // Otherwise the concrete selection, rather than a mutable alias, owns identity.
-  const strippedConfiguredModel = stripSelfProviderModelPrefix(
-    params.resolved.provider,
-    configuredModel,
-  );
-  const model =
-    configuredModel && strippedConfiguredModel === params.resolved.model
-      ? configuredModel
-      : params.resolved.model;
-  return modelKey(params.resolved.provider, model);
+  const { provider, model } = params.resolved;
+  const suffix = stripSelfProviderModelPrefix(provider, configuredModel);
+  return suffix !== configuredModel && suffix === model
+    ? configuredModel
+    : modelKey(provider, model);
 }
 
 /** Prepare implicit provider selection without promoting the agent's utility route. */
@@ -1436,6 +1433,12 @@ export function createModelVisibilityPolicyWithFallbacks(
       ) {
         return current;
       }
+      // Initial catalog substitution must honor the same strictness as runtime failover.
+      if (params.fallbackModels.length === 0) {
+        throw new ToolAuthorizationError(
+          `Configured model "${modelKey(current.provider, current.model)}" is not allowed by ${visibility.configPath ?? "modelPolicy.allow"} and model fallback is disabled. Update the configured model or ${visibility.repairConfigPath}.`,
+        );
+      }
       const fallback = allowed.allowedCatalog.find((entry) =>
         allowed.allows({ provider: entry.provider, model: entry.id }),
       );
@@ -1472,4 +1475,3 @@ export function createModelVisibilityPolicyWithFallbacks(
   };
   return policy;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -88,6 +88,8 @@ Use `--announce --channel telegram --to "-1001234567890"` for channel delivery. 
 
 When an announcement omits `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's configured default account. Set an explicit account to override this selection.
 
+In the Automations editor, choose **Its own session** under **Runs in** to start with fresh history. When no delivery destination is configured, choose a chat under **Report to** to send the result there. To continue the chat with its history, choose it under **Runs in**. The editor saves the conversation key, so renaming the chat keeps the job linked.
+
 In the Automations editor, choose **To a chat** under **Send results** and enter the **Recipient**. If the menu offers **The owner’s direct messages**, choose it to send to the owner. To redirect that automation to another chat, choose **A chat or person** under **Advanced → Results → Send to**, then enter the **Recipient**. Choose a channel and an **Account ID** under **Advanced** to see suggested recipients for that account. Selecting a target preserves your chosen account and does not infer a topic. Changing the agent, delivery mode, channel, account, or recipient clears the previous topic when you save. These configured suggestions apply only to the primary announce destination; failure-alert routing remains separate. You can still enter a target that is not in the suggestions.
 
 On hosts with multiple configured channels, isolated announce jobs created with `automations add|create` or changed with `automations edit` must set `--channel <channel-plugin-id>` unless a provider-prefixed `--to` or a preserved session route selects the channel. Use `--best-effort-deliver` only when unresolved fallback delivery is acceptable; it does not choose a channel, and a delivery failure does not fail the job.
@@ -98,24 +100,22 @@ When announce delivery uses `channel: "last"` or omits `channel`, a provider-pre
 
 For isolated jobs, chat delivery is shared: if a chat route is available, the agent can use the `message` tool even with `--no-deliver`. If the agent sends to the configured/current target, OpenClaw skips the fallback announce. Otherwise `announce`, `webhook`, and `none` only control what the runner does with the final reply after the agent turn.
 
+A cron job can use the `message` tool with its agent’s own Telegram bots, shared bots, and bots without an account-wide agent binding. On another agent’s bot, the job can post to a chat or topic bound to its agent. A wildcard peer binding covers chats of the matching kind. For example, if Alpha has `peer: { kind: "group", id: "*" }` on Beta’s bot, Alpha can post in a group that has no individual binding. A more-specific chat or topic binding takes precedence, so a post to Beta’s topic is refused. OpenClaw captures these decisions when the run starts.
+
+This applies to every cron session target, implicit bot selection, and each destination in a broadcast. Event-triggered runs follow the same rule in isolation or in a session without a saved external chat destination. Configured announcements use the job’s delivery settings.
+
 For Claude CLI runs, text-only announcements on channels that prefer the final
 answer use that final message, not earlier progress narration. Silence and
 structured-media delivery keep their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.
 
-Scheduled `message` actions use the Gateway that owns the live run. Keep the
-job's account, channel, target, and configured delivery route, but do not supply
-per-call `gatewayUrl` or `gatewayToken` fields. Ordinary and standalone message
-calls can still use those fields. To recover an existing trusted job whose
-prompt or template supplies them, edit only that prompt or template to remove
-the two fields, then run the same job again. A Gateway action reports
-`Scheduled message actions require the active bound Gateway. Remove per-call
-gatewayUrl and gatewayToken fields and retry.` until those fields are removed;
-without a scheduler-host binding it reports `Scheduled message actions require
-an active bound Gateway.` Run the job on its owning Gateway instead of copying
-connection fields into the prompt. The next send then uses the live binding,
-including current cancellation and tool-policy withdrawal.
+Scheduled `message` actions use the Gateway that owns the live run, including
+its current cancellation and tool-policy withdrawal. Agent tools have no
+per-call Gateway URL or token; a prompt or template that still names
+`gatewayUrl` or `gatewayToken` runs normally and those fields are ignored.
+Without a scheduler-host binding, a scheduled action reports `Scheduled message
+actions require an active bound Gateway.` Run the job on its owning Gateway.
 
 When an agent creates an isolated reminder from an active chat, OpenClaw stores the preserved live delivery target for the fallback announce route. If it must recover a saved route, it reads the selected agent’s session store—even when the session key is the unqualified `global` alias. Explicit delivery targets still take precedence. When a [default destination](#default-destinations) applies to the job's creator or agent, no chat route is stored and the default is used instead. Internal session keys may be lowercase; provider delivery targets are not reconstructed from those keys when current chat context is available.
 
@@ -185,6 +185,9 @@ Reasoning alone does not create a notification; omitting this setting keeps ordi
 final-output delivery.
 
 ### Failure notifications
+
+When you set a failure-alert webhook destination on an automation, use an HTTP
+or HTTPS URL. The Gateway rejects an invalid URL before saving the change.
 
 Failure-alert webhooks stay **Unknown** when the request may have reached the
 receiver but its response is lost. An explicit HTTP rejection or a failure proven

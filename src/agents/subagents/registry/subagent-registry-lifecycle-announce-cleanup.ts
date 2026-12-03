@@ -528,7 +528,10 @@ export const startSubagentAnnounceCleanupFlow = (
         deadlineTimer.unref();
         return;
       }
-      const reason = new Error("subagent announce delivery expired");
+      // Same plain Error as before; the cause names this deadline at the Gateway cancel owner.
+      const reason = Object.assign(new Error("subagent announce delivery expired"), {
+        abortCause: "announce-expired",
+      });
       materializeErrorStack(reason);
       deadline.abort(reason);
     };

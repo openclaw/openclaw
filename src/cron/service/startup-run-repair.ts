@@ -6,6 +6,7 @@ import { parseAbsoluteTimeMs } from "../parse.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
 import type { InterruptedStartupRun } from "../store/run-recovery.types.js";
 import type { CronJob, CronRunStatus, CronTriggerEvalOutcome } from "../types.js";
+import { isRecurringTimeSchedule } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 import {
   applyJobResult,
@@ -36,8 +37,15 @@ export function markInterruptedStartupRun(params: {
   nowMs: number;
 }): InterruptedStartupRun {
   const { job, runningAtMs, nowMs } = params;
+  // A committed recurring schedule edit owns its next slot across the interruption.
+  const editedSlotAtMs =
+    job.enabled && isRecurringTimeSchedule(job.schedule) && job.state.runningScheduleChangeId
+      ? asDateTimestampMs(job.state.nextRunAtMs)
+      : undefined;
+  // A paused one-shot keeps its borrowed occurrence private until resume.
   const replacementAtMs =
-    params.preservedOccurrenceAtMs ??
+    editedSlotAtMs ??
+    (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
     resolveOneShotReplacementAtMs(job, runningAtMs) ??
     params.restartRetryAtMs;
   // An interrupted run remains visible, but is not a failure of the job itself.
@@ -48,7 +56,9 @@ export function markInterruptedStartupRun(params: {
 
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  if (editedSlotAtMs === undefined) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.lastRunAtMs = runningAtMs;
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";

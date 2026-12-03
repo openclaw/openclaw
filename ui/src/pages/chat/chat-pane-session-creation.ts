@@ -133,7 +133,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
 
   protected sessionDisabledBanner(params: {
     catalogDisabledReason: string | null | undefined;
-    modelSetupRequired: boolean;
+    onModelSetup?: () => void;
     selectedSessionArchived: boolean;
     selectedSessionId: string | undefined;
     selectedSession: GatewaySessionRow | undefined;
@@ -222,11 +222,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         },
       };
     }
-    return params.modelSetupRequired
-      ? createChatModelSetupBanner(() =>
-          this.context.navigate("model-providers", { search: "?connect=1" }),
-        )
-      : undefined;
+    return params.onModelSetup ? createChatModelSetupBanner(params.onModelSetup) : undefined;
   }
 
   /** Failure recovery for the visible run; "Start a new session" uses this owner's creation path. */

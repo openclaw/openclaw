@@ -654,7 +654,11 @@ function* resolveOpenClawPluginToolSteps(
             idempotencyKey: assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId,
             ...(nodeAgentSessionKey ? { sessionKey: nodeAgentSessionKey } : {}),
           },
-          { scopes: ["operator.write"], ...(signal ? { signal } : {}) },
+          {
+            scopes: ["operator.write"],
+            nodeInvokeToolCallId: toolCallId,
+            ...(signal ? { signal } : {}),
+          },
         );
         const payload = isRecord(raw) && "payload" in raw ? raw.payload : raw;
         if (mcpTool) {

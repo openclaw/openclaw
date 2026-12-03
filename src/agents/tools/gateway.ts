@@ -1,10 +1,6 @@
-import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -24,7 +20,7 @@ import {
   type AgentRuntimeIdentityTokenParams,
 } from "../../gateway/agent-runtime-identity-token.js";
 import { callGateway, type CallGatewayOptions } from "../../gateway/call.js";
-import { resolveGatewayCredentialsFromConfig, trimToUndefined } from "../../gateway/credentials.js";
+import { trimToUndefined } from "../../gateway/credentials.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import {
   resolveLeastPrivilegeOperatorScopesForMethod,
@@ -41,7 +37,7 @@ import {
 } from "../../infra/device-identity-async.js";
 import type { DeviceIdentity } from "../../infra/device-identity.js";
 import { prepareQuestionGatewayDispatch } from "../harness/host-private-capabilities.js";
-import { readPositiveIntegerParam, readToolStringParam } from "./common.js";
+import { readPositiveIntegerParam } from "./common.js";
 import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { getGatewaySessionSpawnContext } from "./gateway-session-spawn-context.js";
@@ -53,8 +49,6 @@ import {
 } from "./gateway-transport-errors.js";
 
 export type GatewayCallOptions = {
-  gatewayUrl?: string;
-  gatewayToken?: string;
   timeoutMs?: number;
 };
 
@@ -64,74 +58,16 @@ export function readGatewayToolOperatorScopes(): readonly string[] | undefined {
   return authority ? [...authority.scopes] : undefined;
 }
 
-type GatewayOverrideTarget = "local" | "remote";
+type GatewayTarget = "local" | "remote";
 
 export function readGatewayCallOptions(params: Record<string, unknown>): GatewayCallOptions {
-  return {
-    gatewayUrl: readToolStringParam(params, "gatewayUrl", { trim: false }),
-    gatewayToken: readToolStringParam(params, "gatewayToken", { trim: false }),
-    timeoutMs: readPositiveIntegerParam(params, "timeoutMs"),
-  };
-}
-
-function canonicalizeToolGatewayWsUrl(raw: string): { origin: string; key: string } {
-  const input = raw.trim();
-  let url: URL;
-  try {
-    url = new URL(input);
-  } catch (error) {
-    const message = formatErrorMessage(error);
-    throw new Error(`invalid gatewayUrl: ${input} (${message})`, { cause: error });
-  }
-
-  if (url.protocol !== "ws:" && url.protocol !== "wss:") {
-    throw new Error(`invalid gatewayUrl protocol: ${url.protocol} (expected ws:// or wss://)`);
-  }
-  if (url.username || url.password) {
-    throw new Error("invalid gatewayUrl: credentials are not allowed");
-  }
-  if (url.search || url.hash) {
-    throw new Error("invalid gatewayUrl: query/hash not allowed");
-  }
-  // Agents/tools expect the gateway websocket on the origin, not arbitrary paths.
-  if (url.pathname && url.pathname !== "/") {
-    throw new Error("invalid gatewayUrl: path not allowed");
-  }
-
-  const origin = url.origin;
-  const key = `${url.protocol}//${normalizeLowercaseStringOrEmpty(url.host)}`;
-  return { origin, key };
-}
-
-function resolveLocalGatewayUrlKeys(cfg: OpenClawConfig): Set<string> {
-  const port = resolveGatewayPort(cfg);
-  return new Set<string>([
-    `ws://127.0.0.1:${port}`,
-    `wss://127.0.0.1:${port}`,
-    `ws://localhost:${port}`,
-    `wss://localhost:${port}`,
-    `ws://[::1]:${port}`,
-    `wss://[::1]:${port}`,
-  ]);
-}
-
-function resolveConfiguredRemoteGatewayKey(cfg: OpenClawConfig): string | undefined {
-  const remoteUrl = normalizeOptionalString(cfg.gateway?.remote?.url) ?? "";
-  if (remoteUrl) {
-    try {
-      return canonicalizeToolGatewayWsUrl(remoteUrl).key;
-    } catch {
-      // Misconfigured remote URL should not make ordinary tool calls fail; only explicit
-      // gatewayUrl overrides need strict validation.
-    }
-  }
-  return undefined;
+  return { timeoutMs: readPositiveIntegerParam(params, "timeoutMs") };
 }
 
 function resolveDefaultGatewayTarget(params: {
   cfg: OpenClawConfig;
   envGatewayUrl?: string;
-}): GatewayOverrideTarget {
+}): GatewayTarget {
   if (params.envGatewayUrl) {
     // Match operator-approvals-client: env-selected URLs may be tunnels or other gateways,
     // so loopback alone must not grant local approval-runtime authority.
@@ -146,87 +82,26 @@ function resolveDefaultGatewayTarget(params: {
   return "local";
 }
 
-function validateGatewayUrlOverrideForAgentTools(params: {
-  cfg: OpenClawConfig;
-  urlOverride: string;
-}): { url: string; target: GatewayOverrideTarget } {
-  const { cfg } = params;
-  const localAllowed = resolveLocalGatewayUrlKeys(cfg);
-  const remoteKey = resolveConfiguredRemoteGatewayKey(cfg);
-
-  const parsed = canonicalizeToolGatewayWsUrl(params.urlOverride);
-  if (localAllowed.has(parsed.key)) {
-    return { url: parsed.origin, target: "local" };
-  }
-  if (remoteKey && parsed.key === remoteKey) {
-    return { url: parsed.origin, target: "remote" };
-  }
-  const port = resolveGatewayPort(cfg);
-  throw new Error(
-    [
-      "gatewayUrl override rejected.",
-      `Allowed: ws(s) loopback on port ${port} (127.0.0.1/localhost/[::1])`,
-      "Or: configure gateway.remote.url and omit gatewayUrl to use the configured remote gateway.",
-    ].join(" "),
-  );
-}
-
-function resolveGatewayOverrideToken(params: {
-  cfg: OpenClawConfig;
-  target: GatewayOverrideTarget;
-  explicitToken?: string;
-}): string | undefined {
-  if (params.explicitToken) {
-    return params.explicitToken;
-  }
-  return resolveGatewayCredentialsFromConfig({
-    cfg: params.cfg,
-    env: process.env,
-    modeOverride: params.target,
-    remoteTokenFallback: params.target === "remote" ? "remote-only" : "remote-env-local",
-    remotePasswordFallback: params.target === "remote" ? "remote-only" : "remote-env-local",
-  }).token;
-}
-
 export function resolveGatewayOptions(opts?: GatewayCallOptions) {
   const cfg = getRuntimeConfig();
-  const validatedOverride =
-    trimToUndefined(opts?.gatewayUrl) !== undefined
-      ? validateGatewayUrlOverrideForAgentTools({
-          cfg,
-          urlOverride: String(opts?.gatewayUrl),
-        })
-      : undefined;
-  const explicitToken = trimToUndefined(opts?.gatewayToken);
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const context =
-    cfg.gateway?.mode === "remote" && !validatedOverride && !explicitToken && resolveGatewayContext
-      ? resolveGatewayContext()
-      : undefined;
+    cfg.gateway?.mode === "remote" && resolveGatewayContext ? resolveGatewayContext() : undefined;
   const localConfig =
     context && context.localEmbedded !== true ? context.getRuntimeConfig() : undefined;
-  const token = validatedOverride
-    ? resolveGatewayOverrideToken({
-        cfg,
-        target: validatedOverride.target,
-        explicitToken,
-      })
-    : explicitToken;
   const timeoutMs = resolveIntegerOption(opts?.timeoutMs, 30_000, { min: 1 });
   const envGatewayUrl = trimToUndefined(process.env.OPENCLAW_GATEWAY_URL);
-  const target: GatewayOverrideTarget = localConfig
+  const target: GatewayTarget = localConfig
     ? "local"
-    : (validatedOverride?.target ?? resolveDefaultGatewayTarget({ cfg, envGatewayUrl }));
+    : resolveDefaultGatewayTarget({ cfg, envGatewayUrl });
   return {
-    url: validatedOverride?.url,
-    token,
     timeoutMs,
     target,
+    ignoreEnvUrlOverride: localConfig !== undefined,
     ...(localConfig
       ? {
           config: localConfig,
           localPortOverride: resolveGatewayPort(localConfig),
-          ignoreEnvUrlOverride: true,
           tlsFingerprint: context?.gatewayTlsFingerprint,
         }
       : {}),
@@ -268,18 +143,9 @@ const OPTIONAL_LOCAL_AGENT_RUNTIME_IDENTITY_METHODS = new Set<string>([
 
 async function resolveApprovalRuntimeTokenForGatewayTool(params: {
   method: string;
-  opts: GatewayCallOptions;
-  target: GatewayOverrideTarget;
+  target: GatewayTarget;
 }): Promise<string | undefined> {
-  if (!APPROVAL_RUNTIME_METHODS.has(params.method)) {
-    return undefined;
-  }
-  if (trimToUndefined(params.opts.gatewayUrl) !== undefined) {
-    // Runtime approval tokens are scoped to the local approval bridge, not arbitrary
-    // caller-supplied gateway URLs.
-    return undefined;
-  }
-  if (params.target !== "local") {
+  if (!APPROVAL_RUNTIME_METHODS.has(params.method) || params.target !== "local") {
     return undefined;
   }
   return getOperatorApprovalRuntimeToken();
@@ -329,15 +195,11 @@ function stripNodeInvokeTurnSource(params: unknown): unknown {
 async function resolveApprovalRequesterDeviceIdentityForGatewayTool(params: {
   method: string;
   callParams: unknown;
-  opts: GatewayCallOptions;
   approvalRuntimeToken: string | undefined;
 }): Promise<DeviceIdentity | undefined> {
   const isApprovalRuntimeMethod = APPROVAL_RUNTIME_METHODS.has(params.method);
   const isNodeApprovalReplay = isApprovalReplayNodeSystemRun(params.method, params.callParams);
   if (!isApprovalRuntimeMethod && !isNodeApprovalReplay) {
-    return undefined;
-  }
-  if (isApprovalRuntimeMethod && trimToUndefined(params.opts.gatewayUrl) !== undefined) {
     return undefined;
   }
   if (params.approvalRuntimeToken !== undefined) {
@@ -381,11 +243,11 @@ async function resolveApprovalRequesterDeviceIdentityForGatewayTool(params: {
 
 async function resolveAgentRuntimeIdentityForGatewayTool(params: {
   method: string;
-  opts: GatewayCallOptions;
-  target: GatewayOverrideTarget;
+  target: GatewayTarget;
   required?: boolean;
   signal?: AbortSignal;
   inProcess: boolean;
+  nodeInvokeToolCallId?: string;
 }): Promise<string | AgentRuntimeIdentity | undefined> {
   const optionalLocalIdentity = OPTIONAL_LOCAL_AGENT_RUNTIME_IDENTITY_METHODS.has(params.method);
   if (
@@ -402,9 +264,8 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     }
     return undefined;
   }
-  const hasGatewayUrlOverride = trimToUndefined(params.opts.gatewayUrl) !== undefined;
-  const hasGatewayTokenOverride = trimToUndefined(params.opts.gatewayToken) !== undefined;
-  if (hasGatewayUrlOverride || hasGatewayTokenOverride || params.target !== "local") {
+  const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
+  if (params.target !== "local") {
     // Optional provenance must never turn a supported remote call into an auth failure.
     if (optionalLocalIdentity && !params.required) {
       return undefined;
@@ -421,7 +282,9 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     if (!verified) {
       throw new Error("invalid agent runtime identity token");
     }
-    return verified;
+    // The current host knows this exact invocation. A worker's opaque run token
+    // cannot attest to a specific call and is never rewritten for a wire request.
+    return nodeInvokeToolCallId ? { ...verified, nodeInvokeToolCallId } : verified;
   }
   // Independent CLI runs have local claims, not authority in the target Gateway.
   if (optionalLocalIdentity && !params.required && !identity.gatewayContextResolver) {
@@ -472,6 +335,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     const prepared: AgentRuntimeIdentityTokenParams = {
       ...identity,
       operationalRunInstance: identity.operationalRunInstance,
+      ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
       approvalAuthority,
       ...(lineageHandoff ? { executionIdentityToken: undefined } : {}),
       ...(lineageHandoff
@@ -498,7 +362,6 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
 }
 
 type MessageActionAgentRuntimeIdentityParams = {
-  opts: GatewayCallOptions;
   target: "local" | "remote";
   turnCapability?: string;
   turnCapabilitySessionKey?: string;
@@ -524,10 +387,7 @@ async function resolveMessageActionIdentity<T>(
     }
     return undefined;
   }
-  const hasGatewayUrlOverride = trimToUndefined(params.opts.gatewayUrl) !== undefined;
-  const hasGatewayTokenOverride = trimToUndefined(params.opts.gatewayToken) !== undefined;
-  const usesUntrustedGatewayContext =
-    hasGatewayUrlOverride || hasGatewayTokenOverride || params.target !== "local";
+  const usesUntrustedGatewayContext = params.target !== "local";
   if (usesUntrustedGatewayContext && !terminalSourceReply) {
     return undefined;
   }
@@ -601,15 +461,6 @@ export async function resolveMessageActionAgentRuntimeIdentity(
   });
 }
 
-/** Explicit destinations remain transport calls; retired hosted bindings must reject locally. */
-export function shouldUseInProcessGatewayTool(opts: GatewayCallOptions): boolean {
-  return (
-    !trimToUndefined(opts.gatewayUrl) &&
-    !trimToUndefined(opts.gatewayToken) &&
-    hasInProcessGatewayToolCaller()
-  );
-}
-
 export async function callGatewayTool<T = Record<string, unknown>>(
   method: string,
   opts: GatewayCallOptions,
@@ -618,6 +469,8 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     expectFinal?: boolean;
     scopes?: OperatorScope[];
     requireAgentRuntimeIdentity?: boolean;
+    /** Host-owned provenance. Never copy this value from node.invoke params. */
+    nodeInvokeToolCallId?: string;
     signal?: AbortSignal;
     onHelloOk?: CallGatewayOptions["onHelloOk"];
     dispatchAuthority?: Parameters<typeof prepareQuestionGatewayDispatch>[0];
@@ -630,7 +483,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
   ) {
     throw new Error("Gateway dispatch authority requires version 2 and a synchronous assertion");
   }
-  const inProcess = shouldUseInProcessGatewayTool(opts);
+  const inProcess = hasInProcessGatewayToolCaller();
   const gateway = resolveGatewayOptions(opts);
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const callParams = attachNodeInvokeTurnSource(method, params);
@@ -640,9 +493,9 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     : resolveLeastPrivilegeOperatorScopesForMethod(method, callParams);
   const runtimeIdentity = await resolveAgentRuntimeIdentityForGatewayTool({
     method,
-    opts,
     target: inProcess ? "local" : gateway.target,
     required: extra?.requireAgentRuntimeIdentity,
+    nodeInvokeToolCallId: method === "node.invoke" ? extra?.nodeInvokeToolCallId : undefined,
     signal: extra?.signal,
     inProcess,
   });
@@ -671,13 +524,11 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     typeof runtimeIdentity === "string" ? runtimeIdentity : undefined;
   const approvalRuntimeToken = await resolveApprovalRuntimeTokenForGatewayTool({
     method,
-    opts,
     target: gateway.target,
   });
   const deviceIdentity = await resolveApprovalRequesterDeviceIdentityForGatewayTool({
     method,
     callParams,
-    opts,
     approvalRuntimeToken,
   });
   const callOptions = {
@@ -685,12 +536,10 @@ export async function callGatewayTool<T = Record<string, unknown>>(
       ? {
           config: gateway.config,
           localPortOverride: gateway.localPortOverride,
-          ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
           tlsFingerprint: gateway.tlsFingerprint,
         }
       : {}),
-    url: gateway.url,
-    token: gateway.token,
+    ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
     method,
     params: callParams,
     timeoutMs: gateway.timeoutMs,

@@ -184,6 +184,29 @@ describe("prepared status", () => {
     }
   });
 
+  it.each([
+    [undefined, "text low"],
+    [{ textVerbosity: "high" }, "text high"],
+    [{ text_verbosity: null }, undefined],
+    [{ text_verbosity: undefined }, undefined],
+  ] as const)("preserves profile verbosity in status (%o)", async (modelParams, expected) => {
+    const result = await prepared({
+      provider: "openai",
+      model: "gpt-5.4-mini",
+      cfg:
+        modelParams === undefined
+          ? {}
+          : {
+              agents: { defaults: { models: { "openai/gpt-5.4-mini": { params: modelParams } } } },
+            },
+    });
+    if (expected) {
+      expect(result.text).toContain(expected);
+    } else {
+      expect(result.text).not.toMatch(/text (low|medium|high)/);
+    }
+  });
+
   it("bounds catalog identity work per status reply and renews changed provider policies", async () => {
     const entries = Array.from({ length: 24 }, (_, index) => ({
       provider: "fixture",

@@ -52,6 +52,77 @@ it("keeps unscheduled jobs after the scheduled descending page", async () => {
   });
 });
 
+it("keeps canonical search membership and order across page boundaries", async () => {
+  const seed = 0x5eeda11;
+  let random = seed;
+  const pick = (size: number) => {
+    random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+    return (random >>> 16) % size;
+  };
+  const fields = ["name", "description", "displayName"] as const;
+  for (const [term, nearMiss] of [
+    ["Café", "Cafe"],
+    ["Niño", "Nino"],
+    ["Việt", "Viet"],
+    ["Αθήνα", "Αθηνα"],
+    ["ガイド", "カイド"],
+    ["한글", "한강"],
+  ] as const) {
+    const count = 4 + pick(5);
+    const fieldStart = pick(fields.length);
+    // Define membership and order by construction, without using list search as the oracle.
+    const ranked = Array.from({ length: count }, (_, i) => {
+      const field = fields[(fieldStart + i) % fields.length]!;
+      const label = term.normalize(i % 2 === 0 ? "NFC" : "NFD");
+      return {
+        id: `match-${i}`,
+        name: `Report ${i}`,
+        [field]: `Report ${label} ${i}`,
+        updatedAtMs: Date.parse("2026-02-27T15:05:00.000Z") + i * 2,
+      };
+    });
+    const rows = [
+      ...ranked,
+      { id: "decoy", name: `Report ${nearMiss}`, updatedAtMs: ranked[0]!.updatedAtMs + 1 },
+    ];
+    for (let i = rows.length - 1; i > 0; i--) {
+      const j = pick(i + 1);
+      [rows[i], rows[j]] = [rows[j]!, rows[i]!];
+    }
+    const state = listState(...rows);
+    state.schedulerStarted = true;
+    const sortDir = pick(2) === 0 ? "asc" : "desc";
+    const expected = sortDir === "asc" ? ranked : ranked.toReversed();
+    const limits = [1, 2 + pick(count - 2)];
+
+    for (const form of ["NFC", "NFD"] as const) {
+      const query = term.normalize(form);
+      for (const limit of limits) {
+        for (let offset = 0; offset < count; offset += limit) {
+          const page = await listPage(state, {
+            query,
+            sortBy: "updatedAtMs",
+            sortDir,
+            offset,
+            limit,
+          });
+          const hasMore = offset + limit < count;
+          expect(
+            page,
+            `seed=${seed.toString(16)} term=${term} form=${form} sort=${sortDir} offset=${offset} limit=${limit}`,
+          ).toMatchObject({
+            jobs: expected.slice(offset, offset + limit),
+            total: count,
+            offset,
+            hasMore,
+            nextOffset: hasMore ? offset + limit : null,
+          });
+        }
+      }
+    }
+  }
+});
+
 it("preserves list revisions for large Unicode and escaped payloads", async () => {
   const state = listState({
     name: "Unicode report 🦞",

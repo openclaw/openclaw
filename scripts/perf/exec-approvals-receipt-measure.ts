@@ -144,7 +144,7 @@ try {
       );
       assert(result[0]?.ok);
       const snapshot = snapshotFromExecApprovalsDatabase(database.db);
-      assert.deepEqual(result[0].file, snapshot.file);
+      assert.deepEqual(result, [{ ok: true }]);
       ordinaryReply = values.arm === "base" ? [{ ok: true, snapshot }] : result;
     }
     owner.service();

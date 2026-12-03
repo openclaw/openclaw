@@ -355,14 +355,21 @@ This also works with raw previews and block streaming disabled. Already delivere
 are not sent again at final settlement; failed deliveries remain eligible for retry. Delivering
 an answer does not end the admitted turn or grant its background work another turn's permissions.
 
-The `openclaw agent` command also has its own request deadline. Its 600-second fallback default applies to that command invocation, not to ordinary Gateway turns. See [`openclaw agent`](/cli/agent).
+The `openclaw agent` command uses the same turn deadline unless you pass `--timeout`. See [`openclaw agent`](/cli/agent).
 
 ### Claude CLI specifics
 
 For channels that deliver one final reply per turn, a Claude Code Stop-hook
 rejection discards the rejected reply segment, including when Claude runs a tool
 before rewriting. A `NO_REPLY` rewrite stays silent. Ordinary tool-split replies
-still preserve substantive pre-tool text.
+still preserve substantive pre-tool text. For new turns, chat history keeps the
+accepted rewrite, not the rejected draft, even after the native CLI session rotates.
+If you stop the turn before Claude rewrites the answer, the rejected draft is not
+saved as an interrupted reply. A paused answer also stays in history unless a
+Stop hook rejects it. If the hook rejects prose after a tool call, the narration
+before the call and the tool activity stay in history. A warning alone keeps the
+answer intact, even if you stop before Claude returns the final result. This does
+not remove drafts that older versions already saved in OpenClaw history.
 
 Interrupted turns can retain ordinary partial prose. If an unfinished reply contains
 standalone tool-protocol markup outside a code example, OpenClaw discards that
@@ -530,7 +537,7 @@ register a small wrapper backend plugin.
   - `existing`: only send a session id if one was stored before.
   - `none`: never send a session id.
 - `claude-cli` defaults to `liveSession: "claude-stdio"`, `output: "jsonl"`, and `input: "stdin"`. The owning Anthropic plugin keeps one Claude Code subprocess warm for compatible consecutive agent turns through its direct CLI transport. If the Gateway restarts or the idle process exits, OpenClaw resumes from the stored Claude session id. Stored session ids are verified against a readable project transcript before resume. A missing transcript clears the binding (logged as `reason=transcript-missing`) instead of silently starting a fresh session under `--resume`.
-- Forking a session (Control UI "Fork conversation", `sessions.create` with `fork: true`, `sessions_spawn` with `context: "fork"`) branches the stored CLI session with the transcript. The child's first turn (including `/compact` before a regular message) resumes the parent's native session with the backend's fork flag (`--fork-session` for `claude-cli`), pinned to the parent's last recorded checkpoint, then keeps the new native id. If the Gateway stops before that id is saved, the next compatible child turn forks from the same checkpoint instead of writing to the parent's native session. The copied binding is validated like any other before it is resumed, so a changed auth profile or environment starts the child fresh instead. The parent's binding is unchanged. Backends without fork and checkpoint-resume support, or bindings without a recorded checkpoint, start a fresh native session in the child. Per-message forks from the chat pane start a fresh CLI session because they cut the transcript at an earlier point.
+- Forking a session (Control UI "Fork conversation", `sessions.create` with `fork: true`, `sessions_spawn` with `context: "fork"`) branches the stored CLI session with the transcript. The child's first turn (including `/compact` before a regular message) resumes the parent's native session with the backend's fork flag (`--fork-session` for `claude-cli`), pinned to the parent's last recorded checkpoint, then keeps the new native id. If the Gateway stops before that id is saved, the next compatible child turn forks from the same checkpoint instead of writing to the parent's native session. The copied binding is validated like any other before it is resumed, so a changed auth profile or environment starts the child fresh instead. If a Claude fork selects a different account, manual compaction does not run on either account. Send a regular message in the fork to start its own native session, then run `/compact` again. After a manual Claude Code compaction, a new fork starts from the compacted summary when Claude reports its checkpoint. If the fork has only that summary, Claude can skip another compaction because there are not enough messages. The next message continues in the child. The parent's binding is unchanged by the fork. Backends without fork and checkpoint-resume support, or bindings without a recorded checkpoint, start a fresh native session in the child. Per-message forks from the chat pane start a fresh CLI session because they cut the transcript at an earlier point.
 - Stopping or timing out a resumed turn preserves its existing native session, including when it already sent a progress message through a Gateway tool. The next turn can resume that history without replaying the interrupted request. A provider-reported expired session or an aborted fork replacement still clears the binding; normal account, workspace, and tool compatibility checks still apply.
 - Stored CLI sessions are provider-owned continuity. Automatic reset is disabled by default. `/reset` and explicit daily or idle `session.reset` policies still cut them.
 - Fresh CLI sessions can recover OpenClaw history from the session SQLite database unless another account already ran the session ([History account boundaries](#history-account-boundaries)). Compacted recovery includes the latest summary, retained messages, and subsequent turns on the active branch. A backend can opt in to bounded recovery before compaction with `reseedFromRawTranscriptWhenUncompacted: true`, including after its native session binding is cleared and on every turn of a `sessionMode: "none"` backend. Recovery includes saved tool-result text and error markers. It does not execute past tools. The current user turn is sent once, outside the recovered history.
@@ -579,7 +586,13 @@ bindings without a checkpoint start from their last ordinary backend reply. A mi
 anchor after reset or bounded history truncation withholds the handoff.
 
 This handoff applies only to an actual resume of the same native session, including
-opaque native logins. It never accompanies a fresh recovery attempt or a fork.
+opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
+conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
+is present in the copied chat history and the history account boundary permits replay,
+the fork also receives stopped replies after it and their matching chat prompts.
+After a manual compaction, OpenClaw uses the chat position saved with Claude's
+summary checkpoint. An older summary checkpoint without a saved position does not replay stopped turns.
+It does not receive the parent's later messages or the ordinary same-session handoff.
 The resumed session already holds this conversation; supplying its newly committed
 rows does not grant permission to seed another native session with older history.
 Fresh-session seeding, saved notes, and interrupted-input recovery retain the
@@ -630,6 +643,7 @@ A `claude-cli` attempt can fail over to a non-CLI candidate in [`agents.defaults
 - The prelude prefers the latest `/compact` summary or `compact_boundary` marker, then appends the most recent post-boundary turns up to a char budget. Pre-boundary turns are dropped because the summary already represents them.
 - Tool blocks are coalesced to compact `(tool call: name)` and `(tool result: …)` hints to keep the prompt budget honest. An oversized summary is truncated and labeled `(truncated)`.
 - Same-provider `claude-cli` to `claude-cli` fallbacks rely on Claude's own `--resume` and skip the prelude.
+- Until a fork has its own native session, chat history and the fallback prelude read the parent’s native transcript only through the saved fork checkpoint. If Claude no longer has that checkpoint, OpenClaw uses the fork’s copied chat history without importing from the parent.
 - The seed reuses the existing Claude session-file path validation, so arbitrary paths cannot be read.
 - A turn that called a tool and then exceeded the stream output limit (`CLI JSONL output exceeded …`) does not fall back. Another model would run the user message again and repeat the completed tool calls, so the run fails with that error instead.
 

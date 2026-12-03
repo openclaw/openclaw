@@ -114,7 +114,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       messagingToolSentTexts.splice(0, overflow);
     }
     for (const history of [
-      state.currentSourceMessagingToolSentTextsNormalized,
+      state.currentSourceMessagingToolSentTexts,
       messagingToolSentTargets,
       messagingToolSentMediaUrls,
       messagingToolSourceReplyPayloads,
@@ -292,7 +292,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       state.lastToolError = undefined;
     }
     messagingToolSentTexts.length = 0;
-    state.currentSourceMessagingToolSentTextsNormalized.length = 0;
+    state.currentSourceMessagingToolSentTexts.length = 0;
     messagingToolSentTargets.length = 0;
     messagingToolSentMediaUrls.length = 0;
     state.pendingToolMediaUrls = [];
@@ -444,7 +444,6 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     getMessagingToolSourceReplyPayloads: () => messagingToolSourceReplyPayloads.slice(),
     getSourceReplyDelivered: () => state.sourceReplyDelivered,
     getSourceReplyDeliveryState: () => state.sourceReplyDeliveryState,
-    endsWithSourceProgress: () => state.lastToolTurnOnlySourceProgress === true,
     getPendingToolMediaReply: () => readPendingToolMediaReply(state),
     getToolAutoDeliveryMediaUrls: () => [...state.toolAutoDeliveryMediaUrls],
     hasToolMediaBlockReply: () => state.hasToolMediaBlockReply,

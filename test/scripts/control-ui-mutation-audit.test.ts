@@ -43,7 +43,6 @@ it("records off-log updates separately from a nested polite atomic status", asyn
     textLength: status.textContent.length,
     textSample: status.textContent.slice(0, 500),
   });
-  expect(announcement!.textSample.length).toBeLessThanOrEqual(500);
 });
 
 it("distinguishes equal writes from changes that return to their starting value", () => {

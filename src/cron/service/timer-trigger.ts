@@ -24,7 +24,7 @@ import {
 } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
-/** Default max retries for cron jobs on transient errors (#24355). */
+/** Default max retries for cron jobs on transient errors. */
 const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {
@@ -128,6 +128,9 @@ export function holdsFailureNotificationForRetry(
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
   category: CronRetryOn | undefined,
 ): boolean {
+  if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
+    return result.failureNotificationDetail.catalogUnavailable;
+  }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;
   }
@@ -159,7 +162,8 @@ export function resolveTransientCronRetryDecision(params: {
     };
   }
   const retryHint =
-    params.errorClassification?.kind === "session-conflict"
+    params.errorClassification?.kind === "session-conflict" ||
+    params.errorClassification?.kind === "transient-preflight"
       ? { retryable: params.executionStarted !== true, category: undefined }
       : resolveCronExecutionRetryHint({
           error: params.error,

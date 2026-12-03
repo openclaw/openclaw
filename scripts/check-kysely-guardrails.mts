@@ -336,8 +336,9 @@ function collectNodeSqliteBoundaryViolations(sourceFile: SourceFile, relativePat
     return [];
   }
   const constructorNames = new Set<string>();
+  const constructors: ts.NewExpression[] = [];
 
-  function collectConstructorNames(node: Node) {
+  function collectConstructors(node: Node) {
     if (ts.isImportDeclaration(node) && importSource(node) === "node:sqlite") {
       const namedBindings = node.importClause?.namedBindings;
       if (namedBindings && ts.isNamedImports(namedBindings)) {
@@ -361,30 +362,30 @@ function collectNodeSqliteBoundaryViolations(sourceFile: SourceFile, relativePat
         }
       }
     }
-    node.forEachChild(collectConstructorNames);
+    if (ts.isNewExpression(node)) {
+      constructors.push(node);
+    }
+    node.forEachChild(collectConstructors);
   }
 
-  collectConstructorNames(sourceFile);
+  collectConstructors(sourceFile);
   const violations: GuardViolation[] = [];
-  function visit(node: Node) {
-    if (ts.isNewExpression(node)) {
-      const expression = unwrapExpression(node.expression);
-      const isRawConstructor =
-        (ts.isIdentifier(expression) && constructorNames.has(expression.text)) ||
-        (ts.isPropertyAccessExpression(expression) &&
-          getPropertyNameText(expression.name) === "DatabaseSync");
-      if (isRawConstructor) {
-        addViolation(
-          violations,
-          sourceFile,
-          node,
-          "production node:sqlite connections must use openNodeSqliteDatabase",
-        );
-      }
+  // Resolve after collecting all aliases, including declarations after a constructor.
+  for (const node of constructors) {
+    const expression = unwrapExpression(node.expression);
+    const isRawConstructor =
+      (ts.isIdentifier(expression) && constructorNames.has(expression.text)) ||
+      (ts.isPropertyAccessExpression(expression) &&
+        getPropertyNameText(expression.name) === "DatabaseSync");
+    if (isRawConstructor) {
+      addViolation(
+        violations,
+        sourceFile,
+        node,
+        "production node:sqlite connections must use openNodeSqliteDatabase",
+      );
     }
-    node.forEachChild(visit);
   }
-  visit(sourceFile);
   return violations;
 }
 
@@ -414,6 +415,9 @@ function isPersistedStringCastType(typeText: string) {
 
 function collectKyselyGuardrailViolations(sourceFile: SourceFile, relativePath: string) {
   const imports = collectImports(sourceFile);
+  if (!imports.hasKyselyContext && !imports.hasSqliteContext && !isSqliteStorePath(relativePath)) {
+    return [];
+  }
   const violations: GuardViolation[] = [];
 
   function visit(node: Node) {

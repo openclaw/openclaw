@@ -898,5 +898,3 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
     runtime.log?.(`[${account.accountId}] Zalo provider stopped mode=${mode}`);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

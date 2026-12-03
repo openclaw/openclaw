@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import type * as ProviderRuntime from "../../plugins/provider-runtime.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
@@ -94,6 +95,63 @@ describe("resolveFollowupDeliveryDecision", () => {
   };
   const progressTarget = { ...sourceReplyTarget, sourceReplyFinal: false };
   const finalTarget = { ...sourceReplyTarget, sourceReplyFinal: true };
+
+  it.each(
+    ["telegram", "webchat"].flatMap((channel) =>
+      ["", "NO_REPLY", "Here is the answer."].flatMap((text) =>
+        [
+          { sourceTool: "session_goal_continue", suppressNextUserMessagePersistence: true },
+          { sourceTool: "exec", suppressNextUserMessagePersistence: false },
+          { sourceTool: "restart_sentinel", suppressNextUserMessagePersistence: false },
+          { sourceTool: "cron_execution", suppressNextUserMessagePersistence: false },
+        ].map((source) => Object.assign(source, { channel, text })),
+      ),
+    ),
+  )(
+    "delivers a steered person's answer or missing-answer card on $channel ($sourceTool, $text)",
+    async ({ channel, text, sourceTool, suppressNextUserMessagePersistence }) => {
+      const turn = createTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = channel;
+      turn.queued.run.inputProvenance = { kind: "internal_system", sourceTool };
+      turn.queued.run.suppressNextUserMessagePersistence = suppressNextUserMessagePersistence;
+      // WebChat automatic turns can already require a result before the person joins.
+      turn.queued.run.terminalReplyExpectation =
+        channel === "webchat" ? "result-required" : "optional";
+      // The person's message joined the operation while the automatic run was working.
+      markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+      const execution = createSettledExecution(text);
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting(execution.outcome.result.payloads),
+      );
+      expect(decision).toMatchObject({
+        kind: "deliver",
+        payloads: [text && text !== "NO_REPLY" ? { text } : missingReply],
+      });
+    },
+  );
+
+  it.each([
+    ["allow", "Queued answer", "second-message"],
+    ["deny", "Queued answer", undefined],
+    ["deny", "[[reply_to_current]] Queued answer", "second-message"],
+  ] as const)("threads a queued WhatsApp answer: %s, %s", async (policy, text, expected) => {
+    const turn = createTurn();
+    turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";
+    turn.queued.originatingReplyToMode = "batched";
+    turn.queued.messageId = "second-message";
+    turn.queued.originatingReplyThreading = { implicitCurrentMessage: policy };
+    const execution = createSettledExecution(text);
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting(execution.outcome.result.payloads),
+    );
+    const replies =
+      decision.kind === "deliver" && decision.payloads.map((p) => [p.text, p.replyToId]);
+    expect(replies).toEqual([["Queued answer", expected]]);
+  });
 
   it("spends the queued DM's first reply on commentary, not again on its failure fallback", async () => {
     const turn = createTurn();
@@ -642,6 +700,27 @@ describe("resolveFollowupDeliveryDecision", () => {
       });
     },
   );
+
+  it("recovers a steered person's private final on a message-tool-only route", async () => {
+    const turn = createTurn();
+    turn.queued.run.sourceReplyDeliveryMode = "message_tool_only";
+    turn.queued.run.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: "session_goal_continue",
+    };
+    // The person joined the automatic run; its ordinary final never reached the message tool.
+    markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+    const execution = createSettledExecution("Here is the answer.");
+    const decision = await decide(
+      turn,
+      execution,
+      createAccounting(execution.outcome.result.payloads),
+    );
+    expect(decision).toMatchObject({
+      kind: "retry-source-delivery",
+      run: { strandedReplyRetry: true },
+    });
+  });
 });
 
 describe("deliverFollowupDecision", () => {

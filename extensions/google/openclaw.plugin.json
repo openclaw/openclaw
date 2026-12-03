@@ -126,6 +126,76 @@
             }
           },
           {
+            "id": "gemini-4-neon",
+            "name": "Gemini 4 Neon",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 3,
+              "output": 15,
+              "cacheRead": 0.15,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "thinkingLevelMap": {
+              "minimal": null
+            },
+            "compat": {
+              "codeMode": "preferred"
+            }
+          },
+          {
+            "id": "gemini-4-carbon",
+            "name": "Gemini 4 Carbon",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 4,
+              "output": 20,
+              "cacheRead": 0.2,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "thinkingLevelMap": {
+              "minimal": null,
+              "xhigh": null
+            },
+            "compat": {
+              "codeMode": "preferred"
+            }
+          },
+          {
+            "id": "gemini-flash-lite-latest",
+            "name": "Gemini Flash-Lite Latest",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "thinkingLevelMap": {
+              "xhigh": null
+            },
+            "compat": {
+              "codeMode": "preferred"
+            }
+          },
+          {
             "id": "gemini-2.5-pro",
             "name": "Gemini 2.5 Pro",
             "status": "deprecated",
@@ -1054,6 +1124,7 @@
       },
       {
         "id": "google",
+        "authMethods": ["oauth", "api-key"],
         "envVars": ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
       }
     ]
@@ -1062,14 +1133,30 @@
   "providerAuthChoices": [
     {
       "provider": "google",
+      "method": "oauth",
+      "choiceId": "google-ai-ultra",
+      "choiceLabel": "Sign in with Google (AI Ultra)",
+      "choiceHint": "Use your Google AI Ultra plan",
+      "groupId": "google",
+      "groupLabel": "Google (Google AI Ultra plan or Gemini API key)",
+      "groupHint": "Sign in with Google to use Gemini models",
+      "assistantPriority": -10,
+      "personalAccount": true,
+      "appGuidedAuth": "oauth",
+      "credentialOnly": true,
+      "channelLogin": {},
+      "onboardingFeatured": true
+    },
+    {
+      "provider": "google",
       "method": "api-key",
       "choiceId": "gemini-api-key",
       "appGuidedSecret": true,
       "choiceLabel": "Gemini API key",
       "choiceHint": "Supported API-key access from aistudio.google.com/apikey",
       "groupId": "google",
-      "groupLabel": "Gemini API key",
-      "groupHint": "Supported API-key setup",
+      "groupLabel": "Google (Google AI Ultra plan or Gemini API key)",
+      "groupHint": "Sign in with Google to use Gemini models",
       "onboardingFeatured": true,
       "optionKey": "geminiApiKey",
       "cliFlag": "--gemini-api-key",

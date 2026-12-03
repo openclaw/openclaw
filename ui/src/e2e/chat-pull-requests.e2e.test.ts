@@ -102,8 +102,7 @@ async function openPublicationChat(
       ? controlUiSessionUrl(suite.server.baseUrl, scenario.sessionKey)
       : `${suite.server.baseUrl}chat`,
   );
-  const watchedKey = await waitForWatchedSessionKey(gateway);
-  await openChatDetails(page);
+  const watchedKey = await waitForWatchedSessionKey(gateway, scenario.sessionKey);
   return { page, gateway, watchedKey };
 }
 
@@ -132,7 +131,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pill = page.locator('.activity-pill[data-family="publication"]');
     const empty = { pullRequests: [], rateLimited: false, status: "ready" };
@@ -177,7 +175,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
@@ -255,7 +252,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
@@ -388,7 +384,6 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}chat`);
       const watchedKey = await waitForWatchedSessionKey(gateway);
-      await openChatDetails(page);
       await expect
         .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
         .toBe(theme);
@@ -398,7 +393,8 @@ suite.define(() => {
             '.chat-mobile-details-page[data-details-page="root"]:visible [data-details-group="pull-requests"] .chat-details-mobile-root__group',
           )
         : page.locator(".chat-prs");
-      const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr");
+      // Loading placeholders also use .chat-pr; wait for the actionable rows.
+      const chips = stack.locator(mobile ? ".chat-pr-mobile__row" : ".chat-pr:has(.chat-pr__link)");
       for (const count of [1, 2, 3]) {
         await emitPullRequests(gateway, watchedKey, {
           pullRequests: Array.from({ length: count }, (_, index) => pullRequest(index + 1)),

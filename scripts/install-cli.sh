@@ -284,7 +284,7 @@ has_controlling_tty() {
 
 # Prints the controlling terminal's own device, such as /dev/ttys003, for OpenClaw stdin.
 # macOS resolves /dev/tty against the caller's session on every use, so a detached
-# Node grandchild that inherits it aborts at startup (#200244). The device keeps working.
+# Node grandchild that inherits it aborts at startup. The device keeps working.
 controlling_tty_path() {
   local name=""
   name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
@@ -901,6 +901,41 @@ resolve_git_checkout_openclaw_version() {
   ' "$repo_dir"
 }
 
+private_node_is_usable() {
+  local bin="$1/bin"
+  # A truncated npm can print its version without being able to load install.
+  linked_node_is_usable "$bin/node" "$bin/npm" &&
+    PATH="$bin:$PATH" "$bin/npm" install --help --offline --no-update-notifier --logs-max=0 \
+      --cache "${TMPDIR:-$HOME/.npm}" >/dev/null 2>&1
+}
+
+publish_node_archive() {
+  local stage="$1" dir="$2" prefix="${3:-}" entry path
+  for entry in "$stage/$prefix"*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    path="$prefix${entry##*/}"
+    [[ "$path" != bin/npm ]] || continue
+    if [[ -d "$entry" && ! -L "$entry" ]]; then
+      case "$path" in
+        lib/node_modules/*|include/node|share/doc/node)
+          # Replace whole bundled trees so obsolete files cannot shadow the new ones.
+          if [[ -e "$dir/$path" || -L "$dir/$path" ]]; then
+            mv "$dir/$path" "$entry.previous"
+          fi
+          ;;
+        *)
+          [[ ! -L "$dir/$path" ]] || fail "Cannot repair Node through a symlinked runtime directory: $dir/$path"
+          mkdir -p "$dir/$path"
+          publish_node_archive "$stage" "$dir" "$path/"
+          continue
+          ;;
+      esac
+    fi
+    [[ ! -d "$dir/$path" ]] || fail "Expected a runtime file, found a directory: $dir/$path"
+    mv -f "$entry" "$dir/$prefix"
+  done
+}
+
 install_node() {
   # Packaging provisions each requested architecture in a fresh private prefix.
   # It must execute that Node (Rosetta for x64 on ARM), never link the host runtime.
@@ -948,7 +983,7 @@ install_node() {
     return
   fi
 
-  if linked_node_is_usable; then
+  if private_node_is_usable "$dir"; then
     ln -sfn "$dir" "${PREFIX}/tools/node"
     emit_json step name node status skip path "$dir"
     warn_node_security_patch "$("$(node_bin)" -v)"
@@ -981,19 +1016,37 @@ install_node() {
     fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha})"
   fi
 
-  rm -rf "$dir"
-  (umask 077; mkdir -p "$dir")
-  tar -xzf "$tmp/node.tgz" -C "$dir" --strip-components=1
+  if [[ -L "$dir" || -L "$dir/bin" || -L "$dir/lib" || -L "$dir/lib/node_modules" ]]; then
+    fail "Cannot repair Node through a symlinked runtime or library directory: $dir"
+  fi
+  local stage stage_parent="${PREFIX}/tools"
+  if [[ -e "$dir" ]]; then
+    [[ -d "$dir" ]] || fail "Expected a runtime directory: $dir"
+    chmod 700 "$dir"
+    stage_parent="$dir"
+  fi
+  stage="$(mktemp -d "$stage_parent/.openclaw-node.XXXXXX")"
+  TMPFILES+=("$stage")
+  tar -xzf "$tmp/node.tgz" -C "$stage" --strip-components=1
   rm -rf "$tmp"
 
-  if ! linked_node_is_usable; then
+  if ! private_node_is_usable "$stage"; then
     local installed_version
     local required_version
     local sqlite_version
-    installed_version="$("$(node_bin)" -v 2>/dev/null || echo unknown)"
+    installed_version="$("$stage/bin/node" -v 2>/dev/null || echo unknown)"
     required_version="$(required_node_version)"
-    sqlite_version="$(node_binary_sqlite_version "$(node_bin)")"
+    sqlite_version="$(node_binary_sqlite_version "$stage/bin/node")"
     fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with WAL-reset-safe SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version 24.22.1 (or newer)"
+  fi
+  if [[ ! -e "$dir" ]]; then
+    mv "$stage" "$dir"
+  else
+    # This is also the global npm prefix. Never replace it. Publish npm last so
+    # an interruption between renames cannot make the next repair skip.
+    rm -f "$dir/bin/npm"
+    publish_node_archive "$stage" "$dir"
+    mv "$stage/bin/npm" "$dir/bin/"
   fi
   # Existing CLI wrappers use this alias; activate only a runtime that can start.
   ln -sfn "$dir" "${PREFIX}/tools/node"
@@ -1259,39 +1312,73 @@ gateway_service_refresh_scope() {
 const fs = require("node:fs");
 const path = require("node:path");
 const [prefix, gitDir] = process.argv.slice(1);
-const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { service, gateway } = JSON.parse(fs.readFileSync(0, "utf8"));
 if (service?.loaded !== true) {
   console.log("not-loaded");
 } else {
   const tools = fs.realpathSync(path.join(prefix, "tools"));
   const root = service.layout?.packageRootReal;
   // An upgrade may move the package between private Node versions within one prefix.
-  const npmOwned = root && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, root));
-  // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
+  const ownsPackage = file => file && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, file));
   const runner = service.command?.programArguments?.[0];
   function resolveRecordedPath(file) {
     // A removed private Node (or its whole version directory) is still repairable.
     if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
     return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
   }
-  const gitOwned = service.layout?.entrypointSourceCheckout === true &&
-    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
-    /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
-  console.log(npmOwned || gitOwned ? "owned" : "unowned");
+  function ownsGitCheckout(file) {
+    // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
+    return service.layout?.entrypointSourceCheckout === true && fs.existsSync(gitDir) &&
+      file === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
+      /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
+  }
+  function ownsConvertedPackage() {
+    // Status follows the selected slot even when the unit still names the forwarding checkout.
+    const entry = service.layout?.entrypoint;
+    if (!root || !entry || !path.isAbsolute(entry)) return false;
+    const slot = path.dirname(path.dirname(entry));
+    if (path.basename(slot) !== "openclaw" || entry !== path.join(slot, "dist", "index.js")) return false;
+    const dir = fs.realpathSync(path.dirname(slot));
+    const isResidentRelease = file => /^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, file));
+    if (!isResidentRelease(root) || fs.realpathSync(slot) !== root) return false;
+    // A later release-to-release trial no longer identifies the original installation.
+    const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
+    if (trial.v !== 2 || trial.phase !== "committed" || path.resolve(dir, trial.target) !== root) return false;
+    const previous = fs.realpathSync(path.resolve(dir, trial.previous));
+    if (isResidentRelease(previous)) return false;
+    const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
+    return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
+  }
+  if (ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage()) {
+    // Failed systemd units also report stopped; reinstall must still repair and start those.
+    const state = service.runtime?.state;
+    let scope = "owned";
+    if (process.platform === "linux" && state !== "active" && state !== "failed") {
+      scope = state === "inactive" ? "inactive" : "runtime-unknown";
+    }
+    console.log(scope, gateway?.portSource === "service args" ? gateway.port : "");
+  } else {
+    console.log("unowned");
+  }
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
 
 refresh_gateway_service_if_loaded() {
-  local claw="${PREFIX}/bin/openclaw" refresh_output scope
+  local claw="${PREFIX}/bin/openclaw" refresh_output scope port
+  local install_args=(gateway install --force)
   if [[ ! -x "$claw" ]]; then
     return 0
   fi
 
-  scope="$(gateway_service_refresh_scope "$claw")" || scope=unknown
-  if [[ "$scope" != owned ]]; then
+  read -r scope port <<<"$(gateway_service_refresh_scope "$claw" || echo unknown)"
+  if [[ "$scope" == inactive ]]; then
+    install_args+=(--stage-only)
+  elif [[ "$scope" != owned ]]; then
     emit_json step name gateway-service status skip reason "$scope"
-    if [[ "$scope" != not-loaded ]]; then
+    if [[ "$scope" == runtime-unknown ]]; then
+      log "Leaving the Gateway unchanged: could not tell whether it was running."
+    elif [[ "$scope" != not-loaded ]]; then
       log "Leaving the gateway service unchanged: could not confirm it belongs to this prefix."
     fi
     return 0
@@ -1299,8 +1386,11 @@ refresh_gateway_service_if_loaded() {
 
   emit_json step name gateway-service status start
   log "Refreshing loaded gateway service..."
+  if [[ -n "$port" ]]; then
+    install_args+=(--port "$port")
+  fi
 
-  if ! refresh_output="$({ set +x; "$claw" gateway install --force; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
+  if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
     refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
     if [[ -n "$refresh_output" ]]; then
       emit_json step name gateway-service status warn reason definition-mutation-denied
@@ -1309,7 +1399,11 @@ refresh_gateway_service_if_loaded() {
       return 0
     fi
     emit_json step name gateway-service status warn reason install-failed
-    log "Warning: gateway service refresh failed; continuing."
+    if [[ "$scope" == inactive ]]; then
+      log "OpenClaw was installed, but the stopped Gateway's service files could not be refreshed."
+    else
+      log "Warning: gateway service refresh failed; continuing."
+    fi
     return 0
   fi
   if [[ "$refresh_output" == *node-runtime-replaced* ]]; then
@@ -1318,7 +1412,9 @@ refresh_gateway_service_if_loaded() {
 
   # `gateway install --force` activates the replacement service. A second
   # restart can kill startup migrations and strand their lock until expiry.
-  "$claw" gateway status --json >/dev/null 2>&1 || true
+  if [[ "$scope" != inactive ]]; then
+    "$claw" gateway status --json >/dev/null 2>&1 || true
+  fi
   emit_json step name gateway-service status ok
 }
 

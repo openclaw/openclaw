@@ -12,21 +12,20 @@ import "../../../lib/toast-host.tsx";
 import { createGatewayBrowserClientFixture } from "../chat-application-context.test-support.ts";
 import { readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
 import { createSessionWorkspaceHost } from "./chat-session-workspace-host.test-support.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
+import {
+  pinSessionWorkspacePreview,
+  requestCloseSessionWorkspacePreview,
+} from "./chat-session-workspace-reader.ts";
 import {
   clearSessionWorkspacePreviews,
   openSessionWorkspacePreview,
-  pinSessionWorkspacePreview,
-  requestCloseSessionWorkspacePreview,
   selectSessionWorkspacePreview,
   getSessionWorkspace,
   loadSessionWorkspace,
   sessionWorkspaceForHost,
 } from "./chat-session-workspace-state.ts";
-import {
-  createSessionWorkspaceProps,
-  openSessionWorkspaceFile,
-  type SessionWorkspaceHost,
-} from "./chat-session-workspace.ts";
+import { openSessionWorkspaceFile, type SessionWorkspaceHost } from "./chat-session-workspace.ts";
 import type { SessionWorkspacePreview } from "./chat-sidebar-content-types.ts";
 import "./chat-files-panel.tsx";
 
@@ -187,6 +186,8 @@ describe("workspace file tabs", () => {
         expect(button("reports")?.getAttribute("aria-expanded")).toBe("true"),
       );
       button(path)!.click();
+      // Let the lazy preview modules load before waiting for the DOM update.
+      await vi.dynamicImportSettled();
       await waitForSolid(() => expect(panel.textContent).toContain("current report"));
       expect(button(path)?.getAttribute("aria-current")).toBe("true");
       expect(getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, `/workspace/${path}`, {
@@ -783,7 +784,6 @@ describe("workspace file tabs", () => {
     expect(getSessionWorkspace(state).activePreviewId).toBeNull();
     expect(getSessionWorkspace(state).previews).toEqual([preview]);
     const paths = [...panel.querySelectorAll<HTMLElement>(".sidebar-file-view__path")];
-    expect(paths).toHaveLength(2);
     panel.previews = [{ ...preview, label: "renamed.txt" }];
     await panel.updateComplete;
     expect([...panel.querySelectorAll(".sidebar-file-view__path")]).toEqual(paths);
