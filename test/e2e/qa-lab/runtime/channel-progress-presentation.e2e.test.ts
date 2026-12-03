@@ -854,13 +854,9 @@ describe("channel progress presentation through an isolated Gateway", () => {
     const toolResultCounts = chats.map(
       (messages) => messages.filter((message) => message.role === "tool").length,
     );
-    // The final completion check sees both receipts; it must not run another tool.
-    expect(toolResultCounts).toEqual([0, 1, 2, 2]);
-    const check = chats.at(-1)?.at(-1);
-    expect(check?.role).toBe("user");
-    expect(JSON.stringify(check?.content)).toContain(
-      "Continue unfinished work from the current results",
-    );
+    // A direct tool turn ends at its answer: no hidden completion check, no repeated tool.
+    expect(toolResultCounts).toEqual([0, 1, 2]);
+    expect(chats.at(-1)?.at(-1)?.role).toBe("tool");
   }, 120_000);
 
   it("records suppressed Slack announcements without claiming delivery", async () => {
@@ -1478,7 +1474,14 @@ describe("channel progress presentation through an isolated Gateway", () => {
       expect(progressText).toContain(HEADLINE);
       const slackCard = channel === "slack" && !native && !compact;
       const expectedToolRow = slackCard ? slackCardToolRow : toolRow;
-      if (!tools) {
+      if (!tools && channel === "slack" && native) {
+        // The quiet native card's one work-summary row names the current
+        // activity; tool calls get no rows of their own.
+        const ownRows = progressWrites
+          .flatMap(({ body }) => readChunks(body.chunks))
+          .filter((chunk) => chunk.type === "task_update" && chunk.id !== "openclaw_summary");
+        expect(JSON.stringify(ownRows)).not.toMatch(expectedToolRow);
+      } else if (!tools) {
         expect(progressText).not.toMatch(expectedToolRow);
       } else if (channel !== "slack" || !native) {
         expect(progressText).toMatch(expectedToolRow);
@@ -1527,10 +1530,14 @@ describe("channel progress presentation through an isolated Gateway", () => {
         .filter((chunk) => chunk.type === "task_update");
       if (channel === "slack" && native) {
         // Detailed cards give the exec call its own task row; quiet cards keep
-        // one stable summary row. Both complete with the turn.
-        expect(tasks.some((task) => nativeToolTitle.test(readStringValue(task.title) ?? ""))).toBe(
-          tools,
+        // one stable summary row (it may name the running tool). Both
+        // complete with the turn.
+        const toolRows = tasks.filter(
+          (task) =>
+            task.id !== "openclaw_summary" &&
+            nativeToolTitle.test(readStringValue(task.title) ?? ""),
         );
+        expect(toolRows.length > 0).toBe(tools);
         if (tools) {
           const startedTaskIndex = tasks.findIndex(
             (task) =>

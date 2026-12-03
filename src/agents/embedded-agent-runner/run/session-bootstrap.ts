@@ -36,7 +36,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ContextEngineSessionTarget } from "../../../context-engine/types.js";
-import { readSessionDelegatedParticipation } from "../../../gateway/session-delegated-operator-source.js";
+import { readSessionDelegatedParticipation } from "../../../gateway/session-principal-run-authority.js";
 import {
   emitAgentEventIfCurrent,
   getAgentEventLifecycleGeneration,
@@ -490,7 +490,7 @@ export async function assertAgentHarnessRunAdmission(
     resolveSessionStorePathCore(params.config?.session?.store, { agentId: admissionAgentId });
   const assertActive = params.admittedRunContext
     ? resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
-    : undefined;
+    : params.preparedRunAdmission?.assertSourceCurrent;
   assertActive?.();
   const scope = {
     agentId: admissionAgentId,
@@ -583,6 +583,7 @@ async function claimPersistedAgentSessionWriter(
   }
 
   const previousWriterRunId = normalizeOptionalString(snapshot.entry.activeWriterRunId);
+  const authoring = params.skillLibraryAuthoring;
   const claimed = await applySessionEntryOperation(
     {
       ...(snapshot.agentId ? { agentId: snapshot.agentId } : {}),
@@ -590,9 +591,13 @@ async function claimPersistedAgentSessionWriter(
       storePath: snapshot.storePath,
     },
     {
-      kind: "fields",
+      kind: "writer-claim",
       expected: { sessionId: expectedSessionId, lifecycleRevision: expectedLifecycleRevision },
-      patch: { activeWriterRunId: params.runId },
+      runId: params.runId,
+      presentation:
+        authoring && !authoring.expired
+          ? { defaultTarget: authoring.defaultTarget, multipleProfiles: authoring.multipleProfiles }
+          : undefined,
     },
     {
       skipMaintenance: true,

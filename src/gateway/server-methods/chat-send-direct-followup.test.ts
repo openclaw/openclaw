@@ -320,6 +320,7 @@ function steeringConfig({ context }: Fixture) {
 function clearFixtureQueues({ scope }: Fixture) {
   clearSessionQueues(
     [scope.sessionKey],
+    "reset",
     captureSessionTarget({
       storeScope: scope.storePath,
       sessionKey: scope.sessionKey,

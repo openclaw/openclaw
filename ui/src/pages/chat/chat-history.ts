@@ -18,6 +18,7 @@ import { clearHistoryCursor, historySessionId } from "./chat-history-snapshot.ts
 import {
   chatHistoryRequests,
   getChatHistoryLoadState,
+  matchesChatHistoryTarget,
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
@@ -92,9 +93,7 @@ export async function loadChatHistory(
   const connectionEpoch = state.connectionEpoch;
   const ownsConnection = captureChatConnectionOwner(state);
   const connectionIsCurrent = () => ownsConnection() && state.sessions === sessions;
-  const agentIsCurrent = () =>
-    !isUiSelectedGlobalSessionKey(state, sessionKey) ||
-    resolveUiSelectedSessionAgentId(state) === requestAgentId;
+  const targetIsCurrent = () => matchesChatHistoryTarget(state, sessionKey, requestAgentId);
   const deltaCursor = readChatHistoryCursor(state);
   const requestModeKey = deltaCursor === undefined ? "page" : `cursor:${deltaCursor}`;
   const inputRunIds = readChatInputRunIds(state);
@@ -145,8 +144,7 @@ export async function loadChatHistory(
       if (
         requests.historyVersion !== refresh.version ||
         !connectionIsCurrent() ||
-        state.sessionKey !== sessionKey ||
-        !agentIsCurrent()
+        !targetIsCurrent()
       ) {
         return undefined;
       }
@@ -189,14 +187,7 @@ export async function loadChatHistory(
           // A read begun during creation cannot prove that its provisional key expired.
           sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
         });
-      } else if (
-        state.sessionKey === sessionKey &&
-        agentIsCurrent() &&
-        (!state.connected ||
-          current.client !== state.client ||
-          current.sessions !== state.sessions ||
-          current.connectionEpoch !== state.connectionEpoch)
-      ) {
+      } else if (targetIsCurrent() && !connectionIsCurrent()) {
         setChatHistoryLoad(state, {
           phase: "pending-connection",
           sessionKey,

@@ -48,7 +48,6 @@ import {
 } from "./doctor-health-contribution.js";
 import { memberRolesCheck, runMemberRolesHealth } from "./doctor-member-roles.js";
 import { appContainerSpawnCheck, nativeStatusCheck } from "./doctor-native-status-check.js";
-import { openClawIdAccessCheck, runOpenClawIdAccessHealth } from "./doctor-openclaw-id-access.js";
 
 /** Under Gateway maintenance, Doctor removes abandoned runtimes before it stops the Gateway. */
 function retainedUpdateRuntimesCleanedBeforeStop(ctx: DoctorHealthFlowContext): boolean {
@@ -649,11 +648,9 @@ export function resolveInitialDoctorHealthContributions(params: {
           }, "legacy doctor sandbox contribution owns registry migration"),
         },
         memberRolesCheck,
-        openClawIdAccessCheck,
       ],
       pending: checkSandboxContributionPending,
       async run(ctx) {
-        await runOpenClawIdAccessHealth(ctx);
         await runMemberRolesHealth(ctx);
         const {
           maybeRepairSandboxImages,
@@ -680,10 +677,11 @@ export function resolveInitialDoctorHealthContributions(params: {
       updateWork: { kind: "standalone" },
       async run(ctx) {
         const { noteCodexBwrapNamespaceWarnings } = await import("../commands/doctor-sandbox.js");
-        await noteCodexBwrapNamespaceWarnings(ctx.cfg, {
-          env: ctx.env,
-          cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
-        });
+        await noteCodexBwrapNamespaceWarnings(
+          ctx.cfg,
+          { env: ctx.env, cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env) },
+          ctx.prompter,
+        );
       },
     }),
   ];

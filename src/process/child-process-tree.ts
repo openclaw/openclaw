@@ -100,7 +100,7 @@ export function signalChildProcessTree(
       onComplete,
     });
     // Tree kills can leave already-exited descendants reparented to us as
-    // untracked zombies (#97616). Reap after the Node-tracked root exits so
+    // untracked zombies. Reap after the Node-tracked root exits so
     // libuv keeps ownership of its wait status — never waitpid the root, and
     // never waitpid(-1).
     scheduleAdoptedChildZombieReapAfterExit(child, usedProcessGroup);

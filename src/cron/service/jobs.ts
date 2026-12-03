@@ -1,9 +1,10 @@
 /** Cron job scheduling, validation, creation, and patch helpers. */
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { normalizeCronScriptPayload } from "../script-payload.js";
@@ -120,7 +121,7 @@ type JobValidationContext = {
   cronConfig?: CronConfig;
   defaultAgentId?: string;
 } & (
-  | { kind: "create"; nowMs: number }
+  | { kind: "create"; nowMs: number; createdActor?: SessionCreatedActor }
   | { kind: "patch"; patch: CronJobPatch; nowMs?: number }
   | { kind: "declarative"; input: CronJobCreate; nowMs: number }
 );
@@ -174,6 +175,13 @@ function validateFullJob(
     job,
     configuredChannels,
     context.kind === "patch" ? context.patch : undefined,
+    resolveCronDeliveryDefaultsScope(
+      cronConfig,
+      context.kind === "create" && context.createdActor && !job.createdActor
+        ? { ...job, createdActor: context.createdActor }
+        : job,
+      context.defaultAgentId,
+    ),
   );
   assertFailureDestinationSupport(job);
   const scheduleTouched =
@@ -190,6 +198,7 @@ export function createJob(
   input: CronJobCreate,
   opts?: DeliveryValidationOptions & {
     createdAtMs?: number;
+    createdActor?: SessionCreatedActor;
     scheduledToolPolicy?: CronScheduledToolPolicy;
     toolsAllowProvenance?: CronToolsAllowProvenance;
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
@@ -297,6 +306,7 @@ export function createJob(
       cronConfig: state.deps.cronConfig,
       defaultAgentId: state.deps.defaultAgentId,
       nowMs: now,
+      createdActor: opts?.createdActor,
     },
     opts?.configuredChannels,
   );

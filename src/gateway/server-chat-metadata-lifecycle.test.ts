@@ -11,6 +11,8 @@ import {
   getSessionCostUsageUpdatedAt,
   publishSessionCostUsageUpdated,
 } from "../infra/session-cost-usage-events.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
+import { emitOpenClawAgentDatabaseRegistryChange } from "../state/openclaw-agent-db-registry-listing.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
 import { createPreparedReadHandler } from "./server-methods/prepared-read.js";
 import type {
@@ -295,6 +297,15 @@ it("retires model choices at its config commit before pending metadata settles",
 });
 
 describe("gateway chat metadata lifecycle", () => {
+  it("refreshes metadata on agent admission, not on database registration", async () => {
+    await attachLifecycle();
+    mocks.refresh.mockClear();
+    emitOpenClawAgentDatabaseRegistryChange("main");
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    sessionChanges.emit({ all: true, scope: { agentId: "main", topology: true } });
+    expect(mocks.refresh).toHaveBeenCalledOnce();
+  });
+
   it("coalesces availability flips without delaying credential changes and cancels on stop", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { sidecarOwner } = await attachLifecycle({ broadcast: vi.fn() });

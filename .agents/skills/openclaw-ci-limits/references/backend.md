@@ -3,15 +3,17 @@
 Read the configured `OPENCLAW_CI_RUNNER_BACKEND` and the affected job's actual
 runner before applying provider-specific guidance. The
 [runner routing guide](../../../../docs/ci/runners.md#boat-build-qualification)
-owns Boat's rollout, physical labels, and hosted fallbacks. Boat uses the hybrid
-logical plan; a logical Blacksmith label alone does not identify the actual VM.
+owns Boat's rollout, physical labels, and hosted fallbacks. Ordinary Boat CI starts
+with the GitHub-hosted plan and assigns only eligible Node jobs within the Boat
+start budget. Explicit Boat qualification uses the hybrid logical plan. A logical
+Blacksmith label alone does not identify the actual VM.
 
-The [owner rollout](https://github.com/openclaw/openclaw/pull/198149) admits only
-the documented human source authors and starters on same-repository first
-attempts. Boat's public-user allowlist is a separate provider check; allowing a
-bot there does not admit bot-started ordinary CI through the workflow.
-[Fork PRs use GitHub-hosted runners](https://github.com/openclaw/openclaw/pull/198140),
-including first attempts without repository variables. Preserve their coverage.
+Ordinary CI can allocate Boat runners only on a same-repository first attempt
+when both the source author and the starter are on the rollout list. Other runs
+use GitHub-hosted runners in Boat mode. Boat's separate public-user allowlist
+does not let a bot-authored or bot-started run allocate Boat runners.
+Fork PRs use GitHub-hosted runners on every attempt, even when repository
+variables are unavailable. Preserve their coverage.
 The Blacksmith measurements in this skill apply when a job actually selects Blacksmith.
 
 ## Provider Outage Circuit Breaker

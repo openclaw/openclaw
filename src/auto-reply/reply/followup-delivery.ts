@@ -51,6 +51,7 @@ import {
   createFollowupPayloadPreparer,
   resolveFollowupPayloadContext,
   resolveFollowupDeliveryPayloads,
+  resolveFollowupImplicitReply,
 } from "./followup-delivery-payloads.js";
 import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -115,7 +116,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     requested: turn.queued.run.sourceReplyDeliveryMode ?? opts?.sourceReplyDeliveryMode,
     sendPolicy: turn.sendPolicy,
   });
-  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn.queued, turn.config);
+  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn);
   const isInteractive =
     isRequiredReplyExpectation(terminalReplyExpectation) ||
     (!isSyntheticSourceReplyTurn({
@@ -194,6 +195,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   const terminalRunFailed = execution.outcome.status === "failed";
   const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice({
     ...turn.queued.run,
+    replyOperation: turn.operation,
     scheduledAutomation: turn.queued.run.scheduledAutomation !== undefined,
     terminalReplyExpectation,
     trigger: turn.queued.run.internalEventExecution ? "event" : "user",
@@ -232,13 +234,14 @@ export async function resolveFollowupDeliveryDecision(params: {
               ? "pending"
               : "empty",
   );
-  const explicitSilence = completion.outcome === "silent";
+  const quietFinal =
+    (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     accounting.payloadArray,
     automationNoChange,
     authoredSilence,
   );
-  if ((explicitSilence || automationNoChange) && sourcePayloads.length === 0) {
+  if (quietFinal && sourcePayloads.length === 0) {
     return { kind: "suppress" as const, reason: "silent" as const };
   }
   const completedSourceDelivery = hasCompletedSourceReplyDeliveryEvidence(result);
@@ -271,13 +274,11 @@ export async function resolveFollowupDeliveryDecision(params: {
     await opts?.onObservedReplyDelivery?.();
   }
   const recovery =
-    explicitSilence ||
-    terminalRunFailed ||
-    !missingReplyNoticeAllowed ||
-    completion.outcome !== "missing"
+    terminalRunFailed || !missingReplyNoticeAllowed || completion.outcome !== "missing"
       ? ({ kind: "none" } as const)
       : resolveStrandedReplyRecovery({
           base: turn.queued,
+          replyOperation: turn.operation,
           payloads,
           finalText: assistantFinalText,
           terminalReply: result.meta?.terminalReply,
@@ -414,7 +415,7 @@ export async function deliverFollowupDecision(params: {
   kind?: ReplyDispatchKind;
   onObservedReplyDelivery?: () => Promise<void> | void;
 }) {
-  const { decision, turn, defaults } = params;
+  const { decision, turn, defaults, onObservedReplyDelivery } = params;
   if (decision.kind === "suppress") {
     turn.queued.run.internalEventExecution?.onSuppressed?.(decision.reason);
     logVerbose(`followup queue: delivery suppressed (${decision.reason})`);
@@ -487,8 +488,8 @@ export async function deliverFollowupDecision(params: {
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;
-  const onObservedReplyDelivery = params.onObservedReplyDelivery;
-  const { originatingChannel, originatingTo } = turn.queued;
+  const { originatingChannel } = turn.queued;
+  const originatingTo = turn.queued.originatingDeliveryTo ?? turn.queued.originatingTo;
   const originRoutable = Boolean(isRoutableChannel(originatingChannel) && originatingTo);
   const deliveryPlan = buildAgentRuntimeDeliveryPlan({
     provider: resolved?.provider ?? turn.queued.run.provider,
@@ -577,10 +578,8 @@ export async function deliverFollowupDecision(params: {
         })
       : undefined;
   const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
-  let firstReplyToId =
-    kind === "final" && currentMessageId === turn.queued.queuedOriginFirstReplyToId
-      ? currentMessageId
-      : undefined;
+  const finalSourceId = kind === "final" ? currentMessageId : undefined;
+  let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
@@ -623,11 +622,13 @@ export async function deliverFollowupDecision(params: {
       await dispatchPayload(payload);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
-      const firstAnswer =
-        firstReplyToId && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload);
+      const answerReply =
+        isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload)
+          ? originReply
+          : undefined;
       const result = await routeReply({
         payload:
-          kind === "final" && currentMessageId !== undefined
+          finalSourceId !== undefined
             ? (turn.queued.prepareQueuedOriginReply?.(payload) ?? payload)
             : payload,
         channel: originatingChannel,
@@ -642,7 +643,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
         currentMessageId,
-        implicitFirstReplyToId: firstAnswer ? firstReplyToId : undefined,
+        implicitReply: answerReply,
         cfg: turn.config,
         mirror:
           metadata?.assistantMessageIndex !== undefined ||
@@ -652,10 +653,11 @@ export async function deliverFollowupDecision(params: {
         replyKind: kind,
         runId,
       });
-      if (firstAnswer && (result.delivered || result.queueCustody === "held" || result.ambiguous)) {
-        firstReplyToId = undefined;
+      const unsettled = result.queueCustody === "held" || result.ambiguous;
+      if (answerReply?.mode === "first" && (result.delivered || unsettled)) {
+        originReply = undefined;
       }
-      if (!result.delivered && (result.queueCustody === "held" || result.ambiguous)) {
+      if (!result.delivered && unsettled) {
         pending = true;
         logVerbose(
           `followup queue: route-reply remains pending: ${result.error ?? "unconfirmed delivery"}`,

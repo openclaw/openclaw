@@ -1025,6 +1025,14 @@ still bounds the Doctor process. On expiry, the updater stops the worker tree
 before continuing through its existing maintenance-warning or recovery path.
 Older targets retain their existing allowance and deadline behavior.
 
+On Windows, an in-place package updater with this protection checks the remaining
+budget before it stops a running Gateway. It reserves time for a local package-tree
+pass at the speed observed during updater retention, plus the service stop and
+replacement windows. If there is too little time left, retry without `--timeout`
+or with a larger overall budget. Passing the check does not guarantee completion:
+an interrupted Doctor must still prove its writers stopped. This check belongs
+to the installed updater, not the package it downloads.
+
 When `--timeout` is omitted, current CLI and RPC finalization do not add an aggregate
 activation deadline. Explicit operator limits and inherited activation allowances
 still apply; older or unrecognized handoffs retain their existing finite-deadline
@@ -1204,6 +1212,10 @@ Git target inspection. The summary and `openclaw update status --json` include
 the reason and next step; the bounded failure report includes the same public
 description without publishing local paths or registry response text. Existing
 updaters cannot gain these diagnostics until the candidate has been installed.
+
+After the built-in updater converts a global npm install, run `openclaw update
+--dry-run` from the selected release. The preview uses that release’s version
+and verifies that the original npm package forwards to the same launcher.
 
 `--dry-run --json` reports the known installed version in `currentVersion` for
 package and Git installs, including a saved dev channel that selects conversion

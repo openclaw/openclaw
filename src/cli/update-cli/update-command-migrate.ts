@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { BackupSqliteSnapshotFact } from "../../commands/backup-resource-inventory.js";
-import { projectHeartbeatConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
+import { projectLegacyConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
 import { prepareDoctorDatabasePreflight } from "../../commands/doctor-database-preflight.js";
 import {
   assertConfigFileWritePathSnapshot,
@@ -176,7 +176,7 @@ export async function updateMigrateCommand(
     withArtifactPreservingStateReads(() =>
       captureTargetDatabaseSchemaContext(env, {
         validateConfigForAdmission: (snapshot) =>
-          projectHeartbeatConfigForUpdateAdmission(snapshot, env, false),
+          projectLegacyConfigForUpdateAdmission(snapshot, env, false),
       }),
     ),
   );

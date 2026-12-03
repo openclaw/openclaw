@@ -2,7 +2,9 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
 /** Public option types for reply generation callbacks, streaming, and delivery policy. */
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
+import type { OutboundReplyFacts } from "../channels/message/types.js";
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { AgentRunTerminalOutcome as RecordedAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type {
   AsyncSessionSourceCheck,
   SessionSourceCheck,
@@ -237,11 +239,11 @@ export type GetReplyOptions = {
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
   /** Reports the terminal agent-run classification to the shared dispatch owner. */
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
+  onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
   /** Retains source-owned delivery when this turn is queued behind an active run. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
-  /** Implicit source target for the first queued answer, never for a host notice. */
-  queuedOriginFirstReplyToId?: string;
+  /** Source-owned implicit target for queued answers, never for a host notice. */
+  queuedOriginReply?: Extract<OutboundReplyFacts, { source: "implicit" }>;
   /** Apply source-specific reply targeting to a queued final routed back to this channel. */
   prepareQueuedOriginReply?: (payload: ReplyPayload) => ReplyPayload;
   /** Reports terminal queue-cap rejection or eviction when no agent run will report an outcome. */

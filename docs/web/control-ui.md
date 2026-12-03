@@ -470,6 +470,8 @@ In a session’s menu, open **View → Speech bubbles** to switch that conversat
 
 Automation inputs appear as compact, collapsed activity rows instead of message bubbles. Expand a row to read the full prompt and access its message actions. Each automation input stays separate, even when several jobs run in the same conversation. The expanded **From** link opens that automation's History tab and highlights the originating run; open the run's transcript from History when needed.
 
+An automation turn that runs in a conversation is that conversation's run, the same as a turn you started. The chat and its sidebar row show it running, **Stop** ends it, and a message you send steers it. Stop in another conversation does not affect it. The automation records a stopped turn as a cancellation, not a failure.
+
 Thinking, speed, and context-window changes stay synchronized across panes showing the same session. While a change is pending, the latest selection remains visible. A rejected change restores the latest confirmed value. Delayed events from a replaced session leave the current transcript and unsent draft intact.
 
 While an agent works, completed commentary or preambles appear inline in the
@@ -502,6 +504,9 @@ viewers without steer access, tools that cannot be interrupted safely, and
 runtimes without tool interruption, the newest waiting message shows a muted
 **Steering…** label instead; hovering it explains what the steer is waiting for.
 A refused **Send now** returns the row to **Steering…** without a separate error.
+A steer sent while the model is still answering, with no tool running, also shows
+**Steering…**; it reaches the model on its next turn. This includes steers into
+an automation turn that runs in the chat.
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 
@@ -603,7 +608,9 @@ using the current connection.
 Personal sidebar sections have been retired. Their conversations are not deleted
 or moved. If an older conversation is no longer visible in the sidebar, find it
 in **Sessions** and use **Pin session** to keep it in view. **Move to group**
-still changes shared group membership.
+still changes shared group membership. Moving a conversation from **Pinned** to a named
+sidebar group removes your personal pin once the move is confirmed. If the move
+fails, the conversation stays pinned.
 
 Dragging a session between shared sidebar groups updates its placement immediately. A successful
 save keeps that placement even if the subsequent list refresh fails; the UI reports
@@ -806,10 +813,13 @@ read succeeds. Failed summary reads show **Failed** instead of an unexplained
 with **Refresh** available; previously loaded jobs remain visible while a
 refresh is pending or fails.
 
-Open **Customize → Templates** (find **Customize** in **Pages** if it is not pinned),
-or visit `/templates`, to discover official Templates.
+To discover official Templates, open the agent switcher from the avatar at the top
+of the left rail, choose **New agent**, then select **Browse templates**
+next to the dialog’s Close button. You can also open
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
-`gateway.controlUi.experimental.templates: false` hides the Templates entry and
+`gateway.controlUi.experimental.templates: false` hides the Templates entries and
 direct visits to discovery or details. The former `/agents` overview is removed.
 
 To browse sessions across agents, choose the **Show all** tile in the agent

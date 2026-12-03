@@ -89,10 +89,7 @@ export async function processResponsesStream<TApi extends Api>(
   type TextOutputSlot = Extract<ResponsesOutputSlot, { type: "text" }>;
   const streamingToolCalls = createResponsesToolCallTracker<StreamingToolCallState>();
   const outputSlots = createResponsesOutputSlotTracker<ResponsesOutputSlot>();
-  const outputs = createResponsesOutputTracker({
-    output,
-    canRetryIdentityConflict: options?.canRetryIdentityConflict,
-  });
+  const outputs = createResponsesOutputTracker(output, options);
   const stream = outputs.trackStream(sink);
   let terminalResponse: CompletedResponse | null | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
@@ -560,7 +557,7 @@ export async function processResponsesStream<TApi extends Api>(
             // Cumulative snapshot of the prior message item: replace its text
             // instead of appending another copy. The deferred block was never
             // started publicly, and the newest item's signature is kept so
-            // replay carries the item that produced this content (#91959).
+            // replay carries the item that produced this content.
             const extended = extendResponsesMessageText(
               rendered,
               outputSlot.collapseCandidate.rendered,
@@ -702,7 +699,7 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.failed") {
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
-        throw new ResponsesStreamFailure(failure, event.response);
+        throw new ResponsesStreamFailure(failure, event.response, options?.getResponseHeaders?.());
       }
     }
     // openai-node turns an aborted SSE iterator into normal completion; preserve

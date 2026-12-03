@@ -19,6 +19,8 @@ const SENTENCES = {
     "I did not start this request. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "agent-not-in-role":
     "I did not start this request. Your role on this Gateway does not include this agent. Choose an allowed agent, or ask a Gateway admin to add it to your role.",
+  "sandbox-required":
+    "I did not start this request. Your role requires a sandboxed session. Create a new sandboxed session, then start the task there.",
   "tool-policy-denies":
     "I did not start this request. This session's current tool policy does not allow it. Ask a Gateway admin to change the session's tool policy, or use another session.",
   "channel-access-ended":
@@ -37,6 +39,12 @@ const SENTENCES = {
     "I did not start this request. The sign-in used to make this copy is no longer valid. Choose Clone from the menu to run a new copy with your permissions.",
   "automation-script-source-unsupported":
     "I did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
+  "automation-channel-settings":
+    "I did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  "automation-command-admin-only":
+    "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
+  "automation-agent-admin-only":
+    "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-account-unrecorded":
     "I did not start this request. It has no recorded inference account, so OpenClaw refused the selected credentials. Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
   "automation-owner-unrecorded":

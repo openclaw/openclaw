@@ -5,7 +5,10 @@ import type {
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import { hasTerminalControl } from "../../../../packages/terminal-core/src/safe-text.js";
-import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import {
+  readRunFailureNotice,
+  SESSION_REFRESH_GUIDANCE,
+} from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
@@ -377,6 +380,8 @@ function ChatReplyErrorNotice(props: {
   const app = useOptionalApplication();
   const busy = () => props.error.kind === "state_contention";
   const signIn = () => props.error.kind === "auth_refresh";
+  const refreshHistory = () =>
+    (busy() || props.error.summary.startsWith(SESSION_REFRESH_GUIDANCE)) && props.onRefresh;
   const message = createMemo(() =>
     formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
   );
@@ -400,7 +405,7 @@ function ChatReplyErrorNotice(props: {
         {message()}
       </div>
       <div class="row chat-error__actions">
-        <Show when={signIn() ? app : props.onRefresh}>
+        <Show when={signIn() ? app : refreshHistory()}>
           <button
             type="button"
             class="btn btn--sm chat-error__refresh"

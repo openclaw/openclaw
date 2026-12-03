@@ -3,7 +3,15 @@ import { expect, vi } from "vitest";
 import {
   bytesToBase64url,
   generateEd25519Signer,
+  formatIrohEndpointKey,
+  randomBytes,
+  signStatement,
+  type MembershipTarget,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import {
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createCorePluginStateKeyedStore } from "../../plugin-state/plugin-state-store.js";
@@ -12,6 +20,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import {
   readOpenClawIdLinkedProfile,
+  readOpenClawIdLinksOfProfile,
   linkCanonicalOpenClawIdUserProfile,
 } from "../../state/user-profile-openclaw-id.js";
 import {
@@ -406,6 +415,50 @@ for (const change of ["merged", "deleted", "taken", "account-linked", "same-acco
   });
 }
 
+// A personal profile without an OpenClaw ID subject row is never linked by a matching email:
+// not by member sign-in, another profile's link, invite approval or tunnel admission.
+it("never binds an unlinked profile to an account that reports its email", async ({ state }) => {
+  state.applyEnv();
+  const email = "person@example.test";
+  const profile = await ensureCanonicalUserProfileForEmail(email);
+  const staysUnlinked = async (accountId: string) => {
+    expect(await readOpenClawIdLinksOfProfile(profile.id)).toEqual([]);
+    expect((await readOpenClawIdLinkedProfile(accountId))?.profileId).not.toBe(profile.id);
+    expect((await ensureCanonicalUserProfileForEmail(email)).id).toBe(profile.id);
+  };
+  await ensureCanonicalUserProfileForOpenClawIdIdentity({
+    accountId: "acct-direct",
+    email: "PERSON@example.test",
+  });
+  await staysUnlinked("acct-direct");
+  const caller = await ensureCanonicalUserProfileForEmail("caller@example.test");
+  await linkCanonicalOpenClawIdUserProfile({
+    profileId: caller.id,
+    accountId: "acct-linked",
+    email,
+  });
+  await staysUnlinked("acct-linked");
+  // The invite audience is the profile's address, and the redeemer reports exactly that.
+  const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+  const invite = await ownerInvite(claw, { email });
+  await claw.authority.registerInvite({ cap: invite.cap, proofKey: invite.proofKey }, "tunnel");
+  const { clawId } = claw;
+  const mail = await redemptionMail({ clawId, ...invite, accountId: "ocid-other", email });
+  await claw.authority.redeem(mail.message.payload.redemption, mail.message.from);
+  const add = {
+    op: "add" as const,
+    account_id: "ocid-other",
+    role: "operator",
+    peer_keys: [mail.peerKey],
+    invite_id: invite.inviteId,
+  };
+  expect(await claw.authority.submit(await claw.sign(add), "tunnel")).toMatchObject({ ok: true });
+  expect(await claw.authority.resolvePeer(mail.peerKey)).toMatchObject({ kind: "member" });
+  await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId: "ocid-other" });
+  await closeOpenClawStateDatabaseAsync();
+  await staysUnlinked("ocid-other");
+});
+
 it("imports legacy member roles once, preserves assignments, and does not undo suspension", async ({
   state,
 }) => {
@@ -494,5 +547,72 @@ it("assigns a new invitation's role when an existing member approves another dev
       ),
     ).toMatchObject({ ok: true });
     expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe(role);
+  }
+});
+
+it("settles named-person work after a signed member role reduction", async ({ state }) => {
+  state.applyEnv();
+  const previous = getRuntimeConfigSnapshot();
+  const role = (scopes: Array<"operator.read" | "operator.write">) => ({
+    scopes,
+    agents: "*" as const,
+    sessions: { others: "none" as const },
+  });
+  setRuntimeConfigSnapshot({
+    gateway: {
+      roles: {
+        default: "reader",
+        definitions: {
+          writer: role(["operator.read", "operator.write"]),
+          reader: role(["operator.read"]),
+        },
+      },
+    },
+  });
+  try {
+    const store = { read: readStoredClaw, write: writeStoredClaw };
+    const claw = await linkedClaw(store);
+    const stopped: string[] = [];
+    const authority = createOpenClawIdAuthority(
+      store,
+      () => true,
+      async (id) => {
+        expect((await prepareUserProfileRoleAuthority(id))?.role).toBe("reader");
+        await Promise.resolve();
+        stopped.push(id);
+      },
+    );
+    await authority.load();
+    const submit = async (target: MembershipTarget) => {
+      const statement = await signStatement(
+        "MembershipChange",
+        {
+          claw_id: claw.clawId,
+          seq: authority.current()!.authority!.seq + 1,
+          target,
+          issued_at: Math.floor(Date.now() / 1000),
+        },
+        claw.device,
+      );
+      expect(await authority.submit(statement, "local_operator")).toMatchObject({ ok: true });
+    };
+    for (const account_id of ["selected", "unrelated"]) {
+      await submit({
+        op: "add",
+        account_id,
+        role: "writer",
+        peer_keys: [formatIrohEndpointKey(randomBytes(32))],
+        invite_id: null,
+      });
+    }
+    expect(stopped).toEqual([]);
+    const selected = (await authority.memberProfiles(["selected"])).selected!.id;
+    await submit({ op: "set_role", account_id: "selected", role: "reader" });
+    expect(stopped).toEqual([selected]);
+    await submit({ op: "set_role", account_id: "selected", role: "writer" });
+    expect(stopped).toEqual([selected]);
+    expect((await authority.memberProfiles(["unrelated"])).unrelated?.effectiveRole).toBe("writer");
+  } finally {
+    setRuntimeConfigSnapshot(previous ?? {});
   }
 });

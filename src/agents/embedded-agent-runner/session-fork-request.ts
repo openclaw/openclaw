@@ -210,10 +210,15 @@ export type SessionForkRequest = {
 };
 
 /**
- * The source's pinned tool definitions in their sent order, then any tool only the fork
- * built (a plugin's granted tool). A pinned tool the fork did not build refuses its calls.
+ * A cache prewarm only replays the pinned declarations. Other forks keep their rebuilt
+ * executors and can append a granted tool the source never listed.
  */
-export function listSessionForkTools(pin: SessionForkPin, tools: AnyAgentTool[]): AnyAgentTool[] {
+export function listSessionForkTools(
+  pin: SessionForkPin,
+  builtTools: AnyAgentTool[],
+  { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
+): AnyAgentTool[] {
+  const tools = cachePrewarm ? [] : builtTools;
   const built = new Map(tools.map((tool) => [tool.name, tool]));
   return [
     ...pin.tools.map((definition) => {

@@ -25,7 +25,10 @@ import {
   selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
-import { renderToolSearchControlText } from "./tool-search-control-result.js";
+import {
+  renderToolSearchControlText,
+  toolSearchCallPayload,
+} from "./tool-search-control-result.js";
 import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
@@ -37,6 +40,7 @@ import {
   TOOL_DESCRIBE_RAW_TOOL_NAME,
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
+  type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import {
@@ -190,7 +194,7 @@ function formatToolSearchBatchResponse(
   const render = () => ({ results: bounded, ...(truncated ? { truncated: true as const } : {}) });
   let payload = render();
   let rendered = renderToolSearchControlText(JSON.stringify(payload), networkContent, { budget });
-  while (rendered.truncated || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
+  while (rendered.overBudget || rendered.text.length > MAX_TOOL_SEARCH_BATCH_RESPONSE_CHARS) {
     let removable: ToolSearchBatchGroup | undefined;
     for (const group of bounded) {
       if (group.candidates.length === 0) {
@@ -231,12 +235,13 @@ function shouldExposeControlTool(name: string, mode: ToolSearchMode): boolean {
 export function applyToolSearchCatalog(params: {
   tools: AnyAgentTool[];
   config?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: HookContext;
   shouldCatalogTool?: (tool: AnyAgentTool) => boolean;
   directToolNames?: Iterable<string>;
 }) {
-  const config = resolveToolSearchConfig(params.config);
+  const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));
   // Configured selectors already choose which MCP tools are deferred. Without a session pin's
   // choice, every MCP tool stays deferred so the tool list never follows one run's inventory.
@@ -325,7 +330,7 @@ function resolveSearchParameters(searchDefaultLimit: number): AnyAgentTool["para
 }
 
 export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[] {
-  const config = resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
+  const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const runtime = new ToolSearchRuntime(ctx, config, { validateInput: true });
   return [
     {
@@ -343,7 +348,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
                 parentToolCallId: toolCallId,
               }),
               runtime,
-              { parentToolCallId: toolCallId, allowPartial: true },
+              { parentToolCallId: toolCallId },
             );
           }
           const results = await Promise.all(
@@ -382,7 +387,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           return formatToolSearchControlResult(described, runtime, {
             parentToolCallId: toolCallId,
             modelPayload: includeOutputSchema ? described : omitDescribedOutputSchema(described),
-            allowPartial: true,
           });
         } finally {
           runtime.clearControlInvocation(toolCallId);
@@ -418,7 +422,6 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             signal,
             onUpdate,
           });
-          const { id, name, source } = callResult.tool;
           const { details: _details, ...modelResult } = callResult.result;
           const images = callResult.result.content.filter((block) => block.type === "image");
           if (images.length > 0) {
@@ -427,7 +430,7 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
           // Invocation results need identity, not another copy of the discovery metadata.
           // Keep the full target result in details; forward its already-projected images as content.
           const controlResult = formatToolSearchControlResult(
-            { tool: { id, name, source }, result: modelResult },
+            toolSearchCallPayload(callResult.tool, modelResult),
             runtime,
             { parentToolCallId: toolCallId, images },
           );

@@ -34,10 +34,12 @@ import {
 } from "../../infra/system-events.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
+import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
 import * as transcriptInject from "./chat-transcript-inject.js";
@@ -139,10 +141,12 @@ describe("descendant cascade ownership", () => {
       });
       const parent = mainRun({ connId: "request-owner" });
       const respond = await stop({
-        // The session Stop arrives while the parent itself is idle.
+        // The session Stop arrives while only an unowned scheduled turn runs; the session's
+        // creator still stops the whole session, including the earlier turn's child.
         handler: scope === "session" ? cascade : handleChatAbortRequestWithLifecycle,
         context: createChatAbortContext({
-          sources: scope === "session" ? [] : [["parent-turn", parent]],
+          sources:
+            scope === "session" ? [["scheduled-turn", mainRun()]] : [["parent-turn", parent]],
         }),
         request:
           scope === "session"
@@ -395,7 +399,7 @@ describe("descendant cascade ownership", () => {
 
   it("does not describe access-loss cancellation as an explicit Stop", async () => {
     const childKey = "agent:main:subagent:access-loss-child";
-    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    const storePath = await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
     await writeSession(childKey, "access-loss-child");
     await registerDescendant("access-loss-child", childKey, { requesterTurnRunId: "parent-turn" });
     const parent = mainRun({ connId: "request-owner" });
@@ -410,7 +414,10 @@ describe("descendant cascade ownership", () => {
       handler: async ({ context }) => {
         await stopWorkStartedBy(context, {
           profileId,
-          sessionKey: mainIdentity.sessionKey,
+          session: {
+            ...chatRef({ ...mainIdentity, storePath }),
+            sessionId: mainIdentity.sessionId,
+          },
           stopReason: "access-removed",
         });
       },
@@ -549,7 +556,7 @@ describe("descendant cascade ownership", () => {
           });
           expect(requireLastRespondCall(response)).toMatchObject([
             true,
-            { ok: true, aborted: true, runIds: [] },
+            { ok: true, aborted: true, runIds: ["continued-command"] },
           ]);
           expect(owner.signal.aborted).toBe(true);
         },
@@ -560,7 +567,12 @@ describe("descendant cascade ownership", () => {
   it("keeps foreign, protected, and side-run native work during session-wide Stop", async () => {
     const sessionKey = "agent:main:main";
     await writeSession(sessionKey, "main-session");
-    const identity: ExecRequestIdentity = { ...mainIdentity, ownerConnId: "request-owner" };
+    const session = await loadSessionEntryAsync(sessionKey);
+    const identity: ExecRequestIdentity = {
+      ...mainIdentity,
+      storePath: expectDefined(session.readSource, "native request store").path,
+      ownerConnId: "request-owner",
+    };
     const requests = requestIdentities(identity, {
       allowed: {},
       foreign: { ownerConnId: "other" },
@@ -782,7 +794,7 @@ describe("descendant cascade ownership", () => {
         } else {
           expect(requireLastRespondCall(respond).slice(0, 2)).toEqual([
             true,
-            { ok: true, aborted: true, runIds: [] },
+            { ok: true, aborted: true, runIds: ["original-command-request"] },
           ]);
         }
         expect(

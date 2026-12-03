@@ -14,7 +14,6 @@ import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
@@ -27,6 +26,7 @@ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-m
 import {
   createGoalChatStartRequest,
   createGoalChatRunGate,
+  registerGoalChatRejectedStartCases,
   readGoalChatUserMessages,
 } from "./server.chat-goal.test-support.js";
 import { gatewayProfile } from "./server/client-fixtures.test-support.js";
@@ -684,38 +684,5 @@ export function registerWorkerGoalChatCases(
       }
     },
   );
-  it.each([
-    { caseName: "the existing session is busy", busy: true, entry: {} },
-    {
-      caseName: "the session used the native Codex harness",
-      entry: { agentHarnessId: "codex" },
-    },
-  ])("leaves no Goal or turn when $caseName", async ({ entry, busy }) => {
-    const { sessionKey, sessionId } = scope();
-    await patchSessionEntryCore(scope(), () => entry);
-    const runId = "existing-goal-session-run";
-    if (busy) {
-      registerAgentRunContext(runId, {
-        sessionKey,
-        sessionId,
-        agentId: "main",
-        projectSessionActive: true,
-      });
-    }
-    try {
-      const result = await rpc(
-        "chat.send",
-        createGoalChatStartRequest(scope(), "Finish the release checklist", randomUUID()),
-      );
-      expect(result).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "INVALID_REQUEST" }),
-      );
-      expectNoGoalInput();
-      expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    } finally {
-      clearAgentRunContext(runId);
-    }
-  });
+  registerGoalChatRejectedStartCases({ scope, runEmbeddedAgent, rpc });
 }

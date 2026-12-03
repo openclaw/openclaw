@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   captureOpenAIResponsesCompaction,
@@ -71,15 +72,23 @@ export function requestBoundaryOwnsCompaction(params: {
   );
 }
 
-/** Capability, not provider identity, selects the native checkpoint variant. */
+/**
+ * Capability, not provider identity, selects the native checkpoint variant. A route
+ * whose params explicitly turn on OpenAI server-side compaction leaves the threshold to
+ * the provider; the pre-prompt budget check and the window guard still apply.
+ */
 export function resolveRequestBoundaryCompaction(
   params: Parameters<typeof requestBoundaryOwnsCompaction>[0] & {
-    model: Pick<Model, "api" | "provider" | "baseUrl">;
+    model: Pick<Model, "api" | "provider" | "baseUrl" | "compat">;
     extraParams: Record<string, unknown>;
     compactionReplayEnabled: boolean;
   },
 ): RequestBoundaryCompaction | undefined {
-  if (!requestBoundaryOwnsCompaction(params)) {
+  if (
+    !requestBoundaryOwnsCompaction(params) ||
+    (params.extraParams.responsesServerCompaction === true &&
+      resolveOpenAIResponsesServerCompactionPlan(params.model, params.extraParams).enabled)
+  ) {
     return undefined;
   }
   return params.compactionReplayEnabled &&
@@ -158,18 +167,25 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
-    // Saved usage and preflight's margin can still request early maintenance.
-    const preflight = requestAnchor
-      ? undefined
-      : shouldPreemptivelyCompactBeforePrompt({
-          ...budget,
-          messages: context.messages,
-          systemPrompt: context.systemPrompt,
-          prompt: "",
-          toolSchemaTokens: fixedTokenPressure
-            ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-            : estimateToolSchemaTokenPressure(context.tools),
-        });
+    // Text checkpoint replay can price the current projection directly. Saved
+    // usage already included a system prompt; native replay has an opaque prefix.
+    const priceTextReplay =
+      !requestAnchor &&
+      !native &&
+      params.session.messages[0]?.role === "compactionSummary" &&
+      outgoing.pressureSource === "transcript_estimate";
+    const preflight =
+      requestAnchor || priceTextReplay
+        ? undefined
+        : shouldPreemptivelyCompactBeforePrompt({
+            ...budget,
+            messages: context.messages,
+            systemPrompt: context.systemPrompt,
+            prompt: "",
+            toolSchemaTokens: fixedTokenPressure
+              ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
+              : estimateToolSchemaTokenPressure(context.tools),
+          });
     const maintenance = preflight ? (preflight.compactionReplay ?? preflight) : outgoing;
     // The boundary sends the complete window plus its summary request. It starts at
     // the client threshold ratio, capped by the reserve-based prompt budget, so every
@@ -187,7 +203,9 @@ export function createRequestBoundaryCompaction(params: {
     );
     const conservativeInputTokens = Math.max(
       outgoing.estimatedPromptTokens,
-      maintenance.estimatedPromptTokens,
+      priceTextReplay
+        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens,
     );
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
@@ -429,7 +447,9 @@ export function createRequestBoundaryCompaction(params: {
           const compacted = await compactWithSafetyTimeout(
             (timeoutSignal) =>
               requestPreparedOpenAIResponsesCompaction(
-                streamFn,
+                // V2 sends this foreground context plus a transport-level compaction trigger.
+                (compactionModel, compactionContext, compactionOptions) =>
+                  streamFn(compactionModel, compactionContext, compactionOptions, requestAnchor),
                 model,
                 context,
                 { ...requestOptions, signal: timeoutSignal },

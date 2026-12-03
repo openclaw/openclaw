@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionRevision } from "../infra/gateway-work-metrics.js";
 import {
   projectSessionOwner,
+  projectSessionPersonalProfileIds,
   projectSessionRelatedProfileIds,
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
@@ -228,26 +229,10 @@ export function createSessionRowSelection(
         identities,
       );
       const related = projectSessionRelatedProfileIds(entry, identities, owner, states);
-      // Most rows have identical facets; copy only when a personal override changes membership.
-      let personal = related;
-      for (const [profileId, state] of states) {
-        if (state.hidden) {
-          if (personal?.has(profileId)) {
-            if (personal === related) {
-              personal = new Set(related);
-            }
-            personal.delete(profileId);
-          }
-        } else if (!personal?.has(profileId)) {
-          if (personal === related) {
-            personal = new Set(related);
-          }
-          (personal ??= new Set()).add(profileId);
-        }
-      }
+      const personal = projectSessionPersonalProfileIds(related, states);
       for (const [profiles, index] of [
-        [personal ?? EMPTY_KEYS, personalInvolvements],
-        [related ?? EMPTY_KEYS, relatedInvolvements],
+        [personal, personalInvolvements],
+        [related, relatedInvolvements],
       ] as const) {
         for (const profileId of profiles) {
           const keys = index.get(profileId) ?? new Set<string>();
@@ -255,10 +240,10 @@ export function createSessionRowSelection(
           index.set(profileId, keys);
         }
       }
-      if (personal?.size || related?.size) {
+      if (personal.size || related.size) {
         rowInvolvements.set(key, {
-          personal: personal?.size ? personal : EMPTY_KEYS,
-          related: related ?? EMPTY_KEYS,
+          personal: personal.size ? personal : EMPTY_KEYS,
+          related,
         });
       }
     }

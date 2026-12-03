@@ -29,6 +29,7 @@ type FollowupDeliveryRoute = {
   originatingReplyToMode?: ReplyToMode;
   originatingReplyThreading?: ReplyThreadingPolicy;
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
 };
 
@@ -40,6 +41,18 @@ type FollowupDeliveryOptions = {
   sentTexts?: string[];
   onDeliveredTerminalDuplicate?: () => void;
 };
+
+export function resolveFollowupImplicitReply(
+  run: AdmittedFollowupTurn["queued"],
+  sourceId: string | undefined,
+) {
+  const reply = run.queuedOriginReply;
+  return reply &&
+    reply.replyToId === sourceId &&
+    run.originatingReplyThreading?.implicitCurrentMessage !== "deny"
+    ? reply
+    : undefined;
+}
 
 export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
   return {
@@ -56,6 +69,7 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
     originatingReplyToMode: turn.queued.originatingReplyToMode,
     originatingReplyThreading: turn.queued.originatingReplyThreading,
     originatingTo: turn.queued.originatingTo,
+    originatingDeliveryTo: turn.queued.originatingDeliveryTo,
     originatingThreadId: turn.queued.originatingThreadId,
   };
 }
@@ -117,6 +131,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         messageProvider: replyMessageProvider,
         messagingToolSentTargets: options.sentTargets,
         originatingTo: params.originatingTo,
+        originatingDeliveryTo: params.originatingDeliveryTo,
         originatingThreadId: params.originatingThreadId,
         accountId,
         sentMediaUrls: options.sentMediaUrls,

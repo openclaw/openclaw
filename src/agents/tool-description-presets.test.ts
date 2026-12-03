@@ -13,6 +13,9 @@ import {
 it("keeps ask_user native-control requirements visible to the model", () => {
   const description = describeAskUserTool();
 
+  expect(description).toContain("only the actual question or human-action request");
+  expect(description).toContain("preamble, progress, context, commands, and explanatory prose");
+  expect(description).toContain("regular assistant message BEFORE calling this tool");
   expect(description).toContain("exactly one question per call");
   expect(description).toContain("native controls");
   expect(description).toContain("Put every selectable choice in `options`");

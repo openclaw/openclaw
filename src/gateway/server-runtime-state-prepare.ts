@@ -31,6 +31,11 @@ import { publishHooksTokenEnvKey } from "./hooks.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import { isLoopbackHost } from "./net.js";
 import { createNodeReapprovalCoordinator } from "./node-reapproval-coordinator.js";
+import { openclawIdAttentionIntent } from "./notification-intent.js";
+import {
+  resolveOpenClawIdOwnerAccount,
+  resolveOpenClawIdOwnerProfile,
+} from "./openclaw-id/owner-account.js";
 import { createOpenClawIdService } from "./openclaw-id/service.js";
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
@@ -532,6 +537,21 @@ export async function prepareGatewayKernelState(params: {
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,
     log: log.child("openclaw-id"),
+    onOwnerAttention: (item, isCurrent) => {
+      const ownerAccountId = resolveOpenClawIdOwnerAccount();
+      void resolveOpenClawIdOwnerProfile().then(
+        (owner) =>
+          connectionState.deliverNotification(
+            openclawIdAttentionIntent({
+              item,
+              ownerProfileId: owner?.profileId,
+              isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
+              isCurrent,
+            }),
+          ),
+        (error: unknown) => log.warn(`openclaw-id: owner alert skipped: ${String(error)}`),
+      );
+    },
   });
   void openclawIdService.loadTokenBindings();
   const presencePublisher = createPresencePublisher({
