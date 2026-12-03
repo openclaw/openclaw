@@ -642,7 +642,7 @@ export function createPersistentModelCatalogAccess(
       attempt.failed(error, scope, "provider");
     };
     // Generation custody spans both phases so native demand never finds it retired; custody
-    // holds no plugin, so a slow native lookup does not defer reloads (#199521).
+    // holds no plugin, so a slow native lookup does not defer reloads.
     const promise = runWithPreparedPluginGeneration(params, async () => {
       if (fullRefresh || providers.length) {
         const candidate = await acquireProviderCatalog(

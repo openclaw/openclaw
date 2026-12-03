@@ -226,9 +226,8 @@ export class SessionParticipationTracker {
     // can still write to, so inferring a block would wrongly disable a valid
     // session. Block only on a positively observed restricted state above.
     // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. The
-    // redaction case (a session hidden from a non-owner) is handled once the
-    // explicit revocation signal lands (openclaw/openclaw#112760).
+    // session does not flicker enabled; a completed absence never blocks. A
+    // session hidden from a non-owner needs an explicit revocation signal.
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }

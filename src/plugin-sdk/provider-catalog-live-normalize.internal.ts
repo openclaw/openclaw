@@ -123,7 +123,7 @@ function isSafeLiveModelId(value: string): boolean {
 }
 
 // Weak evidence only: a listed ID without capability fields that names a non-text family is
-// unlikely chat, never declared non-chat (#198288 hid such rows; #199998 kept the ID rule).
+// unlikely chat, never declared non-chat: a name alone must not block a listed chat model.
 const NON_TEXT_MODEL_ID_PATTERN =
   /(?:^|[/_:.-])(?:embed(?:ding)?|rerank(?:er)?|whisper|transcri(?:be|ption)|tts|speech|realtime|moderation|guard|(?:audio|image|video)(?!-text-to-text)|dall-e|flux|sdxl|stable-diffusion|imagen|veo|sora|babbage|davinci|gpt-3[.]5-turbo-instruct)(?:$|[/_:.-])/i;
 
@@ -270,6 +270,7 @@ function buildOpenAICompatibleLiveModel(
     | undefined,
   otherKindInChatListing: boolean,
   unknownModelChatEvidence: "unlikely" | undefined,
+  metadataPolicy: "account" | undefined,
 ): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
   const id = readOpenAICompatibleLiveModelId(record);
@@ -306,7 +307,7 @@ function buildOpenAICompatibleLiveModel(
       NON_TEXT_MODEL_ID_PATTERN.test(id) ||
       unknownModelChatEvidence === "unlikely");
 
-  if (exact) {
+  if (exact && metadataPolicy !== "account") {
     const contextWindow =
       exact.contextWindow ?? readLiveModelContextWindow([record, ...nestedRecords]);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
@@ -325,13 +326,17 @@ function buildOpenAICompatibleLiveModel(
   }
   // Only unknown ids need the provider's request-shaping gate.
   if (
+    !exact &&
     advertisedChatCapability !== false &&
     acceptUnknownModel &&
     !acceptUnknownModel({ id, record })
   ) {
     return undefined;
   }
-  const template = findLiveModelTemplate(id, fallback.models);
+  // Other ids are not evidence of account limits or feature support.
+  const template =
+    exact ??
+    (metadataPolicy === "account" ? undefined : findLiveModelTemplate(id, fallback.models));
   const inputModalities = readLiveModelStringArray(
     [record, architecture, capabilities, modelInfo],
     ["input_modalities", "inputModalities", "input"],
@@ -368,20 +373,39 @@ function buildOpenAICompatibleLiveModel(
     [record, capabilities, modelInfo],
     ["features", "supported_parameters", "supportedParameters"],
   );
+  const listedImage =
+    metadataPolicy === "account"
+      ? readLiveModelCatalogBooleanField(capabilities?.image_input, "supported")
+      : undefined;
+  const listedThinking =
+    metadataPolicy === "account"
+      ? readLiveModelCatalogBooleanField(capabilities?.thinking, "supported")
+      : undefined;
+  // When the listing disagrees with itself, don't advertise a disabled feature.
   const reasoning =
-    explicitReasoning ??
-    (featureNames.some((feature) => /reason|think/.test(feature)) ||
-      template?.reasoning === true ||
-      inferLiveModelReasoning(id));
-  const input: ModelDefinitionConfig["input"] = inputModalities.includes("image")
-    ? ["text", "image"]
-    : (template?.input ?? ["text"]);
+    listedThinking !== false &&
+    (explicitReasoning ??
+      listedThinking ??
+      (featureNames.some((feature) => /reason|think/.test(feature)) ||
+        template?.reasoning === true ||
+        (metadataPolicy !== "account" && inferLiveModelReasoning(id))));
+  const hasListedImage = inputModalities.length ? inputModalities.includes("image") : listedImage;
+  const input: ModelDefinitionConfig["input"] =
+    hasListedImage === true && listedImage !== false
+      ? ["text", "image"]
+      : metadataPolicy === "account" && (hasListedImage === false || listedImage === false)
+        ? ["text"]
+        : (template?.input ?? ["text"]);
 
   return {
+    ...exact,
     id,
-    name: readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ?? id,
-    ...(!chat
-      ? { inference: { chat: false } }
+    name:
+      readLiveModelCatalogStringField(record, ["display_name", "displayName", "name"]) ??
+      exact?.name ??
+      id,
+    ...(!chat || (exact?.inference && advertisedChatCapability !== undefined)
+      ? { inference: { ...exact?.inference, chat } }
       : unlikely
         ? { inference: UNLIKELY_CHAT_INFERENCE }
         : {}),
@@ -389,9 +413,9 @@ function buildOpenAICompatibleLiveModel(
     ...(template?.api ? { api: template.api } : {}),
     reasoning,
     input,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: exact?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens,
+    maxTokens: metadataPolicy === "account" ? Math.min(maxTokens, contextWindow) : maxTokens,
     ...(template?.compat ? { compat: template.compat } : {}),
     ...(template?.thinkingLevelMap ? { thinkingLevelMap: template.thinkingLevelMap } : {}),
   };
@@ -403,6 +427,8 @@ export function buildOpenAICompatibleLiveModels(
   acceptUnknownModel?: (params: { id: string; record: Record<string, unknown> }) => boolean,
   /** Provider prior for uncatalogued rows without capability evidence. */
   unknownModelChatEvidence?: "unlikely",
+  /** Use accepted account metadata first and only exact published fallback rows. */
+  metadataPolicy?: "account",
 ): ModelDefinitionConfig[] {
   // The listing is closed-world for kinds: once a row names a chat kind in a field, rows that
   // carry that field with another, unfamiliar value are unlikely chat (Together `language`).
@@ -425,6 +451,7 @@ export function buildOpenAICompatibleLiveModels(
         acceptUnknownModel,
         kinds.some((kind) => !kind.chat && chatKindFields.has(kind.field)),
         unknownModelChatEvidence,
+        metadataPolicy,
       ),
     )
     .filter((model): model is ModelDefinitionConfig => Boolean(model));

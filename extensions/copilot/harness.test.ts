@@ -1088,4 +1088,3 @@ describe("Copilot harness", () => {
     expect(f.compactRpc).toHaveBeenCalledWith(undefined);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

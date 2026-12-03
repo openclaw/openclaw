@@ -51,7 +51,7 @@ export function isTranscriptOnlyOpenClawAssistantModel(provider: unknown, model:
  *
  * Primary check: provider="openclaw" + model in known transcript-only set.
  * Fallback: a valid openclawDeliveryMirror marker catches observed historical
- * rows whose provider/model provenance was stripped (#99470).
+ * rows whose provider/model provenance was stripped.
  */
 export function isTranscriptOnlyOpenClawAssistantMessage(message: unknown): boolean {
   const entry = asOptionalRecord(message);

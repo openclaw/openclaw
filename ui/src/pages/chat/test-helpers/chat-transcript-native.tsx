@@ -39,7 +39,12 @@ function Content(props: { value: NativeContent }) {
     <>
       <Show when={fixture()?.search && fixture()}>
         {(value) => (
-          <TranscriptSearch search={getTranscriptState(value().paneId).search} chat={{}} />
+          <TranscriptSearch
+            search={getTranscriptState(value().paneId).search}
+            chat={{
+              transcript: value().thread?.transcript ?? createTestTranscript(value().paneId),
+            }}
+          />
         )}
       </Show>
       <Show when={fixture()?.thread}>

@@ -3,20 +3,9 @@ import { intersectParticipationCeilings } from "../agents/participation-ceiling.
 import type { SessionEntry } from "../config/sessions/types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
-import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-
-export function readSessionDelegatedParticipation(entry: SessionEntry | undefined) {
-  if (!entry?.delegatedOperatorSource) {
-    return undefined;
-  }
-  const source = decodeQueuedOperatorRecoverySource(entry.delegatedOperatorSource);
-  if (source.kind !== "gateway" || !source.snapshot.participationCeiling) {
-    throw new Error("Delegated session requires its original participant source.");
-  }
-  return source.snapshot.participationCeiling;
-}
+import { readSessionDelegatedParticipation } from "./session-principal-run-authority.js";
 
 /** Child turns restore immutable source custody through the same owner as queued and scheduled work. */
 export async function prepareSessionDelegatedOperatorAuthority(params: {

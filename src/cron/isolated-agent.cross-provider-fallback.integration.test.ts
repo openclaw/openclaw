@@ -30,9 +30,9 @@ import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.j
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import type { CronStoredJob } from "./types.js";
 
-// A job's recorded account (#172590) governs only its own provider. Configured fallbacks on
+// A job's recorded account governs only its own provider. Configured fallbacks on
 // other providers select credentials live, like an interactive run, so cross-provider failover
-// works again (#192009, #192463). Only provider HTTP is faked, on loopback.
+// works again. Only provider HTTP is faked, on loopback.
 
 type Fixture = {
   state: OpenClawTestState;

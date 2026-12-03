@@ -614,6 +614,7 @@ platform, and connection type: **Web**, **App**, **Terminal** for the TUI, or
 device and platform labels are combined. Architecture labels such as **ARM** appear only
 when explicitly reported; a browser's `MacIntel` value does not identify an Intel
 CPU because Apple silicon Macs and desktop-mode iPads also report it.
+Guests have a **Guest** badge next to their name on this card, but not in the list.
 
 Toggle the sidebar with **⌘B** on Mac or **Ctrl+B** on Windows/Linux. Open the command palette with **⌘K**, **⌘P**, or **⌘Shift+P** on Mac, or **Ctrl+K**, **Ctrl+P**, or **Ctrl+Shift+P** on Windows/Linux. These shortcuts also work while typing and inside embedded widgets; the P shortcuts open the palette instead of browser printing. Mac **Ctrl+B** and **Ctrl+K** remain available for native text editing.
 
@@ -724,6 +725,10 @@ keeps workspace information available. The regular session view and external
 CLI catalog headers keep their workspace/session breadcrumbs.
 An ordinary **New Session** chat starts without a parent. When you explicitly
 create a child session or fork a conversation, the header links to its parent.
+
+On the **Sessions** page, expand a row to open **Session details**. On phones,
+tap a shortened value such as the session key, model, or provider to read it in
+full. With a keyboard, focus the value to reveal the full text.
 
 ### Session menu
 

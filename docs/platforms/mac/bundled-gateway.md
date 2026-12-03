@@ -259,6 +259,10 @@ runtime.
 
 ### Startup and crash recovery
 
+Missing launch history alone does not restart a healthy Gateway that already
+uses this app’s bundled runtime. A recorded update or unfinished repair still
+runs even if the Gateway is reachable.
+
 After a child process crashes, the app retries after 1, 2, 4, and 8 seconds.
 The failure count resets after 60 healthy seconds. A fifth rapid failure stops
 restarts and displays the error with the Gateway log tail.
@@ -497,8 +501,16 @@ Credential and local runtime-pin migrations run before the app selects its
 Gateway runtime. Existing private keys and explicit pins are preserved;
 a migration conflict stops startup and shows recovery guidance.
 
-After an in-place app update, the app stops a previous build's app-managed
-Gateway before preparing credentials and installing the updated service.
+After an in-place app update, the app hands its new runtime to the
+[release launcher](/install/updating) instead of stopping and reinstalling the
+Gateway itself. The new build checks the saved configuration without opening
+state, then the service restarts once into a trial. The new Gateway migrates its
+databases at boot; if it cannot start, the launcher restores the previous build
+and its pre-migration databases and the app reports the failure. Credentials are
+prepared only after the trial settles. Releases run on the stable
+`runtime/service/bun`, which follows the newest app, and keep the SQLite library
+the service was converted with; the app retains that build's library while the
+service uses it.
 If the app’s separate identity directory contains an older OpenClaw shared SQLite
 database, the bundled Doctor verifies and migrates that database before the app
 opens its control socket. Native credential-only databases keep their read-only

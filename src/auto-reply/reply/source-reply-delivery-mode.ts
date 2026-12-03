@@ -186,7 +186,7 @@ export function resolveSourceReplyVisibilityPolicy(params: {
    * Sender-independent availability for the session-stable mode. The stable
    * mode feeds CLI binding facts shared by every turn kind, so a sender-scoped
    * message-tool denial must not downgrade it while sender-less synthetic
-   * turns resolve tool-only — that hash split resets the CLI session (#121485).
+   * turns resolve tool-only — that hash split resets the CLI session.
    */
   sessionStableMessageToolAvailable?: boolean;
   defaultVisibleReplies?: "automatic" | "message_tool";
