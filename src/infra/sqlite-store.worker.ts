@@ -1,10 +1,11 @@
 import { isPromise } from "node:util/types";
 import { deserialize, serialize } from "node:v8";
-import { parentPort } from "node:worker_threads";
+import { parentPort, workerData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { scheduleOpenClawCompileCacheFlush } from "../../node-compile-cache.mjs";
 import { routeLogsToStderr } from "../logging/console.js";
 import { flushLogger } from "../logging/logger.js";
+import { bindSqliteWorkerFileSettings } from "../logging/worker-file-settings.js";
 import { drainProcessOutput } from "../process/output-drain.js";
 import {
   encodeOpenClawStateWorkerError,
@@ -708,5 +709,8 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
 }
 
 if (!isSharedWorkerHostIsolate()) {
+  if (isRecord(workerData)) {
+    bindSqliteWorkerFileSettings(workerData.fileLogSettings);
+  }
   startHostedWorker();
 }

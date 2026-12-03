@@ -1,8 +1,9 @@
 import os from "node:os";
 import path from "node:path";
+import { MessageChannel } from "node:worker_threads";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { Logger as TsLogger } from "tslog";
+import { Logger as TsLogger, LogLevel as TsLogLevel } from "tslog";
 import type { OpenClawConfig } from "../config/types.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import {
@@ -24,12 +25,21 @@ import { resolveEnvLogLevelOverride } from "./env-log-level.js";
 import { type LogLevel, isLogLevelEnabled, levelToMinLevel, normalizeLogLevel } from "./levels.js";
 import {
   isLegacyRollingLogFilePath,
+  readExplicitLogFile,
+  resolveDefaultActiveLogFile,
   resolveRollingLogFilePathForDate,
   resolveDefaultRollingLogFileName,
 } from "./log-file-path.js";
-import { canUseNodeFs, formatLocalDate, LOG_PREFIX, LOG_SUFFIX } from "./log-file-shared.js";
+import { canUseNodeFs } from "./log-file-shared.js";
 import { serializeFileLogRecord, type FileLogMessagePart } from "./logger-file-message.js";
 import { fileLogTransport } from "./logger-file-transport.js";
+import {
+  captureRuntimeCaller,
+  inheritLogLevel,
+  installWorkerCaller,
+  createWorkerOverrideCache,
+  resolveRuntimeLogMeta,
+} from "./logger-runtime-meta.js";
 import { redactSecrets, redactSensitiveText } from "./redact.js";
 import { APPLIED_LOGGING_CONFIG_UNOWNED, loggingState } from "./state.js";
 import { formatTimestamp } from "./timestamps.js";
@@ -49,7 +59,7 @@ type ResolvedSettings = {
   file: string;
   maxFileBytes: number;
 };
-type ResolvedRuntimeSettings = ResolvedSettings & {
+export type ResolvedRuntimeSettings = ResolvedSettings & {
   rolling: boolean;
   defaultRoot?: boolean;
   target?: ReturnType<typeof fileLogTransport.prepareTarget>;
@@ -73,6 +83,30 @@ export function applyLoggingConfig(config: OpenClawConfig["logging"] | undefined
   loggingState.appliedConfig = config;
   invalidateLoggingConfigCache();
   invalidateLoggerSettings();
+  if (loggingState.sqliteWorkerLogSubscribers.size > 0) {
+    const settings = snapshotFileSettings();
+    for (const port of loggingState.sqliteWorkerLogSubscribers) {
+      port.postMessage(settings);
+    }
+  }
+}
+
+function snapshotFileSettings(): ResolvedRuntimeSettings {
+  const { level, file, maxFileBytes, rolling, defaultRoot } = resolveSettings(undefined, false);
+  return { level, file, maxFileBytes, rolling, defaultRoot };
+}
+
+export function createSqliteWorkerFileSettingsChannel(exit?: Promise<void>) {
+  const settings = snapshotFileSettings();
+  const { port1, port2 } = new MessageChannel();
+  const dispose = () => {
+    loggingState.sqliteWorkerLogSubscribers.delete(port1);
+    port1.close();
+    port2.close();
+  };
+  loggingState.sqliteWorkerLogSubscribers.add(port1);
+  void exit?.then(dispose, dispose);
+  return { endpoint: { port: port2, settings }, dispose };
 }
 
 const MAX_DIAGNOSTIC_LOG_ATTRIBUTE_COUNT = 32;
@@ -204,10 +238,6 @@ function resolveLogHostname(): string {
   }
   cachedHostname = hostname;
   return hostname;
-}
-
-function withResolvedLogMetaHostname(meta: unknown, hostname: string): unknown {
-  return isRecord(meta) ? { ...meta, hostname } : meta;
 }
 
 function extractLogBindingPrefix(numericArgs: unknown[]): {
@@ -393,28 +423,22 @@ function attachDiagnosticEventTransport(logger: TsLogger<LogObj>): void {
   });
 }
 
-function canUseSilentVitestFileLogFastPath(envLevel: LogLevel | undefined): boolean {
+function canUseSilentVitestFileLogFastPath(
+  envLevel: LogLevel | undefined,
+  hasOverride: boolean,
+): boolean {
   return (
     process.env.VITEST === "true" &&
     process.env.OPENCLAW_TEST_FILE_LOG !== "1" &&
     !envLevel &&
-    !loggingState.overrideSettings
+    !hasOverride
   );
 }
 
-function resolveDefaultActiveLogFile(): string {
-  if (process.env.VITEST === "true" && process.env.OPENCLAW_TEST_FILE_LOG === "1") {
-    return path.join(
-      process.cwd(),
-      ".artifacts",
-      "test-logs",
-      `${LOG_PREFIX}-vitest-${process.pid}-${formatLocalDate(new Date())}${LOG_SUFFIX}`,
-    );
-  }
-  return resolveDefaultRollingLogFileName();
-}
-
-function resolveSettings(): ResolvedRuntimeSettings {
+function resolveSettings(
+  shared?: ResolvedRuntimeSettings,
+  useLocalOverride = true,
+): ResolvedRuntimeSettings {
   if (!canUseNodeFs()) {
     return {
       level: "silent",
@@ -427,7 +451,13 @@ function resolveSettings(): ResolvedRuntimeSettings {
   const envLevel = resolveEnvLogLevelOverride();
   // Test runs default file logs to silent. Skip config reads and fallback load in the
   // common case to avoid pulling heavy config/schema stacks on startup.
-  if (canUseSilentVitestFileLogFastPath(envLevel)) {
+  if (
+    !shared &&
+    canUseSilentVitestFileLogFastPath(
+      envLevel,
+      useLocalOverride && Boolean(loggingState.overrideSettings),
+    )
+  ) {
     return {
       level: "silent",
       file: resolveDefaultRollingLogFileName(),
@@ -438,16 +468,27 @@ function resolveSettings(): ResolvedRuntimeSettings {
   }
 
   const cfg: OpenClawConfig["logging"] | LoggerSettings | undefined =
-    (loggingState.overrideSettings as LoggerSettings | null) ?? readLoggingConfig();
+    (useLocalOverride ? (loggingState.overrideSettings as LoggerSettings | null) : null) ??
+    (shared ? undefined : readLoggingConfig());
   const defaultLevel =
     process.env.VITEST === "true" && process.env.OPENCLAW_TEST_FILE_LOG !== "1" ? "silent" : "info";
-  const fromConfig = normalizeLogLevel(cfg?.level, defaultLevel);
-  const level = envLevel ?? fromConfig;
-  const rolling = cfg?.file ? isLegacyRollingLogFilePath(cfg.file) : true;
-  const file = resolveActiveLogFileWithMode(cfg?.file ?? resolveDefaultActiveLogFile(), rolling);
-  const maxFileBytes = resolveMaxLogFileBytes(cfg?.maxFileBytes);
-  const defaultRoot =
-    !cfg?.file && !(process.env.VITEST === "true" && process.env.OPENCLAW_TEST_FILE_LOG === "1");
+  const level = envLevel ?? normalizeLogLevel(cfg?.level, shared?.level ?? defaultLevel);
+  const explicitFile = readExplicitLogFile(cfg?.file);
+  const rolling =
+    explicitFile != null ? isLegacyRollingLogFilePath(explicitFile) : (shared?.rolling ?? true);
+  const file = resolveActiveLogFileWithMode(
+    explicitFile ?? shared?.file ?? resolveDefaultActiveLogFile(),
+    rolling,
+  );
+  const maxFileBytes =
+    cfg?.maxFileBytes === undefined && shared
+      ? shared.maxFileBytes
+      : resolveMaxLogFileBytes(cfg?.maxFileBytes);
+  const defaultRoot = explicitFile
+    ? false
+    : explicitFile == null && shared
+      ? shared.defaultRoot
+      : !(process.env.VITEST === "true" && process.env.OPENCLAW_TEST_FILE_LOG === "1");
   return { level, file, maxFileBytes, rolling, defaultRoot };
 }
 
@@ -468,7 +509,20 @@ export async function getResolvedLoggerFileTarget(): Promise<{ file: string; rol
   return { file: await fileLogTransport.resolveTarget(target), rolling: target.rolling };
 }
 
+let activeWorkerRecordSettings: ResolvedRuntimeSettings | undefined;
+
+const workerOverrideCache = createWorkerOverrideCache<ResolvedRuntimeSettings>(resolveSettings);
+const applyWorkerOverride = (shared: ResolvedRuntimeSettings) =>
+  workerOverrideCache(shared, loggingState.overrideSettings);
+
 function getRuntimeSettings(): ResolvedRuntimeSettings {
+  if (activeWorkerRecordSettings) {
+    return activeWorkerRecordSettings;
+  }
+  if (loggingState.readSqliteWorkerFileSettings) {
+    const shared = loggingState.readSqliteWorkerFileSettings();
+    return applyWorkerOverride(shared);
+  }
   const settings =
     (loggingState.cachedSettings as ResolvedRuntimeSettings | null) ?? resolveSettings();
   loggingState.cachedSettings = settings;
@@ -476,7 +530,7 @@ function getRuntimeSettings(): ResolvedRuntimeSettings {
 }
 
 export function isFileLogLevelEnabled(level: LogLevel): boolean {
-  return isLogLevelEnabled(level, getRuntimeSettings().level);
+  return isLogLevelEnabled(level, getFileLogLevel());
 }
 
 export function getFileLogLevel(): LogLevel {
@@ -485,26 +539,25 @@ export function getFileLogLevel(): LogLevel {
 
 type SubLoggerSettings = NonNullable<Parameters<TsLogger<LogObj>["getSubLogger"]>[0]>;
 
-function inheritLogLevel(logger: TsLogger<LogObj>, getLevel: () => number): void {
-  let resolveLevel = getLevel;
-  Object.defineProperty(logger.settings, "minLevel", {
-    configurable: true,
-    enumerable: true,
-    get: () => resolveLevel(),
-    set: (level: number) => {
-      resolveLevel = () => level;
-    },
-  });
-}
+// tslog's path filter cannot distinguish wrapper and application frames when
+// both are inlined into the same worker bundle. Capture above the public method.
+let activeLoggerCaller: ReturnType<typeof captureRuntimeCaller>;
 
 class RuntimeLogger extends TsLogger<LogObj> {
-  override getSubLogger(settings?: SubLoggerSettings, logObj?: LogObj): TsLogger<LogObj> {
+  override child(settings?: SubLoggerSettings, logObj?: LogObj): RuntimeLogger {
+    return this.getSubLogger(settings, logObj);
+  }
+
+  override getSubLogger(settings?: SubLoggerSettings, logObj?: LogObj): RuntimeLogger {
     const minLevel = settings?.minLevel ?? this.settings.minLevel;
     // tslog rejects Infinity at construction, but its runtime filter supports silent.
     const child = super.getSubLogger(
       { ...settings, minLevel: minLevel === Infinity ? levelToMinLevel("fatal") : minLevel },
       logObj,
     );
+    if (!(child instanceof RuntimeLogger)) {
+      throw new Error("Expected tslog to construct a RuntimeLogger child");
+    }
     // tslog copies settings; retain the parent's policy unless the caller supplies its own.
     // Assigning settings.minLevel later still replaces that inherited policy.
     if (settings?.minLevel == null) {
@@ -513,6 +566,64 @@ class RuntimeLogger extends TsLogger<LogObj> {
       child.settings.minLevel = minLevel;
     }
     return child;
+  }
+}
+
+class WorkerRuntimeLogger extends RuntimeLogger {
+  constructor(...args: ConstructorParameters<typeof TsLogger<LogObj>>) {
+    super(...args);
+    installWorkerCaller(this, () => activeLoggerCaller);
+  }
+
+  override log(level: number, name: string, ...args: unknown[]) {
+    return this.logFrom(level, name, args);
+  }
+
+  private logFrom(level: number, name: string, args: unknown[]) {
+    const previousSettings = activeWorkerRecordSettings;
+    const previousCaller = activeLoggerCaller;
+    const read = loggingState.readSqliteWorkerFileSettings;
+    if (read) {
+      activeWorkerRecordSettings = applyWorkerOverride(read());
+    }
+    try {
+      activeLoggerCaller =
+        read && this.isLevelEnabled(level)
+          ? captureRuntimeCaller(this.runtime, this.settings)
+          : undefined;
+      return super.log(level, name, ...args);
+    } finally {
+      activeWorkerRecordSettings = previousSettings;
+      activeLoggerCaller = previousCaller;
+    }
+  }
+
+  override silly(...args: unknown[]) {
+    return this.logFrom(TsLogLevel.SILLY, "SILLY", args);
+  }
+
+  override trace(...args: unknown[]) {
+    return this.logFrom(TsLogLevel.TRACE, "TRACE", args);
+  }
+
+  override debug(...args: unknown[]) {
+    return this.logFrom(TsLogLevel.DEBUG, "DEBUG", args);
+  }
+
+  override info(...args: unknown[]) {
+    return this.logFrom(TsLogLevel.INFO, "INFO", args);
+  }
+
+  override warn(...args: unknown[]) {
+    return this.logFrom(TsLogLevel.WARN, "WARN", args);
+  }
+
+  override error(...args: unknown[]) {
+    return this.logFrom(TsLogLevel.ERROR, "ERROR", args);
+  }
+
+  override fatal(...args: unknown[]) {
+    return this.logFrom(TsLogLevel.FATAL, "FATAL", args);
   }
 }
 
@@ -525,14 +636,15 @@ function initializeLoggerSourceMapPolicy(): void {
 
 function buildLogger(): TsLogger<LogObj> {
   initializeLoggerSourceMapPolicy();
-  const logger = new RuntimeLogger({
+  const Logger = loggingState.readSqliteWorkerFileSettings ? WorkerRuntimeLogger : RuntimeLogger;
+  const logger = new Logger({
     name: "openclaw",
     mask: { keys: [] },
     meta: { property: "_meta" },
     minLevel: levelToMinLevel("fatal"),
     type: "hidden", // no ansi formatting
   });
-  inheritLogLevel(logger, () => levelToMinLevel(getRuntimeSettings().level));
+  inheritLogLevel(logger, () => levelToMinLevel(getFileLogLevel()));
   logger.attachTransport({
     // OpenClaw owns JSON serialization; tslog's formatted line is unused.
     format: () => "",
@@ -548,7 +660,7 @@ function buildLogger(): TsLogger<LogObj> {
         const line = serializeFileLogRecord(
           {
             ...logObj,
-            _meta: withResolvedLogMetaHostname(logObj["_meta"], fields.hostname),
+            _meta: resolveRuntimeLogMeta(logObj["_meta"], fields.hostname),
             time,
             ...fields,
           },

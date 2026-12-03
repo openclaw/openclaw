@@ -1,0 +1,2 @@
+# Coverage beyond the default budget exercises the production lean and deploy bundle layouts, retained worker reloads, and caller metadata contracts across file and diagnostic sinks, plus rotation locking and append recovery.
+234

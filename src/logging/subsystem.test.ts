@@ -14,6 +14,7 @@ import { logCodeModeFailure } from "./code-mode-diagnostic.js";
 import { setConsoleSubsystemFilter, shouldLogSubsystemToConsole } from "./console.js";
 import { readConfiguredLogTail } from "./log-tail.js";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
+import { forwardLog } from "./logger-caller.test-support.js";
 import {
   applyLoggingConfig,
   flushLogger,
@@ -267,6 +268,44 @@ describe("createSubsystemLogger().isEnabled", () => {
       if (event.level === "INFO") {
         expect(event).not.toHaveProperty("code");
       }
+    }
+  });
+  it("shares the filtered application caller between file and diagnostic records", async () => {
+    const file = fileLogging("error");
+    const logger = getLogger().getSubLogger({
+      stack: {
+        capture: "full",
+        internalFramePatterns: [/^src\/logging\/logger-caller\.test-support\.ts$/u],
+      },
+    });
+    const attached = vi.fn();
+    logger.attachTransport(attached);
+    const listener = vi.fn();
+    const unsubscribe = onInternalDiagnosticEvent(listener, { include: ["log.record"] });
+    try {
+      function emitApplicationError() {
+        forwardLog(logger);
+      }
+      emitApplicationError();
+      await waitForDiagnosticEventsDrained();
+      const [record] = await readRecords(file);
+      expect(record._meta.path).toMatchObject({
+        fileName: expect.stringContaining("subsystem.test"),
+        method: "emitApplicationError",
+      });
+      expect(attached.mock.calls[0]?.[0]).toMatchObject({ _meta: { path: record._meta.path } });
+      expect(listener).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "log.record",
+          code: expect.objectContaining({
+            line: Number(record._meta.path.fileLine),
+            functionName: record._meta.path.method,
+          }),
+        }),
+        expect.anything(),
+      );
+    } finally {
+      unsubscribe();
     }
   });
   it("resolves sink enablement from thresholds and console-only subsystem filters", () => {

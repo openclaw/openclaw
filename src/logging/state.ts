@@ -1,4 +1,6 @@
+import type { MessagePort } from "node:worker_threads";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ResolvedRuntimeSettings } from "./logger.js";
 
 const LOGGING_STATE_KEY = Symbol.for("openclaw.loggingState");
 export const APPLIED_LOGGING_CONFIG_UNOWNED = "unowned" as const;
@@ -10,8 +12,11 @@ function createUnownedAppliedLoggingConfig():
 }
 
 function createLoggingState() {
+  const workerFileSettings: { readSqliteWorkerFileSettings?: () => ResolvedRuntimeSettings } = {};
   return {
     appliedConfig: createUnownedAppliedLoggingConfig(),
+    ...workerFileSettings,
+    sqliteWorkerLogSubscribers: new Set<MessagePort>(),
     cachedLogger: null as unknown,
     cachedSettings: null as unknown,
     cachedConsoleSettings: null as unknown,
