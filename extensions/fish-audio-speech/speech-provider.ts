@@ -27,7 +27,9 @@ const FISH_AUDIO_VOICE_PAGE_SIZE = 100;
 const FISH_AUDIO_MAX_OWN_VOICE_PAGES = 20;
 
 const FISH_AUDIO_MODELS = [
+  "s3-pro",
   "drama-3",
+  // Retained in provider.models for shipped v2026.10.10-v2026.11.12 voiceModel refs; normalized to "drama-3".
   "drama-3-preview",
   "s2.1-pro-free",
   "s2.1-pro",
@@ -132,7 +134,7 @@ function parseVoiceItem(value: unknown): SpeechVoiceOption | undefined {
   };
 }
 
-const DEFAULT_MODEL: FishAudioModel = "s2.1-pro";
+const DEFAULT_MODEL: FishAudioModel = "s3-pro";
 const DEFAULT_LATENCY: FishAudioLatency = "balanced";
 const DEFAULT_TIMEOUT_MS = 240_000;
 
@@ -141,7 +143,9 @@ function normalizeModel(value: unknown): FishAudioModel {
   if (!model) {
     return DEFAULT_MODEL;
   }
-  const supported = FISH_AUDIO_MODELS.find((candidate) => candidate === model);
+  // Map legacy `drama-3-preview` selections to `drama-3` on the wire.
+  const canonicalModel = model === "drama-3-preview" ? "drama-3" : model;
+  const supported = FISH_AUDIO_MODELS.find((candidate) => candidate === canonicalModel);
   if (supported) {
     return supported;
   }
