@@ -10,7 +10,9 @@ struct StaleGatewayServiceReplacement {
     /// Every handoff failure, so startup reports it instead of credential recovery steps.
     struct Failure: LocalizedError {
         let message: String
-        var errorDescription: String? { self.message }
+        var errorDescription: String? {
+            self.message
+        }
     }
 
     let publish: () async throws -> Void
@@ -22,7 +24,7 @@ struct StaleGatewayServiceReplacement {
     func run() async throws {
         do {
             try await self.publish()
-            try await self.settle(await self.restart())
+            try await self.settle(self.restart())
         } catch let error as Failure {
             throw error
         } catch is CancellationError {
