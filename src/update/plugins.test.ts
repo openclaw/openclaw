@@ -384,7 +384,7 @@ it("finishes publishing the replacement record when Windows boot stops package c
         );
         const installed = () => fs.readFile(path.join(installPath, "index.js"), "utf8");
         const record = async () =>
-          (await pluginRecords.readPersistedInstalledPluginIndexInstallRecordsAsync()).demo
+          (await pluginRecords.readPersistedInstalledPluginIndexInstallRecordsAsync())?.demo
             ?.version;
         const input = new PassThrough();
         const converge = releaseCohort.convergePluginReleaseCohort;

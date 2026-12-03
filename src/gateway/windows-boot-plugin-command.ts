@@ -37,7 +37,7 @@ export async function runWindowsBootPluginCommand(
   const runId = randomUUID();
   let run: ManagedRun | undefined;
   let force: NodeJS.Timeout | undefined;
-  using _stop = addAbortListener(signal, () => {
+  using _ = addAbortListener(signal, () => {
     // EOF reaches the maintenance action through CLI respawns. Do not abort its record writer.
     run?.stdin?.end();
     force = setTimeout(
