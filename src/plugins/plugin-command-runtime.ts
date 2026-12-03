@@ -90,16 +90,23 @@ export function isActiveRunSafePluginCommand(
   commandBody: string,
   options: { channel: string; provider?: string },
 ): boolean {
-  if (!getPluginRegistryForContext()) {
+  const registry = getPluginRegistryForContext();
+  if (!registry || isPluginRegistryRetired(registry)) {
     return false;
   }
   const match = matchPluginCommandInvocation(createPluginCommandRuntime(), commandBody, options);
   const selected = match ? dispatchSelections.get(match.dispatch) : undefined;
-  return Boolean(
-    selected &&
-    !isPluginRegistryRetired(selected.registry) &&
-    selected.selection.availability === "loaded" &&
-    selected.selection.command.activeRunSafe === true,
+  if (
+    !selected ||
+    isPluginRegistryRetired(selected.registry) ||
+    selected.selection.availability !== "loaded"
+  ) {
+    return false;
+  }
+  const policy = selected.selection.command.activeRunSafe;
+  return (
+    policy === true ||
+    (typeof policy === "function" && policy(selected.selection.args ?? "") === true)
   );
 }
 

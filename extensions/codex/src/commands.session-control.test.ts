@@ -5,7 +5,13 @@ import {
   createExplicitCodexStoreContext,
   seedCodexCommandSession as seedSession,
 } from "./commands.session.test-support.js";
-import { runCommand, useCodexCommandTestState, writeTestBinding } from "./commands.test-support.js";
+import { createCodexCommand } from "./commands.js";
+import {
+  createDeps,
+  runCommand,
+  useCodexCommandTestState,
+  writeTestBinding,
+} from "./commands.test-support.js";
 
 async function expectCommand(text: string, ...args: Parameters<typeof runCommand>) {
   expect(await runCommand(...args)).toEqual({ text });
@@ -18,6 +24,25 @@ describe("codex session control commands", () => {
       tempDir = stateDir;
     },
   });
+  it("allows only permission controls beside an active turn", () => {
+    const policy = createCodexCommand({ deps: createDeps() }).activeRunSafe;
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") {
+      throw new Error("expected argument-scoped active-run policy");
+    }
+    for (const [args, expected] of [
+      ["permissions default", true],
+      ["PERMISSIONS status", true],
+      ["permissions", true],
+      ["model gpt-5.5", false],
+      ["fast on", false],
+      ["resume thread-1", false],
+      ["", false],
+    ] as const) {
+      expect(policy(args)).toBe(expected);
+    }
+  });
+
   it("uses the admitted explicit store for model and permission reads and writes", async () => {
     const sessionKey = "agent:main:test:explicit-control-store";
     const { storePath, configuredStorePath, context } = createExplicitCodexStoreContext(

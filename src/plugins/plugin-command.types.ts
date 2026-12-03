@@ -188,7 +188,7 @@ export type OpenClawPluginCommandDefinition = {
   /** Whether only authorized senders can use this command (default: true) */
   requireAuth?: boolean;
   /** Handler can resolve beside an active session run; continued agent work still acquires a turn. */
-  activeRunSafe?: true;
+  activeRunSafe?: true | ((args: string) => boolean);
   /** Operator scopes required by gateway clients; command owners may satisfy this on chat surfaces. */
   requiredScopes?: OperatorScope[];
   /** Optional invocation capabilities; subagents requires a manifest contract and requireAuth: true. */
