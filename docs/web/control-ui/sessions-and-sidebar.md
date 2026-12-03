@@ -726,6 +726,10 @@ CLI catalog headers keep their workspace/session breadcrumbs.
 An ordinary **New Session** chat starts without a parent. When you explicitly
 create a child session or fork a conversation, the header links to its parent.
 
+On the **Sessions** page, expand a row to open **Session details**. On phones,
+tap a shortened value such as the session key, model, or provider to read it in
+full. With a keyboard, focus the value to reveal the full text.
+
 ### Session menu
 
 Root sessions and ordinary Home-linked dashboard sessions can be pinned. Restore an archived chat before pinning it with the sidebar button, session menu, or a drop into **Pinned**. Spawned and nested-child sessions reject pin requests, including when they appear as top-level threads. Subagent runs also reject pin requests and remain outside sidebar navigation.

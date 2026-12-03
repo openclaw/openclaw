@@ -572,8 +572,11 @@ export function SessionRows(
               {(item) => (
                 <div class="session-detail-stat">
                   <div class="session-detail-stat__label">{t(item().key)}</div>
-                  {/* Values clip at the column width, so the tooltip is the only full value: it needs a focusable trigger carrying the value it names. */}
-                  <openclaw-tooltip prop:content={item().value}>
+                  {/* The compact value needs both keyboard focus and an explicit touch reveal. */}
+                  <openclaw-tooltip
+                    prop:content={item().value}
+                    prop:openOnClick={props.phoneLayout}
+                  >
                     <div
                       class="session-detail-stat__value"
                       tabindex="0"
