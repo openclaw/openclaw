@@ -21,18 +21,6 @@ public struct OpenClawChatEndPull: Equatable {
     }
 }
 
-/// What the chat does with a full pull while the pull itself is off: the app draws `anchor` where the
-/// ring would be, so a tip can point there, and hears about the pull through `pulled`.
-public struct OpenClawChatEndPullHint {
-    public let anchor: AnyView
-    public let pulled: @MainActor () -> Void
-
-    public init(anchor: AnyView, pulled: @escaping @MainActor () -> Void) {
-        self.anchor = anchor
-        self.pulled = pulled
-    }
-}
-
 /// Pulling the transcript up past its end. `overscroll` is how far the transcript sits past its
 /// last resting offset: 0 at the end, positive while pulled beyond it, negative anywhere above it.
 /// Only a drag that starts at the end arms the pull, so momentum from a fling that bounces off the
@@ -124,7 +112,6 @@ struct ChatEndPullTracking: ViewModifier {
     let isPaused: Bool
     @State private var tracker = ChatEndPullTracker()
     @Environment(\.openClawChatEndPull) private var endPull
-    @Environment(\.openClawChatEndPullHint) private var hint
     @Environment(\.openClawChatInteractionsDisabled) private var interactionsDisabled
 
     private var isEnabled: Bool {
@@ -141,17 +128,14 @@ struct ChatEndPullTracking: ViewModifier {
             }
             .onScrollPhaseChange { old, new, context in
                 if new == .interacting, old != .interacting {
-                    guard self.isEnabled, self.endPull != nil || self.hint != nil else { return }
+                    guard self.isEnabled, self.endPull != nil else { return }
                     let overscroll = Self.overscroll(context.geometry)
                     self.tracker.update { $0.dragBegan(overscroll: overscroll) }
                 } else if old == .interacting, new != .interacting {
                     var opens = false
                     self.tracker.update { opens = $0.dragEnded() }
-                    guard opens else { return }
-                    if let endPull = self.endPull {
-                        endPull.action()
-                    } else {
-                        self.hint?.pulled()
+                    if opens {
+                        self.endPull?.action()
                     }
                 }
             }
@@ -159,11 +143,6 @@ struct ChatEndPullTracking: ViewModifier {
                 if !isEnabled { self.tracker.update { $0.cancel() } }
             }
             .overlay { ChatEndPullIndicator(tracker: self.tracker) }
-            .overlay(alignment: .bottom) {
-                if self.endPull == nil, let hint = self.hint {
-                    hint.anchor.padding(.bottom, 12)
-                }
-            }
     }
 
     private static func overscroll(_ geometry: ScrollGeometry) -> CGFloat {
@@ -182,10 +161,12 @@ struct ChatEndPullTracking: ViewModifier {
 struct ChatEndPullIndicator: View {
     let tracker: ChatEndPullTracker
     @Environment(\.openClawChatEndPull) private var endPull
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let diameter: CGFloat = 34
-    private static let lineWidth: CGFloat = 2.5
+    private static let diameter: CGFloat = 30
+    /// The same weight as the composer's glyphs: 5 pixels at 3x.
+    private static let lineWidth: CGFloat = 5.0 / 3.0
     /// The ring fades in over the first stretch of the pull instead of popping in under the last row.
     private static let fadeDistance: CGFloat = 28
 
@@ -193,32 +174,35 @@ struct ChatEndPullIndicator: View {
         let state = self.tracker.state
         let progress = state.progress
         let reached = state.hasReachedThreshold
+        // Neutral while it fills; past the threshold the ring and glyph take the composer's own ink.
+        let ink = reached ? Color.primary.opacity(0.85) : CleanChatComposerMetrics.footerInk
         ZStack(alignment: .bottom) {
             if let endPull = self.endPull, progress > 0 {
                 VStack(spacing: 6) {
                     ZStack {
                         Circle()
-                            .stroke(OpenClawChatTheme.muted.opacity(0.22), lineWidth: Self.lineWidth)
+                            .stroke(
+                                Color.primary.opacity(self.colorScheme == .dark ? 0.18 : 0.12),
+                                lineWidth: Self.lineWidth)
                         Circle()
                             .trim(from: 0, to: progress)
-                            .stroke(
-                                OpenClawChatTheme.accent,
-                                style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+                            .stroke(ink, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         Image(systemName: endPull.systemImage)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(reached ? Color.primary : OpenClawChatTheme.muted)
+                            .font(OpenClawChatTypography.composerGlyph)
+                            .foregroundStyle(ink)
                     }
                     .frame(width: Self.diameter, height: Self.diameter)
-                    .scaleEffect(self.reduceMotion ? 1 : (reached ? 1.1 : 0.85 + 0.15 * progress))
-                    .animation(.spring(response: 0.28, dampingFraction: 0.6), value: reached)
+                    .scaleEffect(self.reduceMotion ? 1 : (reached ? 1.04 : 0.92 + 0.08 * progress))
+                    .animation(.spring(response: 0.3, dampingFraction: 0.85), value: reached)
                     Text(endPull.title)
-                        .font(OpenClawChatTypography.body(size: 12, weight: .medium, relativeTo: .caption))
-                        .foregroundStyle(reached ? Color.primary : OpenClawChatTheme.muted)
+                        .font(OpenClawChatTypography.caption)
+                        .foregroundStyle(CleanChatComposerMetrics.footerInk)
                         .lineLimit(1)
                 }
+                .animation(.easeOut(duration: 0.15), value: reached)
                 .opacity(min(1, state.distance / Self.fadeDistance))
-                .padding(.bottom, 12)
+                .padding(.bottom, 14)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)

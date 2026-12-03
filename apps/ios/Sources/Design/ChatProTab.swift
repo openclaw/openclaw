@@ -3,7 +3,6 @@ import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
-import TipKit
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
@@ -24,7 +23,6 @@ struct ChatProTab: View {
     /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
     @Environment(\.openClawChatEndPull) private var sessionsEndPull
     @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
-    @Environment(\.openClawOpenChatSettings) private var openChatSettings
     private var chatTraceDisplayOptions: OpenClawChatDisplayOptions {
         ChatPreferences.displayOptions(
             reasoning: self.showsReasoning,
@@ -284,14 +282,6 @@ struct ChatProTab: View {
         }
     }
 
-    /// While the shortcut is off, the first full pull past the end shows a tip that points to the setting.
-    private var endPullHint: OpenClawChatEndPullHint? {
-        guard !self.endPullEnabled, self.sessionsEndPull != nil else { return nil }
-        return OpenClawChatEndPullHint(anchor: AnyView(ChatEndPullTipAnchor(openSettings: self.openChatSettings))) {
-            Task { await ChatEndPullTip.pulledPastEnd.donate() }
-        }
-    }
-
     /// Lifts the chat out and brings the destination up, the way RootTabs opens Sessions.
     private func handOff(waitsForArrival: Bool = false, _ open: @escaping @MainActor () -> Void) {
         guard let handoff = self.endPullHandoff else { return open() }
@@ -433,7 +423,6 @@ struct ChatProTab: View {
                 .environment(\.openClawChatInteractionsDisabled, self.isGatewayTransitionPending)
                 .environment(\.openClawChatWrapCodeLines, self.wrapsCodeLines)
                 .environment(\.openClawChatEndPull, self.endPull)
-                .environment(\.openClawChatEndPullHint, self.endPullHint)
                 .onChange(of: self.followUpMode, initial: true) { _, mode in
                     viewModel.defaultFollowUpMode = OpenClawChatQueueMode(rawValue: mode)
                 }

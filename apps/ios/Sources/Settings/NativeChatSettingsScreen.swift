@@ -1,7 +1,6 @@
 import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
-import TipKit
 
 struct NativeChatSettingsScreen: View {
     @Environment(NodeAppModel.self) private var appModel
@@ -182,10 +181,6 @@ struct NativeChatSettingsScreen: View {
             }
             .tint(OpenClawBrand.switchOn)
             .accessibilityIdentifier("chat-end-pull-enabled")
-            .onChange(of: self.endPullEnabled) { _, isEnabled in
-                // Once the shortcut is on, the tip that points here has nothing left to say.
-                if isEnabled { ChatEndPullTip().invalidate(reason: .actionPerformed) }
-            }
             if self.endPullEnabled {
                 Picker(selection: self.endPullShortcutBinding) {
                     ForEach(ChatEndPullShortcut.allCases) { shortcut in

@@ -225,25 +225,27 @@ private struct ChatEndPullPreviewScreen: View {
     @ViewBuilder
     private var ring: some View {
         if self.phase.showsRing {
+            // The chat's ring at this scale: a thin neutral track, the fill darkening only past the threshold.
             let reached = self.phase.reachedThreshold
-            VStack(spacing: 3) {
+            let ink = reached ? OpenClawBrand.textStrong.opacity(0.85) : OpenClawBrand.textSecondary
+            VStack(spacing: 4) {
                 ZStack {
-                    Circle().stroke(OpenClawBrand.textTertiary.opacity(0.3), lineWidth: 1.8)
+                    Circle().stroke(Color.primary.opacity(self.colorScheme == .dark ? 0.18 : 0.12), lineWidth: 1.4)
                     Circle()
                         .trim(from: 0, to: self.phase.pull)
-                        .stroke(OpenClawBrand.accent, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                        .stroke(ink, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Image(systemName: self.destination.systemImage)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(reached ? OpenClawBrand.textStrong : OpenClawBrand.textSecondary)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ink)
                 }
                 .frame(width: Self.ringDiameter, height: Self.ringDiameter)
                 .scaleEffect(reached
-                    ? 1 + 0.06 * self.phase.thresholdSettle + 0.12 * self.phase.thresholdPulse
-                    : 0.85 + 0.15 * self.phase.pull)
+                    ? 1 + 0.04 * self.phase.thresholdSettle + 0.06 * self.phase.thresholdPulse
+                    : 0.92 + 0.08 * self.phase.pull)
                 Text(verbatim: self.destination.title)
-                    .font(OpenClawType.caption2SemiBold)
-                    .foregroundStyle(reached ? OpenClawBrand.textStrong : OpenClawBrand.textSecondary)
+                    .font(OpenClawType.caption2)
+                    .foregroundStyle(OpenClawBrand.textSecondary)
                     .lineLimit(1)
                     .fixedSize()
             }
