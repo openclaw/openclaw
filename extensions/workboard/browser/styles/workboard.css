@@ -4748,6 +4748,9 @@ workboard-inline-text {
 }
 
 .workboard-list-row__alert {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
   flex: 0 1 auto;
   min-width: 0;
 }

@@ -4,7 +4,7 @@ import type { CardSessionState } from "./session-state.ts";
 import type { WorkboardCard, WorkboardDependencyState, WorkboardLifecycle } from "./types.ts";
 
 export type CardAlert = {
-  kind: "diagnostic" | "blocked" | "dependency" | "stale" | "session";
+  kind: "diagnostic" | "missingProof" | "blocked" | "dependency" | "stale" | "session";
   severity: "critical" | "error" | "warning" | "info";
   title: string;
   detail?: string;
@@ -57,7 +57,7 @@ export function selectCardAlert(alerts: readonly CardAlert[]): CardAlert | undef
 export function missingEvidenceAlert(card: WorkboardCard): CardAlert | undefined {
   return workboardCardMissingEvidence(card)
     ? {
-        kind: "diagnostic",
+        kind: "missingProof",
         severity: "warning",
         title: t("workboard.filterMissingProof"),
         timestamp: card.updatedAt,
@@ -74,7 +74,8 @@ export function getCardAlerts(
   const metadata = card.metadata;
   const missingEvidence = missingEvidenceAlert(card);
   const alerts: CardAlert[] = (metadata?.diagnostics ?? []).map((diagnostic) => ({
-    kind: "diagnostic",
+    kind:
+      diagnostic.kind === "missing_proof" && missingEvidence ? missingEvidence.kind : "diagnostic",
     severity: diagnostic.severity,
     title:
       diagnostic.kind === "missing_proof" && missingEvidence
@@ -84,7 +85,7 @@ export function getCardAlerts(
     timestamp: diagnostic.lastSeenAt,
     count: diagnostic.count,
   }));
-  if (missingEvidence && !metadata?.diagnostics?.some((entry) => entry.kind === "missing_proof")) {
+  if (missingEvidence && !alerts.some((entry) => entry.kind === "missingProof")) {
     alerts.push(missingEvidence);
   }
   const runId = card.runId ?? card.execution?.runId;

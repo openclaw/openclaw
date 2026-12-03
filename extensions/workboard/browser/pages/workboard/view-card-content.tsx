@@ -68,6 +68,14 @@ export function CardAlertView(input: { alerts: CardAlert[]; descriptionId: strin
       {(activeAlert) => (
         <>
           <CardAlertBadge alert={activeAlert()} />
+          <Show
+            when={
+              activeAlert().kind !== "missingProof" &&
+              input.alerts.find((entry) => entry.kind === "missingProof")
+            }
+          >
+            {(evidence) => <CardAlertBadge alert={evidence()} />}
+          </Show>
           <span id={input.descriptionId} hidden>
             {fullText()}
           </span>

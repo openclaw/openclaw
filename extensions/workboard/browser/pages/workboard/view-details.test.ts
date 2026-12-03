@@ -23,12 +23,32 @@ import {
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
-  it("labels a Done card without evidence in its row and open drawer before diagnostics run", () => {
+  it("keeps missing evidence visible beside a higher-priority error and in the drawer", () => {
     const { state, container, renderView } = createWorkboardView();
-    const card = createWorkboardCard({ status: "done" });
+    state.viewMode = "list";
+    const card = createWorkboardCard({
+      status: "done",
+      metadata: {
+        diagnostics: [
+          {
+            kind: "repeated_failures",
+            severity: "error",
+            title: "Repeated run failures",
+            detail: "",
+            firstSeenAt: 1,
+            lastSeenAt: 1,
+            count: 1,
+            actions: [],
+          },
+        ],
+      },
+    });
     state.cards = [card];
     state.detailCardId = card.id;
     renderView();
+    expect(
+      container.querySelector(".workboard-card .workboard-card__alert--error")?.textContent?.trim(),
+    ).toBe("Repeated run failures");
     for (const surface of [".workboard-card", ".workboard-detail"]) {
       expect(
         container.querySelector(`${surface} .workboard-card__alert--warning`)?.textContent?.trim(),
