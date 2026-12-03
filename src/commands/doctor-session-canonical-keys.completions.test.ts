@@ -15,6 +15,8 @@ import {
   type SessionPendingInputReceipt,
 } from "../config/sessions/session-accessor.pending-inputs.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ensureLocal, getRequired } from "../gateway/worker-environments/placement-row-codec.js";
+import { resolvePlacementIdentity } from "../gateway/worker-environments/worker-turn-admission.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
@@ -24,9 +26,16 @@ import {
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.test-support.js";
+import {
+  insertLegacySession,
+  repairCanonicalSessionKeys,
+} from "./doctor-session-canonical-keys.test-support.js";
 import { createCanonicalRepairFixture } from "./doctor-session-repair-fixture.test-support.js";
 
 const receipts: SessionPendingInputReceipt[] = [];
@@ -164,18 +173,38 @@ describe("Doctor canonical completion receipt repair", () => {
         f.database(destination).db.exec("UPDATE session_input_completions SET outcome_json = '{'");
         const source = f.rows();
         const target = f.rows(true);
-        const sessionKey = "agent:main:z-healthy";
+        const sessionKey = "agent:main:main:thread:$MixedEvent";
+        const foldedKey = sessionKey.toLowerCase();
         const sessionId = "healthy-generation";
-        replaceSessionEntrySync({ ...f.scope(), sessionKey }, { sessionId, updatedAt: 30 });
+        const claim = { agentId: "main", runId: "followup", sessionId, sessionKey };
+        insertLegacySession({
+          ...f.scope(),
+          agentId: "ops",
+          sessionKey: foldedKey,
+          entry: {
+            sessionId,
+            updatedAt: 30,
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "matrix", to: "!room:example.org", threadId: "$MixedEvent" },
+            }),
+          },
+        });
+        runOpenClawStateWriteTransaction(({ db }) =>
+          ensureLocal(db, { ...claim, sessionKey: foldedKey }, 1),
+        );
         await f.restart();
 
-        await expect(f.repair()).rejects.toThrow();
+        await expect(f.repair()).rejects.toThrow("Session groups repaired: 1; skipped: 1");
         expect(
           loadExactSessionEntryReadOnly({ ...f.scope(true), sessionKey })?.entry.sessionId,
         ).toBe(sessionId);
-        expect(loadExactSessionEntryReadOnly({ ...f.scope(), sessionKey })).toBeUndefined();
+        expect(
+          loadExactSessionEntryReadOnly({ ...f.scope(), sessionKey: foldedKey }),
+        ).toBeUndefined();
         expect(f.rows()).toEqual(source);
         expect(f.rows(true)).toEqual(target);
+        const placement = getRequired(openOpenClawStateDatabase().db, sessionId);
+        expect(resolvePlacementIdentity(claim, placement).sessionKey).toBe(sessionKey);
       });
     },
   );

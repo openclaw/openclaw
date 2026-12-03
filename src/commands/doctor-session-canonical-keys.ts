@@ -606,8 +606,8 @@ export async function repairCanonicalSessionKeys(params: {
   let plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
   const foundGroups = plan.groups.length;
   const removedRows = plan.groups.reduce((total, group) => total + group.removedRows, 0);
+  const skipped = new Set<string>();
   if (params.apply) {
-    const skipped = new Set<string>();
     while (plan.groups.length > 0) {
       const candidateGroups = plan.groups.slice(0, CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT);
       const hydrated = hydrateCanonicalSessionCandidates(
@@ -676,19 +676,20 @@ export async function repairCanonicalSessionKeys(params: {
         plan.groups = plan.groups.filter((group) => !skipped.has(group.groupKey));
       }
     }
-    if (skipped.size) {
-      throw new Error(
-        `Unreadable saved input result. Session groups repaired: ${repairedGroups}; skipped: ${skipped.size}. ` +
-          'Keep both copies and ask for help before retrying. Learn more: openclaw docs "Get support"',
-      );
-    }
+  }
+  const localPlacementKeys = await repairCanonicalLocalPlacementKeys(plan.placementKeys, {
+    apply: params.apply,
+    env,
+  });
+  if (skipped.size) {
+    throw new Error(
+      `Unreadable saved input result. Session groups repaired: ${repairedGroups}; skipped: ${skipped.size}. ` +
+        'Keep both copies and ask for help before retrying. Learn more: openclaw docs "Get support"',
+    );
   }
   return {
     archivedTranscriptDirectories: [...archivedTranscriptDirectories].toSorted(),
-    localPlacementKeys: await repairCanonicalLocalPlacementKeys(plan.placementKeys, {
-      apply: params.apply,
-      env,
-    }),
+    localPlacementKeys,
     foundGroups,
     repairBatches,
     removedRows,
