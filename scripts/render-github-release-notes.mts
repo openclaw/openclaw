@@ -41,6 +41,7 @@ type ReleaseNotesTarget = {
   mainPackageVersion?: unknown;
   retiredLineReason?: string;
   contributionRecordPath?: string;
+  contributionRecordCommit?: string;
   validationManifest?: unknown;
 };
 
@@ -439,7 +440,7 @@ export function loadPublicationReleaseNotes({
       version: releaseNotesVersionForTag(tag),
     });
     if (notes?.record && parseContributionRecordProvenance(notes.record)?.target === targetSha) {
-      return notes;
+      return { ...notes, contributionRecordCommit: notes.ref };
     }
   }
   return loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
@@ -454,6 +455,7 @@ export function renderGithubReleaseNotes({
   mainPackageVersion,
   retiredLineReason,
   contributionRecordPath,
+  contributionRecordCommit,
   validationManifest,
   verification = "",
 }: ReleaseNotesTarget & { verification?: string }) {
@@ -482,7 +484,13 @@ export function renderGithubReleaseNotes({
   const compactBody =
     mode === "full"
       ? undefined
-      : compactReleaseNotes(section, repository, tag, contributionRecordPath)?.body;
+      : compactReleaseNotes(
+          section,
+          repository,
+          tag,
+          contributionRecordPath,
+          contributionRecordCommit,
+        )?.body;
   const baseBody = mode === "full" ? fullBody : compactBody && joinBody(notice, compactBody);
   if (baseBody === undefined) {
     fail(
@@ -612,7 +620,11 @@ function main() {
     fail("release notes arguments were not validated");
   }
   const version = options.version ?? releaseNotesVersionForTag(tag);
-  const source = options.rootDir
+  const source:
+    | (ReturnType<typeof loadReleaseNotesForTag> & {
+        contributionRecordCommit?: string;
+      })
+    | undefined = options.rootDir
     ? options.publicationToolingRoot && options.ref
       ? loadPublicationReleaseNotes({
           rootDir: options.rootDir,
@@ -644,6 +656,7 @@ function main() {
     mainPackageVersion: options.mainPackageVersion,
     retiredLineReason: options.retiredLineReason,
     contributionRecordPath: source?.recordPath ?? undefined,
+    contributionRecordCommit: source?.contributionRecordCommit,
     validationManifest,
   };
   if (
