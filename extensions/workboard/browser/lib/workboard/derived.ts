@@ -13,11 +13,12 @@ export function groupWorkboardCardsByStatus(
   return groups;
 }
 
-function hasWorkboardProofEvidence(card: WorkboardCard): boolean {
-  return Boolean(
-    card.metadata?.proof?.length ||
-    card.metadata?.artifacts?.length ||
-    card.metadata?.attachments?.length,
+export function workboardCardMissingEvidence(card: WorkboardCard): boolean {
+  return (
+    card.status === "done" &&
+    !card.metadata?.proof?.length &&
+    !card.metadata?.artifacts?.length &&
+    !card.metadata?.attachments?.length
   );
 }
 
@@ -30,7 +31,7 @@ export function workboardCardMatchesHealthKey(
     case "stale":
       return Boolean(card.metadata?.stale || getWorkboardLifecycle(card, sessions).state === key);
     case "missingProof":
-      return card.status === "done" && !hasWorkboardProofEvidence(card);
+      return workboardCardMissingEvidence(card);
   }
   return false;
 }

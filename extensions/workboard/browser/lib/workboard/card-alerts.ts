@@ -1,4 +1,5 @@
 import { t } from "../../i18n/index.ts";
+import { workboardCardMissingEvidence } from "./derived.ts";
 import type { CardSessionState } from "./session-state.ts";
 import type { WorkboardCard, WorkboardDependencyState, WorkboardLifecycle } from "./types.ts";
 
@@ -53,6 +54,17 @@ export function selectCardAlert(alerts: readonly CardAlert[]): CardAlert | undef
   );
 }
 
+export function missingEvidenceAlert(card: WorkboardCard): CardAlert | undefined {
+  return workboardCardMissingEvidence(card)
+    ? {
+        kind: "diagnostic",
+        severity: "warning",
+        title: t("workboard.filterMissingProof"),
+        timestamp: card.updatedAt,
+      }
+    : undefined;
+}
+
 export function getCardAlerts(
   card: WorkboardCard,
   lifecycle: WorkboardLifecycle,
@@ -60,14 +72,21 @@ export function getCardAlerts(
   now: number,
 ): CardAlert[] {
   const metadata = card.metadata;
+  const missingEvidence = missingEvidenceAlert(card);
   const alerts: CardAlert[] = (metadata?.diagnostics ?? []).map((diagnostic) => ({
     kind: "diagnostic",
     severity: diagnostic.severity,
-    title: diagnostic.title,
+    title:
+      diagnostic.kind === "missing_proof" && missingEvidence
+        ? missingEvidence.title
+        : diagnostic.title,
     detail: diagnostic.detail,
     timestamp: diagnostic.lastSeenAt,
     count: diagnostic.count,
   }));
+  if (missingEvidence && !metadata?.diagnostics?.some((entry) => entry.kind === "missing_proof")) {
+    alerts.push(missingEvidence);
+  }
   const runId = card.runId ?? card.execution?.runId;
   // Only the current run can explain its blocker. Match the store's notification ordering.
   const notification = runId

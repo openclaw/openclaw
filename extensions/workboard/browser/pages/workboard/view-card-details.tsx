@@ -10,6 +10,7 @@ import {
   WORKBOARD_ALL_BOARDS_FILTER,
 } from "../../lib/workboard/board-filter.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
+import { missingEvidenceAlert } from "../../lib/workboard/card-alerts.ts";
 import { getWorkboardDependencyState } from "../../lib/workboard/card-state.ts";
 import { getWorkboardLifecycle } from "../../lib/workboard/lifecycle.ts";
 import { addWorkboardCardComment } from "../../lib/workboard/mutations.ts";
@@ -18,6 +19,7 @@ import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/types.
 import { cardAgentLabel } from "./agent-filter.ts";
 import { automationDetailFields, BoardAutomation } from "./view-automation.tsx";
 import { getCardActionState, CardAction, StartExecutionButton } from "./view-card-actions.tsx";
+import { CardAlertBadge } from "./view-card-content.tsx";
 import {
   DependencyDetailList,
   DetailRow,
@@ -443,6 +445,9 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                     </div>
                   </aside>
                   <div class="workboard-detail__content">
+                    <Show when={missingEvidenceAlert(card())}>
+                      {(alert) => <CardAlertBadge alert={alert()} />}
+                    </Show>
                     <InlineText
                       owner={props}
                       card={card()}

@@ -36,6 +36,16 @@ function alertLabel(alert: CardAlert) {
   }
   return formatUiExternalText(alert.title);
 }
+export function CardAlertBadge(input: { alert: CardAlert }) {
+  return (
+    <div class={["workboard-card__alert", `workboard-card__alert--${input.alert.severity}`]}>
+      <span class="workboard-truncate">{alertLabel(input.alert)}</span>
+      <span class="workboard-card__alert-marker" aria-hidden="true">
+        {input.alert.severity === "info" ? icons.info : icons.alertTriangle}
+      </span>
+    </div>
+  );
+}
 export function CardAlertView(input: { alerts: CardAlert[]; descriptionId: string }) {
   const alert = createMemo(() => selectCardAlert(input.alerts));
   const fullText = createMemo(() =>
@@ -57,14 +67,7 @@ export function CardAlertView(input: { alerts: CardAlert[]; descriptionId: strin
     <Show when={alert()}>
       {(activeAlert) => (
         <>
-          <div
-            class={["workboard-card__alert", `workboard-card__alert--${activeAlert().severity}`]}
-          >
-            <span class="workboard-truncate">{alertLabel(activeAlert())}</span>
-            <span class="workboard-card__alert-marker" aria-hidden="true">
-              {activeAlert().severity === "info" ? icons.info : icons.alertTriangle}
-            </span>
-          </div>
+          <CardAlertBadge alert={activeAlert()} />
           <span id={input.descriptionId} hidden>
             {fullText()}
           </span>

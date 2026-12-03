@@ -23,6 +23,19 @@ import {
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
+  it("labels a Done card without evidence in its row and open drawer before diagnostics run", () => {
+    const { state, container, renderView } = createWorkboardView();
+    const card = createWorkboardCard({ status: "done" });
+    state.cards = [card];
+    state.detailCardId = card.id;
+    renderView();
+    for (const surface of [".workboard-card", ".workboard-detail"]) {
+      expect(
+        container.querySelector(`${surface} .workboard-card__alert--warning`)?.textContent?.trim(),
+      ).toBe("Done without evidence");
+    }
+  });
+
   it.each([
     {
       name: "direct",

@@ -2879,6 +2879,11 @@ button.workboard-heading__scope-name:hover {
   min-width: 0;
 }
 
+.workboard-detail__content > .workboard-card__alert {
+  justify-self: start;
+  max-width: 100%;
+}
+
 .workboard-detail__description {
   margin: 0;
   white-space: pre-wrap;
