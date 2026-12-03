@@ -1,4 +1,5 @@
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
+import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayClient } from "../gateway/client.js";
 
 /** Gateway transcript message shape accepted by ACP replay extraction. */
@@ -75,7 +76,6 @@ type ReplayPage = {
   messages?: GatewayTranscriptMessage[];
   sessionId?: string;
   deltaCursor?: string;
-  sessionInfo?: { activeLeafEntryId?: string | null };
   totalMessages?: number;
   olderCursor?: string;
   windowReset?: boolean;
@@ -84,7 +84,7 @@ type ReplayPage = {
 };
 
 export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey: string) {
-  const readPage = (window: { cursor?: string; offset?: number; limit?: number } = {}) =>
+  const readPage = (window: { cursor?: string; offset?: number } = {}) =>
     gateway.request<ReplayPage>("chat.history", { sessionKey, maxChars: 500_000, ...window });
   const first = await readPage();
   const pages: ReplayChunk[][] = [];
@@ -93,7 +93,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
   let cursor: string | undefined;
   let readFullMessage = false;
   for (;;) {
-    if (page.windowReset || page.sessionId !== first.sessionId) {
+    if (page.windowReset) {
       throw new Error("Gateway history changed during replay");
     }
     const rows = (page.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
@@ -141,16 +141,27 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
       break;
     }
   }
-  // Like transcript export, verify the current tail before publishing a multi-read snapshot.
   if (pages.length > 1 || readFullMessage) {
-    const tail = await readPage({ limit: 1 });
-    if (
-      tail.sessionId !== first.sessionId ||
-      tail.totalMessages !== first.totalMessages ||
-      tail.deltaCursor !== first.deltaCursor ||
-      tail.sessionInfo?.activeLeafEntryId !== first.sessionInfo?.activeLeafEntryId
-    ) {
-      throw new Error("Gateway history changed during replay");
+    // The Gateway validates the original prefix. Appends do not move anchored pages,
+    // but do shift numeric offsets from the tail.
+    if (first.deltaCursor) {
+      const check = await gateway.request<ChatHistoryCursorResult>("chat.history", {
+        sessionKey,
+        cursor: first.deltaCursor,
+      });
+      if (check.kind !== "delta" || (offset > 0 && check.deltaCursor !== first.deltaCursor)) {
+        throw new Error("Gateway history could not confirm the replay window");
+      }
+    } else {
+      // Some display sources offer a page cursor but no delta stream.
+      const tail = await readPage();
+      if (
+        !first.olderCursor ||
+        tail.olderCursor !== first.olderCursor ||
+        tail.totalMessages !== first.totalMessages
+      ) {
+        throw new Error("Gateway history could not confirm the replay window");
+      }
     }
   }
   return pages.toReversed().flat();

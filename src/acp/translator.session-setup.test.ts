@@ -153,8 +153,10 @@ it.each([false, true])(
         if (method !== "chat.history") {
           return {};
         }
-        if (params?.limit === 1) {
-          return { deltaCursor: changed ? "new" : "original" };
+        if (params?.cursor === "original") {
+          return changed
+            ? { kind: "reset" }
+            : { kind: "delta", messages: [], deltaCursor: "original" };
         }
         if (params?.offset === 2) {
           return { messages: [{ role: "user", content: "Question" }] };
