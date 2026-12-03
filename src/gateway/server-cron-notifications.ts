@@ -12,16 +12,21 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
+import { hasExplicitCronDeliveryTarget } from "../cron/delivery-target-validation.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
 } from "../cron/isolated-agent/delivery-target.js";
+import { resolveCronAgentSessionKey } from "../cron/isolated-agent/session-key.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
-import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
+import {
+  resolveCronDeliverySessionKey,
+  resolveCronSessionTargetSessionKey,
+} from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -447,13 +452,31 @@ export async function sendGatewayCronFailureAlert(params: CronFailureAlertParams
   });
 }
 
-/** The owning conversation, when it belongs to the agent that sends this alert. */
-function ownerConversationKey(
+function failureAlertConversationKey(
   job: CronFailureAlertParams["job"],
   agentId: string,
+  sessionKey: string | undefined,
+  cfg: OpenClawConfig,
 ): string | undefined {
+  if (job.sessionTarget === "current" || job.sourceConversation) {
+    return sessionKey;
+  }
+  if (sessionKey && resolveCronSessionTargetSessionKey(job.sessionTarget)) {
+    const key = resolveCronAgentSessionKey({
+      sessionKey,
+      agentId,
+      mainKey: cfg.session?.mainKey,
+      cfg,
+    });
+    return parseAgentSessionKey(key)?.agentId === agentId ? key : undefined;
+  }
   const ownerKey = job.owner?.sessionKey?.trim();
-  return ownerKey && parseAgentSessionKey(ownerKey)?.agentId === agentId ? ownerKey : undefined;
+  return ownerKey &&
+    (!sessionKey || ownerKey === sessionKey) &&
+    (!job.owner?.agentId || job.owner.agentId === agentId) &&
+    parseAgentSessionKey(ownerKey)?.agentId === agentId
+    ? ownerKey
+    : undefined;
 }
 
 type FailureAlertTransportResult =
@@ -519,20 +542,29 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           accountId: params.accountId,
           threadId: params.threadId,
         };
+        const conversationKey = hasExplicitCronDeliveryTarget(route)
+          ? undefined
+          : failureAlertConversationKey(params.job, agentId, sessionKey, runtimeConfig);
         const resolved = await resolveDeliveryTarget(
           runtimeConfig,
           agentId,
-          { ...route, sessionKey, sessionTarget: params.job.sessionTarget },
-          { inheritSessionThread: params.inheritSessionThread },
+          {
+            ...route,
+            sessionKey: sessionKey ?? conversationKey,
+            sessionTarget: params.job.sessionTarget,
+            sourceConversation: params.job.sourceConversation,
+          },
+          {
+            inheritSessionThread: params.inheritSessionThread,
+            boundConversation: Boolean(conversationKey),
+          },
         );
         if (!resolved.ok) {
-          // Like its results, a conversation-bound job without an external route is
-          // notified in the conversation that created it; an owned job, in its owner's.
-          const conversationKey =
-            params.job.sessionTarget === "current"
-              ? sessionKey
-              : ownerConversationKey(params.job, agentId);
-          if (requiresExternalCronDelivery(route, resolved) || !conversationKey) {
+          if (
+            !conversationKey ||
+            resolved.sourceConversationUnavailable ||
+            requiresExternalCronDelivery(route, resolved)
+          ) {
             throw resolved.error;
           }
           const committed = await commitCronConversationResult({

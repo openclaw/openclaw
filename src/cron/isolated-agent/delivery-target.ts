@@ -167,6 +167,8 @@ export async function resolveDeliveryTarget(
     Partial<Pick<CronStoredJob, "sessionKey" | "sessionTarget" | "sourceConversation">>,
   options?: {
     dryRun?: boolean;
+    /** Keep an implicit notice in its bound conversation when it has no native route. */
+    boundConversation?: boolean;
     inheritSessionThread?: boolean;
     sessionContext?: CronDeliveryTargetContext;
     sourceGeneration?: CronDeliverySourceGeneration;
@@ -224,7 +226,9 @@ export async function resolveDeliveryTarget(
     })());
   const { rawSessionKey, threadSessionKey, usedSharedMainFallback } = sessionContext;
   const hasConversationCompletion =
-    jobPayload.sessionTarget === "current" || jobPayload.sourceConversation !== undefined;
+    options?.boundConversation ||
+    jobPayload.sessionTarget === "current" ||
+    jobPayload.sourceConversation !== undefined;
   // A missing creating conversation cannot inherit another conversation's shared route.
   const main =
     hasConversationCompletion && usedSharedMainFallback ? undefined : sessionContext.main;
