@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 /**
  * Fresh, prompt-only inference through the selected runtime.
@@ -63,6 +62,7 @@ import {
   acquireAgentRunPreparedModelRuntime,
   acquireReadOnlyPreparedModelRuntime,
 } from "./prepared-model-runtime.js";
+import { isProviderModelRerouted } from "./provider-model-route.js";
 import { getModelProviderRequestTransport } from "./provider-request-config.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import {
@@ -269,7 +269,7 @@ async function runIsolatedCompletionOwned(
         ...context,
       });
       if (
-        request.probeAuthStore &&
+        request.accountProbe &&
         (cliOwner || !selection.builtIn || !request.authProfileId || provider !== input.provider)
       ) {
         throw new IsolatedCompletionError(
@@ -461,8 +461,8 @@ async function runIsolatedCompletionOwned(
             modelId: request.model,
             agentDir,
             profileId: authProfileId,
-            ...(request.probeAuthStore
-              ? { authStore: request.probeAuthStore, modelIdSource: "selected" }
+            ...(request.accountProbe
+              ? { authStore: request.accountProbe.store, modelIdSource: "selected" }
               : {}),
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
@@ -482,10 +482,10 @@ async function runIsolatedCompletionOwned(
             cause: prepared.cause,
           });
         }
-        if (request.probeAuthStore) {
+        if (request.accountProbe) {
           const { auth, model } = prepared;
           const profile = authProfileId
-            ? request.probeAuthStore.profiles[authProfileId]
+            ? request.accountProbe.store.profiles[authProfileId]
             : undefined;
           const savedBearer =
             profile?.type === "oauth"
@@ -498,12 +498,11 @@ async function runIsolatedCompletionOwned(
             auth.profileId !== request.authProfileId ||
             !savedBearer ||
             (auth.mode !== "oauth" && auth.mode !== "token") ||
-            !isAnthropicOAuthApiKey(auth.apiKey) ||
             fingerprintResolvedProviderAuth(auth) !==
               fingerprintResolvedProviderAuth({ ...auth, apiKey: savedBearer }) ||
-            model.provider !== "anthropic" ||
+            model.provider !== request.provider ||
             model.id !== request.model ||
-            model.api !== "anthropic-messages" ||
+            model.api !== request.accountProbe.api ||
             (transport?.auth && transport.auth.mode !== "provider-default") ||
             Object.keys({ ...model.headers, ...transport?.headers }).some((name) =>
               /^(?:authorization|x-api-key|api-key)$/iu.test(name),
@@ -694,9 +693,9 @@ async function runIsolatedCompletionOwned(
       }
       const text = requireIsolatedAssistantText(result.assistant);
       if (
-        request.probeAuthStore &&
-        ((result.assistant.responseModel !== request.model &&
-          result.assistant.responseModel?.replace(/-\d{8}$/u, "") !== request.model) ||
+        request.accountProbe &&
+        (!result.assistant.responseModel ||
+          isProviderModelRerouted({ provider, model: request.model }, result.assistant) ||
           result.assistant.diagnostics?.some((event) => event.type === "provider_fallback"))
       ) {
         throw new IsolatedCompletionError(

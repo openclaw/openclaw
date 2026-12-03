@@ -50,6 +50,7 @@ import {
   copyConfigResolutionFactsExcept,
   resolveConfigSecretRef,
 } from "../../config/resolution-facts.js";
+import type { ModelApi } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   hasConfiguredSecretInput,
@@ -136,7 +137,7 @@ function buildNoModelProbeResult(target: AuthProbeTarget): AuthProbeResult {
 export type AuthProbeOptions = {
   provider?: string;
   profileIds?: string[];
-  checkSelectedProfile?: boolean;
+  selectedProfileApi?: ModelApi;
   includeDirectKeys?: boolean;
   timeoutMs: number;
   concurrency: number;
@@ -245,7 +246,7 @@ export async function buildProbeTargets(params: {
   const providerFilter = options.provider?.trim();
   const providerFilterKey = providerFilter ? normalizeProviderId(providerFilter) : null;
   const profileFilter = new Set(normalizeUniqueStringEntries(options.profileIds));
-  const checkSelectedProfile = options.checkSelectedProfile;
+  const checkSelectedProfile = options.selectedProfileApi !== undefined;
   const refResolveCache: SecretRefResolveCache = {};
   const candidates = buildProbeCandidateMap(modelCandidates);
   const requestedProviders = providerFilterKey
@@ -762,7 +763,14 @@ export async function runAuthProbes(
                   provider: model.provider,
                   model: model.model,
                   authProfileId: isolatedProfileId ?? target.profileId,
-                  ...(target.recovery ? { probeAuthStore: target.recovery.authStore } : {}),
+                  ...(target.recovery && options.selectedProfileApi
+                    ? {
+                        accountProbe: {
+                          store: target.recovery.authStore,
+                          api: options.selectedProfileApi,
+                        },
+                      }
+                    : {}),
                   ...(isolatedAgentDir
                     ? { preparedModelRuntimeMode: "isolated-read-only" as const }
                     : {}),

@@ -368,7 +368,7 @@ it("retires an unknown-scope gate only after one verified physical completion", 
   await expect(
     withTargetedRateLimitProbe(async () => {
       const accepted = await run(options);
-      claimTargetedProbeFetch(model);
+      claimTargetedProbeFetch(model, { authorization: `Bearer ${options.apiKey}` });
       pending.end({ ...throttled, retryAfterMs: 30_000 });
       await earlierRequest;
       return accepted;
@@ -383,7 +383,7 @@ it("retires an unknown-scope gate only after one verified physical completion", 
         streamSimple(model, emptyContext, admitted),
       );
       const result = await stream.result();
-      claimTargetedProbeFetch(model);
+      claimTargetedProbeFetch(model, { authorization: `Bearer ${options.apiKey}` });
       return result;
     }),
   ).resolves.toEqual(message);

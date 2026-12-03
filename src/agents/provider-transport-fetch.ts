@@ -355,7 +355,7 @@ export function buildGuardedModelFetch(
       // Local service preparation, DNS and capture admission may outlive the credential owner.
       beforeRequest: () => {
         assertAuthCurrent?.();
-        claimTargetedProbeFetch(model);
+        claimTargetedProbeFetch(model, baseInit?.headers);
       },
       ...(policy ? { policy } : {}),
     };

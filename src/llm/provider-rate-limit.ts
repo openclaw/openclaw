@@ -249,11 +249,22 @@ function requestScope(model: Pick<Model, "id" | "provider" | "baseUrl">): string
 }
 
 /** A provider-internal replay or redirect cannot spend the pinned admission twice. */
-export function claimTargetedProbeFetch(model: Pick<Model, "id" | "provider" | "baseUrl">): void {
+export function claimTargetedProbeFetch(
+  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  headers: HeadersInit | undefined,
+): void {
   const probe = targetedProbeContext.getStore();
   if (probe) {
     if (typeof probe.admission !== "object" || probe.admission.scope !== requestScope(model)) {
       throw new Error("A targeted account check cannot send an unadmitted provider request.");
+    }
+    const physical = new Headers(headers);
+    if (
+      !physical.get("authorization")?.startsWith("Bearer ") ||
+      physical.has("x-api-key") ||
+      physical.has("api-key")
+    ) {
+      throw new Error("The account check did not select the saved bearer credential.");
     }
     probe.admission = "closed";
   }
