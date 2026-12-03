@@ -419,7 +419,7 @@
 }
 
 /* The popover is a compact panel under its button; the phone sheet keeps the full width. */
-.oc-popover.transcripts-filter-popover {
+.oc-popover.transcripts-filter-popover:not(.oc-sheet) {
   --oc-overlay-max-width: min(26rem, calc(100vw - 24px));
 
   width: min(26rem, calc(100vw - 24px));
