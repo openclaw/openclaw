@@ -585,11 +585,11 @@ export async function handleSlackAction(
         const text = await slackActionRuntime.applySlackMessageEdit(
           channelId,
           messageId,
-          context?.preparedEditText ?? content ?? "",
+          content ?? "",
           {
             ...buildActionOpts("write", teamId),
             blocks,
-            ...(context?.preparedEditText !== undefined ? { textIsSlackMrkdwn: true } : {}),
+            preparedEditText: context?.preparedEditText,
           },
         );
         return slackResults.slackPostMutationResult(target, account.accountId, messageId, text);
