@@ -5,10 +5,18 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { parseAgentSessionKeyParts, type ParsedAgentSessionKey } from "./session-key.js";
 
-// Signal group IDs (#82853) preserve one colon-free segment.
+// Signal group IDs preserve one colon-free segment.
 const SIGNAL_GROUP_ID_PATTERN = /(^|:)signal:group:([^:]+)/gi;
-// Matrix room/event IDs (#75670) preserve the tail, including nested ownership wrappers.
+// Matrix room/event IDs preserve the tail, including nested ownership wrappers.
 const MATRIX_ROOM_KEY_PATTERN = /^(?:(?:agent:[^:]*:)+:*)?matrix:(?:channel|group):/i;
+// A shared DM parent can be a named main key (including persisted custom keys).
+// Explicit channel routes must still match Matrix before preserving the $ event.
+const MATRIX_DM_THREAD_KEY_PATTERN =
+  /^(?:agent:[^:]+:)*(?:[^:]+|(?:matrix:(?:[^:]+:)?)?direct:.+):thread:(\$.+)$/i;
+
+export function matrixDmThreadEventId(sessionKey: string): string | undefined {
+  return MATRIX_DM_THREAD_KEY_PATTERN.exec(sessionKey)?.[1];
+}
 
 function casePreservingPeerSpan(
   channel: string | undefined | null,
@@ -29,6 +37,9 @@ export function requiresFoldedSessionKeyAliasProof(sessionKey: string | undefine
   const raw = normalizeOptionalString(sessionKey);
   if (!raw) {
     return false;
+  }
+  if (matrixDmThreadEventId(raw)) {
+    return true;
   }
   const parts = raw.split(":");
   let bodyStartIndex = 0;
@@ -126,6 +137,12 @@ export function normalizeSessionKeyPreservingOpaquePeerIds(
     return cached;
   }
   const folded = raw.toLowerCase();
+  if (folded.includes(":thread:$")) {
+    const eventId = matrixDmThreadEventId(raw);
+    if (eventId) {
+      return raw.slice(0, -eventId.length).toLowerCase() + eventId;
+    }
+  }
   // Ordinary inventory keys are cheap to fold and would churn the bounded
   // opaque-key cache, repeatedly scanning deleted Map entries during eviction.
   if (!folded.includes("signal:") && !folded.includes("matrix:")) {

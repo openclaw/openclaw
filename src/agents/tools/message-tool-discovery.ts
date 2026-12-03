@@ -19,6 +19,7 @@ import {
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import { isDashboardDiscordRead } from "../../channels/scheduled-discord-read.js";
 import { listRouteBindings } from "../../config/bindings.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { WEBCHAT_PROMPT_REACTIONS_CAPABILITY } from "../../config/sessions/client-capabilities.js";
@@ -66,7 +67,11 @@ export type MessageToolDiscoveryParams = {
   senderIsOwner?: boolean;
   /** Scheduled session identity; independent of the current turn's authority. */
   isScheduledRun?: boolean;
-  scheduledAccountScope?: { channels?: readonly string[]; accountId: string };
+  scheduledAccountScope?: {
+    channels?: readonly string[];
+    accountId: string;
+    discoverDiscordRead?: boolean;
+  };
   preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 };
 
@@ -281,11 +286,22 @@ export function resolveMessageToolScheduledAccountScope(
     return undefined;
   }
   const origin = policy.ownerOrigin;
+  // Discovery is stable across runs; it describes a supported action, never a grant.
+  const dashboard = isDashboardDiscordRead(
+    policy,
+    parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true,
+  );
+  const scope = {
+    accountId: policy.ownerAccountId,
+    ...(dashboard ? { discoverDiscordRead: true } : {}),
+  };
   return origin?.kind === "local"
-    ? { accountId: policy.ownerAccountId }
+    ? scope
     : origin?.kind === "external"
-      ? { accountId: policy.ownerAccountId, channels: [origin.channel] }
-      : undefined;
+      ? { ...scope, channels: [origin.channel] }
+      : dashboard
+        ? { ...scope, channels: [] }
+        : undefined;
 }
 
 export function resolveEffectiveCurrentChannelContext(options?: MessageToolCurrentContextOptions) {
@@ -342,8 +358,13 @@ function projectCurrentChannelContext(
 ) {
   const currentChannelProvider = options?.currentChannelProvider;
   const currentChannelId = options?.currentChannelId;
+  // WebChat turns address their own session; only a target-less internal context means
+  // the ambient channel drifted, so the session key's external route stands in for it.
   const sessionDelivery =
-    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL ? inferred : null;
+    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL &&
+    currentChannelId !== options?.agentSessionKey
+      ? inferred
+      : null;
 
   if (!sessionDelivery?.to) {
     return {
@@ -450,6 +471,22 @@ function* resolveMessageToolSchemaActionsSteps(
     for (const action of discovered) {
       available = true;
       actions.add(action);
+    }
+  }
+  if (
+    !actions.has("read") &&
+    params.scheduledAccountScope?.discoverDiscordRead &&
+    listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog).some(
+      (plugin) => plugin.id === "discord",
+    )
+  ) {
+    const supported = yield* listChannelSupportedActionsSteps({
+      ...buildMessageActionDiscoveryInput(params, "discord"),
+      accountId: undefined,
+    });
+    if (supported.includes("read")) {
+      actions.add("read");
+      available = true;
     }
   }
   if (!available) {
@@ -568,8 +605,10 @@ function* buildMessageToolSchemaSteps(
   const includePresentation = yield* resolveIncludeCapabilitySteps(params, "presentation");
   const includeDeliveryPin = yield* resolveIncludeCapabilitySteps(params, "delivery-pin");
   const includeBestEffort = resolveIncludeBestEffort(params);
+  const schemaActions = actions.length > 0 ? actions : ["send"];
   const extraProperties = yield* resolveChannelMessageToolSchemaPropertiesSteps({
     channels: resolveMessageToolDiscoveryChannels(params),
+    advertisedActions: schemaActions,
     ...buildMessageActionDiscoveryInput(
       params,
       normalizeMessageChannel(params.currentChannelProvider) ?? undefined,
@@ -579,7 +618,7 @@ function* buildMessageToolSchemaSteps(
           resolveDiscoveryAccountId(params, channel, contextualAccountId)
       : undefined,
   });
-  return buildMessageToolSchemaFromActions(actions.length > 0 ? actions : ["send"], {
+  return buildMessageToolSchemaFromActions(schemaActions, {
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,

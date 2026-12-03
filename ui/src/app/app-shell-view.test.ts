@@ -158,17 +158,17 @@ it("shows the read-only banner only for the serving Gateway while its configurat
   expect(getBanner()).toBeNull();
 });
 
-it("exposes the Templates navigation entry only while its Labs toggle is enabled", async () => {
+it("exposes Templates by default and honors its advanced opt-out", async () => {
   const { owner, runtime } = await mountShell();
   const initial = runtime.context.runtimeConfig.state;
   const config = vi.spyOn(runtime.context.runtimeConfig, "state", "get");
-  for (const enabled of [false, true, false]) {
+  for (const enabled of [undefined, false, true, false]) {
     config.mockReturnValue({
       ...initial,
       bootstrapConfig: { gateway: { controlUi: { experimental: { templates: enabled } } } },
     });
     expect(readShellView(owner).sidebarProperties.enabledRouteIds.includes("templates")).toBe(
-      enabled,
+      enabled !== false,
     );
     expect(readShellView(owner).sidebarProperties.enabledRouteIds).toContain("agents");
   }
@@ -938,8 +938,11 @@ it("restores the delegated shell after a pending update and can select another w
 it("does not discover a fallback Home while the route shows a session recovery notice", async () => {
   const { owner } = await mountShell();
   owner.activeSessionKey = "agent:main:main";
-  owner.routeState = { routeId: "chat", sessionRouteNotice: true };
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).workbenchRoute).toBe(true);
+  owner.routeState = { routeId: "chat", renderedSessionKey: null };
+  expect(readShellView(owner).workbenchRoute).toBe(false);
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("");
-  owner.routeState = { routeId: "chat", committedSessionKey: "agent:main:main" };
-  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:main");
+  owner.routeState = { routeId: "chat", renderedSessionKey: "agent:main:peer" };
+  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:peer");
 });

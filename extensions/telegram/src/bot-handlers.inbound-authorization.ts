@@ -391,7 +391,10 @@ export function createTelegramHandlerAuthorization({
         },
         contextBinding,
         dmPolicy,
-        groupPolicy,
+        // The group gate above admits every member of a listed group without a sender list;
+        // the bound resolution must admit the same sender so its linked role applies.
+        groupPolicy:
+          groupPolicy === "allowlist" && !effectiveGroupAllow.hasEntries ? "open" : groupPolicy,
         allowFrom: telegramAllowEntries(effectiveDmAllow),
         groupAllowFrom: telegramAllowEntries(effectiveGroupAllow),
       }));

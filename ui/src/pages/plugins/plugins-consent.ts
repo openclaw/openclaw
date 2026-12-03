@@ -120,6 +120,16 @@ export function createPluginsConsent(host: {
     }
     // Inventory can publish the installed identity before the install RPC settles.
     // Reuse its catalog relation so presentation and mutation admission keep one owner.
+    // A persisted receipt already knows its runtime target even before inventory catches up.
+    for (const entry of state.installProgress.values()) {
+      if (
+        entry.finishedAt === undefined &&
+        entry.savedPluginId &&
+        pluginRowKey(entry.savedPluginId) === rowKey
+      ) {
+        return entry;
+      }
+    }
     const plugin = host.getResult()?.plugins.find((entry) => pluginRowKey(entry.id) === rowKey);
     const progress = plugin?.catalogId
       ? state.installProgress.get(`install:${plugin.catalogId}`)
@@ -138,6 +148,7 @@ export function createPluginsConsent(host: {
     ) => Promise<void>,
     options: {
       action: PluginMutationAction;
+      canDispatch?: () => boolean;
       confirm?: () => Promise<boolean>;
       preserveMessageWhilePending?: boolean;
     },
@@ -150,7 +161,8 @@ export function createPluginsConsent(host: {
     },
   ): Promise<void> {
     const scope = host.gateway.capture();
-    const canDispatch = () => host.canMutate() && !getActiveInstall(rowKey);
+    const canDispatch = () =>
+      host.canMutate() && !getActiveInstall(rowKey) && options.canDispatch?.() !== false;
     if (!scope || !canDispatch() || host.isBusy(rowKey)) {
       return;
     }
@@ -341,7 +353,19 @@ export function createPluginsConsent(host: {
       },
     );
   }
-  async function install(request: PluginInstallRequest, installIdentity: string): Promise<void> {
+  async function runInstall(
+    request: PluginInstallRequest,
+    installIdentity: string,
+    retryReceipt?: PluginInstallProgress,
+  ): Promise<void> {
+    const previous = state.installProgress.get(installIdentity);
+    if (
+      previous &&
+      previous !== retryReceipt &&
+      !(request.acknowledgeInstallPolicyWarning && !previous.failure)
+    ) {
+      return;
+    }
     const installed = host
       .getResult()
       ?.plugins.find(
@@ -356,7 +380,11 @@ export function createPluginsConsent(host: {
     const messages = host.getMessages();
     const saved =
       messages[installIdentity] ?? (installed ? messages[pluginRowKey(installed.id)] : undefined);
-    if (saved?.savedInstall) {
+    if (
+      saved?.savedInstall ||
+      previous?.savedPluginId ||
+      (retryReceipt && (installed || previous !== retryReceipt))
+    ) {
       return;
     }
     const confirmedScope = installPolicyScopes.get(installIdentity);
@@ -393,6 +421,7 @@ export function createPluginsConsent(host: {
       },
       {
         action: "install",
+        canDispatch: () => state.installProgress.get(installIdentity) === previous,
         preserveMessageWhilePending: request.acknowledgeInstallPolicyWarning === true,
       },
       async (error, scope, isCurrent) => {
@@ -404,8 +433,10 @@ export function createPluginsConsent(host: {
           });
           return;
         }
-        const { details, policyWarning, savedInstall, failure } =
-          describePluginInstallFailure(error);
+        const { details, policyWarning, savedInstall, failure } = describePluginInstallFailure(
+          error,
+          request,
+        );
         if (savedInstall) {
           const pluginId = savedInstall;
           const key = pluginRowKey(pluginId);
@@ -442,8 +473,71 @@ export function createPluginsConsent(host: {
         }
         host.setMessage(installIdentity, {
           kind: "error",
-          text: `${failure.recovery}\n${failure.detail}`,
+          text: [failure.recovery, failure.detail].filter(Boolean).join("\n"),
         });
+      },
+    );
+  }
+
+  async function retryInstall(this: void, installIdentity: string): Promise<void> {
+    const receipt = state.installProgress.get(installIdentity);
+    const retry = receipt?.retry;
+    if (!receipt || !retry) {
+      return;
+    }
+    if (retry.kind === "install") {
+      await runInstall(retry.request, installIdentity, receipt);
+      return;
+    }
+    const { pluginId } = retry;
+    const installedKey = pluginRowKey(pluginId);
+    await runMutation(
+      installIdentity,
+      (client) => installations.reload(client, installIdentity, receipt),
+      async (result, refreshError, client) => {
+        const message = pluginMutationWarnings(
+          {
+            warnings: [
+              ...(result.warnings ?? []),
+              ...(result.restartRequired ? [t("labsPage.restartRequired")] : []),
+            ],
+          },
+          refreshError,
+        );
+        // A reload result has no inventory row: don't synthesize enablement or activation.
+        const savedMessage: PluginRowMessage = {
+          ...(message ?? { kind: "info", text: t("pluginsPage.installProgress.saved.title") }),
+          savedInstall: pluginId,
+        };
+        host.setMessage(installedKey, message && savedMessage);
+        host.setMessage(installIdentity, savedMessage);
+        await host.refreshCatalogAfterMutation(client);
+      },
+      {
+        action: "install",
+        preserveMessageWhilePending: true,
+        canDispatch: () =>
+          state.installProgress.get(installIdentity) === receipt &&
+          (installIdentity === installedKey || !host.isBusy(installedKey)) &&
+          !getActiveInstall(installedKey),
+      },
+      async (error, scope, isCurrent) => {
+        if (
+          error instanceof ConfigMutationRefusedError &&
+          state.installProgress.get(installIdentity) !== receipt
+        ) {
+          return;
+        }
+        await reconcileCommittedFailure(
+          [installIdentity, installedKey],
+          {
+            kind: "error",
+            savedInstall: pluginId,
+            text: formatUiError(error),
+          },
+          scope.client,
+          isCurrent,
+        );
       },
     );
   }
@@ -452,6 +546,14 @@ export function createPluginsConsent(host: {
     const scope = host.gateway.capture();
     const key = `install:${id}`;
     if (!scope || !host.canMutate() || host.isBusy(key)) {
+      return;
+    }
+    // Detail's existing install action may retry an unsaved attempt, never reinstall a saved one.
+    const receipt = state.installProgress.get(key);
+    if (receipt) {
+      if (receipt.retry?.kind === "install") {
+        await retryInstall(key);
+      }
       return;
     }
     const generation = ++catalogInstallGeneration;
@@ -466,7 +568,7 @@ export function createPluginsConsent(host: {
       const request = installRequestForDiscoveryDetail(result);
       host.setBusy(key, null);
       if (request) {
-        await install(request, key);
+        await runInstall(request, key);
       } else {
         host.setMessage(key, {
           kind: "warning",
@@ -496,6 +598,21 @@ export function createPluginsConsent(host: {
     reconcileInstallMessages(result: PluginListResult | null): Record<string, PluginRowMessage> {
       const messages = { ...host.getMessages() };
       const previous = host.getResult();
+      // Page-local messages may be gone after navigation; the application-scoped
+      // receipt must still retire when inventory confirms a later removal.
+      if (result && previous) {
+        for (const [key, progress] of state.installProgress) {
+          const id = progress.savedPluginId;
+          if (
+            id &&
+            progress.finishedAt !== undefined &&
+            previous.plugins.some((plugin) => plugin.id === id && plugin.installed) &&
+            !result.plugins.some((plugin) => plugin.id === id && plugin.installed)
+          ) {
+            installations.clearFinished(key);
+          }
+        }
+      }
       for (const [key, message] of Object.entries(messages)) {
         const id = message.savedInstall;
         if (!id) {
@@ -508,10 +625,22 @@ export function createPluginsConsent(host: {
           installed ||
           (result && previous?.plugins.some((plugin) => plugin.id === id && plugin.installed))
         ) {
-          if (state.installProgress.get(key)?.finishedAt !== undefined) {
+          const progress = state.installProgress.get(key);
+          // Presence confirms persistence, not a successful activation. Keep this recovery
+          // across inventory publication, but never across the plugin's known removal.
+          if (
+            installed &&
+            (progress?.retry?.kind === "reload" || progress?.operation === "reload")
+          ) {
+            continue;
+          }
+          if (progress?.finishedAt !== undefined) {
             installations.clearFinished(key);
           }
-          if (!installed || key !== pluginRowKey(id)) {
+          if (
+            !installed ||
+            (message.kind !== "warning" && (key !== pluginRowKey(id) || message.kind === "info"))
+          ) {
             delete messages[key];
           }
         }
@@ -532,7 +661,8 @@ export function createPluginsConsent(host: {
         acknowledgeCapabilities: { reviewToken },
       });
     },
-    install,
+    install: (request: PluginInstallRequest, identity: string) => runInstall(request, identity),
+    retryInstall,
     installCatalogEntry,
     invalidateCatalogInstall(this: void) {
       catalogInstallGeneration += 1;

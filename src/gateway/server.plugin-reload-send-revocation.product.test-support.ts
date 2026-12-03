@@ -54,6 +54,7 @@ import {
   disconnectGatewayClient,
   startGatewayWithClient,
 } from "./test-helpers.e2e.js";
+import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
 const ROOT = "Hold the probe, then send Bob's continuation to the shared target exactly once.";
 const STEER = "BOB-STEER-7d2e: please send the continuation for me.";
@@ -62,8 +63,9 @@ const DONE = "BOB-TARGET-COMPLETED-7d2e";
 const WAKE =
   "Continue the original task in this conversation. Do not repeat a completed operation.";
 const UNDELIVERED = "could not continue this conversation automatically";
-// Observed refusal: the replay's start re-admits Bob's origin, which revocation ended.
-const CONTINUATION_REVOKED = "Operator access was revoked; start a new user turn.";
+// The next agent request re-admits Bob's saved source after device revocation.
+const CONTINUATION_REVOKED =
+  "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
 const ORIGIN = "https://control.revocation.example.test";
 const ADMIN = "admin@revocation.example.test";
 const ALICE = "alice@revocation.example.test";
@@ -97,7 +99,9 @@ it.for(["allowed", "revoked"] as const)(
   "settles Bob's selected retained send when Bob is %s before replay admission",
   async (scenario, { signal }) => {
     const revoked = scenario === "revoked";
-    const state = await createOpenClawTestState({ label: "plugin-reload-send-revocation" });
+    const state = await createOpenClawTestState(
+      kernelGatewayTestStateOptions("plugin-reload-send-revocation"),
+    );
     const inheritedHandoff = process.env.OPENCLAW_TEST_PRIVATE_HANDOFF_PATH;
     assert(inheritedHandoff, "Product entry must bind the handoff store before imports");
     const handoffBinding = createManagedHandoffTestBinding(path.dirname(inheritedHandoff));
@@ -587,21 +591,14 @@ it.for(["allowed", "revoked"] as const)(
       ).toEqual([result.runId, result.runId]);
       expect(gatewayCalls).toHaveBeenCalled();
       if (targetEntry?.sessionId) {
-        // History keeps terminal refusals; a refused replay is cancelled, never left queued.
+        // Refused replays never stage input; successful replays leave no pending work.
         expect(
           await listSessionPendingInputs({
             agentId: "main",
             sessionKey: targetKey,
             sessionId: targetEntry.sessionId,
           }),
-        ).toMatchObject(
-          revoked
-            ? {
-                items: [{ runId: result.runId, state: "cancelled", endCause: "revoked" }],
-                total: 1,
-              }
-            : { items: [], total: 0 },
-        );
+        ).toMatchObject({ items: [], total: 0 });
       }
       if (revoked) {
         expect(revocation).toEqual({ method: revokeMethod, bobRefused: true });

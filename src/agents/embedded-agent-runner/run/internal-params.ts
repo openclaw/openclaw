@@ -9,6 +9,7 @@ import type { SessionControllerWatchdogAttempt } from "../../../sessions/session
 import type { PreparedTtsPreferences } from "../../../tts/tts-preferences.js";
 import type { AgentExecutionAuthBinding } from "../../execution-auth-binding.js";
 import type { ModelFallbackRouteResolution } from "../../model-fallback.types.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile-selection.js";
 import type { PreparedModelRuntimePluginGeneration } from "../../prepared-model-runtime.types.js";
 import type { ReplyDeliveryFactsObserver } from "../../reply-completion.js";
 import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -63,10 +64,14 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   }) => Promise<string>;
   /** A recovery checkpoint must not compact away the history it is trying to save. */
   disableCompactionRecovery?: true;
+  /** Reports content deltas from a detached memory flush without exposing them to its parent. */
+  onMemoryFlushModelProgress?: () => void;
   /** Original admitted settings, retained by the host across private runtime selection. */
   joinObservation?: ReplyMessageJoinObservation;
   /** The logical run already invoked model routing before preparing its candidate chain. */
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
+  /** Pure profile selection carried from this candidate's model and harness preparation. */
+  preparedModelProfile?: PreparedCandidateModelProfile;
   preparedTtsPreferences?: PreparedTtsPreferences;
   /** Fail-closed caller input admission against the actual prepared model, before dispatch. */
   assertModelInput?: (model: Pick<Model, "input">) => void;
@@ -118,6 +123,11 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   ) => ((completed?: boolean) => void) | undefined;
 };
 
+export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
+  /** Only the automatic source owner without an explicit delivery observer may confirm progress. */
+  confirmSourceProgress?: true;
+};
+
 export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
   Pick<
     RunEmbeddedAgentInternalParams,
@@ -125,6 +135,7 @@ export type EmbeddedRunAttemptInternalParams = EmbeddedRunAttemptParams &
     | "onCompactionRequestBudget"
     | "runCleanupSettlement"
     | "joinObservation"
+    | "onMemoryFlushModelProgress"
   > & {
     /** Spawn preference from the exact session entry already captured by run admission. */
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];

@@ -267,16 +267,14 @@ it.for([
           "preparing successor abort controller",
         );
         entry.adapter.abortStopReason = "rpc";
-        expect(requestRpcSourceCancellation(entry)).toBe(true);
+        expect(requestRpcSourceCancellation(entry, undefined)).toBe(true);
       }
       release.resolve();
       const result = await sending;
       expect(result.details).toMatchObject({
         status: "error",
         error: expect.stringContaining(
-          revokeParent
-            ? "agent tool caller authority is no longer active"
-            : "Gateway did not confirm the task resume",
+          revokeParent ? "operation was aborted" : "Gateway did not confirm the task resume",
         ),
       });
       proof.expectUnadopted();
@@ -303,9 +301,8 @@ it.for([
   },
 );
 
-it("fences a cancelled successor after adoption before queued input consumption", async ({
-  signal,
-}) => {
+const resumeChanges = ["cancelled-successor", "queued-sibling"] as const;
+it.for(resumeChanges)("checks resume input custody after %s", async (scenario, { signal }) => {
   const adopted = createDeferred();
   const release = createDeferred();
   const releaseExecution = () => release.resolve();
@@ -329,7 +326,7 @@ it("fences a cancelled successor after adoption before queued input consumption"
     });
   using announce = await mockSubagentAnnounce();
   try {
-    const proof = await arrangeAuthorityProof("cancelled-successor");
+    const proof = await arrangeAuthorityProof(scenario);
     const result = await proof.send();
     expect(result.details).toMatchObject({
       status: "accepted",
@@ -342,6 +339,35 @@ it("fences a cancelled successor after adoption before queued input consumption"
     expect(subagentRuns.has(proof.previousRunId)).toBe(false);
     expect(subagentRuns.get(proof.runId)).toMatchObject({ taskRunId: proof.previousRunId });
     await proof.expectInputs("queued");
+    if (scenario === "queued-sibling") {
+      await registerSubagentRun({
+        runId: "queued-parent-report",
+        childSessionKey: proof.child,
+        childAgentId: "main",
+        sessionEntry: { sessionId: proof.scope.sessionId },
+        requesterSessionKey: proof.parent,
+        requesterDisplayKey: proof.parent,
+        requesterTurnRunId: "different-parent-turn",
+        completionTarget: "parent",
+        task: "Report to the parent",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        queued: true,
+      });
+      let persisted = false;
+      agentCommandMock.mockImplementationOnce(async (opts) => {
+        const command = opts as AgentCommandGatewayIngressOpts;
+        const recorder = expectDefined(command.userTurnTranscriptRecorder, "resume input recorder");
+        await recorder.persistApproved();
+        persisted = recorder.hasPersisted();
+        return { payloads: [], meta: { durationMs: 1 } };
+      });
+      release.resolve();
+      await executionCompletion;
+      expect(persisted).toBe(true);
+      expect(subagentRuns.get("queued-parent-report")?.execution.status).toBe("queued");
+      return;
+    }
     // Use registry cancellation without aborting the Gateway signal: the successor
     // ownership fence, not a generic aborted-signal check, must stop dispatch.
     expect(

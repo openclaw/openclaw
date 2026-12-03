@@ -93,6 +93,7 @@ export async function attemptServerEndpointCompaction(params: {
             replay: { model: params.model, ...params.requestOptions },
             llmBoundaryTokenPressure: () =>
               estimateProjectedRequestTokenPressure({
+                model: params.model,
                 context: { systemPrompt: params.context.systemPrompt, messages },
               }),
           });

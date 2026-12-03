@@ -478,7 +478,7 @@ class RoomChatTranscriptCacheTest {
   @Test
   fun transcribedVoiceNoteKeepsItsTranscriptQuoteAfterOfflineReopen() =
     runTest {
-      // Fails on 5f35c4ed: the cache dropped `transcribed`, so a cold offline open showed the raw echo.
+      // The cache dropped `transcribed`, so a cold offline open showed the raw echo.
       val voice =
         ChatMessageContent(
           type = "audio",

@@ -90,6 +90,18 @@ function normalizeOllamaEmbedding(vec: unknown[], outputDimensionality?: number)
   if (!selected.every((value): value is number => typeof value === "number")) {
     throw new Error("Ollama embed response contains a non-number embedding value");
   }
+  if (outputDimensionality !== undefined && vec.length < outputDimensionality) {
+    throw Object.assign(
+      new Error(
+        `Ollama embeddings expected ${outputDimensionality} dimensions, got ${vec.length}; reduce or omit memory.search.outputDimensionality or request dimensions.`,
+      ),
+      {
+        code: "INVALID_EMBEDDING_RESPONSE",
+        expectedDimensions: outputDimensionality,
+        actualDimensions: vec.length,
+      },
+    );
+  }
   return sanitizeAndNormalizeEmbedding(selected);
 }
 
@@ -300,6 +312,12 @@ async function resolveOllamaEmbeddingClient(
 export async function createOllamaEmbeddingProvider(
   options: OllamaEmbeddingOptions,
 ): Promise<{ provider: OllamaEmbeddingProvider; client: OllamaEmbeddingClient }> {
+  if (
+    options.dimensions !== undefined &&
+    (!Number.isSafeInteger(options.dimensions) || options.dimensions <= 0)
+  ) {
+    throw new Error("Ollama embedding dimensions must be a positive integer.");
+  }
   const client = await resolveOllamaEmbeddingClient(options);
   const embedUrl = `${client.baseUrl.replace(/\/$/, "")}/api/embed`;
 
@@ -404,6 +422,7 @@ export async function createOllamaEmbeddingProvider(
   const provider: OllamaEmbeddingProvider = {
     id: "ollama",
     model: client.model,
+    dimensions: client.outputDimensionality,
     embed: async (input, optionsValue) => {
       const text = typeof input === "string" ? input : input.text;
       return optionsValue?.inputType === "query"
