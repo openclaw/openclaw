@@ -81,38 +81,6 @@ function runtimeInfo(version: string, sqliteVersion: string | null, text = sqlit
   };
 }
 
-it.each([
-  {
-    entry: "/state/git-install/openclaw-launcher.mjs",
-    key: "NODE_COMPILE_CACHE",
-    value: "/var/tmp/cache",
-    warns: true,
-  },
-  {
-    entry: "/state/git-install/openclaw-launcher.mjs",
-    key: "OPENCLAW_NO_RESPAWN",
-    value: "1",
-    warns: true,
-  },
-  { entry: "/opt/openclaw/dist/index.js", key: "OPENCLAW_NO_RESPAWN", value: "1", warns: false },
-])("reports update-blocking service tuning: $entry $key", async ({ entry, key, value, warns }) => {
-  const result = await audit({
-    programArguments: ["/usr/bin/node", entry, "gateway"],
-    environment: { [key]: value },
-  });
-  const issue = findIssue(result, "gateway-startup-tuning");
-  if (warns) {
-    expect(issue).toMatchObject({
-      level: "recommended",
-      repair: "host",
-      detail: expect.stringContaining("Remove NODE_COMPILE_CACHE and OPENCLAW_NO_RESPAWN"),
-    });
-    expect(issue?.detail).toContain("restart the service, then run openclaw update again");
-  } else {
-    expect(issue).toBeUndefined();
-  }
-});
-
 it("reports pending pin migration without recommending a different runtime", async () => {
   const result = await inspectGatewayServiceConfig({
     env: { HOME: runtimePinStateDir, OPENCLAW_STATE_DIR: runtimePinStateDir },

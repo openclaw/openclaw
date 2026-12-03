@@ -101,6 +101,7 @@ prove that the update finished.
 starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
+The same symptom and recovery also apply when updating to an older release.
 
 Remove both variables from the Gateway service environment, including any
 drop-ins or service-manager environment. For the usual systemd user service, run
