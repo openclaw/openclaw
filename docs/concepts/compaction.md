@@ -244,8 +244,8 @@ schemas, pending input, and output reserve when choosing the retained tail.
 It may retain fewer recent messages so the summary and conversation fit together.
 Choosing a larger summarization model does not increase the foreground model's
 context window. The reserve is a preferred target, not a provider token limit.
-When fixed instructions, tools, or pending input use up the preferred headroom,
-recovery can spend the output reserve. It must shrink the history and fit the
+If the preferred headroom cannot fit a complete recent message or tool exchange
+beside the summary, recovery can spend the output reserve. It must shrink the history and fit the
 summary, retained messages, and pending input beside the fixed prompt in the
 estimated input window. Recovery preserves the pending user message and keeps
 each tool call with its result.
