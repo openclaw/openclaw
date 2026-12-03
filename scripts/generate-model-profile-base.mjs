@@ -32,7 +32,7 @@ const gpt5Generated = [
   "",
   "export const GPT5_MODEL_PROFILE = JSON.parse(",
   "  '" + JSON.stringify(gpt5Profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
-  ") as AgentProfileV2Resource;",
+  ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
   "",
 ].join("\n");
 if (process.argv.includes("--check")) {

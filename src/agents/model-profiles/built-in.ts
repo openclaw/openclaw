@@ -1,16 +1,18 @@
 import { parseAgentProfileV2Yaml } from "agentprofiles";
-import { isGpt5ModelId } from "../gpt5-prompt-overlay.js";
 import {
   prepareOpenClawModelProfiles,
   toolSearchDefaultsSchema,
   type PreparedModelProfile,
 } from "../model-profile.js";
+import {
+  GPT5_PROMPT_CLASS,
+  resolveModelProfileClasses,
+} from "../model-selection-profile-classes.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 
 const BASE_PROFILE_ID = "openclaw/base";
 
-const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
 const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
     schemaVersion: 2,
@@ -41,12 +43,11 @@ export function resolveBuiltInModelProfile(
   context: BuiltInContext,
   selection?: BuiltInSelection,
 ): PreparedModelProfile {
-  // Preserve the established any-provider, trimmed model-name predicate. Canonical
-  // bindings consume this host fact without inventing prefix or provider precedence.
   return resolvePreparedBuiltInProfile(
-    isGpt5ModelId(context.canonicalModelId)
-      ? { ...context, classes: [...(context.classes ?? []), GPT5_PROMPT_CLASS] }
-      : context,
+    {
+      ...context,
+      classes: resolveModelProfileClasses(context.canonicalModelId, context.classes),
+    },
     selection,
   );
 }

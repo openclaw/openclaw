@@ -11,6 +11,10 @@ import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
+import {
+  GPT5_PROMPT_CLASS,
+  resolveModelProfileClasses,
+} from "./model-selection-profile-classes.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
 
 const context = {
@@ -43,6 +47,18 @@ function resolveAuthoredPrompt(prompt: Record<string, unknown>) {
 }
 
 describe("model profile prompt projection", () => {
+  it("preserves supplied host classes and appends the matched model class without mutation", () => {
+    const classes = Object.freeze(["caller-class", GPT5_PROMPT_CLASS]);
+    expect(resolveModelProfileClasses(" outer/vendor:GPT-5.8-preview ", classes)).toEqual([
+      "caller-class",
+      GPT5_PROMPT_CLASS,
+      GPT5_PROMPT_CLASS,
+    ]);
+    expect(classes).toEqual(["caller-class", GPT5_PROMPT_CLASS]);
+    expect(resolveModelProfileClasses("notgpt-5.4", classes)).toBe(classes);
+    expect(resolveModelProfileClasses(undefined, undefined)).toBeUndefined();
+  });
+
   it("owns the exact legacy prompt bytes in the YAML profile", () => {
     const yaml = readFileSync(new URL("./model-profiles/gpt-5.yml", import.meta.url), "utf8");
     expect(parseAgentProfileV2Yaml(yaml)).toEqual(GPT5_MODEL_PROFILE);
