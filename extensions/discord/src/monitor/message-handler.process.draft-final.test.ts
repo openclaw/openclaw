@@ -459,6 +459,18 @@ async function runProgressScenario(
 }
 
 describe("processDiscordMessage draft streaming progress", () => {
+  it("does not gate progress on the turn requiring a reply", async () => {
+    createMockDraftStreamForTest();
+    let dispatched = false;
+    mockDispatch(async (params) => {
+      dispatched = true;
+      expect(params?.replyOptions?.progressRequiresReply).toBeUndefined();
+      return createNoQueuedDispatchResult();
+    });
+    await runProgressScenario({ toolProgress: true });
+    expect(dispatched).toBe(true);
+  });
+
   it("moves progress and final delivery into a thread created from the source message", async () => {
     const draftStream = createMockDraftStreamForTest();
     mockDispatch(async (params) => {
@@ -664,7 +676,6 @@ describe("Discord durable commentary delivery", () => {
     const elapseProgressDraftStartDelay = useProgressDraftStartDelay();
     const draftStream = createMockDraftStreamForTest();
     mockDispatch(async (params) => {
-      expect(params?.replyOptions?.progressRequiresReply).toBe(true);
       expect(params?.replyOptions?.commentaryPayloadsEnabled).toBe(true);
       await params?.replyOptions?.onVerboseProgressVisibilityAsync?.(async () => true);
       expect(params?.replyOptions?.shouldDeliverCommentaryPayloads?.()).toBe(true);
