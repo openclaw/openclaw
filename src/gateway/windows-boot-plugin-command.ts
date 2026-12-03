@@ -39,12 +39,17 @@ export async function runWindowsBootPluginCommand(
   });
   try {
     const run = await started;
-    const result = await run.wait().finally(async () => {
-      const extinction = await run.waitForExtinction?.();
-      if (signal.aborted && extinction?.status === "uncertain") {
-        throw new Error("Windows boot plugin cleanup was not confirmed: " + extinction.reason);
-      }
-    });
+    const [exit, cleanup] = await Promise.allSettled([run.wait(), run.waitForExtinction?.()]);
+    if (cleanup.status === "rejected") {
+      throw cleanup.reason;
+    }
+    if (signal.aborted && cleanup.value?.status === "uncertain") {
+      throw new Error("Windows boot plugin cleanup was not confirmed: " + cleanup.value.reason);
+    }
+    if (exit.status === "rejected") {
+      throw exit.reason;
+    }
+    const result = exit.value;
     return {
       stdout: result.stdout,
       stderr: result.stderr,
