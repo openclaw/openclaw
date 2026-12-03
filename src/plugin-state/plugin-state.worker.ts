@@ -45,16 +45,14 @@ import {
   consumePluginStateEntry,
   deletePluginStateEntryIfEqual,
   registerPluginStateEntryIfAbsent,
+  replacePluginStateNamespace,
 } from "./plugin-state-store.mutations.js";
 import {
   listPluginStateEntries,
   listPluginStateEntriesInKeyRange,
   lookupPluginStateEntries,
 } from "./plugin-state-store.reads.js";
-import {
-  readPluginStateRetention,
-  registerPluginStateEntry,
-} from "./plugin-state-store.retention.js";
+import { registerPluginStateEntry } from "./plugin-state-store.retention.js";
 import type {
   PluginStateOperationDefinitions,
   PluginStateOperationHandler,
@@ -408,20 +406,8 @@ export function executePluginStateCommand(
               case "pluginState.register":
               case "pluginState.replaceEntry":
                 return registerPluginStateEntry(store, command.input);
-              case "pluginState.replace": {
-                clearPluginStateNamespace(store.db, command.input);
-                if (command.input.entries.length === 0) {
-                  return undefined;
-                }
-                const retention = readPluginStateRetention(store.db, {
-                  ...command.input,
-                  now: Date.now(),
-                });
-                for (const entry of command.input.entries) {
-                  registerPluginStateEntry(store, { ...command.input, ...entry }, retention);
-                }
-                return undefined;
-              }
+              case "pluginState.replace":
+                return replacePluginStateNamespace(store, command.input);
               case "pluginState.registerIfAbsent":
                 return registerPluginStateEntryIfAbsent(store, command.input);
               case "pluginState.deleteIfEqual":
