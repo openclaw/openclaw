@@ -118,6 +118,43 @@ describe("manifest profile default source", () => {
     ).toHaveLength(0);
   });
 
+  it("replaces the raw baseline but preserves later config and hosted defaults", () => {
+    const modelCatalog: ModelCatalog = {
+      providers: {
+        fixture: {
+          api: "openai-completions",
+          baseUrl: "https://models.example/v1",
+          models: [{ id: "model", compat: { defaultThinkingLevel: "low", supportsTools: true } }],
+        },
+      },
+    };
+    const prepared = prepare({ modelCatalog });
+    const base = planManifestModelCatalogRows({
+      registry: { plugins: [{ id: "fixture", modelCatalog: prepared.modelCatalog }] },
+    }).rows[0]!;
+    expect(base.compat).toMatchObject({ defaultThinkingLevel: "high", supportsTools: true });
+    expect(captureProfileDefaultSources([base.compat])[0]).toBe(
+      captureProfileDefaultSources([prepared.defaults!.fixture!.models[0]!.compat])[0],
+    );
+    const configured = resolveCatalogOwnedModelCompat({
+      catalogRoute: base,
+      catalogCompat: base.compat,
+      configuredRoute: base,
+      configuredCompat: { defaultThinkingLevel: "low" },
+    });
+    expect(configured?.defaultThinkingLevel).toBe("low");
+    expect(originKeys(configured)).toEqual([]);
+    const hosted = planManifestModelCatalogRows({
+      registry: { plugins: [{ id: "fixture", modelCatalog: prepared.modelCatalog }] },
+      resolveRemoteProvider: () => ({
+        models: [{ id: "model", compat: { defaultThinkingLevel: "low" } }],
+      }),
+    }).rows[0]!;
+    expect(hosted.compat?.defaultThinkingLevel).toBe("low");
+    expect(originKeys(hosted.compat)).toEqual([]);
+    expect(modelCatalog.providers?.fixture?.models[0]?.compat?.defaultThinkingLevel).toBe("low");
+  });
+
   it.each([
     { defaultThinkingLevel: "high" },
     { thinkingLevels: ["off", "high"] },

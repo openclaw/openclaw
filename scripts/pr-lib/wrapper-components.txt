@@ -1792,6 +1792,7 @@ src/plugins/manifest-owner-policy.ts
 src/plugins/manifest-platforms.ts
 src/plugins/manifest-record.ts
 src/plugins/provider-manifest-defaults.ts
+src/plugins/provider-manifest-defaults-values.ts
 src/plugins/provider-manifest-defaults.types.ts
 src/plugins/provider-manifest-defaults.generated.ts
 src/plugins/manifest-registry-build.ts
