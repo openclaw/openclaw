@@ -4918,7 +4918,6 @@
 ["src/gateway/update-run-watcher.schema-publication.test.ts","../infra/update-run-interruption.js","f11edc81a319ed297f0a8eef0c89956167e4c73299856aaf8a12c4bb9752f9fa",1]
 ["src/gateway/update-run-watcher.schema-publication.test.ts","./update-run-notice.runtime.js","fbd82e335d50ac7316ff880eb29a92d4766cc65b48cee161df32fb6ddcfed7e3",1]
 ["src/gateway/update-run-watcher.test.ts","../infra/update-run-interruption.js","cf7af289246710aa165af3d07496b04d60bc4a15ddf89b3e790b3675e4819966",1]
-["src/gateway/update-run-watcher.test.ts","../infra/update-run-ledger.js","a29ebc778c57742cc111683fbfcc4fedf3eab8059419fec51c95cc298e698364",1]
 ["src/gateway/update-run-watcher.test.ts","./update-run-notice.runtime.js","efcb530c6558f29d4d4355f2c9ba41a54a28c3c3eb407e9d420c442aa99181ed",1]
 ["src/gateway/user-profiles-http.gravatar.test.ts","../config/io.js","00279b48c7e75babca4aa3e904b1b22e2a02662a00509e223c766132d5d49787",1]
 ["src/gateway/user-profiles-http.gravatar.test.ts","../infra/host-account-avatar.js","7addcd4c85b56a289e9bdc99f342ca9d61a6a18eda424619de6972a6f44e3626",1]

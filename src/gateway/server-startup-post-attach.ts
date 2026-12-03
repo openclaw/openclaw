@@ -281,6 +281,7 @@ export async function startGatewayPostAttachRuntime(params: {
     broadcastToConnIds: params.broadcastToConnIds,
     getClientConnIds: params.getClientConnIds,
     waitForPostReadyWork: params.waitForPostReadyWork,
+    waitForNoticeRecovery: () => sidecarsPromise,
     isClosing: params.isClosing,
     activeWorkInspectors: params.activeWorkInspectors,
   });

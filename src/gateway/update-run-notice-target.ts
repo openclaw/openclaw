@@ -10,8 +10,10 @@ import { resolveSessionThreadInfo } from "../channels/plugins/session-conversati
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SessionDeliveryRoute } from "../infra/session-delivery-queue.records.js";
+import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { recordUpdateRunVerificationAsync as recordUpdateRunVerification } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { stringifyRouteThreadId } from "../plugin-sdk/channel-route.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 import {
@@ -30,7 +32,11 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 type NoticeSession = Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;
 const log = createSubsystemLogger("gateway/update-run");
 type NoticeDestination =
-  | { kind: "route"; route: SessionDeliveryRoute }
+  | {
+      kind: "route";
+      route: SessionDeliveryRoute;
+      deliveryContext: NonNullable<UpdateRunRecord["origin"]["deliveryContext"]>;
+    }
   | { kind: "internal"; session: NoticeSession & { entry: SessionEntry } }
   | { kind: "none"; reason: string };
 type NoticeTarget =
@@ -39,12 +45,16 @@ type NoticeTarget =
     })
   | Exclude<NoticeDestination, { kind: "route" }>;
 
-function isUpdateNoticeSendEnabled(cfg: OpenClawConfig, route: SessionDeliveryRoute): boolean {
-  const channel = asOptionalRecord(cfg.channels?.[route.channel]);
+function resolveUpdateNoticeAccount(cfg: OpenClawConfig, route: SessionDeliveryRoute): string {
   const plugin = route.accountId ? undefined : getChannelPlugin(route.channel);
-  const accountId = normalizeAccountId(
+  return normalizeAccountId(
     route.accountId ?? (plugin ? resolveChannelDefaultAccountId({ plugin, cfg }) : undefined),
   );
+}
+
+function isUpdateNoticeSendEnabled(cfg: OpenClawConfig, route: SessionDeliveryRoute): boolean {
+  const channel = asOptionalRecord(cfg.channels?.[route.channel]);
+  const accountId = resolveUpdateNoticeAccount(cfg, route);
   const account = asOptionalRecord(
     resolveChannelAccountEntry(
       asOptionalRecord(channel?.accounts),
@@ -117,7 +127,7 @@ async function prepareUpdateRunNoticeTarget(
   if (target.kind !== "route") {
     return target;
   }
-  const route = { ...target.route };
+  const route = { ...target.route, accountId: resolveUpdateNoticeAccount(cfg, target.route) };
   if (!isUpdateNoticeSendEnabled(cfg, route)) {
     return {
       kind: "none",
@@ -126,7 +136,12 @@ async function prepareUpdateRunNoticeTarget(
   }
   const owner = await prepareUpdateNoticeOwner(cfg, route, env);
   return owner
-    ? authorizeUpdateRunNoticeTarget(cfg, { kind: "route", route, owner })
+    ? authorizeUpdateRunNoticeTarget(cfg, {
+        kind: "route",
+        route,
+        owner,
+        deliveryContext: { ...target.deliveryContext, accountId: route.accountId },
+      })
     : { kind: "none", reason: "target is not a current command owner" };
 }
 
@@ -161,6 +176,7 @@ export async function resolveUpdateRunNoticeTarget(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
   explicitDeliveryContext?: DeliveryContext;
+  capturedDestinationOnly?: boolean;
   threadId?: string;
   session?: NoticeSession;
   env?: NodeJS.ProcessEnv;
@@ -192,7 +208,10 @@ export async function resolveUpdateRunNoticeTarget(params: {
       "direct";
     context = mergeDeliveryContext(context, deliveryContextFromSession(entry));
   }
-  const origin = mergeDeliveryContext(params.explicitDeliveryContext, context);
+  const origin =
+    params.capturedDestinationOnly && hasDeliveryTargetFields(params.explicitDeliveryContext)
+      ? params.explicitDeliveryContext
+      : mergeDeliveryContext(params.explicitDeliveryContext, context);
   if (
     isInternalMessageChannel(origin?.channel) ||
     (!origin?.channel && session?.entry?.delivery?.kind !== "external")
@@ -201,16 +220,41 @@ export async function resolveUpdateRunNoticeTarget(params: {
       ? { kind: "internal", session: { ...session, entry: session.entry } }
       : { kind: "none", reason: "no delivery target" };
   }
+  // Completed acknowledgement receipts no longer contain routing. A session's
+  // present destination cannot prove where that older acknowledgement went.
+  if (params.capturedDestinationOnly && !hasDeliveryTargetFields(params.explicitDeliveryContext)) {
+    return { kind: "none", reason: "the acknowledged update destination was not recorded" };
+  }
+  if (params.capturedDestinationOnly && !params.explicitDeliveryContext?.accountId) {
+    return { kind: "none", reason: "the acknowledged channel account was not recorded" };
+  }
+  // Keep the portable thread before a plugin maps it to transport-specific fields.
+  const capturedThread = stringifyRouteThreadId(
+    params.capturedDestinationOnly
+      ? origin?.threadId
+      : (params.threadId ?? (params.sessionKey ? threadId : undefined) ?? origin?.threadId),
+  );
+  const deliveryContext = { ...origin, threadId: capturedThread };
   const route = await resolveGatewayLifecycleNoticeRoute({
     cfg: params.cfg,
-    deliveryContext: origin,
-    // Ambient recovery keeps the persisted system route thread; origin keys can supply hints.
-    threadId: params.threadId ?? (params.sessionKey ? threadId : undefined),
+    deliveryContext,
+    threadId: capturedThread,
   });
   return await prepareUpdateRunNoticeTarget(
     params.cfg,
     route
-      ? { kind: "route", route: { ...route, chatType } }
+      ? {
+          kind: "route",
+          route: {
+            ...route,
+            chatType: params.capturedDestinationOnly
+              ? (getChannelPlugin(route.channel)?.messaging?.inferTargetChatType?.({
+                  to: route.to,
+                }) ?? "direct")
+              : chatType,
+          },
+          deliveryContext: { ...deliveryContext, channel: route.channel, to: route.to },
+        }
       : { kind: "none", reason: "no delivery target" },
     params.env,
   );
