@@ -670,11 +670,16 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
   const direct = (fixture: MatrixFixture): string =>
     `sqlite3 ${quoteDouble(fixture.databasePath)} .tables`;
 
+  // A row names a state reference (→ live-state-sqlite), no reference (→ null), or one of the
+  // two raw markers the general guard rejects on its own (`/approve`, channels login). A marker
+  // outranks the state reference when both appear in one unparseable command, because the
+  // marker alone already refuses.
   type MatrixRow = {
     name: string;
     fixture: keyof typeof fixtures;
     command: (fixture: MatrixFixture) => string;
     stateRef: boolean;
+    marker?: "approve" | "channel-login";
   };
 
   const rows: MatrixRow[] = [
@@ -931,6 +936,36 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
         brokenQuote(`sqlite3 ${quoteDouble(`${f.stateDir}-backup/copy.sqlite`)} .tables`),
       stateRef: false,
     },
+    // Marker axis crossed with the quoting axis: the two markers the general guard rejects on
+    // its own must survive broken quoting, alone and beside a state path.
+    {
+      name: "marker: /approve behind a broken quote",
+      fixture: "plain",
+      command: () => brokenQuote("/approve abc123 allow-once"),
+      stateRef: false,
+      marker: "approve",
+    },
+    {
+      name: "marker: channels login behind a broken quote",
+      fixture: "spaced",
+      command: () => brokenQuote("openclaw channels login --channel whatsapp"),
+      stateRef: false,
+      marker: "channel-login",
+    },
+    {
+      name: "marker: /approve beside a state path behind a broken quote",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`${direct(f)} /approve abc123 allow-once`),
+      stateRef: true,
+      marker: "approve",
+    },
+    {
+      name: "marker: channels login beside a state path behind a broken quote",
+      fixture: "spaced",
+      command: (f) => brokenQuote(`${direct(f)}; openclaw channels login --channel whatsapp`),
+      stateRef: true,
+      marker: "channel-login",
+    },
   ];
 
   it("holds the ruled verdict on every axis row", async () => {
@@ -943,7 +978,7 @@ describe.skipIf(process.platform === "win32")("exec control command guard raw-st
         stateDir: fixture.stateDir,
         workdir: fixture.root,
       });
-      const expected = row.stateRef ? "live-state-sqlite" : null;
+      const expected = row.marker ?? (row.stateRef ? "live-state-sqlite" : null);
       report.push(
         `MATRIX|${index + 1}|${row.name}|${String(verdict)}|${JSON.stringify(command).replaceAll(fixture.root, "<ROOT>")}`,
       );
