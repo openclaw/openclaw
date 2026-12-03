@@ -1123,6 +1123,39 @@ describe("subagent roster pages and selected membership", () => {
     expect(reads).toHaveLength(5);
   });
 
+  it.each([false, true])(
+    "accepts a settled coordinator returned in the same sample (Finished first: %s)",
+    async (finishedFirst) => {
+      const waiting = child("settling-coordinator", { hasActiveSubagentRun: true, updatedAt: 1 });
+      const done = { ...waiting, hasActiveSubagentRun: false };
+      let settled = false;
+      const f = fixture(
+        ({ subagentView }) =>
+          page(subagentView === "working" ? (settled ? [] : [waiting]) : settled ? [done] : [], {
+            ts: settled ? 2 : 1,
+          }),
+        () => history(waiting),
+      );
+      await ready(f, () => f.data.hasCompleteRoster && Boolean(view(f)));
+      settled = true;
+      if (finishedFirst) {
+        await f.sessions.refreshList({
+          ...childSessionListQuery(parentKey, 10),
+          subagentView: "finished",
+          force: true,
+        });
+      }
+      await f.sessions.refreshList({
+        ...childSessionListQuery(parentKey),
+        subagentView: "working",
+        force: true,
+      });
+      await vi.waitFor(() => expect(f.data.rows[0]?.session.hasActiveSubagentRun).toBe(false));
+      expect(f.data.hasCompleteRoster).toBe(true);
+      expect(f.data.pageError).toBeNull();
+    },
+  );
+
   it("withholds an older Working run and its Stop until a fresh prefix confirms the successor", async () => {
     const old = runningChild("overlap-stop", { activeRunIds: ["old"] });
     const next = { ...old, activeRunIds: ["next"] };
@@ -1130,10 +1163,15 @@ describe("subagent roster pages and selected membership", () => {
     const covering = createDeferred<SessionsListResult>();
     onTestFinished(() => covering.resolve(page([next], { ts: 4 })));
     let moved = false;
+    let retried = false;
     const f = fixture(
       ({ subagentView }) => {
         if (subagentView === "working") {
-          return moved ? covering.promise : page([old], { ts: 1 });
+          return retried
+            ? page([next], { ts: 4 })
+            : moved
+              ? covering.promise
+              : page([old], { ts: 1 });
         }
         return page(moved ? [] : [done], { ts: moved ? 3 : 2 });
       },
@@ -1152,7 +1190,11 @@ describe("subagent roster pages and selected membership", () => {
     expect(f.data.hasCompleteRoster).toBe(false);
     await f.data.stop(stale);
     expect(f.request.mock.calls.some(([method]) => method === "sessions.abort")).toBe(false);
-    covering.resolve(page([next], { ts: 4 }));
+    covering.resolve(page([old], { ts: 3 }));
+    await f.when(() => Boolean(f.data.pageError));
+    expect(f.data.rows).toEqual([]);
+    retried = true;
+    await f.data.retryPage();
     await f.when(() => f.data.hasCompleteRoster && view(f)?.canStop === true);
     expect(view(f)?.session.activeRunIds).toEqual(["next"]);
   });

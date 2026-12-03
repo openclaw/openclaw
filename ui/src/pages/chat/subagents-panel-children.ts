@@ -1,7 +1,7 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionRunStateActive, isUnfinishedSubagent } from "../../lib/session-run-state.ts";
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { isShallowEqualSessionRow } from "../../lib/sessions/session-row-equality.ts";
@@ -17,7 +17,8 @@ type ChildList = {
   retryContinuation?: boolean;
   verifyThrough?: number;
   requestedRows?: number;
-  handoff?: { after: number; visible: Set<string> };
+  previousPrefix?: readonly GatewaySessionRow[];
+  handoff?: { after: number; visible: Set<string>; departed?: GatewaySessionRow[] };
   covering?: Promise<void>;
   retryCoverage?: boolean;
 };
@@ -206,10 +207,13 @@ export class SubagentsPanelChildren {
           list.error = snapshot.error ?? undefined;
           if (!list.error) {
             list.retryContinuation = false;
-            if (list.handoff && (this.coveringSample(list) ?? -Infinity) > list.handoff.after) {
-              list.handoff = undefined;
-              list.retryCoverage = false;
+            if (
+              snapshot.pagination?.prefixSampledAt !== undefined &&
+              snapshot.pagination !== previous?.pagination
+            ) {
+              list.previousPrefix = previous?.result?.sessions;
             }
+            this.confirmHandoff(list);
             this.checkDepartures(branch, list, previous);
           }
           void this.coverDepartures(list);
@@ -228,6 +232,43 @@ export class SubagentsPanelChildren {
       : undefined;
   }
 
+  private confirmHandoff(list: ChildList): void {
+    const handoff = list.handoff;
+    if (!handoff) {
+      return;
+    }
+    const sample = this.coveringSample(list);
+    if (sample === undefined || sample < handoff.after) {
+      return;
+    }
+    if (sample === handoff.after) {
+      // A replay cannot establish absence or revive a previously held run. A
+      // newly returned row in the other group positively identifies its move.
+      if (!list.previousPrefix || !handoff.departed) {
+        return;
+      }
+      const held = new Set(list.previousPrefix.map((row) => row.key));
+      const rows = new Map(list.snapshot?.result?.sessions.map((row) => [row.key, row]));
+      if (
+        !handoff.departed.every((prior) => {
+          const next = rows.get(prior.key);
+          return (
+            !held.has(prior.key) &&
+            next &&
+            next.sessionId &&
+            next.sessionId === prior.sessionId &&
+            (next.status === "queued" || isUnfinishedSubagent(next)) ===
+              (list.query.subagentView === "working")
+          );
+        })
+      ) {
+        return;
+      }
+    }
+    list.handoff = undefined;
+    list.retryCoverage = false;
+  }
+
   private checkDepartures(branch: Branch, list: ChildList, previous?: SessionListSnapshot): void {
     const before = previous?.result;
     const after = list.snapshot?.result;
@@ -243,22 +284,29 @@ export class SubagentsPanelChildren {
       return;
     }
     const present = new Set(after.sessions.map((row) => row.key));
-    for (const row of before.sessions) {
-      if (!present.has(row.key)) {
-        // Keep unaffected visible rows. Memory stays bounded by the already-held
-        // opposite page even if more workers settle while its gateway is stale.
-        const handoff = (other.handoff ??= {
-          after: after.ts,
-          visible: new Set(other.snapshot?.result?.sessions.map((session) => session.key)),
-        });
-        handoff.after = Math.max(handoff.after, after.ts);
-        handoff.visible.delete(row.key);
-        const descendant = this.branches.get(row.key);
-        if (descendant?.parent === branch) {
-          descendant.absence = { confirmed: false, window: other };
-        }
+    const departed = before.sessions.filter((row) => !present.has(row.key));
+    if (!departed.length) {
+      return;
+    }
+    // One source window bounds the evidence retained for equal-time replies.
+    // Overlapping departures instead require a newer covering prefix.
+    if (other.handoff) {
+      other.handoff.departed = undefined;
+    }
+    const handoff = (other.handoff ??= {
+      after: after.ts,
+      visible: new Set(other.snapshot?.result?.sessions.map((session) => session.key)),
+      departed,
+    });
+    handoff.after = Math.max(handoff.after, after.ts);
+    for (const row of departed) {
+      handoff.visible.delete(row.key);
+      const descendant = this.branches.get(row.key);
+      if (descendant?.parent === branch) {
+        descendant.absence = { confirmed: false, window: other };
       }
     }
+    this.confirmHandoff(other);
     void this.coverDepartures(other);
   }
 
