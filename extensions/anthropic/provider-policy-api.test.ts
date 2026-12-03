@@ -140,7 +140,7 @@ describe("anthropic provider policy public artifact", () => {
         modelProfileDefaultThinkingLevel: "xhigh",
       });
       expect(profile?.defaultLevel).toBe(expected);
-      expect(profile?.requestedDefaultLevel).toBeUndefined();
+      expect(profile ?? {}).not.toHaveProperty("requestedDefaultLevel");
     },
   );
 
