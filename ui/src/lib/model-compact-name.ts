@@ -1,5 +1,5 @@
 /**
- * Compact model names for chips that already show who made the model. Picker rows keep full names.
+ * Compact model names for chips that show a provider mark. Picker rows keep full names.
  *
  * Beside the OpenAI mark, "GPT-6.2 Astra" reads as "6.2 Astra"; beside Anthropic's, "Claude Opus 5.5"
  * reads as "Opus 5.5". Only the visible text changes: ids, selection, search and accessible names
@@ -7,10 +7,7 @@
  * apps/shared/OpenClawKit/Tests/OpenClawKitTests/Fixtures/model-compact-names.json.
  */
 
-/**
- * Makers whose own mark stands for the model family their names start with. A router
- * or host is never a key here, so its mark cannot drop the family of a model someone else made.
- */
+/** Makers and the model family their names start with. */
 const MAKER_FAMILIES: Readonly<Record<string, string>> = {
   anthropic: "claude",
   google: "gemini",
@@ -31,7 +28,11 @@ export function compactModelName(name: string, modelId: string, maker: string | 
 }
 
 function compactName(full: string, modelId: string, maker: string | undefined): string {
-  const family = maker ? MAKER_FAMILIES[maker.trim().toLowerCase()] : undefined;
+  // A router's id names the maker: "clawrouter/anthropic/claude-opus-5-5" is Anthropic's model.
+  const segments = modelId.toLowerCase().split("/");
+  const family = maker
+    ? (MAKER_FAMILIES[maker.trim().toLowerCase()] ?? MAKER_FAMILIES[segments.at(-2) ?? ""])
+    : undefined;
   if (!family) {
     return full;
   }

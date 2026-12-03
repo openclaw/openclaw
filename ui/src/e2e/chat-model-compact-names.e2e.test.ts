@@ -80,6 +80,22 @@ suite.define(() => {
       await sol.click();
       const patch = await gateway.waitForRequest("sessions.patch");
       await expect.poll(() => label.textContent()).toBe("6.2 Sol");
+      expect(await trigger.getAttribute("aria-label")).toContain("GPT-6.2 Sol");
+
+      // The router's mark does not name the maker, but the model id does.
+      await trigger.click();
+      await search.fill("claude opus 5.5");
+      await routed.waitFor({ state: "visible" });
+      await routed.click();
+      await gateway.waitForRequest("sessions.patch", {
+        match: { model: "clawrouter/anthropic/claude-opus-5-5" },
+      });
+      await expect.poll(() => label.textContent()).toBe("Opus 5.5");
+      const routedChip = await takeControlUiScreenshotFrame(page, composer, [trigger], {
+        animations: "disabled",
+        elements: [composer],
+      });
+      await writeFile(`${suite.artifactDir}/composer-router.png`, routedChip.elements[0]!.png);
 
       expect(triggerText).toBe("6.2 Astra");
       expect(triggerName).toContain("GPT-6.2 Astra");
@@ -90,7 +106,7 @@ suite.define(() => {
       expect(anthropicNames).toEqual(["Claude Opus 5.5", "Claude Fable 5.2"]);
       expect(routedName).toBe("Claude Opus 5.5");
       expect(patch.params).toMatchObject({ model: "openai/gpt-6.2-sol" });
-      expect(await trigger.getAttribute("aria-label")).toContain("GPT-6.2 Sol");
+      expect(await trigger.getAttribute("aria-label")).toContain("Claude Opus 5.5");
     });
   });
 });

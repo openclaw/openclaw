@@ -1,14 +1,13 @@
 import Foundation
 
-/// Compact model names for chips that already show who made the model. Picker rows keep full names.
+/// Compact model names for chips that show a provider mark. Picker rows keep full names.
 ///
 /// Beside the OpenAI mark, "GPT-6.2 Astra" reads as "6.2 Astra"; beside Anthropic's, "Claude Opus 5.5"
 /// reads as "Opus 5.5". Only the visible text changes: ids, selection, search and accessible names keep
 /// the full name. The Control UI (ui/src/lib/model-compact-name.ts) follows the same rule, and both run
 /// the cases in Tests/OpenClawKitTests/Fixtures/model-compact-names.json.
 public enum ChatModelCompactName {
-    /// Makers whose own mark stands for the family their model names start with. A router or host is
-    /// never a key here, so its mark cannot drop the family of a model someone else made.
+    /// Makers and the model family their names start with.
     private static let makerFamilies: [String: String] = [
         "anthropic": "claude",
         "google": "gemini",
@@ -25,8 +24,11 @@ public enum ChatModelCompactName {
     }
 
     private static func compact(_ full: String, modelID: String, maker: String?) -> String {
+        // A router's id names the maker: "clawrouter/anthropic/claude-opus-5-5" is Anthropic's model.
+        let segments = modelID.lowercased().split(separator: "/").map(String.init)
         guard let maker,
               let family = self.makerFamilies[maker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+              ?? (segments.count >= 2 ? self.makerFamilies[segments[segments.count - 2]] : nil)
         else { return full }
         // "GPT-6.2 Astra" glues the version to the family; "GPT-OSS" is a different family.
         guard let match = full.range(

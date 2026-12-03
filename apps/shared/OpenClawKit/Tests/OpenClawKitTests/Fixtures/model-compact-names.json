@@ -1,5 +1,5 @@
 {
-  "about": "Shared cases for the compact model name rule. Web (ui/src/lib/model-compact-name.ts) and Swift (ChatModelCompactName) both run these. maker is the provider whose mark sits beside the name; null means none does.",
+  "about": "Shared cases for the compact model name rule. Web (ui/src/lib/model-compact-name.ts) and Swift (ChatModelCompactName) both run these. maker is the provider whose mark sits beside the name; null means none does. A router mark compacts when the model id names the maker.",
   "names": [
     { "name": "GPT-6.2 Astra", "modelId": "gpt-6.2-astra", "maker": "openai", "expected": "6.2 Astra" },
     { "name": "GPT-6.2 Sol", "modelId": "gpt-6.2-sol", "maker": "openai", "expected": "6.2 Sol" },
@@ -24,11 +24,16 @@
     { "name": "gpt-5.3-codex", "modelId": "gpt-5.3-codex", "maker": "openai", "expected": "gpt-5.3-codex" },
     { "name": "Chat Latest", "modelId": "chat-latest", "maker": "openai", "expected": "Chat Latest" },
 
-    { "name": "Claude Opus 5.5", "modelId": "anthropic/claude-opus-5-5", "maker": "clawrouter", "expected": "Claude Opus 5.5" },
+    { "name": "Claude Opus 5.5", "modelId": "anthropic/claude-opus-5-5", "maker": "clawrouter", "expected": "Opus 5.5" },
+    { "name": "Claude Opus 5.5", "modelId": "clawrouter/anthropic/claude-opus-5-5", "maker": "clawrouter", "expected": "Opus 5.5" },
+    { "name": "GPT-6 Luna", "modelId": "clawrouter/openai/gpt-6-luna", "maker": "clawrouter", "expected": "6 Luna" },
+    { "name": "Gemini 4 Neon", "modelId": "clawrouter/google/gemini-4-neon", "maker": "clawrouter", "expected": "4 Neon" },
+    { "name": "Claude Opus 5.5", "modelId": "anthropic/claude-opus-5-5", "maker": null, "expected": "Claude Opus 5.5" },
+    { "name": "Claude Opus 5.5", "modelId": "claude-opus-5-5", "maker": "clawrouter", "expected": "Claude Opus 5.5" },
     { "name": "Claude Opus 5.5", "modelId": "anthropic/claude-opus-5-5", "maker": "anthropic", "expected": "Opus 5.5" },
     { "name": "Claude Opus 5.5 · anthropic", "modelId": "claude-opus-5-5", "maker": "anthropic", "expected": "Opus 5.5 · anthropic" },
     { "name": "Claude Haiku 4.5 · claude-haiku-4-5-20251001 · anthropic", "modelId": "claude-haiku-4-5-20251001", "maker": "anthropic", "expected": "Haiku 4.5 · claude-haiku-4-5-20251001 · anthropic" },
-    { "name": "Claude Opus 5.5 · clawrouter", "modelId": "anthropic/claude-opus-5-5", "maker": "clawrouter", "expected": "Claude Opus 5.5 · clawrouter" },
+    { "name": "Claude Opus 5.5 · clawrouter", "modelId": "anthropic/claude-opus-5-5", "maker": "clawrouter", "expected": "Opus 5.5 · clawrouter" },
     { "name": "OpenAI · gpt-6.2-sol", "modelId": "openai/gpt-6.2-sol", "maker": "openai", "expected": "OpenAI · gpt-6.2-sol" },
     { "name": "GPT-OSS 120B", "modelId": "groq/gpt-oss-120b", "maker": "groq", "expected": "GPT-OSS 120B" },
     { "name": "GPT-OSS 120B", "modelId": "gpt-oss-120b", "maker": "openai", "expected": "GPT-OSS 120B" },
