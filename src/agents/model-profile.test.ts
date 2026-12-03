@@ -199,6 +199,43 @@ describe("OpenClaw model profiles", () => {
     }
   });
 
+  it("binds only the direct embedded MiniMax M3.1 Flash profile by canonical identity", () => {
+    const profileId = "openclaw/minimax-m31-flash";
+    const context = {
+      ...selectedContext,
+      providerId: "minimax",
+      canonicalModelId: "MiniMax-M3.1-Flash",
+      wireModelId: "proxy/selected-flash",
+    };
+    const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.ancestry.map((ancestor) => ancestor.profileId)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "max" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    expect(toolSearch.defaults).toMatchObject({ searchDefaultLimit: 8, maxSearchLimit: 20 });
+    expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+      profileId: baseProfileId,
+      inherited: true,
+    });
+    for (const other of [
+      { ...context, providerId: "minimax-portal" },
+      { ...context, runtime: "codex" },
+      { ...context, canonicalModelId: "MiniMax-M3.1-Flash-Preview" },
+      { ...context, canonicalModelId: "MiniMax-M3" },
+      { ...context, canonicalModelId: "minimax-m3.1-flash" },
+    ]) {
+      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+    }
+  });
+
   it("keeps explicit agent precedence and inherits untouched owner defaults with base origin", () => {
     const leaf = fixtureProfile("leaf", toolSearchOwner({ searchDefaultLimit: 3 }), {
       appliesTo: { modelIds: [{ prefix: "scoped/Model-" }] },

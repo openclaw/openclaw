@@ -46,6 +46,11 @@ for (const [name, exportName, sourcePath] of [
     "ANTHROPIC_HAIKU_55_MODEL_PROFILE",
     "../extensions/anthropic/model-profiles/haiku-5-5.yml",
   ],
+  [
+    "minimax-m31-flash",
+    "MINIMAX_M31_FLASH_MODEL_PROFILE",
+    "../extensions/minimax/model-profiles/m31-flash.yml",
+  ],
   ["zai-glm-5-3", "ZAI_GLM_53_MODEL_PROFILE", "../extensions/zai/model-profiles/glm-5-3.yml"],
 ]) {
   const profileSource = new URL(sourcePath, import.meta.url);

@@ -587,6 +587,77 @@ describe("prepared status", () => {
     },
   );
 
+  it.each([
+    ["low", true, false, undefined, "low", undefined, undefined],
+    ["medium", true, false, undefined, "medium", undefined, undefined],
+    ["max", true, true, undefined, "xhigh", undefined, undefined],
+    ["max", false, false, undefined, "off", undefined, undefined],
+    ["max", false, true, undefined, "off", undefined, undefined],
+    ["low", true, false, "high", "high", undefined, undefined],
+    ["low", true, false, undefined, "off", false, undefined],
+    ["low", true, false, undefined, "high", undefined, "high"],
+  ] as const)(
+    "renders MiniMax profile %s with reasoning=%s, restricted=%s and explicit=%s",
+    async (
+      profileLevel,
+      reasoning,
+      restricted,
+      explicit,
+      effective,
+      configuredReasoning,
+      rowDefault,
+    ) => {
+      const provider = "minimax";
+      const model = "MiniMax-M3.1-Flash";
+      const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+      if (!policy?.resolveThinkingProfile) {
+        throw new Error("Missing MiniMax thinking policy artifact");
+      }
+      const row = {
+        provider,
+        id: model,
+        api: "anthropic-messages",
+        reasoning,
+        configuredReasoning,
+        compat: rowDefault === undefined ? undefined : { defaultThinkingLevel: rowDefault },
+        thinkingLevelMap: restricted ? { max: null } : undefined,
+        [PREPARED_THINKING_POLICY]: { resolve: policy.resolveThinkingProfile },
+      };
+      const preparedModelProfile = prepareThinkingProfileFixture({
+        provider,
+        modelId: model,
+        wireModelId: model,
+        level: profileLevel,
+      });
+      vi.spyOn(profileSelection, "prepareCandidateModelProfile").mockReturnValue(
+        preparedModelProfile,
+      );
+      const selection = resolveThinkingSelectionForModel({
+        provider,
+        model,
+        agentRuntime: "openclaw",
+        catalog: [row],
+        preparedModelProfile,
+        level: explicit,
+      });
+      const requested =
+        explicit ??
+        (!reasoning || configuredReasoning === false ? "off" : (rowDefault ?? profileLevel));
+      expect(selection).toMatchObject({ requestedLevel: requested, level: effective });
+      expect(selection.requestedProfileDefault).toBe(
+        reasoning && configuredReasoning !== false && !rowDefault && !explicit ? true : undefined,
+      );
+      const result = await prepared({
+        provider,
+        model,
+        thinkingCatalog: [row],
+        thinkingExplicit: explicit !== undefined,
+        resolvedThinkLevel: selection.requestedLevel,
+      });
+      expect(result.text).toContain(`think ${effective}`);
+    },
+  );
+
   it("bounds catalog identity work per status reply and renews changed provider policies", async () => {
     const entries = Array.from({ length: 24 }, (_, index) => ({
       provider: "fixture",
