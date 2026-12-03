@@ -97,3 +97,42 @@ it("defaults to a role that sees only the sessions it is invited into", async ()
   await vi.waitFor(() => expect(createInvite).toHaveBeenCalled());
   expect(createInvite.mock.calls.at(-1)?.[3]).toBe("guest");
 });
+
+it("asks before inviting an email that already belongs to a member", async () => {
+  const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
+  const link = {
+    linked: true,
+    clawId: "claw-1",
+    ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
+    roles: [
+      { name: "guest", requiresSandbox: false, defined: true, sessions: "invited", admin: false },
+    ],
+    members: [
+      {
+        accountId: "acct-dana",
+        role: "guest",
+        peerKeys: [],
+        email: "Dana@Example.test",
+        displayName: "Dana",
+      },
+    ],
+  };
+  const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
+  createInvite.mockReset();
+  createInvite.mockResolvedValue({ email: "dana@example.test", url: "u", expiresAt: 1 });
+  void showMentionInviteDialog({
+    client,
+    email: "dana@example.test",
+    resolvePerson: vi.fn(async () => undefined),
+  });
+  const button = (label: string) =>
+    Array.from(document.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Dana is already a member"));
+  expect(createInvite).not.toHaveBeenCalled();
+  button("Create a new link anyway")!.click();
+  await vi.waitFor(() => expect(createInvite).toHaveBeenCalledOnce());
+});
