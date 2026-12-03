@@ -45,6 +45,8 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
   // A row either pins the state target (`live-state-sqlite`) or a command that stays allowed
   // (`null`). The rows are grouped by the axis they pin: the shift itself, the unknown
   // reference, the counter-directions, the untouched controls, and the carrier/raw edges.
+  // The requester pinned five acceptance cases for the `cd` door (2026-12-04); they are part
+  // of the acceptance and live here beside the seven finding cells.
   type CdRow = {
     name: string;
     command: string;
@@ -206,6 +208,36 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
     {
       name: "raw: cd state without sqlite3 stays allowed",
       command: brokenQuote("cd state && grep notes.txt"),
+      expected: null,
+    },
+    // Requester acceptance (2026-12-04): the shift must reach a subdirectory of the state
+    // dir, must not block a foreign `cd` target, must not block a `cd` without a relative
+    // database candidate, and must not move an absolute target or a target without a `cd`.
+    {
+      name: "acceptance: cd to the state dir && nested relative target",
+      command: `cd ${JSON.stringify(fixture.stateDir)} && sqlite3 nested/openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "acceptance: nested relative target without a cd stays allowed",
+      command: "sqlite3 nested/openclaw.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "acceptance: absolute state target stays unsafe",
+      command: `sqlite3 ${JSON.stringify(absDb)} .tables`,
+      expected: "live-state-sqlite",
+    },
+    // A foreign `cd` target is absolute, so `x.sqlite` resolves to /tmp/x.sqlite and never
+    // into the state tree.
+    {
+      name: "acceptance: cd /tmp && x.sqlite stays allowed",
+      command: "cd /tmp && sqlite3 x.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "acceptance: cd to the state dir without a database candidate stays allowed",
+      command: `cd ${JSON.stringify(fixture.stateDir)} && grep x y`,
       expected: null,
     },
   ];
