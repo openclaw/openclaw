@@ -9,6 +9,7 @@ import { createOwnedTestInstance } from "./plugin-instance.test-support.js";
 const stop = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<GatewayAccessGrantTerminationResult>>(),
 );
+// mock-isolation: the deadline test must control settlement without touching process owners.
 vi.mock("../gateway/chat-abort-stop-work.js", () => ({ stopWorkStartedBy: stop }));
 
 it("bounds exact-grant Stop without retrying or widening the producer", async () => {
