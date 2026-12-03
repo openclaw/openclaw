@@ -145,14 +145,14 @@ async function planConfigRepair(
   // Validate, verify, and commit one authored candidate; resolving a moved escaped
   // reference again would make successful repairs look like unexpected config drift.
   // Core-only selection must not resolve plugin migration contracts before state admission.
-  const writeConfig = pluginContracts
-    ? restoreDoctorConfigEnvRefs(config, prepareDoctorConfigReferenceSource(snapshot))
-    : config;
-  const validation = await withPluginContracts(async () => {
+  const { writeConfig, validation } = await withPluginContracts(async () => {
+    const authoredConfig = pluginContracts
+      ? restoreDoctorConfigEnvRefs(config, prepareDoctorConfigReferenceSource(snapshot))
+      : config;
     const validationConfig = omitDeferredPluginMigrationConfig(config, deferredPluginMigrations);
     const validated = pluginContracts
       ? validateConfigObjectWithPlugins(
-          await prepareAutomaticConfigRepairWrite(snapshot, writeConfig),
+          await prepareAutomaticConfigRepairWrite(snapshot, authoredConfig),
           {
             deferredPluginMigrations,
           },
@@ -169,7 +169,10 @@ async function planConfigRepair(
         ),
       );
     }
-    return validated.ok && issues.length === 0 ? validated : null;
+    return {
+      writeConfig: authoredConfig,
+      validation: validated.ok && issues.length === 0 ? validated : null,
+    };
   });
   if (!validation) {
     return null;
