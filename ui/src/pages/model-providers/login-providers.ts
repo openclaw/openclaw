@@ -1,10 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
-import type {
-  ModelAuthStatusResult,
-  ProviderLoginOption,
-  SystemAgentSetupDetectResult,
-} from "../../api/types.ts";
+import type { ModelAuthStatusResult, ProviderLoginOption } from "../../api/types.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
@@ -15,10 +11,7 @@ import { hasProviderAccounts } from "./profiles-view.tsx";
 
 registerModelSetupEnglish();
 
-export type LoginChoice = Omit<ProviderLoginOption, "kind"> & {
-  kind: ProviderLoginOption["kind"] | "setup-secret";
-  authProvider: string;
-};
+export type LoginChoice = ProviderLoginOption & { authProvider: string };
 
 export type LoginProvider = {
   id: string;
@@ -38,13 +31,11 @@ export function buildLoginProviders({
   pluginId,
   authStatus,
   allowQuickApiKey,
-  manualProviders,
 }: {
   providers?: string[];
   pluginId?: string;
   authStatus?: ModelAuthStatusResult | null;
   allowQuickApiKey: boolean;
-  manualProviders?: SystemAgentSetupDetectResult["manualProviders"];
 }): LoginProvider[] {
   const groups = new Map<string, LoginProvider>();
   const labels = new Map<string, Set<string>>();
@@ -107,40 +98,18 @@ export function buildLoginProviders({
       }
     }
   }
-  for (const option of (pluginId ? undefined : manualProviders) ?? []) {
-    const id = option.brandId ?? option.id;
-    if (choices.has(option.id) || (providers && !providers.includes(id))) {
-      continue;
-    }
-    const group = ensureGroup(id, id, option.groupLabel?.trim() || option.label);
-    const duplicateLabel = group.choices.some((choice) => choice.label === option.label);
-    group.choices.push({
-      ...option,
-      brandId: id,
-      authProvider: id,
-      kind: "setup-secret",
-      featured: false,
-      ...(duplicateLabel
-        ? {
-            label: t("modelSetup.manual.accessValueFor", { provider: option.label }),
-            hint: t("modelSetup.manual.accessValuePlaceholder"),
-          }
-        : {}),
-    });
-    choices.add(option.id);
-  }
   for (const group of groups.values()) {
     // One declared name labels the card; providers declaring different names share the brand name.
     const names = labels.get(group.id);
     group.label = names?.size === 1 ? [...names][0]! : providerDisplayLabel(group.id);
   }
   // Browser sign-in needs no key to paste, so those providers lead.
-  const signsIn = (group: LoginProvider) =>
-    Number(
-      group.choices.some((choice) => choice.kind !== "secret" && choice.kind !== "setup-secret"),
-    );
   return [...groups.values()].toSorted(
-    (a, b) => signsIn(b) - signsIn(a) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id),
+    (a, b) =>
+      Number(b.choices.some((choice) => choice.kind !== "secret")) -
+        Number(a.choices.some((choice) => choice.kind !== "secret")) ||
+      a.label.localeCompare(b.label) ||
+      a.id.localeCompare(b.id),
   );
 }
 

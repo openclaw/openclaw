@@ -94,11 +94,13 @@ OpenAI Chat Completions endpoints above; the Anthropic URL is for clients that
 speak Anthropic Messages directly.
 
 `zai-api-key` auto-detects one of these four by checking your key against each
-endpoint's chat-completions API, checking general endpoints (`zai-global`,
-then `zai-cn`) before Coding Plan endpoints (`zai-coding-global`, then
-`zai-coding-cn`), and stopping at the first endpoint that accepts a request.
-Use an explicit `--auth-choice` to force a Coding Plan endpoint if your key
-works on both.
+endpoint's chat-completions API, checking Coding Plan `glm-5.4`
+(`zai-coding-global`, then `zai-coding-cn`) before general endpoints
+(`zai-global`, then `zai-cn`), and falling back to older Coding Plan models
+(`glm-5.1`, then `glm-4.7`) if `glm-5.4` is unavailable. Coding Plan keys can
+also receive `200` on `/api/paas/v4`, whereas Standard API keys receive
+`403`/`1220` for `glm-5.4` and fall through to the general endpoint. Use an
+explicit `--auth-choice` when you want to force a specific endpoint.
 
 ## Rate limits and overloads
 

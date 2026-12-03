@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { text } from "node:stream/consumers";
+import type { Page } from "playwright";
 import { expect, it, onTestFailed } from "vitest";
 import { stampConfigWriteMetadata } from "../../../src/config/io.meta.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
@@ -323,30 +324,37 @@ suite.define(() => {
         expect(
           await readFile(path.join(instance.state.workspaceDir, caseId + ".txt"), "utf8"),
         ).toBe("progress");
-        if (caseId === "manual-success") {
-          await page.screenshot({
-            path: path.join(proof, "before-required-step.png"),
-            animations: "disabled",
-          });
-          const popup = context.waitForEvent("page");
-          await panel.getByRole("link", { name: "Open link", exact: true }).click();
-          const manual = await popup;
-          await manual.getByRole("button", { name: "Complete manual step" }).click();
-          await manual.getByRole("heading", { name: "Manual step completed" }).waitFor();
-          expect(state.effects).toBe(0); // Navigation/completion does not answer the pending question.
-          await manual.close();
-          await page.reload(); // Rejoin the same pending question, not another task or tool call.
-          await panel.waitFor();
-        } else if (caseId === "manual-in-panel") {
-          expect(await panel.getByRole("link", { name: "Open link", exact: true }).count()).toBe(0);
-          const manual = await context.newPage();
-          phase = "manual-page-created";
-          await manual.goto(origin + "/manual?case=" + caseId);
+        if (caseId === "manual-success" || caseId === "manual-in-panel") {
+          const openLink = panel.getByRole("link", { name: "Open link", exact: true });
+          let manual: Page;
+          if (caseId === "manual-success") {
+            await page.screenshot({
+              path: path.join(proof, "before-required-step.png"),
+              animations: "disabled",
+            });
+            const popup = context.waitForEvent("page");
+            await openLink.click();
+            manual = await popup;
+          } else {
+            expect(await openLink.count()).toBe(0);
+            manual = await context.newPage();
+            phase = "manual-page-created";
+            await manual.goto(origin + "/manual?case=" + caseId);
+          }
           phase = "manual-page-loaded";
           await manual.getByRole("button", { name: "Complete manual step" }).click();
           phase = "manual-click-completed";
-          await manual.close();
-          phase = "manual-page-closed";
+          // Wait for the synthetic app's completion document, not for its text to paint.
+          await manual
+            .getByRole("heading", { name: "Manual step completed" })
+            .waitFor({ state: "attached" });
+          expect(state.effects).toBe(0); // Completing the external step does not answer the question.
+          await page.bringToFront(); // Return to chat explicitly; context teardown owns both tabs.
+          phase = "returned-to-chat";
+          if (caseId === "manual-success") {
+            await page.reload(); // Rejoin the same pending question, not another task or tool call.
+            await panel.waitFor();
+          }
         }
         if (caseId === "manual-cancelled") {
           await panel.getByRole("button", { name: "Skip", exact: true }).click();

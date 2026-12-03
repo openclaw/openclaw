@@ -330,7 +330,7 @@ rewriteRootRuntimeImportsToStableAliases({ rootDir });`,
     expect(index().resolveModuleUrl(helper, config)).toBe(output);
   });
 
-  it("refreshes metadata when declared static JavaScript replaces a bundled entry", async () => {
+  it("preserves compiled static JavaScript and its emitted module identity", async () => {
     const { root, sourceRoot, write } = fixture();
     const assetContents = helperContents.replace(": string", "");
     const helper = write("extensions/plugin/identity.js", assetContents);
@@ -344,6 +344,7 @@ rewriteRootRuntimeImportsToStableAliases({ rootDir });`,
         openclaw: { build: { staticAssets: [{ source: "./identity.js", output: "identity.js" }] } },
       }),
     );
+    write("extensions/plugin/openclaw.plugin.json", '{"id":"plugin"}\n');
     const config = {
       config: false,
       cwd: sourceRoot,
@@ -366,9 +367,10 @@ rewriteRootRuntimeImportsToStableAliases({ rootDir });`,
     const index = () => createStandaloneSourceEntries({ sourceRoot, configs: [config] });
     const output = index().resolveModuleUrl(helper, config);
     const assetOutput = "dist/extensions/plugin/identity.js";
-    expect(fs.readFileSync(path.join(sourceRoot, assetOutput), "utf8")).not.toBe(assetContents);
+    const compiled = fs.readFileSync(path.join(sourceRoot, assetOutput), "utf8");
+    expect(compiled).not.toBe(assetContents);
     copyStaticExtensionAssets({ rootDir: sourceRoot });
-    expect(fs.readFileSync(path.join(sourceRoot, assetOutput), "utf8")).toBe(assetContents);
+    expect(fs.readFileSync(path.join(sourceRoot, assetOutput), "utf8")).toBe(compiled);
     expect(index().resolveModuleUrl(helper, config)).toBe(output);
     runRelocatedHelper(root, sourceRoot, output);
   });

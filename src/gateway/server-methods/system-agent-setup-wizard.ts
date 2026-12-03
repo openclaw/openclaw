@@ -1,6 +1,10 @@
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { WizardSession } from "../../wizard/session.js";
-import { isWizardSessionUnwatched, noteWizardReader } from "../server-wizard-sessions.js";
+import {
+  isWizardSessionUnwatched,
+  keepWizardTerminalResult,
+  noteWizardReader,
+} from "../server-wizard-sessions.js";
 import {
   createAdmittedWizardSession,
   startGatewayWizard,
@@ -97,6 +101,7 @@ export async function admitProviderSignIn(
     if (session) {
       request.started = session;
       noteWizardReader(session, params.starter);
+      keepWizardTerminalResult(session);
       void whenAdmittedWizardSessionSettled(session).then(release, release);
     } else {
       release();

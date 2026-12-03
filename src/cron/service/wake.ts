@@ -32,12 +32,9 @@ function resolveDeferredReceiverRunAt(job: CronJob, nowMs: number): number | und
   ) {
     return undefined;
   }
-  // A skipped one-shot has no later occurrence to adopt its deferred notices.
-  if (
-    job.schedule.kind === "at" &&
-    job.activeHours &&
-    (job.activeHours.start !== "00:00" || job.activeHours.end !== "24:00")
-  ) {
+  // One-shots wait for their window to open; equal endpoints never open.
+  const { activeHours } = job;
+  if (job.schedule.kind === "at" && activeHours && activeHours.start === activeHours.end) {
     return undefined;
   }
   if (typeof job.state.runningAtMs !== "number" && !isCronJobActive(job.id)) {

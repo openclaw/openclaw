@@ -15,8 +15,14 @@ import {
   packUnsupportedAdmissionFixture as packWithoutAdmission,
   removeLegacyUpdateCompatChunks as removeBridges,
 } from "../../scripts/e2e/lib/update-first-hop-package-fixtures.mjs";
+import {
+  firstHopCandidateVersion,
+  prepareFirstHopGit,
+  prepareFirstHopPackage,
+} from "../../scripts/e2e/lib/upgrade-survivor/first-hop-candidate.mjs";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { UPDATE_COMPATIBILITY_CHUNK_HEADER as bridgeHeader } from "../../scripts/lib/update-compat-contract.mjs";
+import { validatePrepublishPluginRegistryArtifact } from "../../scripts/prepublish-plugin-registry-artifact.mjs";
 import { inspectControlUiRootAssets as inspectUi } from "../../src/infra/control-ui-assets.js";
 import { collectPackageDistContentInventoryErrors as inventoryErrors } from "../../src/infra/package-dist-inventory.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -465,6 +471,117 @@ it.each([
     ).toThrow("future plugin fixture requires @openclaw/other");
   },
 );
+
+it.each(["2026.12.1-beta.1", "2026.12.1-beta.2"])(
+  "keeps the candidate cohort above beta baseline %s without changing runtime or schema bytes",
+  (baseline) => {
+    const root = tempDirs.make("survivor-beta-first-hop-");
+    const packageRoot = makePackageFixture({ root: path.join(root, "core/package") });
+    const originalManifest = readJson(path.join(packageRoot, "package.json"));
+    writeJson(path.join(packageRoot, "package.json"), {
+      ...originalManifest,
+      version: "2026.11.12",
+    });
+    const source = archive(path.dirname(packageRoot));
+    const registryDir = path.join(root, "registry");
+    fs.mkdirSync(registryDir);
+    fs.copyFileSync(source, path.join(registryDir, "core.tgz"));
+    const pluginRoot = path.join(root, "plugin");
+    writeJson(path.join(pluginRoot, "package/package.json"), {
+      name: "@openclaw/codex",
+      version: "2026.11.12",
+      openclaw: { build: { openclawVersion: "2026.11.12" } },
+    });
+    archive(pluginRoot, path.join(registryDir, "codex.tgz"));
+    const manifestPath = path.join(registryDir, "prepublish-plugin-registry.json");
+    writeJson(manifestPath, {
+      schema: "openclaw.prepublish-plugin-registry/v1",
+      schemaVersion: 1,
+      sourceSha: "a".repeat(40),
+      candidateVersion: "2026.11.12",
+      packages: [
+        {
+          name: "@openclaw/codex",
+          version: "2026.11.12",
+          tarball: "codex.tgz",
+          sha256: sha256(fs.readFileSync(path.join(registryDir, "codex.tgz"))),
+        },
+        {
+          name: "openclaw",
+          version: "2026.11.12",
+          tarball: "core.tgz",
+          sha256: sha256(fs.readFileSync(source)),
+        },
+      ],
+    });
+    const receipt = prepareFirstHopPackage(source, baseline, path.join(root, "future"), {
+      artifactDir: registryDir,
+      expectedCandidateVersion: "2026.11.12",
+      expectedManifestSha256: sha256(fs.readFileSync(manifestPath)),
+      expectedSourceSha: "a".repeat(40),
+      requiredPackages: ["@openclaw/codex"],
+    });
+    expect(receipt.targetVersion).toBe("2026.12.2-first-hop.0");
+    expect(member(receipt.tarball, "dist/index.js")).toEqual(member(source, "dist/index.js"));
+    const stamped = JSON.parse(member(receipt.tarball, "package.json").toString());
+    expect(stamped.openclaw).toEqual(originalManifest.openclaw);
+    const verified = validatePrepublishPluginRegistryArtifact({
+      artifactDir: receipt.registryDir!,
+      expectedCandidateVersion: receipt.targetVersion,
+      expectedManifestSha256: receipt.manifestSha256!,
+      expectedSourceSha: "a".repeat(40),
+      requiredPackages: ["@openclaw/codex"],
+    });
+    expect(verified.manifest.packages.map((entry) => entry.version)).toEqual([
+      "2026.12.2-first-hop.0",
+      "2026.12.2-first-hop.0",
+    ]);
+    expect(JSON.parse(member(source, "package.json").toString()).version).toBe("2026.11.12");
+  },
+);
+
+it("stamps a container-local Git candidate without changing its source tree or parent", () => {
+  const root = tempDirs.make("survivor-git-first-hop-");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      },
+    }).trim();
+  git("init", "--bare");
+  const blob = execFileSync("git", ["-C", root, "hash-object", "-w", "--stdin"], {
+    input: JSON.stringify({
+      name: "openclaw",
+      version: "2026.11.12",
+      openclaw: { schemaVersions: { state: 7 } },
+    }),
+    encoding: "utf8",
+  }).trim();
+  const tree = execFileSync("git", ["-C", root, "mktree"], {
+    input: `100644 blob ${blob}\tpackage.json\n`,
+    encoding: "utf8",
+  }).trim();
+  const source = git("commit-tree", tree, "-m", "candidate");
+  const receipt = prepareFirstHopGit(
+    root,
+    source,
+    "2026.12.1-beta.2",
+    path.join(root, "fixture.index"),
+  );
+  expect(git("rev-parse", `${receipt.candidate}^`)).toBe(source);
+  expect(git("diff", "--name-only", source, receipt.candidate)).toBe("package.json");
+  expect(JSON.parse(git("show", `${receipt.candidate}:package.json`))).toEqual({
+    name: "openclaw",
+    version: "2026.12.2-first-hop.0",
+    openclaw: { schemaVersions: { state: 7 } },
+  });
+  expect(firstHopCandidateVersion("2026.12.3", "2026.12.1-beta.2")).toBe("2026.12.3");
+});
 
 it("accepts applied content while schema publication is deferred", () => {
   const root = tempDirs.make("openclaw-external-transition-");

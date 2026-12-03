@@ -58,6 +58,9 @@ pnpm release:check
 pnpm test:install:smoke
 ```
 
+For declaration build errors, use the package producer’s
+`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build:package`.
+
 Use existing equivalent exact-SHA release evidence; do not repeat successful
 checks solely because this list mentions them. Source CI, including `pnpm check`,
 `pnpm check:test-types`, and cross-OS outcomes, must pass when selected for npm/ClawHub validation.

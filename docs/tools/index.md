@@ -115,6 +115,9 @@ even when the old and new text would compare equal after fuzzy normalization.
 Identical replacement requests and edits that produce unchanged content still
 report no changes.
 
+When a local file is missing, `read` can suggest up to three nearby filenames.
+It skips suggestions when the parent directory contains more than 1,024 entries.
+
 <Note>
 Code Mode and Tool Search are experimental OpenClaw agent surfaces. Codex
 harness runs use Codex-native code mode, native tool search, deferred dynamic

@@ -179,19 +179,26 @@ it("preserves live executable links when another process observation disappears"
 describe.skipIf(process.platform !== "linux")(
   "Codex native-hook pressure real Gateway proof",
   () => {
+    let bundledCodexLauncher: string;
+    let expectedCodexVersion: string;
     let sandboxSkipReason: string | undefined;
     beforeAll(async () => {
+      const require = createRequire(path.join(REPO_ROOT, "extensions/codex/package.json"));
+      bundledCodexLauncher = require.resolve("@openai/codex/bin/codex.js");
+      expectedCodexVersion = (
+        await execFileAsync(process.execPath, [bundledCodexLauncher, "--version"], {
+          timeout: 10_000,
+        })
+      ).stdout.trim();
       try {
         const cwd = tempDirs.make("openclaw-codex-sandbox-probe-");
         const codexHome = path.join(cwd, "codex-home");
         await fs.mkdir(codexHome);
-        const require = createRequire(path.join(REPO_ROOT, "extensions/codex/package.json"));
-        const launcher = require.resolve("@openai/codex/bin/codex.js");
         // Exercise Codex's workspace-write sandbox, including Bubblewrap's loopback setup.
         const result = spawnSync(
           process.execPath,
           [
-            launcher,
+            bundledCodexLauncher,
             "sandbox",
             "-c",
             'sandbox_mode="workspace-write"',
@@ -237,10 +244,6 @@ describe.skipIf(process.platform !== "linux")(
           context.skip(sandboxSkipReason);
         }
         expect(process.platform).toBe("linux");
-        const codexManifest = JSON.parse(
-          await fs.readFile(path.join(REPO_ROOT, "extensions/codex/package.json"), "utf8"),
-        ) as { dependencies: { "@openai/codex": string } };
-        const expectedCodexVersion = `codex-cli ${codexManifest.dependencies["@openai/codex"]}`;
         const root = tempDirs.make("openclaw-native-hook-pressure-");
         const pluginDir = path.join(root, "plugin");
         await fs.mkdir(pluginDir);
@@ -443,7 +446,10 @@ export default {
                 ...plugins.entries,
                 codex: {
                   enabled: true,
-                  config: { appServer: { sandbox: "workspace-write" } },
+                  // Test bundled Codex even when the runner has a newer Codex on PATH.
+                  config: {
+                    appServer: { command: bundledCodexLauncher, sandbox: "workspace-write" },
+                  },
                 },
                 [PLUGIN_ID]: { enabled: true },
               };

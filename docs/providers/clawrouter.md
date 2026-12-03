@@ -478,7 +478,7 @@ different key or silently replacing the configured search provider.
 ## Image generation
 
 The bundled plugin also registers ClawRouter with the native image runtime,
-`image_generate` tool, and `openclaw infer image generate` CLI. Text-only requests
+`image_generate` tool, and `openclaw infer image generate` CLI. OpenAI text-only requests
 use `/v1/images/generations`; requests with reference images use the JSON
 `/v1/images/edits` route without changing the selected model. The ClawRouter
 deployment must support the requested route. Masks, variations, and streaming
@@ -521,6 +521,65 @@ downloads and private-network checks. Cancellation and the request deadline
 cover catalog lookup, generation, and result downloads. Prompt, image-count, and
 explicit size bounds come from that model’s current catalog generation limits;
 unknown limits do not authorize generation.
+
+### Native Google images
+
+The exact `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
+identities require a fresh, same-key catalog offer from `google-gemini` with
+`image.generate`, request `google.image_generate` and response `google.image`.
+Native offers call `/v1/native/google-gemini/v1beta/models/{upstream}:generateContent`.
+Manifest offers call the advertised `image_generate` endpoint with
+`{ body, pathParams: { model: selectedUpstream } }`. No generic Chat route or
+unqualified Interactions operation substitutes for this contract.
+
+The actual image runtime shares Google's native request and image decoder with
+the direct provider. It accepts a prompt and at most five inline PNG/JPEG/WebP
+references, the frozen aspect ratios, and `1K`/`2K`/`4K` geometry.
+One call performs one generation; a four-image output bound is not a request for
+four images. Count overrides above one, HEIC/HEIF, provider-specific options,
+file references and remote assets are not supported by this qualified wrapper.
+
+Request and response JSON are each bounded to 8 MiB. Complete STOP output,
+explicit supported MIME types and valid image siblings are required; up to four
+outputs share a 4 MiB decoded limit. Cancellation remains active through EOF.
+The client neither follows generation redirects nor repeats a paid POST.
+Only the selected ClawRouter key is sent; native Google credentials and
+credential-header overrides are rejected.
+
+Catalog eligibility is required for every request; stale, foreign, revoked or
+unsupported offers fail before generation. Missing pricing stays unknown.
+ClawRouter's upstream-dollar hard-budget guard and explicit policy-fixed billing
+remain distinct. Client support does not activate the source-owned declaration
+or certify Worker integration; those require the matching runtime and snapshot.
+
+### Native MiniMax H3 images
+
+The exact `minimax/MiniMax-H3-Image` and `minimax/MiniMax-H3-Image-Highspeed`
+identities require a fresh, same-key catalog offer from `minimax` with
+`image.generate`, response `minimax.h3_images`, and a matching POST route:
+
+- Generation uses `images_generations` at `/v1/images/generations` with request
+  `minimax.h3_images_generations` (native
+  `/v1/native/minimax/v1/images/generations` or manifest
+  `/v1/proxy/minimax/images_generations` with `{ body }`).
+- Editing uses `images_edits` at `/v1/images/edits` with request
+  `minimax.h3_images_edits` (native `/v1/native/minimax/v1/images/edits` or
+  manifest `/v1/proxy/minimax/images_edits` with `{ body }`).
+
+Generation and editing are advertised independently from the live catalog; a
+generation offer does not enable editing. Requests support 1 to 10 images,
+`png`/`jpeg`/`webp` output formats, `1K`/`2K`/`4K` resolution (`area`),
+bounded `X:Y` aspect ratios (1..300, up to 3:1), or explicit `WxH` sizes
+(655,360 to 20,000,000 pixels, up to 3:1, mutually exclusive with aspect ratio
+and resolution). Editing accepts up to 16 inline PNG, JPEG, or WebP references
+(4 MiB decoded each, 8 MiB total edit JSON) and defaults to a 610 s timeout for
+high-resolution renders.
+
+Only inline `b64_json` image responses are accepted; remote result `url`
+entries, redirects, non-200 responses, and non-zero `base_resp.status_code`
+values fail closed without retrying. Only the selected ClawRouter key is used;
+upstream `MINIMAX_API_KEY` or `minimax-portal` credentials and credential-header
+overrides are never used.
 
 ## Native Gradium speech
 

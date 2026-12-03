@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 /** Exercise candidate recovery only after the intact published updater has settled. */
 export async function provePublishedDriverScopedRestore({
-  packageRoot,
+  servingRoot,
   state,
   env,
   artifacts,
@@ -13,7 +13,7 @@ export async function provePublishedDriverScopedRestore({
   writeJson,
 }) {
   const candidateAgentSchemaVersion = JSON.parse(
-    fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"),
+    fs.readFileSync(path.join(servingRoot, "package.json"), "utf8"),
   ).openclaw.schemaVersions.agent;
   assert(
     Number.isSafeInteger(candidateAgentSchemaVersion) && candidateAgentSchemaVersion > 26,

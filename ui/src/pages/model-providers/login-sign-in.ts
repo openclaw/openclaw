@@ -1,6 +1,10 @@
-import type { ModelAuthStatusResult } from "../../api/types.ts";
+import type { ModelAuthStatusProfile, ModelAuthStatusResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
+import {
+  canonicalModelAuthProviderId,
+  listEffectiveModelAuthProviders,
+  loadModelAuthStatus,
+} from "../../lib/model-auth.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import {
   clearFirstRunActivationReceipt,
@@ -46,7 +50,6 @@ export function createLoginSignIn(
     loginProviders: (
       providers: undefined,
       authStatus: ModelAuthStatusResult | null,
-      allowSetup: boolean,
     ) => Array<{ choices: LoginChoice[] }>;
   },
 ) {
@@ -62,11 +65,46 @@ export function createLoginSignIn(
   let record: FirstRunActivationReceipt | null = null;
   let restoring = false;
   let resumeAdmission: object | undefined;
+  // Auth status when the running sign-in started, or when this page reopened it.
+  let startStatus: ModelAuthStatusResult | null | undefined;
 
   const receiptContext = ({ context, agentId }: LoginScope) => ({
     gateway: context.gateway,
     agentSelection: { state: { selectedId: agentId } },
   });
+
+  /**
+   * The provider's saved accounts, whatever its health: the provider rolls up to its worst
+   * account, so one expired account must not hide the others.
+   */
+  function savedProfiles(status: ModelAuthStatusResult | null | undefined) {
+    return status?.providers
+      ? listEffectiveModelAuthProviders(status.providers).find(
+          (provider) => provider.provider === authProviderId,
+        )?.profiles
+      : undefined;
+  }
+
+  const usable = (profile: ModelAuthStatusProfile) =>
+    profile.status !== "missing" && profile.status !== "expired";
+
+  /**
+   * Projections such as remaining time change on every read, so only the account, its expiry
+   * and whether it is usable tell a new or renewed sign-in from the account it started with.
+   */
+  const accountKey = (profile: ModelAuthStatusProfile) =>
+    JSON.stringify([profile.profileId, profile.expiry?.at, usable(profile)]);
+
+  /** The usable account this sign-in added or renewed between two auth statuses. */
+  function signedInProfile(
+    before: ModelAuthStatusResult,
+    after: ModelAuthStatusResult | null | undefined,
+  ): ModelAuthStatusProfile | undefined {
+    const started = new Set(savedProfiles(before)?.map(accountKey));
+    return savedProfiles(after)?.find(
+      (profile) => usable(profile) && !started.has(accountKey(profile)),
+    );
+  }
 
   function own(scope: LoginScope): void {
     owner = {
@@ -85,9 +123,6 @@ export function createLoginSignIn(
 
   function adopt(selected: LoginChoice, allowSetup: boolean): void {
     const kind = selected.kind;
-    if (kind === "setup-secret") {
-      return;
-    }
     authProviderId = canonicalModelAuthProviderId(selected.authProvider);
     authProviderLabel = kind === "secret" ? undefined : selected.groupLabel;
     // Browser and device sign-ins can select a model; a pasted secret only saves. A
@@ -115,6 +150,7 @@ export function createLoginSignIn(
     }
     const scope = page.getScope();
     own(scope);
+    startStatus = scope.authStatus;
     record = persistFirstRunActivationReceipt(receiptContext(scope), {
       kind: intent.kind,
       wizard: { ...intent.wizard, selectModel: lastSignIn?.selectModel },
@@ -235,13 +271,16 @@ export function createLoginSignIn(
     }
     const allowSetup = recovery.selectModel ?? host.allowSetup();
     const selected = host
-      .loginProviders(undefined, authStatus, allowSetup)
+      .loginProviders(undefined, authStatus)
       .flatMap((group) => group.choices)
       .find((choice) => choice.id === recovery.authChoice);
     if (selected) {
       adopt(selected, allowSetup);
     }
     own(scope);
+    // A sign-in finished before this read is already in it, so it shows no account; one
+    // finished after it does.
+    startStatus = authStatus;
     record = receipt;
     runner.restore(recovery, observe(receipt), "models.authLogin", {
       label: selected?.label,
@@ -272,6 +311,12 @@ export function createLoginSignIn(
     get authProviderLabel() {
       return authProviderLabel;
     },
+    /** The email of the account this sign-in added or renewed, once the page's status shows it. */
+    get signedInEmail(): string | undefined {
+      return startStatus
+        ? signedInProfile(startStatus, page.getScope().authStatus)?.email
+        : undefined;
+    },
     /** A running sign-in its owner can still resume survives a connection or agent change. */
     get active(): boolean {
       return owner !== undefined && runner.hasAdmittedSession;
@@ -281,6 +326,7 @@ export function createLoginSignIn(
       mode = "auth";
       authProviderId = undefined;
       authProviderLabel = undefined;
+      startStatus = undefined;
     },
   };
 }

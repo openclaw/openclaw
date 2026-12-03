@@ -12,6 +12,7 @@ import { safeJsonStringify } from "../utils/safe-json.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import {
   TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES,
+  TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS,
   TRAJECTORY_RUNTIME_EVENT_MAX_BYTES,
 } from "./paths.js";
 import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
@@ -33,7 +34,6 @@ type TrajectoryRuntimeInit = {
   workspaceDir?: string;
 };
 
-const TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS = 65_536;
 const TRAJECTORY_RUNTIME_DATA_ARRAY_MAX_ITEMS = 64;
 const TRAJECTORY_RUNTIME_DATA_OBJECT_MAX_KEYS = 64;
 const TRAJECTORY_RUNTIME_DATA_MAX_DEPTH = 6;

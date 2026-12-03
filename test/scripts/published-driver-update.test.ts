@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { connect } from "node:net";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   publishedDriverFixtureVersion,
+  verifyPublishedDriverUpdate,
   withPublishedDriverUpdate,
 } from "../../scripts/e2e/lib/upgrade-survivor/published-driver-update.mjs";
 import { resolveExtendedStablePackage } from "../../src/infra/update-check.js";
@@ -11,6 +12,55 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("verifies the finished release run and resolves the serving tree rather than the npm frontend", () => {
+  const state = dirs.make("published-driver-resident-");
+  const packageRoot = path.join(state, "npm", "openclaw");
+  const prefix = path.join(state, "git-install");
+  const release = path.join(prefix, "releases", "candidate", "openclaw");
+  mkdirSync(packageRoot, { recursive: true });
+  mkdirSync(release, { recursive: true });
+  symlinkSync(path.relative(prefix, release), path.join(prefix, "openclaw"), "dir");
+  const version = "2026.12.2";
+  const result = {
+    runId: "release-run",
+    phase: "finished",
+    status: "succeeded",
+    after: { version, buildId: "candidate-build" },
+    verification: {
+      booted: true,
+      serviceRunning: true,
+      coreReady: true,
+      versionMatch: true,
+      runningVersion: version,
+      runningBuildId: "candidate-build",
+    },
+  };
+  const verify = (recorded = result, cliResult = result) =>
+    verifyPublishedDriverUpdate({ result: cliResult, recorded, version, packageRoot, state });
+
+  expect(verify()).toBe(realpathSync(release));
+  expect(() => verify({ ...result, runId: "stale-run" })).toThrow("different update run");
+  expect(() =>
+    verify({ ...result, verification: { ...result.verification, runningBuildId: "old-build" } }),
+  ).toThrow("serving build");
+  expect(() => verify(result, { ...result, phase: "activating", status: "running" })).toThrow();
+});
+
+it("keeps legacy in-place updates on the original install, including linked roots", () => {
+  const state = dirs.make("published-driver-legacy-");
+  const release = path.join(state, "linked-release");
+  const packageRoot = path.join(state, "npm-package");
+  mkdirSync(release);
+  symlinkSync(release, packageRoot, "dir");
+  const version = "2026.10.33";
+  const recorded = { runId: "legacy-run", phase: "finished", status: "succeeded" };
+  const result = { status: "ok", run: recorded, after: { version } };
+
+  expect(verifyPublishedDriverUpdate({ result, recorded, version, packageRoot, state })).toBe(
+    realpathSync(release),
+  );
+});
 
 it.each([
   ["2026.10.33", "2026.9.37", "2026.10.33"],

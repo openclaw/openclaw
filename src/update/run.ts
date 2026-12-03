@@ -12,7 +12,6 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
-import { resolveStateDir } from "../config/paths.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
@@ -38,15 +37,14 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { formatUpdatePluginRetryLine } from "../shared/update-plugin-retry-line.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import { checkRelease } from "./check-release.js";
-import { stageReleaseService } from "./convert-service.js";
 import {
   checkUpdateInstallationSlot,
   detectUpdateInstall,
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
-import { writeLauncher } from "./launcher.js";
 import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -65,7 +63,6 @@ import {
   publishStaging,
   readTrial,
   resolvePrefix,
-  switchLink,
 } from "./store.js";
 import { gitTargetSupportsReleaseUpdates, resolveTarget } from "./target.js";
 
@@ -310,7 +307,7 @@ export async function prepareUpdate(params: {
         } catch {
           return await fail(
             "package-not-writable",
-            `The global package at ${runningRoot} is not writable. Update it as its owning user.`,
+            `The global package at ${runningRoot} is not writable. Run the update as the user that owns it, or, if OpenClaw runs as a system service, run: sudo openclaw update`,
           );
         }
       }
@@ -326,7 +323,6 @@ export async function prepareUpdate(params: {
         target,
         runningRoot,
         prefix,
-        stateDir: resolveStateDir(env),
         node,
         env,
       });
@@ -457,40 +453,23 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const launcher = await writeLauncher(prefix);
       // Preserve the selected runtime even when a newer linked worktree invoked this update.
-      // Only a first conversion needs to attach the running tree to the launcher.
-      const slot = path.join(prefix, "openclaw");
-      let previous: string;
-      if (serving.selection) {
-        previous = serving.selection.capture.target;
-      } else {
-        const served = await fs.realpath(slot).catch(() => null);
-        if (served !== runningRoot) {
-          await switchLink(path.relative(prefix, runningRoot), prefix);
-        }
-        previous = await fs.readlink(slot);
+      const warnings: string[] = [];
+      const { launcher, previous } = await attachLauncher({
+        prefix,
+        runningRoot,
+        selected: serving.selection?.capture.target,
+        convertService: install.kind === "package",
+        env,
+        warn: (message) => warnings.push(message),
+      });
+      if (warnings.length > 0) {
+        await recordUpdateRunStepAsync(
+          params.runId,
+          { step: "service-definition", status: "completed", detail: warnings.join("\n") },
+          { env },
+        );
       }
-      if (
-        install.kind === "package" &&
-        !runningRoot.startsWith(path.join(prefix, "releases") + path.sep)
-      ) {
-        const warnings: string[] = [];
-        await stageReleaseService({
-          runningRoot,
-          launcher,
-          env,
-          warn: (message) => warnings.push(message),
-        });
-        if (warnings.length > 0) {
-          await recordUpdateRunStepAsync(
-            params.runId,
-            { step: "service-definition", status: "completed", detail: warnings.join("\n") },
-            { env },
-          );
-        }
-      }
-      await markForwarding(runningRoot, launcher, prefix);
       // Older releases lack post-ready maintenance, but a lower semver can still have
       // newer schemas. Never let that candidate migrate live state before the trial.
       if ((compareSemverStrings(serving.version, prepared.version) ?? 0) > 0) {
@@ -589,29 +568,12 @@ export async function prepareUpdate(params: {
   }
 }
 
-/**
- * Leaves the marker `release-launcher-forward.mjs` reads, so entry points written for the
- * running tree (service definitions, PATH shims) start the launcher. Never inside a release.
- */
-export async function markForwarding(runningRoot: string, launcher: string, prefix: string) {
-  if (runningRoot.startsWith(path.join(prefix, "releases") + path.sep)) {
-    return;
-  }
-  // A main working tree keeps the marker inside `.git`; a linked worktree's `.git` is a file,
-  // so it and package trees use the root-level marker the forwarder also reads.
-  const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
-  const marker = gitDir?.isDirectory()
-    ? path.join(runningRoot, ".git", "openclaw-launcher")
-    : path.join(runningRoot, ".openclaw-launcher");
-  await fs.writeFile(marker, `${launcher}\n`);
-}
-
 function npmBesideNode(node: string): string {
   return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
 /** The new code judges itself, at the path it will serve from. */
-async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.ProcessEnv) {
+export async function runCheckRelease(releaseRoot: string, node: string, env: NodeJS.ProcessEnv) {
   const result = await runReleaseCommand(
     releaseRoot,
     node,

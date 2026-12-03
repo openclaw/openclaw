@@ -775,7 +775,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       return;
     }
     const descriptor = resolveTuiCommandDescriptor(name);
-    if (sessionTransition.active && !["exit", "stop", "abort"].includes(descriptor?.name ?? "")) {
+    const commandName = descriptor?.name ?? "";
+    const followupDraft = commandName === "followup" && args;
+    if (
+      sessionTransition.active &&
+      !followupDraft &&
+      !["exit", "stop", "abort"].includes(commandName)
+    ) {
       chatLog.addSystem(
         `session change in progress; wait for /${sessionTransition.active} to finish`,
       );

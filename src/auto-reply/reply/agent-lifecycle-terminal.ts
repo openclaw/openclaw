@@ -5,7 +5,12 @@ import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
-import { getFailoverErrorCode, readAuthRouteUserMessage } from "../../agents/failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  getFailoverErrorCode,
+  isFailoverError,
+  readAuthRouteUserMessage,
+} from "../../agents/failover/error.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
@@ -169,7 +174,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.error =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??
-        renderFailoverCodeUserCopy(getFailoverErrorCode(terminalValue)) ??
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(terminalValue),
+          isFailoverError(terminalValue) ? terminalValue.reason : undefined,
+        ) ??
         (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
         formatErrorMessage(terminalValue);
       if (oauthFailure?.summary) {
@@ -189,6 +197,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ) {
         // The saved sign-in needs a new login; clients offer their sign-in action for it.
         data.errorObservation = { provider: terminalValue.provider, failoverReason: "auth" };
+      } else if (
+        isFailoverError(terminalValue) &&
+        terminalValue.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+        terminalValue.provider
+      ) {
+        // A cooldown refusal names its stored cause, as the provider's own refusal did.
+        data.errorObservation = {
+          provider: terminalValue.provider,
+          failoverReason: terminalValue.reason,
+        };
       } else if (terminalValue instanceof AgentHarnessModelRequestPolicyError) {
         data.errorObservation = {
           ...(isRecord(data.errorObservation) ? data.errorObservation : {}),

@@ -117,6 +117,68 @@ it("adopts a legacy automation account during boot without Doctor", async () => 
   );
 });
 
+it("recovers only proven cron tool authority on a current-schema boot", async () => {
+  await withOpenClawTestState({ label: "boot-cron-authority" }, async (state) => {
+    await state.writeConfig({});
+    const storePath = state.statePath("cron", "jobs.json");
+    const job = {
+      id: "encoded-account",
+      name: "Legacy automation",
+      enabled: false,
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      schedule: { kind: "every", everyMs: 60_000, anchorMs: 1 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Synthetic work", toolsAllow: ["write"] },
+      delivery: { mode: "none" },
+      owner: { agentId: "main", sessionKey: "agent:main:discord:personal:direct:user-1" },
+      state: { lastRunAtMs: 123, lastRunStatus: "ok" },
+    } satisfies import("../cron/types.js").CronJob;
+    await saveCronJobsStore(storePath, {
+      version: 1,
+      jobs: [job, { ...job, id: "mismatched-agent", owner: { ...job.owner, agentId: "other" } }],
+    });
+    const { jobs: before } = await loadCronJobsStore(storePath);
+    await closeOpenClawStateDatabaseAsync();
+    const prefix = resolvePrefix(state.env);
+    const target = path.join(prefix, "releases", "candidate", "openclaw");
+    fs.mkdirSync(target, { recursive: true });
+    const pending = await createTrialPending(
+      { runId: "cron-authority", target, previous: state.stateDir, version: "synthetic" },
+      prefix,
+    );
+    await writeTrial({ ...pending, phase: "trial" }, prefix);
+    await upgradeStateOnGatewayStart(state.env, () => true);
+    const { jobs: after } = await loadCronJobsStore(storePath);
+    expect(after).toEqual([
+      {
+        ...before[0],
+        owner: { ...job.owner, accountId: "personal" },
+        scheduledToolPolicy: expect.objectContaining({ ownerAccountId: "personal" }),
+      },
+      before[1],
+    ]);
+    await closeOpenClawStateDatabaseAsync();
+    const live = state.statePath("state", "openclaw.sqlite");
+    const preimage = `${live}.pre-${resolveRuntimeServiceBuildId() ?? VERSION}`;
+    const manifestPath = path.join(path.dirname(target), ".restore");
+    const manifest = fs.readFileSync(manifestPath, "utf8");
+    expect(JSON.parse(manifest)).toMatchObject({
+      files: expect.arrayContaining([{ live, preimage }]),
+    });
+    {
+      using database = new DatabaseSync(preimage, { readOnly: true });
+      expect(
+        database.prepare("SELECT job_json FROM cron_jobs WHERE job_id = ?").get(job.id),
+      ).toEqual({ job_json: expect.not.stringContaining("scheduledToolPolicy") });
+    }
+    await upgradeStateOnGatewayStart(state.env, () => true);
+    expect((await loadCronJobsStore(storePath)).jobs).toEqual(after);
+    expect(fs.readFileSync(manifestPath, "utf8")).toBe(manifest);
+  });
+});
+
 describe("startup retained deletion", () => {
   it.each([
     { cleanupCompleted: true, upgradeShared: false },

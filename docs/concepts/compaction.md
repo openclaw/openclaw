@@ -240,10 +240,11 @@ schemas, pending input, and output reserve when choosing the retained tail.
 It may retain fewer recent messages so the summary and conversation fit together.
 Choosing a larger summarization model does not increase the foreground model's
 context window. The reserve is a preferred target, not a provider token limit.
-When the fixed prompt or pending input consumes that target, OpenClaw can still reclaim older
-history while preserving the unprocessed request. Such a replacement must
-strictly reduce history; unchanged or larger results are rejected. Otherwise,
-automatic compaction requires the complete replacement to fit the estimated target.
+When fixed instructions, tools, or pending input use up the preferred headroom,
+recovery can spend the output reserve. It must shrink the history and fit the
+summary, retained messages, and pending input beside the fixed prompt in the
+estimated input window. Recovery preserves the pending user message and keeps
+each tool call with its result.
 Early required preflight runs before those request facts are available and still
 uses history-based sizing; it does not guarantee this preferred headroom.
 

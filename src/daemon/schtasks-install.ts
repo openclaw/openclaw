@@ -52,6 +52,7 @@ import {
   isStartupEntryInstalled,
   launchFallbackTaskScript,
   removeStartupEntries,
+  resolveControllableFallbackRuntime,
   resolveFallbackRuntime,
   waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
@@ -60,7 +61,6 @@ import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { buildScheduledTaskXml, writeTaskXmlTempFile } from "./schtasks-xml.js";
 import { preserveServicePolicyXml } from "./service-policy-xml.js";
 import { resolveTaskUser } from "./service-process-env.js";
-import { publishServiceFile } from "./service-stage.js";
 import type {
   GatewayServiceEnv,
   GatewayServiceInstallArgs,
@@ -398,7 +398,7 @@ export async function installScheduledTask(
       if (create.code !== 0 && !updating) {
         const detail = create.stderr || create.stdout;
         if (shouldFallbackToStartupEntry({ code: create.code, detail })) {
-          if (isUpdateOwnedGatewayServiceCommand() || definitionTransaction) {
+          if (isUpdateOwnedGatewayServiceCommand() || definitionTransaction || !recovery) {
             throw new Error(
               "UPDATE_NATIVE_AUTHORITY: update-owned native commands require Task Scheduler; startup fallback is unsupported.",
             );
@@ -418,16 +418,35 @@ export async function installScheduledTask(
                 scriptPath,
               });
           assertGatewayServiceUpdateCurrent();
-          await publishServiceFile({
-            filePath: startupEntryPath,
+          await recovery.publishStartupEntry({
+            path: startupEntryPath,
             contents: encodeWindowsLauncherScript({
               format: useHiddenLauncher ? "vbs" : "cmd",
               content: launcher,
             }),
-            mode: 0o600,
           });
+          // Reinstalling a login item replaces its supervisor, not just its serving child.
+          // Match the old command: the launcher on disk already names the new port.
+          const previous =
+            startupEntryInstalled && registration && !registration.registered
+              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+              : null;
+          if (previous?.pid) {
+            await registration?.assertCurrent();
+            await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
+          }
+          try {
+            await launchFallbackTaskScript(activationEnv);
+          } catch (error) {
+            if (!previous) {
+              // A newly published login item still needs its staged launcher.
+              registration?.retainRecovery();
+            } else if (previous.pid && installedCommand) {
+              await launchFallbackTaskScript(fallbackEnv, installedCommand);
+            }
+            throw error;
+          }
           registration?.retainRecovery();
-          await launchFallbackTaskScript(activationEnv);
           writeFormattedLines(stdout, [
             { label: "Installed Windows login item", value: startupEntryPath },
             { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },

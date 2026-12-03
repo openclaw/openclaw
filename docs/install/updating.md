@@ -38,6 +38,12 @@ schema steps in place, then confirms readiness. It does not migrate a private
 state tree, run a Doctor chain, rebuild databases generically, or swap database
 files to publish the upgrade.
 
+On Linux, if the loaded Gateway unit’s `ExecStart` points directly to an installed
+release instead of the resident launcher, the update refuses before it builds or
+stages anything. Restore the launcher path shown in the error in the unit or its
+`ExecStart` drop-in, reload the same systemd manager, then retry. OpenClaw leaves
+your unit and drop-ins unchanged.
+
 Outside an update trial, startup's ACP metadata scan skips agents whose stores
 are already refused. The affected agent remains unavailable, with its name and
 repair command in the agent list and `openclaw status --all`; healthy agents
@@ -325,7 +331,8 @@ already-started recovery's retained code until that recovery finishes.
 `discoverDatabases` is the state transaction inventory. Boot uses that inventory
 to plan pending canonical schema steps and their derived minimum reader floors
 before mutating live databases. A schema-version increase alone does not require
-a preimage: compatible steps run in place without one.
+a preimage: compatible steps run in place without one. Update preflight requires
+1.4 GB free on the installation filesystem, not space for a full copy of state.
 
 Shipped copy-based releases can leave a durable `.upgrade-*/plan.json` after an
 interrupted publication. Boot first settles that existing intent under exclusive
@@ -383,6 +390,12 @@ config writer retires legacy heartbeat state through its existing Doctor owner
 before removing that config. These imports are not a copied-state Doctor process.
 Direct upgrades from 2026.7.x
 retain their session history.
+
+On startup with a current state schema, the existing Doctor cron repair can
+recover scheduled tool authority in the selected cron store when the persisted
+creator identity proves the account. It does not add tool permissions or select
+a cron partition. A launcher trial records the shared database preimage before
+this repair changes any job.
 
 The selected target owns its prepared release directory and `.restore` record,
 so a retry from an older preparer cannot reuse another release's receipt.
@@ -1893,9 +1906,9 @@ openclaw update
 ### Host prerequisites
 
 Before preparing a release, the updater checks that Node satisfies the target's
-requirements, required tools are available (Git and pnpm for source builds, npm
-for packages), and the install and state filesystems have room for the release
-and any required raised-floor preimages. Refusals name what to install or free.
+requirements, required tools are available (Git for source builds, npm for
+packages), and the installation filesystem has at least 1.4 GB free.
+Refusals name what to install or free.
 
 On macOS, if the updater selects `/usr/bin/git` and there is no active
 developer directory, run `xcode-select --install` to install the Command Line

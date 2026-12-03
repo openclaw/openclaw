@@ -4621,6 +4621,7 @@
     "native.apple.e00ba94979473403": "Modifier",
     "native.apple.e018ebb26dbe4fc5": "Gateway en ligne",
     "native.apple.e04d9251a64e2283": "Résultat de la création de la conversation enfant inconnu",
+    "native.apple.e04e35b94288da2c": "OpenClaw n’a pas pu mettre à jour sa Gateway",
     "native.apple.e051fdadf264e938": "OpenClaw n’a pas pu lire le certificat du Gateway pour %@.",
     "native.apple.e0521e70c34d32b2": "macOS · cet appareil",
     "native.apple.e06933dfffd86644": "La mise à jour du Gateway intégré n’a pas pu être menée à terme.",
