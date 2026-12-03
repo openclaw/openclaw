@@ -777,6 +777,36 @@ private func withLastGatewaySnapshot(_ body: () -> Void) async {
         }
     }
 
+    @Test @MainActor func `tailscale sign-in choice keeps old rows unchanged and survives reconnect updates`() async {
+        await withLastGatewaySnapshot {
+            applyKeychain([gatewayRegistryKeychainEntry: nil, lastGatewayKeychainEntry: nil])
+            let entry = GatewaySettingsStore.GatewayRegistryEntry(
+                stableID: "manual|gateway.tail1.ts.net|443",
+                kind: .manual,
+                name: "Serve",
+                host: "gateway.tail1.ts.net",
+                port: 443,
+                useTLS: true,
+                lastConnectedAtMs: nil)
+            #expect(GatewaySettingsStore.upsertGatewayRegistryEntry(entry, activate: true))
+            let offJSON = GenericPasswordKeychainStore.loadString(
+                service: gatewayService,
+                account: "gateway-registry")
+            // Off is the absent key: the row older apps write and read.
+            #expect(offJSON?.contains("personalTailscaleAuthentication") == false)
+            #expect(!GatewaySettingsStore.usesPersonalTailscaleAuthentication(stableID: entry.stableID))
+
+            #expect(GatewaySettingsStore.savePersonalTailscaleAuthentication(stableID: entry.stableID, enabled: true))
+            // Connection updates supply a fresh entry that does not carry the user's choice.
+            #expect(GatewaySettingsStore.upsertGatewayRegistryEntry(entry, activate: true))
+            #expect(GatewaySettingsStore.usesPersonalTailscaleAuthentication(stableID: entry.stableID))
+
+            #expect(GatewaySettingsStore.savePersonalTailscaleAuthentication(stableID: entry.stableID, enabled: false))
+            #expect(GenericPasswordKeychainStore
+                .loadString(service: gatewayService, account: "gateway-registry") == offJSON)
+        }
+    }
+
     @Test @MainActor func `a reported name upgrades an untouched address but reconnect cannot undo a rename`() async {
         await withLastGatewaySnapshot {
             applyKeychain([gatewayRegistryKeychainEntry: nil, lastGatewayKeychainEntry: nil])

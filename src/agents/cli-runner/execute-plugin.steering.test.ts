@@ -400,7 +400,7 @@ it("steers configured, session and explicit inputs through current authority int
       operation.abortByUser();
       await settled;
       operation.complete();
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
       await prepared?.cleanup?.();
     }
   });

@@ -106,6 +106,8 @@ export type ProviderFailoverErrorContext = {
   errorMessage: string;
   status?: number;
   code?: string;
+  /** Direct error envelope code on the primary message. Never from body details. */
+  responseErrorCode?: string;
   errorType?: string;
 };
 

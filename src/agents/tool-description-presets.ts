@@ -45,7 +45,7 @@ type SessionVisibilityScope = "self" | "tree" | "agent" | "all";
 
 // Single source for model-facing session-visibility scope wording; every tool
 // description or warning that explains visibility renders through this so the
-// prose cannot drift from the session-visibility checker (openclaw#114797).
+// prose cannot drift from the session-visibility checker.
 const SESSION_VISIBILITY_SCOPE_COPY = {
   self: "current session only",
   tree: "current session + own spawn subtree; the main session sees all sessions of its agent",

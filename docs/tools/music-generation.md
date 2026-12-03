@@ -97,8 +97,9 @@ Generate a cinematic piano track with soft strings and no vocals.
 Generate an energetic chiptune loop about launching a rocket at sunrise.
 ```
 
-Use `action: "list"` to inspect available providers/models, and
-`action: "status"` to inspect the active session-backed music task:
+Use `action: "list"` to inspect available providers/models (examples, not the
+provider's full catalog), and `action: "status"` to inspect the active
+session-backed music task:
 
 ```text
 /tool music_generate action=list
@@ -130,8 +131,9 @@ fal also exposes `fal-ai/ace-step/prompt-to-audio` (wav, no lyrics, no
 instrumental toggle) and `fal-ai/stable-audio-25/text-to-audio` (wav,
 prompt-only) alongside its default MiniMax-backed model. Google's default
 `lyria-3-clip-preview` outputs mp3 only; `lyria-3-pro-preview` also supports
-wav. MiniMax also exposes `music-2.6-free`, `music-cover`, and
-`music-cover-free`. OpenRouter also exposes `google/lyria-3-clip-preview`.
+wav. MiniMax also exposes `music-2.6-free`, `music-3.0`, `music-3.0-free`,
+`music-cover`, and `music-cover-free`. OpenRouter also exposes
+`google/lyria-3-clip-preview`.
 
 ### Capability matrix
 
@@ -295,7 +297,8 @@ OpenClaw does not append auto-detected providers.
     Uses the batch `music_generation` endpoint. Supports prompt, optional
     lyrics, instrumental mode, and mp3 output through either `minimax`
     API-key auth or `minimax-portal` OAuth. Also exposes `music-2.6-free`,
-    `music-cover`, and `music-cover-free` models.
+    `music-3.0`, `music-3.0-free`, `music-cover`, and `music-cover-free`
+    models.
   </Accordion>
   <Accordion title="OpenRouter">
     Uses OpenRouter chat completions audio output with streaming enabled. The

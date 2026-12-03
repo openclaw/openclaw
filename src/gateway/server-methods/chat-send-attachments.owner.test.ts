@@ -60,7 +60,14 @@ async function createUpload(
 ) {
   await state.writeConfig(cfg);
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-  const setup = await prepareAndAdmitChatSend({ client: null, context, respond, params });
+  const setup = await prepareAndAdmitChatSend({
+    client: null,
+    context,
+    respond,
+    params,
+    req: { type: "req", id: "upload", method: "chat.send" },
+    isWebchatConnect: () => false,
+  });
   assert(setup, "chat admission failed");
   const { admission } = setup;
   let prepared: Awaited<ReturnType<typeof prepareChatSendAttachments>> | undefined;
@@ -277,7 +284,7 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
           return pendingStore;
         });
       const controller = new AbortController();
-      const reason = createAgentRunDirectAbortError();
+      const reason = createAgentRunDirectAbortError("rpc");
       const pending = stage(controller.signal);
       try {
         await withinTest(
@@ -431,12 +438,13 @@ it.for(["signal", "rpc"] as const)(
       if (interruption === "rpc") {
         expect(
           abortChatRunById(createChatAbortOps(context), {
+            diagnosticReason: "rpc",
             runId,
             stopReason: "rpc",
           }),
         ).toEqual({ aborted: true });
       } else {
-        admission.activeRunAbort.controller.abort(createAgentRunDirectAbortError());
+        admission.activeRunAbort.controller.abort(createAgentRunDirectAbortError("rpc"));
       }
       parseRelease.resolve();
       await awaitGateBeforeSettlement(

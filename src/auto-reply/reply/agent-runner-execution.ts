@@ -493,7 +493,7 @@ async function executeAgentTurnInternalLoop(
   } = cycle;
 
   // Preserve successful content and formatted tool errors. Mid-turn provider failures
-  // still pass through normal payload filtering and accounting (#36142).
+  // still pass through normal payload filtering and accounting.
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
@@ -536,6 +536,7 @@ async function executeAgentTurnInternalLoop(
         result: runResult,
         run: {
           ...params.followupRun.run,
+          replyOperation: params.replyOperation,
           scheduledAutomation: params.followupRun.run.scheduledAutomation !== undefined,
           trigger: resolveReplyRunTrigger(params),
           currentInboundEventKind: params.followupRun.currentInboundEventKind,

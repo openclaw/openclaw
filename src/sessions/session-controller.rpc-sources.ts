@@ -3,6 +3,7 @@ import {
   isFutureDateTimestampMs,
   resolveDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { readAgentRunAbortCause } from "../agents/run-termination.js";
 import {
   resolveAgentRunExpiresAtMs,
   resolveChatRunExpiresAtMs,
@@ -250,6 +251,11 @@ export function isRpcSourceQueued(ref: RpcSourceRef | undefined): boolean {
   );
 }
 
+/** Queue custody, unlike a preparing reservation, carries the input through a new admission. */
+export function isEnqueuedRpcSource(ref: RpcSourceRef): boolean {
+  return ref.input.custody.enqueued === true && isRpcSourceQueued(ref);
+}
+
 /** Waiting input may be discarded by a committed history cut; producers must settle first. */
 export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
   return (
@@ -490,12 +496,13 @@ export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
 /** Exact owner operation, not a run-ID lookup; controller owns cancellation and settlement. */
 export function requestRpcSourceCancellation(
   ref: RpcSourceRef,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
 ): boolean {
   const capture = captureSessionControllerStop({ inputs: [ref.input] });
   return cancelCapturedSessionControllerSource(capture, {
     reason,
+    cause: readAgentRunAbortCause(reason),
     assertCurrent,
   }).abortedInputs.includes(ref.input);
 }

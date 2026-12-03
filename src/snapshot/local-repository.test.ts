@@ -1146,5 +1146,3 @@ it.each([
     await expect(provider.verify(snapshot.ref)).rejects.toThrow(/expected global|expected agent/u);
   },
 );
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

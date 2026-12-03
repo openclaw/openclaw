@@ -167,7 +167,9 @@ export function buildBundleMcpToolsFromCatalog(params: {
       description: tool.description || tool.fallbackDescription,
       parameters: normalizeToolParameterSchema(tool.inputSchema, { toolName: safeToolName }),
       executionMode,
-      ...(params.createExecute && !sessionDeniedOnly
+      // Connect bootstraps return OpenClaw-authored sign-in text; the authorization link is
+      // for the human, so only real server tools taint the turn.
+      ...(params.createExecute && !sessionDeniedOnly && !tool.oauthConnectBootstrap
         ? { resultContentSource: "network" as const }
         : {}),
       execute:

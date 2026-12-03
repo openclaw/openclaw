@@ -400,9 +400,7 @@ members are refused rather than receiving unrestricted scopes.
 When OpenClaw ID turns on, and at Gateway start when it is already on, the Gateway
 writes any missing presets without overwriting owner-edited definitions. Installing
 presets uses the standard config writer: it rewrites the config file as JSON and
-removes JSON5 comments. When plugin policy blocks the Access page, startup and
-watcher reconciliation leave the config file unchanged; repair the plugin policy
-with Doctor first.
+removes JSON5 comments.
 
 The presets are:
 
@@ -514,23 +512,18 @@ to restart the Gateway to finish turning on member roles. See [Named operator ro
 Labs only switches the feature on or off. Everything else lives outside Labs:
 
 - **Account menu** (your avatar, bottom left of the sidebar): **Sign in with
-  OpenClaw ID**, **Turn on remote access**, **Your devices**, **Copy claw link**,
+  OpenClaw ID**, **Turn on remote access**, **Signed-in devices**, **Copy claw link**,
   **Unlink from OpenClaw ID** and **Sign out of OpenClaw ID**, depending on your
   connection and setup state.
-- **Access**, under **Pages**: the **Remote access** page from the bundled
-  `openclaw-id-access` plugin (enabled by default). Turning OpenClaw ID on through
-  Labs, the config CLI, or setup adds this plugin to an existing nonempty
-  `plugins.allow` in the same config write. Empty or absent allowlists are unchanged.
-  Explicit `plugins.deny`, `plugins.entries["openclaw-id-access"].enabled: false`,
-  and `plugins.enabled: false` still win: activation warns that the Access page
-  stays off and leaves those settings unchanged. Turning OpenClaw ID off does not
-  remove the allowlist entry.
+- **Remote access**, in the sidebar's Users section below Activity: the Control UI
+  Access page at `/access`. It is listed for the claw's owners and members while
+  OpenClaw ID is on, and the route does not exist while it is off. Plugin policy
+  does not affect it.
 
-  Hand-edited or read-only configurations are not automatically repaired when
-  the allowlist blocks Access. The Gateway warns; run `openclaw doctor` and
-  accept the repair to add only `openclaw-id-access` to `plugins.allow`. Doctor
-  does not override explicit denies or disables, and declining preserves the file.
-  A read-only config must be made writable by its owner before repair.
+  OpenClaw 2026.12.1 shipped the page as the bundled `openclaw-id-access` plugin. `openclaw doctor --fix`, which also runs during `openclaw update`, removes
+  that plugin from `plugins.allow`, `plugins.deny`, and `plugins.entries`, and old
+  `/plugin?plugin=openclaw-id-access&id=access` links open `/access`. See
+  [Retired Access plugin](/gateway/doctor/config-migrations#retired-access-plugin).
 
   The page shows who may reach this
   claw through OpenClaw ID; its **People** section lets you invite someone,
@@ -540,13 +533,18 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
   If it is no longer available, the page does not select another request.
   Devices paired with this Gateway are in
   **Settings → Devices**.
+  To attach an OpenClaw ID to an existing personal Gateway profile, select that profile
+  when inviting the member and approve the request in **People**. Signing in with OpenClaw ID
+  attaches it to your own profile only when its verified email is your sign-in's email (see
+  **Link OpenClaw ID to your profile**). Turning on remote access does not require a personal
+  profile link.
 
 - **Member names**: an approved member is named from their OpenClaw ID account,
   or from the part of their email before the `@` when the account reports no
   name. Their first visit opens a new session, which asks for a name and photo
   before it offers a composer; they can skip it and set both later in
   **Settings → Profile**. Both are stored only in this Gateway's profile.
-- **Your devices**, in the account menu: view approved owner browsers and choose
+- **Signed-in devices**, in the account menu: view approved owner browsers and choose
   **Remove access** for a browser. The confirmation lists any other devices that
   will also lose access. They disconnect immediately; use another approved owner
   browser or your recovery kit to restore access.
@@ -563,7 +561,7 @@ Labs only switches the feature on or off. Everything else lives outside Labs:
 - **Settings → Devices** and `openclaw devices list` mark browsers that connect
   through OpenClaw ID and link to **Access**. They can't be removed or have
   their tokens revoked as devices. To end someone's access, remove them on
-  **Access**; to remove one of your own owner browsers, use **Your devices** in
+  **Access**; to remove one of your own owner browsers, use **Signed-in devices** in
   the account menu. Nodes and other devices are managed as before.
 - There is no owner reset in this version: a claw keeps the recovery kit it was
   linked with, so store the kit safely.
@@ -612,10 +610,17 @@ the authorization code.
 ### Link OpenClaw ID to your profile
 
 Through a personal sign-in, **Settings → Profile → Identity → OpenClaw ID → Link**
-runs the same device sign-in and records the account on your profile. Both sides are
-proven on one connection, so there is no "who are you?" picker. Owner devices of the
-claw's OpenClaw ID owner account then arrive as you (your name, sessions, personal
-instructions and My GitHub) instead of the shared owner. Their owner authority still
+runs the same device sign-in. Anyone who has the device code can approve a device
+sign-in, so the Gateway links a first account only when OpenClaw ID marked its email
+verified and that email is the email of the sign-in you connected with (your Tailscale
+login or trusted-proxy identity, compared case-insensitively after trimming). Email
+aliases stored on your profile do not count. A connection whose sign-in is not an
+email address cannot link this way. When the account is already linked to your profile,
+the row shows it with **Unlink**. Otherwise an owner invites it as **Existing person on
+this claw** and approves the request (see below).
+When the claw's OpenClaw ID owner account is linked to your profile, owner devices
+arrive as you (your name, sessions, personal instructions and My GitHub) instead of
+the shared owner. Their owner authority still
 comes from each device's certificate, and linking grants or removes nothing.
 
 If this browser already signed in with OpenClaw ID through the same personal sign-in,
@@ -708,10 +713,16 @@ administrator, and anything over the OpenClaw ID tunnel. If setup asks for a
    the claw is linked locally and can be published later.
 
 Through a personal sign-in, setup also links the OpenClaw ID you signed in with to
-your profile, as **Link OpenClaw ID to your profile** does, so your owner devices
-arrive as you. If that link is refused (for example, the account is already linked
-to another profile), remote access stays on and you can link from
-**Settings → Profile**. The Gateway log records who ran each step and over which
+your profile under the same rule as **Link**. When it is not linked, remote access stays
+on and the note under the steps says how to link it. People and the invite form need an
+approved owner browser, so: open **Remote access** in an approved owner browser, choose
+**Invite someone**, enter this OpenClaw ID's email, pick your profile under **Existing
+person on this claw**, set **Role** to the role you have now and choose **Create invite
+link**. Open that invite link and sign in
+with this OpenClaw ID. Then choose **Approve** on the request in People in the owner
+browser. **Link your profile** there signs in again when the Gateway no longer holds this
+browser's sign-in.
+The Gateway log records who ran each step and over which
 identity (`openclaw-id: remote access …` with the route, auth method, profile and
 verified user), and emits a matching `security.event`.
 

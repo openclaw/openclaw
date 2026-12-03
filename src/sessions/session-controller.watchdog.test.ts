@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { beginReplyOperationFinalizationWork } from "../auto-reply/reply/reply-run-finalization-lease.js";
 import {
@@ -175,7 +176,7 @@ describe("nested compaction attempts", () => {
 
     const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
     next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
-    operation.abort();
+    operation.abort(createAgentRunDirectAbortError("rpc"));
     expect(operation.abortSignal.aborted).toBe(true);
     expect(next.isCurrent()).toBe(false);
   });

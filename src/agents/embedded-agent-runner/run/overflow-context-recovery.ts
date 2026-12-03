@@ -16,6 +16,7 @@ import { isLikelyContextOverflowError } from "../../failover/context-overflow.js
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason } from "../../failover/signal.js";
+import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
@@ -101,6 +102,9 @@ function isBoundaryMaintenance(input: EmbeddedRunOverflowRecoveryInput): boolean
 export async function recoverEmbeddedRunOverflow(
   input: EmbeddedRunOverflowRecoveryInput,
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
+  if ((await recoverRejectedEarlierHistory(input)).action === "retry") {
+    return { action: "retry" };
+  }
   const maintenance = isBoundaryMaintenance(input);
   const outcome = await recoverContextPressure(input, maintenance);
   if (!maintenance || outcome.action === "retry") {
@@ -120,6 +124,83 @@ export async function recoverEmbeddedRunOverflow(
   ) {
     input.prepareCurrentTranscriptRetry();
   }
+  return { action: "retry" };
+}
+
+const REJECTED_HISTORY_NOTICE =
+  "⚠️ The model provider rejected an earlier message in this conversation, so the whole conversation so far was summarized, including the recent turns, to continue. Resend any details the reply still needs.";
+
+/**
+ * The provider rejected an item carried from earlier history (a transport-owned fact), so
+ * resending the same history fails on every turn. Compact once the way `/compact` does and
+ * retry; a second rejection, or a session `/compact` also cannot shrink, stays terminal.
+ */
+async function recoverRejectedEarlierHistory(
+  input: EmbeddedRunOverflowRecoveryInput,
+): Promise<{ action: "none" } | { action: "retry" }> {
+  const rejection = input.assistantOverflowCandidate?.message;
+  const position = rejection?.stopReason === "error" ? rejection.rejectedEarlierItem : undefined;
+  if (
+    !position ||
+    input.promptError ||
+    input.aborted ||
+    input.signalOwnedInterruption ||
+    !isCurrentAttemptReplaySafe(input.attempt) ||
+    input.state.rejectedHistoryCompactionAttempted ||
+    !input.genericCompactionRecoveryAllowed ||
+    input.contextTokenBudget === undefined
+  ) {
+    return { action: "none" };
+  }
+  input.assertRecoveryActive();
+  input.state.rejectedHistoryCompactionAttempted = true;
+  const { provider, model } = input.modelSelection;
+  log.warn(
+    `[rejected-history-recovery] ${provider}/${model} rejected earlier item ${position}; compacting once and retrying ` +
+      `error=${truncateUtf16Safe(rejection?.errorMessage ?? "", 300)}`,
+  );
+  const compaction = await compactEmbeddedRunForRecovery(input, {
+    tokenBudget: input.contextTokenBudget,
+    trigger: "budget",
+    diagId: createRunRecoveryDiagId(),
+    attempt: 1,
+    maxAttempts: 1,
+    // The rejected row is usually the previous turn, inside the normal kept tail.
+    manualPreparation: true,
+  });
+  const { result, previousSessionId } = compaction;
+  input.assertRecoveryActive();
+  if (result.ok && result.compacted && input.contextEngine.maintain) {
+    const adoptedSession = input.getActiveSession();
+    await runContextEngineMaintenance({
+      ...(await input.prepareRecoverySession()),
+      contextEngine: input.contextEngine,
+      sessionId: adoptedSession.id,
+      sessionKey: input.runParams.sessionKey,
+      sessionTarget: adoptedSession.target,
+      sessionFile: adoptedSession.file,
+      reason: "compaction",
+      runtimeContext: compaction.runtimeContext,
+      runtimeSettings: compaction.runtimeSettings,
+      config: input.runParams.config,
+      agentId: input.sessionAgentId,
+      contextEngineAgentId: input.contextEngineAgentId,
+      abortSignal: input.runParams.abortSignal,
+    });
+    input.assertRecoveryActive();
+  }
+  await input.runOwnsCompactionAfterHook("rejected history recovery", result, previousSessionId);
+  input.assertRecoveryActive();
+  if (!result.ok || !result.compacted) {
+    log.warn(
+      `[rejected-history-recovery] compaction did not run for ${provider}/${model}: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
+    );
+    return { action: "none" };
+  }
+  input.onCompactionHookMessages({ phase: "after", messages: [REJECTED_HISTORY_NOTICE] });
+  input.markOwnedTranscriptRetry();
+  await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
+  input.assertRecoveryActive();
   return { action: "retry" };
 }
 
@@ -198,7 +279,8 @@ async function recoverContextPressure(
   const preflightRecovery = input.attempt.preflightRecovery;
   const requiresTranscriptContinuation =
     preflightRecovery?.source === "mid-turn" || !isCurrentAttemptReplaySafe(input.attempt);
-  if ((input.state.compactionRequestBudget?.fixedTokens ?? 0) >= contextTokenBudget) {
+  const hardLimit = compactionEstimateLimit(contextTokenBudget);
+  if ((input.state.compactionRequestBudget?.fixedTokens ?? 0) >= hardLimit) {
     return {
       action: "surface",
       kind: "context_overflow",
@@ -212,7 +294,7 @@ async function recoverContextPressure(
   // Compaction cannot shrink pending input; rewriting history cannot make this retry fit.
   if (
     !requiresTranscriptContinuation &&
-    (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= contextTokenBudget
+    (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= hardLimit
   ) {
     return {
       action: "surface",

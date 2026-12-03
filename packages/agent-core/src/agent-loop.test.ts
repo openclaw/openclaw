@@ -1,4 +1,5 @@
 // Agent Core tests cover agent loop behavior.
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -284,6 +285,26 @@ describe("agentLoop tool termination", () => {
         content: [{ type: "text", text: "Operation aborted" }],
       });
     }
+  });
+
+  it("marks the assistant turn and forwards a hosted search to the run observer", async () => {
+    const search = { toolName: "web_search", resultContentSource: "network" } as const;
+    const observe = vi.fn();
+    const agent = new Agent({
+      initialState: { model },
+      streamFn: (_model, _context, options) => {
+        providerToolResultObserver.get(options)?.(search);
+        return reply(makeAssistantMessage([{ type: "text", text: "search complete" }]));
+      },
+    });
+    providerToolResultObserver.set(agent, observe);
+    await agent.prompt("search");
+
+    expect(observe).toHaveBeenCalledExactlyOnceWith(search);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      __openclaw: { turnTainted: true },
+    });
   });
 
   it.each([{ source: "network" as const, tainted: true }])(

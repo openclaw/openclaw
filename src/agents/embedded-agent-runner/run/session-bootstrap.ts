@@ -36,7 +36,7 @@ import {
 } from "../../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ContextEngineSessionTarget } from "../../../context-engine/types.js";
-import { readSessionDelegatedParticipation } from "../../../gateway/session-delegated-operator-source.js";
+import { readSessionDelegatedParticipation } from "../../../gateway/session-principal-run-authority.js";
 import {
   emitAgentEventIfCurrent,
   getAgentEventLifecycleGeneration,

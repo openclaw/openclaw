@@ -594,7 +594,7 @@ struct OpenClawApp: App {
     @State private var appearanceModel: AppAppearanceModel
     @State private var appModel: NodeAppModel
     @State private var gatewayController: GatewayConnectionController
-    @State private var voiceLiveActivityCoordinator: VoiceLiveActivityCoordinator
+    @State private var liveActivityCoordinator: LiveActivityCoordinator
     @UIApplicationDelegateAdaptor(OpenClawAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
@@ -649,7 +649,7 @@ struct OpenClawApp: App {
         OpenClawAppModelRegistry.appModel = appModel
         _appearanceModel = State(initialValue: AppAppearanceModel())
         _appModel = State(initialValue: appModel)
-        _voiceLiveActivityCoordinator = State(initialValue: VoiceLiveActivityCoordinator())
+        _liveActivityCoordinator = State(initialValue: LiveActivityCoordinator())
         _gatewayController = State(
             initialValue: GatewayConnectionController(
                 appModel: appModel,
@@ -673,8 +673,8 @@ struct OpenClawApp: App {
                 .environment(self.appModel.voiceWake)
                 .environment(self.gatewayController)
                 .task {
-                    if !Self.screenshotModeEnabled {
-                        self.voiceLiveActivityCoordinator.start(appModel: self.appModel)
+                    if !Self.screenshotModeEnabled, !Self.drivesLiveActivityFixture {
+                        self.liveActivityCoordinator.start(appModel: self.appModel)
                     }
                     self.appModel.setScenePhase(self.scenePhase)
                     self.appDelegate.appModel = self.appModel
@@ -682,8 +682,8 @@ struct OpenClawApp: App {
                     self.applyWindowTint()
                     self.gatewayController.setScenePhase(self.scenePhase)
                     #if DEBUG
-                    if Self.liveActivityVoicePreviewEnabled {
-                        LiveActivityManager.shared.startVoicePreview()
+                    if let fixture = Self.liveActivityFixture {
+                        await LiveActivityFixture.play(fixture)
                     }
                     if let command = Self.voiceWakeFixtureCommand {
                         // UI tests: hear `command` every few seconds, as if spoken, with no microphone
@@ -703,6 +703,11 @@ struct OpenClawApp: App {
                         OpenClawType.refreshUIKitAppearance(in: Self.connectedWindows())
                     })
                 .onOpenURL { url in
+                    // A tap on the Live Activity opens the session it shows.
+                    if let sessionKey = OpenClawActivityLink.sessionKey(from: url) {
+                        self.appModel.openChat(sessionKey: sessionKey)
+                        return
+                    }
                     Task { await self.appModel.handleDeepLink(url: url) }
                 }
                 .onChange(of: self.scenePhase) { _, newValue in
@@ -779,13 +784,24 @@ struct OpenClawApp: App {
         #endif
     }
 
-    private static var liveActivityVoicePreviewEnabled: Bool {
+    private static var drivesLiveActivityFixture: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("--openclaw-live-activity-voice-preview")
+        self.liveActivityFixture != nil
         #else
         false
         #endif
     }
+
+    #if DEBUG
+    /// Simulator proof: `--openclaw-live-activity-fixture <tour|state>` drives the real activity
+    /// through its states with recorded inputs, without a Gateway.
+    private static var liveActivityFixture: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-live-activity-fixture"), index + 1 < arguments.count
+        else { return nil }
+        return arguments[index + 1]
+    }
+    #endif
 
     @MainActor
     private func applyWindowTint() {

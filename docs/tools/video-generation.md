@@ -128,7 +128,8 @@ Some providers accept additional or alternate API key env vars. See
 individual [provider pages](#related) for details.
 
 Run `video_generate action=list` to inspect available providers, models, and
-runtime modes at runtime.
+runtime modes at runtime. The models it prints are examples, not the provider's
+full catalog: pass any model id the provider serves as `<provider>/<model id>`.
 
 ### Capability matrix
 

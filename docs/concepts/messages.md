@@ -106,7 +106,7 @@ When a channel supplies history, it wraps it with:
 - `[Chat messages since your last reply - for context]`
 - `[Current message - respond to this]`
 
-Thread starter and thread history notes use the same current-message marker after their context, keeping the request separate from earlier messages. Queued turns insert newly active goals before this marker. The marker is runtime context and does not change the saved user message. Ambient room events omit it and keep their optional-response policy.
+After structured history or thread notes, OpenClaw labels the current message according to its reply expectation. Required replies use `[Current message - respond to this]`. Optional replies use `[Current message - only respond if you have something useful to add]`, including implicit Slack thread follow-ups when group silence is allowed. A channel’s inline current-message header already separates its message from structured history. Queued turns insert newly active goals before the marker. These labels affect the model input only. The saved user message keeps its original text. Ambient room events retain their existing participation guidance.
 
 For non-direct chats (groups/channels/rooms), the current message body is prefixed with the sender label, matching the style used for history entries. Directive stripping only applies to the current-message section, so history stays intact. Channels that wrap history should set `BodyForCommands` (or the legacy `CommandBody` / `RawBody`) to the original message text and keep `Body` as the combined prompt.
 

@@ -27,7 +27,6 @@ import {
   connectProxiedRestartOperator,
   connectRestartClient,
   readRestartSession,
-  restartEnv,
   restartProviderServer,
   restartResumeEnv,
   restartToolNames,
@@ -471,7 +470,7 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(buildMockOpenAiResponsesProvider(provider.baseUrl)),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(instance.logs());
@@ -962,7 +961,7 @@ it.skipIf(process.platform === "win32")(
           controlUi: { enabled: false, allowedOrigins: [origin] },
         },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     const connectAs = (user: string, requested = scopes) =>
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
@@ -1104,7 +1103,7 @@ it.skipIf(process.platform === "win32")(
           controlUi: { enabled: false, allowedOrigins: [origin] },
         },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     const connectAs = (user: string, requested: string[]) =>
       connectProxiedRestartOperator(instance, { user, origin, scopes: requested, signal });
@@ -1171,6 +1170,10 @@ it.skipIf(process.platform === "win32")(
         await closeOpenClawStateDatabaseAsync();
         await instance.startGateway();
         client = await connectAs(email, scopes);
+        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+          pid: instance.child?.pid,
+          port: instance.port,
+        });
         await provider.wait("resume:2:stream");
         provider.release(2);
         await vi.waitFor(
@@ -1232,7 +1235,7 @@ it.skipIf(process.platform === "win32").for([
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(model),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(`${instance.logs()}\n`);
@@ -1358,7 +1361,7 @@ it.skipIf(process.platform === "win32")(
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config,
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(instance.logs());

@@ -400,6 +400,13 @@ export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata |
   return replyPayloadMetadata.get(payload);
 }
 
+/** Let the channel's native reply plan supply the automatic target, preserving explicit replies. */
+export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
+  return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
+    ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })
+    : payload;
+}
+
 export function hasExplicitReplyTarget(payload: ReplyPayload): boolean {
   return Boolean(
     getReplyPayloadMetadata(payload)?.replyToIdExplicit ||
