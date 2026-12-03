@@ -5,6 +5,7 @@ import { createComponent } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createChangeListeners } from "../../../../src/shared/listeners.ts";
 import { createApplicationRouter, startApplicationRouter } from "../../app-routes.ts";
+import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
@@ -18,6 +19,7 @@ import { TemplatesPage } from "./page.tsx";
 async function setup(pathname: string, initialConfig: Record<string, unknown> | null = null) {
   const source = createApplicationGateway();
   const agents = createAgentCapability(source.gateway);
+  const agentSelection = createAgentSelectionCapability(source.gateway, agents);
   let bootstrapConfig = initialConfig;
   const configListeners = createChangeListeners();
   const runtimeConfig = createRuntimeConfigCapability(source.gateway, {
@@ -28,6 +30,7 @@ async function setup(pathname: string, initialConfig: Record<string, unknown> | 
     basePath: "",
     gateway: source.gateway,
     agents,
+    agentSelection,
     runtimeConfig,
     navigate: vi.fn(),
   } as unknown as ApplicationContext;
@@ -45,6 +48,7 @@ async function setup(pathname: string, initialConfig: Record<string, unknown> | 
   onTestFinished(() => {
     router.stop();
     runtimeConfig.dispose();
+    agentSelection.dispose();
     agents.dispose();
   });
   await startApplicationRouter(router, history, "", context);
@@ -93,7 +97,11 @@ it.each([
   expect(view.container.textContent).not.toContain("Templates is turned off");
   expect(explore()).toBeNull();
 
-  const request = vi.fn(async () => ({ entries: [] }));
+  const request = vi.fn(async (method: string) =>
+    method === "agents.list"
+      ? { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [{ id: "main" }] }
+      : { entries: [] },
+  );
   fixture.publishConfig(templatesConfig(enabled));
   fixture.publish({
     ...fixture.gateway.snapshot,
@@ -105,7 +113,7 @@ it.each([
   await vi.waitFor(() => expect(explore() !== null).toBe(enabled !== false));
   if (enabled === false) {
     expect(view.container.textContent).toContain("Templates is turned off");
-    expect(request).not.toHaveBeenCalled();
+    expect(request.mock.calls.filter(([method]) => method.startsWith("templates."))).toEqual([]);
   }
   expect(fixture.history.location().pathname).toBe(pathname);
 });
