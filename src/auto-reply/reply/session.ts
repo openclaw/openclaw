@@ -938,7 +938,7 @@ async function initSessionStateAttemptLocked(
     if (sessionId) {
       // Track the new session so the shutdown finalizer fires a typed
       // session_end with reason="shutdown"/"restart" if the gateway stops
-      // while this session is still active (see #57790).
+      // while this session is still active.
       noteActiveSessionForShutdown({
         ...sessionTarget,
         sessionId,

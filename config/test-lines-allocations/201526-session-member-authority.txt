@@ -1,5 +1,5 @@
 1478
-# Issue #201526 part D: invitation-only permission ceilings and approval raiser
+# Invitation-only permission ceilings and approval raiser
 # boundaries across real Gateway RPC, pending/terminal events and all approval kinds.
 # The role/membership compatibility matrix preserves main for creator/admin,
 # view/suggest/write teammates (including members), unprofiled paired devices,

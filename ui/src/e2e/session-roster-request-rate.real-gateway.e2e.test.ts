@@ -202,7 +202,7 @@ suite.define(() => {
             allOwners: { present: true, acknowledged: true },
           });
         await chooseSidebarOwner(page, "owner:" + viewerId);
-        // New chats have no Home parent (#203694), so the owner read is the only sidebar read.
+        // New chats have no Home parent, so the owner read is the only sidebar read.
         await expect
           .poll(() =>
             readStatus(

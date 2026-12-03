@@ -579,7 +579,7 @@ export function createMarkdownParser(): MarkdownItParser {
     }
   });
 
-  // Override html_block and html_inline to escape raw HTML (#13937). Progress-card
+  // Override html_block and html_inline to escape raw HTML. Progress-card
   // rendering strips non-progress HTML instead of exposing escaped tag text.
   // Only generated task-list checkboxes bypass escaping; DOMPurify still sanitizes them.
   markdownParser.renderer.rules.html_block = (tokens, index, _options, env) =>

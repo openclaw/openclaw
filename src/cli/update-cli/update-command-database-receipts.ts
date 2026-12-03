@@ -64,7 +64,7 @@ export async function observeUpdateParentDatabaseWrites(
     return;
   }
   options.assertCurrent?.();
-  // Like native Doctor close (#177831), this can absorb raw outside writes during
+  // Like native Doctor close, this can absorb raw outside writes during
   // the update window to the state database the parent itself writes.
   if (!backup.restoreRefusal) {
     backup.migration = {

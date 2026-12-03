@@ -168,7 +168,7 @@ export function createCliRuntimeModelAuthEvaluator(
       };
     }
     // Preparation probes the native login of every configured runtime; only routes found by
-    // later discovery wait for the full catalog's probe (#134463).
+    // later discovery wait for the full catalog's probe.
     configuredRuntimes ??= new Set(
       collectPreparedModelRuntimeProviderIds(
         params.cfg,
