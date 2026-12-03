@@ -11,6 +11,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
+import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
@@ -25,10 +26,7 @@ import {
   selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
-import {
-  renderToolSearchControlText,
-  toolSearchCallPayload,
-} from "./tool-search-control-result.js";
+import { renderToolSearchControlText } from "./tool-search-control-result.js";
 import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
@@ -420,25 +418,21 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
             signal,
             onUpdate,
           });
-          const { details: _details, ...modelResult } = callResult.result;
-          const images = callResult.result.content.filter((block) => block.type === "image");
-          if (images.length > 0) {
-            modelResult.content = modelResult.content.filter((block) => block.type !== "image");
-          }
-          // Invocation results need identity, not another copy of the discovery metadata.
-          // Keep the full target result in details; forward its already-projected images as content.
+          // The model sees the target's own blocks, so a page sized for a direct call fits a
+          // dispatched one. Details keep the full result; a producer's spill file is reused.
+          const spill = getToolResultSpillDetails(callResult.result);
           const controlResult = formatToolSearchControlResult(
-            toolSearchCallPayload(callResult.tool, modelResult),
+            spill ? { ...callResult, spill } : callResult,
             runtime,
-            { parentToolCallId: toolCallId, images },
+            { parentToolCallId: toolCallId, modelContent: callResult.result.content },
           );
           const failureKind = resolveToolResultFailureKind(callResult.result);
-          // Keep the model-visible `{ tool, result }` envelope stable while the
-          // outer lifecycle reads its own canonical failure marker from details.
-          return copyInternalToolResultState(controlResult, {
-            ...controlResult,
-            details: failureKind ? { ...callResult, status: failureKind } : callResult,
-          });
+          return failureKind
+            ? copyInternalToolResultState(controlResult, {
+                ...controlResult,
+                details: { ...controlResult.details, status: failureKind },
+              })
+            : controlResult;
         } catch (error) {
           throw formatToolSearchControlError(error, runtime, toolCallId, signal ?? ctx.abortSignal);
         } finally {
