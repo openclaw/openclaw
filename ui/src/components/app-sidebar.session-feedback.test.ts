@@ -292,14 +292,15 @@ describe("sidebar session feedback", () => {
     );
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
     await selectFilter(sidebar, "status:all");
+    const [firstVisible, secondVisible] = sessionKeys(sidebar);
     sidebar.activeRouteId = "chat";
-    sidebar.sessionKey = keys.at(-1)!;
+    sidebar.sessionKey = firstVisible!;
     await settleLitElement(sidebar);
     await vi.waitFor(() => expect(sidebar.querySelector(pagination)).not.toBeNull());
     const button = () => sidebar.querySelector<HTMLButtonElement>(pagination)!;
     const focusedButton = button();
     focusedButton.focus();
-    sidebar.sessionKey = keys.at(-2)!;
+    sidebar.sessionKey = secondVisible!;
     await settleLitElement(sidebar);
     expect(button()).toBe(focusedButton);
     expect(document.activeElement).toBe(focusedButton);

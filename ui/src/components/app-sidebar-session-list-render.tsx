@@ -140,7 +140,7 @@ export function renderSessionList(params: {
   catalogs: SessionCatalogRenderSnapshot;
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
-  const host = createMemo(() => params.host);
+  const host = () => params.host;
   return renderSessionListFrame(
     host,
     <div class="sidebar-recent-sessions">

@@ -30,24 +30,36 @@ export class SidebarSectionPaging {
   pending?: Promise<void>;
 
   hold(keys: Iterable<string>): void {
-    for (const key of keys) this.held.add(key);
+    for (const key of keys) {
+      this.held.add(key);
+    }
     this.changed();
   }
 
   project(id: string, rows: readonly { key: string }[]): PageStatus | undefined {
     const status = this.#status.get(id);
-    if (status !== "reveal" && status !== "loading") return status;
+    if (status !== "reveal" && status !== "loading") {
+      return status;
+    }
     let found = false;
     for (const { key } of rows) {
-      if (this.held.delete(key)) found = true;
+      if (this.held.delete(key)) {
+        found = true;
+      }
     }
-    if (status === "loading" && !found) return status;
+    if (status === "loading" && !found) {
+      return status;
+    }
     this.#status.delete(id);
+    return undefined;
   }
 
   set(id: string, status?: PageStatus | "reveal"): void {
-    if (status) this.#status.set(id, status);
-    else this.#status.delete(id);
+    if (status) {
+      this.#status.set(id, status);
+    } else {
+      this.#status.delete(id);
+    }
     this.changed();
   }
 
@@ -57,7 +69,9 @@ export class SidebarSectionPaging {
 
   finish(outcome?: "failed" | "exhausted"): void {
     for (const [id, status] of this.#status) {
-      if (status === "loading") this.set(id, outcome);
+      if (status === "loading") {
+        this.set(id, outcome);
+      }
     }
   }
 }

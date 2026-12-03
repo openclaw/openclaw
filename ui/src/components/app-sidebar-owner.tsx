@@ -408,12 +408,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   /** A grouped section reads until it gains a row; the flat list until any row does. */
   private async readSidebarPages(): Promise<"failed" | "exhausted" | undefined> {
     if (this.sessionData.sessionsLoading) {
-      return;
+      return undefined;
     }
     const sessions = this.context.sessions;
     const scope = sessions.captureConnectionScope();
     if (!scope) {
-      return;
+      return undefined;
     }
     const query = () => JSON.stringify(this.sessionData.sessionListQuery(this.expandedAgentId()));
     const initialQuery = query();
@@ -436,7 +436,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
         !sessions.isConnectionScopeCurrent(scope) ||
         query() !== initialQuery
       ) {
-        return;
+        return undefined;
       }
       const result = this.sessionData.sessionsResult;
       const stalled = (result?.nextOffset ?? result?.sessions.length) === offset;
@@ -452,7 +452,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
           return "exhausted";
         }
         if (!pages.loading) {
-          return;
+          return undefined;
         }
         continue;
       }
@@ -464,6 +464,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     for (const section of this.zonedVisibleSections(readRows()).sections) {
       this.setVisibleSessionLimit(section.id, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
     }
+    return undefined;
   }
 
   setCatalogProjectGrouping(next: CatalogProjectGrouping): void {

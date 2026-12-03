@@ -32,7 +32,10 @@ export default function SessionPagination(params: {
   );
   const showMore = () => host().loadMoreSidebarSessions(section());
   const activate = async (button: HTMLButtonElement) => {
-    if (document.activeElement !== button) return showMore();
+    if (document.activeElement !== button) {
+      await showMore();
+      return;
+    }
     const sidebar = button.closest("openclaw-app-sidebar");
     const heading = button
       .closest("[data-session-section]")
@@ -46,7 +49,9 @@ export default function SessionPagination(params: {
     await showMore();
     requestAnimationFrame(() => {
       button.removeEventListener("blur", onBlur);
-      if (moved || button.isConnected || document.activeElement !== document.body) return;
+      if (moved || button.isConnected || document.activeElement !== document.body) {
+        return;
+      }
       (heading?.isConnected
         ? heading
         : sidebar?.querySelector<HTMLElement>(".sidebar-session-sort")
