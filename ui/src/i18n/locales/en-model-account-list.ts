@@ -6,6 +6,8 @@ const catalog = {
     modelAccounts: {
       loadMore: "Load more saved accounts",
       inventoryFailed: "Couldn’t load saved accounts. Refresh to try again.",
+      draftCredentialsUnconfirmed:
+        "Saved accounts aren’t confirmed yet. Reopen the menu to check again.",
     },
   },
 } satisfies TranslationMap;

@@ -14,6 +14,13 @@ import { normalizeThinkingOptionValue } from "../../lib/chat/thinking.ts";
 import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import {
+  draftHostedEnvironments,
+  draftHostedEnvironmentsLoading,
+  draftHostEnvironmentDisabledReason,
+  draftHostEnvironmentRuntime,
+  type HostEnvironmentSource,
+} from "./hosted-environments.ts";
+import {
   reconcileDraftModelSelection,
   resolveDraftModelTarget,
   resolveDraftDefaultModelTarget,
@@ -45,12 +52,37 @@ export type ModelSelectionChange = (
 export abstract class NewSessionModelSelection {
   abstract accessProgramForSubmission(): CyberAccessProgram | undefined;
   abstract resolveAgentRuntime(): ModelCatalogEntry["agentRuntime"];
-  abstract hostedEnvironments(): Array<{ id: string; model?: string }>;
-  abstract hostEnvironmentRuntime():
-    | { model: string; runtime: NonNullable<ModelCatalogEntry["agentRuntime"]> }
-    | undefined;
   abstract selectModel(model: string, agentRuntime?: string): void;
-  abstract hostEnvironmentDisabledReason(): string | undefined;
+  /** The metadata, catalog, model, and runtime the placement accessors read from. */
+  abstract hostEnvironmentSource(): HostEnvironmentSource;
+
+  // Each accessor reads only what it needs: the loading flag stays metadata-only and the
+  // placement lookups happen per call, never as one eager catalog scan.
+  hostedEnvironmentsLoading(): boolean {
+    return draftHostedEnvironmentsLoading(this.hostEnvironmentSource().metadata);
+  }
+
+  hostedEnvironments(): ReturnType<typeof draftHostedEnvironments> {
+    const source = this.hostEnvironmentSource();
+    return draftHostedEnvironments(source.metadata, source.catalog, source.currentModel);
+  }
+
+  hostEnvironmentDisabledReason(): string | undefined {
+    const source = this.hostEnvironmentSource();
+    return draftHostEnvironmentDisabledReason(source.runtime, this.hostEnvironmentRuntime());
+  }
+
+  hostEnvironmentRuntime():
+    | { model: string; runtime: NonNullable<ModelCatalogEntry["agentRuntime"]> }
+    | undefined {
+    const source = this.hostEnvironmentSource();
+    return draftHostEnvironmentRuntime(
+      source.metadata,
+      source.catalog,
+      source.currentModel,
+      source.runtime,
+    );
+  }
 
   selectHostedEnvironment(id: string): boolean {
     const choice = this.hostedEnvironments().find((entry) => entry.id === id);
