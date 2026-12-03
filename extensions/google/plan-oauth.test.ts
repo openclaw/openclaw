@@ -8,6 +8,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 
+const pluginState = vi.hoisted(() => ({ entries: new Map<string, unknown>(), fails: false }));
+// mock-isolation: the real keyed store opens only on the host main thread, not in test workers.
+vi.mock("openclaw/plugin-sdk/plugin-state-store-runtime", () => ({
+  createPluginStateKeyedStore: (pluginId: string, { namespace }: { namespace: string }) => {
+    const id = (key: string) => `${pluginId}/${namespace}/${key}`;
+    const use = async <T>(run: () => T) => {
+      if (pluginState.fails) {
+        throw new Error("plugin state unavailable");
+      }
+      return run();
+    };
+    return {
+      register: (key: string, value: unknown) =>
+        use(() => void pluginState.entries.set(id(key), value)),
+      lookup: (key: string) => use(() => pluginState.entries.get(id(key))),
+      delete: (key: string) => use(() => pluginState.entries.delete(id(key))),
+    };
+  },
+}));
+
 const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleusercontent.com";
 
 type Sent = { body: URLSearchParams; dpop: string };
@@ -379,6 +399,76 @@ describe("Sign in with Google (AI Ultra)", () => {
     const closed = Promise.withResolvers<void>();
     server.close(() => closed.resolve());
     await closed.promise;
+  });
+
+  // Sign-ins in a row against one token endpoint; the first returns `shortGrant`, later ones a full grant.
+  function planSignIns(shortGrant: Record<string, unknown>) {
+    pluginState.entries.clear();
+    const urls: URL[] = [];
+    let sent = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          access_token: "access",
+          expires_in: 3599,
+          refresh_token: "refresh",
+          scope: "openid email https://www.googleapis.com/auth/generative-language.peruserquota",
+          id_token: `e30.${Buffer.from(
+            JSON.stringify({
+              iss: "https://accounts.google.com",
+              aud: CLIENT_ID,
+              sub: "1076915035",
+              email: "user@example.com",
+              nonce: urls.at(-1)?.searchParams.get("nonce"),
+              exp: Math.floor(Date.now() / 1000) + 3600,
+            }),
+          ).toString("base64url")}.sig`,
+          ...(sent++ === 0 ? shortGrant : {}),
+        }),
+      ),
+    );
+    const signIn = () =>
+      googlePlanAuthMethod.run(
+        signInContext(async (url) => {
+          urls.push(url);
+          return `${url.searchParams.get("redirect_uri")}?code=auth-code&state=${url.searchParams.get("state")}`;
+        }),
+      );
+    return { urls, signIn };
+  }
+
+  it.each([
+    ["without the Gemini permission", { scope: "openid email" }],
+    ["without a refresh token", { refresh_token: undefined }],
+  ])(
+    "asks for consent on the next sign-in only after one comes back %s",
+    async (_case, shortGrant) => {
+      const { urls, signIn } = planSignIns(shortGrant);
+
+      await expect(signIn()).rejects.toThrow();
+      expect(JSON.stringify([...pluginState.entries])).not.toContain("user@example.com");
+      await signIn();
+      await signIn();
+
+      expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([null, "consent", null]);
+      expect(urls.some((url) => url.searchParams.has("login_hint"))).toBe(false);
+    },
+  );
+
+  it("signs in as before when the plugin state cannot be read or written", async () => {
+    const { urls, signIn } = planSignIns({ scope: "openid email" });
+    pluginState.fails = true;
+    try {
+      await expect(signIn()).rejects.toMatchObject({ reason: "scope_missing" });
+      await expect(signIn()).resolves.toMatchObject({
+        profiles: [{ profileId: "google:1076915035" }],
+      });
+    } finally {
+      pluginState.fails = false;
+    }
+
+    expect(urls.map((url) => url.searchParams.get("prompt"))).toEqual([null, null]);
   });
 
   const accessBlocked =

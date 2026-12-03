@@ -236,6 +236,8 @@ export class StorageConversations extends StorageIngestion {
       this.checkReplay(prior, intent);
       return this.resume(access, requestId);
     }
+    const when = new Date(input.through).toISOString();
+    const attribution = input.sessionKey + " through " + when;
     const { checkpoint, plan, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       const withdrawn = this.store.withDatabase((db) =>
@@ -248,7 +250,7 @@ export class StorageConversations extends StorageIngestion {
           : planRemember(
               data,
               eligible(data, withdrawn, false),
-              { items: input.lessons },
+              { items: input.lessons, attribution },
               withdrawn,
             ),
         fingerprint: data.ontology?.fingerprint,
@@ -257,7 +259,6 @@ export class StorageConversations extends StorageIngestion {
     if (!fingerprint) {
       throw new Error("The ontology is unavailable; nothing was learned.");
     }
-    const when = new Date(input.through).toISOString();
     const previous = checkpoint?.body ?? "";
     const lines = previous.split("\n");
     const cursor = checkpointCursor(lines, input.sessionKey);
@@ -320,7 +321,6 @@ export class StorageConversations extends StorageIngestion {
       if (item.duplicateOf || item.sameAs !== undefined) {
         continue;
       }
-      const attribution = input.sessionKey + " through " + when;
       const upload = await this.attach(
         {
           requestId: randomUUID(),

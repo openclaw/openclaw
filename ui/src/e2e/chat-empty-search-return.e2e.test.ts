@@ -202,6 +202,33 @@ suite.define(() => {
     },
   );
 
+  it("keeps the chosen message visible after dismissing search (end of results)", async () => {
+    await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { historyMessages });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const thread = pane.locator(".chat-thread");
+      await thread.locator('[data-entry-id="folio-78"]').waitFor();
+      await thread.hover();
+      await page.mouse.wheel(0, -2300);
+      await waitForTranscriptScrollIdle(thread);
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+      await search.fill("Folio 4");
+      await waitForTranscriptScrollIdle(thread);
+      await thread.hover();
+      await page.mouse.wheel(0, await thread.evaluate((el) => el.scrollHeight));
+      await waitForTranscriptScrollIdle(thread);
+      expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+      const mark = await firstVisibleMessage(thread);
+      const selected = thread.locator(`.chat-bubble[data-entry-id="${mark.id}"]`);
+      await search.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      await waitForTranscriptScrollIdle(thread);
+      await browserExpect(selected).toBeInViewport();
+    });
+  });
+
   it.each([
     "close",
     "escape with a match",

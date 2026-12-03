@@ -40,7 +40,7 @@ const enPluginManagement = {
     clawhub: {
       details: "Details",
       manage: "Manage",
-      connect: "Connect",
+      signIn: "Sign in",
       checking: "Checking installation",
       readyToInstall: "Ready to install",
       installing: "Installing",
@@ -50,7 +50,6 @@ const enPluginManagement = {
       connectionFailed: "Connection failed",
       reopenAuthorization: "Reopen authorization",
       statusUnavailable: "Status unavailable",
-      signInNeeded: "Installed · Sign in needed",
       connecting: "Waiting for authorization",
       connected: "Connected",
       disabled: "Disabled",

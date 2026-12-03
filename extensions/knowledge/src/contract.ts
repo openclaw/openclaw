@@ -198,7 +198,7 @@ export const contract = defineFeatureContract({
     timeline: {
       kind: "query",
       description:
-        "Chronological structured records, optionally scoped to an entity page ID and date range. Defaults to occurrence time; choose recorded_at/updated_at for when Knowledge changed or due_at for commitments. No dates inferred from prose or ingestion. Explicit source-event claims fold matching meeting pages. group=source with entity returns its Timeline: one row per dated source with their relationship note and claim count. Unknown dates excluded. Agents get compact items (day, id, title for pages, type, revision, 16-character hash, summary, claim count). Follow nextOffset with the same filters and returned snapshot; restart on change.",
+        "List records chronologically. Filter by entity page ID and date range. Occurrence time is the default. Use recorded_at or updated_at for Knowledge changes and due_at for commitments. Dates come from structured fields. Source-event claims fold matching meeting pages. For an entity, group=source returns one row per dated source with its relationship note and claim count. Timeline includes days and timestamps. Use knowledge_records without date filters for month- or year-only claims. Items include day, ID, page title, type, revision, 16-character hash, summary and claim count. Follow nextOffset with the same filters and snapshot. Restart if it changes.",
       input: TimelineInput,
       output: Type.Union([LeanChronicleOutput, ChronicleOutput]),
       tool: { name: "knowledge_timeline", label: "Read knowledge timeline" },
@@ -372,7 +372,7 @@ export const contract = defineFeatureContract({
     create_claim: {
       kind: "action",
       description:
-        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at and due_at preserve date-only or offset timestamp precision; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
+        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
       input: ClaimInput,
       output: receipt,
       tool: { name: "knowledge_create_claim", label: "Create knowledge claim" },
@@ -388,7 +388,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Agent-only explicit correction of an exact claim or typed relationship. Inspect the target's revision/hash and current ontology first. Publish a complete evidence-backed replacement of the same kind and supersede the original in one recoverable logical mutation. User correction evidence may be retained with knowledge_attach. Reason is required; contradiction alone is not authorization. Same request/payload returns the same receipt; pending/conflicted publication blocks reads. Receipt includes original/replacement IDs and known unresolved dependencies; no automatic propagation rewrite or erasure.",
+        "Correct a claim or relationship with authorization, reason, record revision/hash and ontology fingerprint (knowledge_status). For a claim date change send only kind and occurred_at in replacement. Its body and evidence are retained; supply evidence only to change citations. Other corrections require a complete same-kind create payload. Read authored text at offset 0; omit excerpt, excerptTruncated and verified from forwarded citations. Missing assertionOrigin means source. One publication supersedes the original. Exact retries recover its receipt.",
       input: CorrectToolInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
@@ -557,7 +557,7 @@ export const contract = defineFeatureContract({
     records: {
       kind: "query",
       description:
-        "List current eligible authorized records exhaustively with pagination, optionally filtered by kind, ontology type/alias, ID/title/alias text, dates or assertion origin. Rows: id, revision, 16-character hash; pages add title/type, claims add kind, day, text, linked page titles and source, relationships add from/to. lifecycle=all is an explicit historical inventory including inactive/invalid records. Responses are byte-bounded and may return fewer rows than requested; follow nextOffset, not offset+limit.",
+        "List current eligible authorized records exhaustively with pagination, optionally filtered by kind, ontology type/alias, ID/title/alias text, dates or assertion origin. Rows: id, revision, 16-character hash; pages add title/type, claims add kind, occurrence (else recording day), text, linked page titles and source, relationships add from/to. lifecycle=all is an explicit historical inventory including inactive/invalid records. Responses are byte-bounded and may return fewer rows than requested; follow nextOffset, not offset+limit.",
       input: AgentRecordsInput,
       output: LeanRecordsOutput,
       tool: { name: "knowledge_records", label: "Browse knowledge" },
@@ -573,7 +573,7 @@ export const contract = defineFeatureContract({
     record: {
       kind: "query",
       description:
-        "Read one saved record by stable ID: id, revision, full hash; pages add title, type, aliases, tags, dependencies, non-empty domain fields and body; claims add kind, date, due date, owner, linked pages, source, attribution and text; partial identity, supersession and merge redirects appear when present. maxChars (default 12,000) bounds the whole response by shortening the text, never identity or metadata; follow nextOffset with offset and compare hashes. includeEvidence=true adds citation locators and short excerpts (follow nextEvidenceOffset with evidenceOffset); read full passages with knowledge_evidence_read. Use knowledge_verify for structural and link checks and knowledge_connections for neighbors. Missing/duplicate IDs return null. Never edit from a truncated body.",
+        "Read one saved record by stable ID: id, revision, full hash; pages add title, type, aliases, tags, dependencies, non-empty domain fields and body; claims add kind, date, due date, owner, linked pages, source, attribution and text; partial identity, supersession and merge redirects appear when present. maxChars (default 12,000) bounds the whole response by shortening the text, never identity or metadata; follow nextOffset with offset and compare hashes. includeEvidence=true adds citation locators and short excerpts (follow nextEvidenceOffset with evidenceOffset); read full passages with knowledge_evidence_read. Use knowledge_verify for structural and link checks and knowledge_connections for neighbors. Missing/duplicate IDs return null. For edits, read every authored window starting at offset 0.",
       input: AgentRecordInput,
       output: LeanRecordOutput,
       tool: { name: "knowledge_record", label: "Inspect knowledge" },

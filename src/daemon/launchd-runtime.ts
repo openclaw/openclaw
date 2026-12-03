@@ -69,17 +69,20 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
   };
 };
 
-function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string> {
+function parseLoadedLaunchAgentEnvironment(
+  block: string,
+  entryPattern = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s,
+): Map<string, string> {
   const environment = new Map<string, string>();
   // launchctl prints values verbatim, then writes one newline before the next entry or brace.
   for (const entry of block.split(/(?=^\t\t\S+ => )/m).filter(Boolean)) {
-    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s.exec(entry);
+    const match = entryPattern.exec(entry);
     if (!match || environment.has(match[1]!)) {
       throw new Error("Loaded LaunchAgent environment is unavailable.");
     }
     environment.set(match[1]!, match[2]!);
   }
-  return Object.fromEntries(environment);
+  return environment;
 }
 
 function withLaunchAgentEnvironmentMetadata(
@@ -104,13 +107,24 @@ function launchAgentPrintMatchesEnvironment(
   environment: Record<string, string>,
   label: string,
 ): boolean {
-  const observed = parseLoadedLaunchAgentEnvironment(block);
-  const expected = withLaunchAgentEnvironmentMetadata(environment, observed, label);
-  const remaining = new Set(Object.keys(environment));
+  const keys = Object.keys(environment);
+  // The scanner splits on a non-whitespace key followed by " => ". Only widen
+  // the snapshot grammar when every staged key has a boundary it can recognize.
+  const comparableKeys = keys.every((key) => key.length > 0 && !/[\s=]/.test(key));
+  const observed = parseLoadedLaunchAgentEnvironment(
+    block,
+    comparableKeys ? /^\t\t([^\s=]+) => (.*)\n$/s : undefined,
+  );
+  const expected = withLaunchAgentEnvironmentMetadata(
+    environment,
+    Object.fromEntries(observed),
+    label,
+  );
+  const remaining = new Set(keys);
   let offset = 0;
   // launchctl prints values verbatim. Consume each staged entry whole so a line
   // inside its value cannot introduce another variable at the comparison boundary.
-  for (const key of Object.keys(observed)) {
+  for (const key of observed.keys()) {
     if (!Object.hasOwn(expected, key)) {
       continue;
     }
@@ -127,7 +141,7 @@ const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
 // Job lookup and plist conversion each had one command timeout before sharing a deadline.
 const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
 
-/** kickstart retains the registered executable, arguments and inline environment. */
+/** kickstart retains the registered executable, arguments, working directory and inline environment. */
 export function launchAgentNeedsReloadSync(
   env: GatewayServiceEnv,
   timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
@@ -164,7 +178,7 @@ export function launchAgentNeedsReloadSync(
     if (definition?.Label !== label) {
       return false;
     }
-    const { args, inlineEnvironment } = readLaunchAgentCommandFields(definition);
+    const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(definition);
     // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
     if (
       !args.length ||
@@ -183,7 +197,10 @@ export function launchAgentNeedsReloadSync(
     ) {
       return true;
     }
-    if (!isDeepStrictEqual(args, job.arguments)) {
+    if (
+      !isDeepStrictEqual(args, job.arguments) ||
+      (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
+    ) {
       return true;
     }
     return (
@@ -237,7 +254,7 @@ export async function readLoadedLaunchAgentState(
     args,
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
-  const environment = parseLoadedLaunchAgentEnvironment(job.environment ?? "");
+  const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
   const command: GatewayServiceCommandConfig = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")

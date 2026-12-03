@@ -249,15 +249,16 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "sign-in",
         installed: true,
         auth: "requires-authorization",
-        status: "Installed · Sign in needed",
-        action: "Connect",
+        status: "Installed",
+        action: "Sign in",
       },
       {
-        id: "connecting",
+        // Saved, possibly abandoned authorization: nothing is waiting until Sign in starts it.
+        id: "pending-sign-in",
         installed: true,
         auth: "pending-authorization",
-        status: "Waiting for authorization",
-        action: "Manage",
+        status: "Installed",
+        action: "Sign in",
       },
       {
         id: "connected",
@@ -270,8 +271,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "signed-out",
         installed: true,
         auth: "unauthenticated",
-        status: "Installed · Sign in needed",
-        action: "Connect",
+        status: "Installed",
+        action: "Sign in",
       },
       { id: "disabled", installed: true, disabled: true, status: "Disabled", action: "Manage" },
       {
@@ -336,9 +337,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         await surface.getByRole("button", { name: state.action, exact: true }).waitFor();
         await expect.poll(() => status.textContent()).toBe(state.status);
         expect(await surface.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
-        expect(await surface.locator(".chat-clawhub-card__status .btn__spinner").count()).toBe(
-          state.id === "connecting" ? 1 : 0,
-        );
+        expect(await surface.locator(".chat-clawhub-card__status .btn__spinner").count()).toBe(0);
         expect(
           await surface
             .locator(".chat-clawhub-card")
@@ -347,13 +346,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
         const width = (await surface.boundingBox())!.width;
         desktopWidth ??= width;
         expect(width).toBe(desktopWidth);
-        if (state.id === "connecting") {
-          expect(
-            await status
-              .locator(".btn__spinner")
-              .evaluate((element) => getComputedStyle(element).animationName),
-          ).not.toBe("none");
-        }
         if (artifactDir) {
           const frame = await takeControlUiScreenshotFrame(
             page,
@@ -599,7 +591,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
               },
             },
           },
-          "plugins.inspect": inspection("requires-authorization"),
+          // The saved state a Gateway reports once it has contacted the server but nobody signed in.
+          "plugins.inspect": inspection("pending-authorization"),
           "wizard.cancel": { status: "cancelled" },
           "wizard.status": { status: "cancelled" },
         },
@@ -638,7 +631,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const before = (await gateway.getRequests("wizard.next")).length;
         await surface
-          .getByRole("button", { name: attempt ? "Retry" : "Connect", exact: true })
+          .getByRole("button", { name: attempt ? "Retry" : "Sign in", exact: true })
           .click();
         const request = await gateway.waitForRequest("wizard.next", { after: before });
         if (
@@ -668,7 +661,11 @@ describeControlUiE2e("Chat plugin installation status", () => {
         expect(await surface.locator(".chat-clawhub-card__status").textContent()).toBe(
           "Waiting for authorization",
         );
-        expect(await surface.locator(".chat-clawhub-card__status .btn__spinner").count()).toBe(1);
+        const spinner = surface.locator(".chat-clawhub-card__status .btn__spinner");
+        expect(await spinner.count()).toBe(1);
+        expect(
+          await spinner.evaluate((element) => getComputedStyle(element).animationName),
+        ).not.toBe("none");
         if (!attempt) {
           await capture("connecting");
           await page.setViewportSize(mobileViewport);
