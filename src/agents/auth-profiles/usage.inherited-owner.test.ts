@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resetFileLockStateForTest } from "../../plugin-sdk/file-lock.js";
@@ -227,6 +227,7 @@ describe("inherited auth-profile usage persistence", () => {
       profileId: PRIMARY_ID,
       modelId: "checked",
     });
+    assert("settle" in probe, "expected the selected model cooldown to be recoverable");
     expect(probe.authStore.usageStats?.[PRIMARY_ID]).toEqual(history);
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
     const replaced = { ...token, tokenRef: { ...token.tokenRef, id: "REPLACEMENT_TOKEN" } };
@@ -235,10 +236,10 @@ describe("inherited auth-profile usage persistence", () => {
       profiles: { ...store.profiles, [PRIMARY_ID]: replaced },
       usageStats,
     });
-    await expect(probe.settle?.()).rejects.toThrow("changed during the check");
+    await expect(probe.settle()).rejects.toThrow("changed during the check");
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
     writeMainStore({ ...store, usageStats });
-    await probe.settle?.();
+    await probe.settle();
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.profiles[PRIMARY_ID]).toEqual(token);
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual({
       [PRIMARY_ID]: history,
@@ -274,7 +275,7 @@ describe("inherited auth-profile usage persistence", () => {
       expect(isProfileInCooldown(reloaded, profileId, undefined, "sibling")).toBe(false);
       const probe = prepareAuthProfileModelProbe({ ...target, store: reloaded });
       expect(isProfileInCooldown(probe.authStore, profileId, undefined, modelId)).toBe(shared);
-      expect(Boolean(probe.settle)).toBe(!shared);
+      expect("settle" in probe).toBe(!shared);
     }
   });
 
