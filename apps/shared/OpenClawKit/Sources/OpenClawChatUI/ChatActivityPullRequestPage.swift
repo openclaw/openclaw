@@ -68,7 +68,7 @@ struct ChatActivityPullRequestPage: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Couldn’t load this pull request.")
                                 .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
-                            // A read that answered without a usable state is cached; retrying it would do nothing.
+                            // An overview without a PR state is cached; retrying it would do nothing.
                             if failed {
                                 Button { self.load(request) } label: { Text("Try again") }
                                     .accessibilityIdentifier("chat-activity-try-again")

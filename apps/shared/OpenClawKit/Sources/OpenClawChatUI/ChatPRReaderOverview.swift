@@ -56,7 +56,7 @@ final class ChatPRReader {
     }
 
     private(set) var entries: [String: Entry] = [:]
-    /// URLs whose last read returned nothing usable. A new read clears its URL.
+    /// URLs whose last read failed or returned no overview. A new read clears its URL.
     private(set) var failures: Set<String> = []
     @ObservationIgnored private var reads: [String: (
         details: OpenClawSessionPullRequestSnapshot.PullRequest?, task: Task<Void, Never>)] = [:]
