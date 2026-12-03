@@ -38,7 +38,7 @@
   width: fit-content;
   font-size: var(--control-ui-text-sm);
   font-weight: 580;
-  cursor: pointer;
+  cursor: var(--cursor-action);
 }
 
 .mcp-server-form__own-app p,

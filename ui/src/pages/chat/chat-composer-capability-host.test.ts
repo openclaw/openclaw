@@ -5,6 +5,7 @@ import { createDeferred as deferred } from "../../../../test/helpers/promise.js"
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot, GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import type { McpServerForm } from "../../components/mcp-server-form.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import {
   createGatewayHarness,
@@ -209,6 +210,14 @@ function createAddServerHarness(options: {
     alert: () => query('[role="alert"]')?.textContent,
     events,
     globalWrites,
+    client: state.client!,
+    async submitForm(form: McpServerForm) {
+      await vi.dynamicImportSettled();
+      const view = host.dialogView(context, state, session);
+      view.onScopeChange("everywhere");
+      host.dialogView(context, state, session).onSubmit(form);
+      await waitForSolid(() => expect(host.dialogView(context, state, session).busy).toBe(false));
+    },
     async submit(scope: "session" | "everywhere" = "session") {
       await vi.dynamicImportSettled();
       await waitForSolid(() => expect(query("form")).not.toBeNull());
@@ -334,6 +343,34 @@ describe("ChatComposerCapabilityHost", () => {
     expect(harness.alert()?.trim()).toBe(error);
     expect(harness.events).toEqual(["global"]);
   });
+
+  it.each([
+    [{ globalError: "duplicate" }, ["global"]],
+    [{}, ["global", "secrets.store.set", "secrets.store.list"]],
+  ] as const)(
+    "saves a new client secret only after the server is added: %j",
+    async (options, events) => {
+      const harness = createAddServerHarness(options);
+      Object.assign(harness.client, {
+        request: vi.fn(async (method: string) => {
+          harness.events.push(method);
+          return method === "secrets.store.list" ? { entries: [] } : { ok: true, reloaded: true };
+        }),
+      });
+      await harness.submitForm({
+        name: "docs",
+        transport: "streamable-http",
+        target: "https://docs.example.invalid/mcp",
+        ownApp: {
+          clientId: "docs-client",
+          issuer: "https://accounts.example.invalid",
+          secretName: "DOCS_CLIENT_SECRET",
+          newSecretValue: "made-up-value",
+        },
+      });
+      expect(harness.events).toEqual(events);
+    },
+  );
 
   it.each([
     [

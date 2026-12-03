@@ -357,14 +357,15 @@ export class ChatComposerCapabilityHost {
     const agentId = scopedAgentListParamsForSession(state, sessionKey).agentId;
     const scope = this.addScope;
     const globalConfig = scope === "session" ? { ...config, enabled: false } : config;
-    let stage: "config" | "session" = "config";
+    let stage: "config" | "secret" | "session" = "config";
     let failure: string | undefined;
     try {
-      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null);
       await patchMcpServers(context.runtimeConfig, {
         buildPatch: (servers) => buildAddMcpServerPatch(servers, name, globalConfig),
         note: `composer plugins: add MCP server ${name}`,
       });
+      stage = "secret";
+      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null);
       if (scope === "session") {
         stage = "session";
         const overrides = await this.loadCurrentSessionOverrides(state, sessionKey, agentId);
@@ -378,7 +379,12 @@ export class ChatComposerCapabilityHost {
     }
     if (failure !== undefined) {
       const error = formatUiExternalText(failure);
-      this.addError = stage === "session" ? t("mcpServers.sessionEnableFailed", { error }) : error;
+      this.addError =
+        stage === "session"
+          ? t("mcpServers.sessionEnableFailed", { error })
+          : stage === "secret"
+            ? t("mcpServers.ownAppSecretFailed", { name: form.ownApp?.secretName ?? "", error })
+            : error;
       this.publish();
       return;
     }
@@ -391,9 +397,16 @@ export class ChatComposerCapabilityHost {
     state: ComposerCapabilityState,
     session: GatewaySessionRow | undefined,
   ) {
+    const publicOrigin = asRecord(
+      currentDisplayRuntimeConfig(context.runtimeConfig.state)?.gateway,
+    )?.publicOrigin;
+    const origin =
+      (typeof publicOrigin === "string" && URL.parse(publicOrigin)?.origin) ||
+      `http://127.0.0.1:${globalThis.location.port}`;
     return {
       open: this.addDialogOpen,
       busy: this.addBusy,
+      redirectUrl: `${origin}/oauth/mcp/callback`,
       scope: this.addScope,
       error: this.addError,
       scopeBlockedReason: this.addServerBlockedReason(context, state, session, "everywhere"),

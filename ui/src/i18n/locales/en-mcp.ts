@@ -23,6 +23,8 @@ export const mcpRuntimeCopy = {
     ownAppSecretName: "Save as",
     ownAppSecretSaved: "Saved to Secrets and hidden after you add the server.",
     ownAppRedirect: "Add this redirect address to your app",
+    ownAppSecretFailed:
+      "The server was added, but its client secret wasn’t saved. Add {name} in Secrets. {error}",
     nameInvalid: "Server names use letters, numbers, dots, dashes, or underscores.",
     targetInvalid: "Enter a URL for HTTP transports or a valid command line for stdio.",
     sessionEnableFailed:

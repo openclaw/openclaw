@@ -29,6 +29,7 @@ it("loads capability dialogs only when opened and retains their live native cont
     busy: false,
     scope: "session",
     error: null,
+    redirectUrl: "http://127.0.0.1:18789/oauth/mcp/callback",
     scopeBlockedReason: null,
     submitBlockedReason: null,
     onCancel: vi.fn(),

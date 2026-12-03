@@ -524,12 +524,6 @@ export function McpServersCard(props: McpServersCardProps) {
       return;
     }
     setFormError(null);
-    try {
-      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null);
-    } catch (error) {
-      setFormError(formatUiError(error));
-      return;
-    }
     if (
       await mutate({
         buildPatch: (servers) => buildAddMcpServerPatch(servers, form.name, target),
@@ -541,6 +535,18 @@ export function McpServersCard(props: McpServersCardProps) {
       setView((draft) => {
         draft.formOpen = false;
       });
+      await saveMcpServerFormSecret(form, () => context.gateway.snapshot.client ?? null).catch(
+        (error: unknown) =>
+          setView((draft) => {
+            draft.message = {
+              kind: "error",
+              text: t("mcpServers.ownAppSecretFailed", {
+                name: form.ownApp?.secretName ?? "",
+                error: formatUiError(error),
+              }),
+            };
+          }),
+      );
     }
   };
   const toggleServer = (name: string, enabled: boolean, present: () => void) =>
@@ -715,6 +721,7 @@ export function McpServersCard(props: McpServersCardProps) {
               blockedReason={mutationBlockedReason()}
               autofocus
               error={view.formError}
+              redirectUrl={`${globalThis.location.origin}/oauth/provider/callback`}
               onSubmit={(form) => void addServer(form)}
               onCancel={closeForm}
             />

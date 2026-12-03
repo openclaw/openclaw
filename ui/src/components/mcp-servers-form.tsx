@@ -36,6 +36,7 @@ export function McpServersForm(props: {
   autofocus?: boolean;
   onNameRef?: (element: HTMLInputElement) => void;
   error?: string | null;
+  redirectUrl: string;
   onSubmit: (form: McpServerForm) => void;
   onCancel: () => void;
 }) {
@@ -47,7 +48,6 @@ export function McpServersForm(props: {
   const [ownApp, setOwnApp] = createSignal(false);
   const [secrets, setSecrets] = createSignal<SecretStoreEntry[]>([]);
   const [secretChoice, setSecretChoice] = createSignal(NEW_SECRET);
-  const callbackUrl = `${globalThis.location.origin}/oauth/provider/callback`;
   const openOwnApp = async (open: boolean) => {
     setOwnApp(open);
     const snapshot = context?.gateway.snapshot;
@@ -226,8 +226,8 @@ export function McpServersForm(props: {
             <div class="mcp-server-form__field">
               <span>{t("mcpServers.ownAppRedirect")}</span>
               <div class="mcp-server-form__redirect">
-                <code>{callbackUrl}</code>
-                <CopyButton text={callbackUrl} idleLabel={t("common.copy")} />
+                <code>{props.redirectUrl}</code>
+                <CopyButton text={props.redirectUrl} idleLabel={t("common.copy")} />
               </div>
             </div>
           </Show>

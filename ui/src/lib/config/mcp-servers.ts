@@ -3,7 +3,6 @@ import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { collectBaseArrayPaths } from "../../../../src/config/patch-replace-paths.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { McpServerForm } from "../../components/mcp-server-form.ts";
 import { t } from "../../i18n/index.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import { configSettingId, isConfigSettingWithin } from "../config-setting-id.ts";
@@ -146,7 +145,20 @@ function parseMcpTarget(
   return args.length > 0 ? { command, args } : { command };
 }
 
-export function mcpServerConfigFromForm(form: McpServerForm): Record<string, unknown> | null {
+export type McpServerOwnApp = {
+  clientId: string;
+  issuer: string;
+  secretName: string;
+  newSecretValue?: string;
+};
+
+type McpServerAddRequest = {
+  target: string;
+  transport: McpServerTransport;
+  ownApp?: McpServerOwnApp;
+};
+
+export function mcpServerConfigFromForm(form: McpServerAddRequest): Record<string, unknown> | null {
   const config = parseMcpTarget(form.target, form.transport);
   const app = form.ownApp;
   return config && app
@@ -163,7 +175,7 @@ export function mcpServerConfigFromForm(form: McpServerForm): Record<string, unk
 }
 
 export async function saveMcpServerFormSecret(
-  form: McpServerForm,
+  form: McpServerAddRequest,
   getClient: () => GatewayBrowserClient | null,
 ): Promise<void> {
   const app = form.ownApp;
