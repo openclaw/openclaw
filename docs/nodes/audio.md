@@ -74,6 +74,9 @@ when the account permits it; access, quota, and billing remain account-specific.
 The default model is `gpt-transcribe`; configured models, prompts, and language
 hints are sent through the same multipart request for either credential class.
 Custom endpoints and request overrides require an API-key profile.
+OpenClaw explicitly requests JSON for `gpt-transcribe`, including namespaced
+model IDs such as `openai/openai/gpt-transcribe`, so proxies such as LiteLLM
+do not default to the unsupported `verbose_json` format.
 
 Automatic selection can try another provider or local backend when the OpenAI
 plugin rejects authentication or configuration before uploading audio. The
