@@ -201,7 +201,7 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
     if (dock === "left") {
       expect(boxes.lineLeft).toBeCloseTo(boxes.side.right, 0);
     } else {
-      expect(boxes.lineLeft).toBeCloseTo(boxes.side.x, 0);
+      expect(boxes.lineLeft).toBeCloseTo(boxes.main.right, 0);
     }
   }
 }
@@ -245,10 +245,14 @@ suite.define(() => {
           await page.screenshot({
             path: suite.artifactDir + "/scrollbar-panel.png",
             animations: "disabled",
-            clip: { x: Math.round(side.x) - 290, y: scroll.y, width: 575, height: 430 },
+            clip: { x: Math.round(grip.x) - 290, y: scroll.y, width: 575, height: 430 },
           });
         }
-        expect(side.x - (scroll.x + scroll.width)).toBeCloseTo(0, 0);
+        const lineOffset = await divider.evaluate((el) =>
+          parseFloat(getComputedStyle(el, "::after").left),
+        );
+        expect(grip.x + lineOffset).toBeCloseTo(scroll.x + scroll.width, 0);
+        expect(grip.x + grip.width).toBeCloseTo(side.x, 0);
         expect(grip.width).toBe(12);
         await page.mouse.down();
         await page.mouse.move(x, scroll.y + 100, { steps: 5 });
