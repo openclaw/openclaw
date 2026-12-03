@@ -12,9 +12,11 @@ import {
   readPersistedImageBlockFactIndexes,
   readPersistedMediaImageLayout,
 } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import type { AgentMessage } from "../runtime/index.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
+import { resolveSessionPermissionCoreToolPolicy } from "../session-permission-exec-mode.js";
 import { sanitizeImageBlocks } from "../tool-images.js";
 import type { AgentHarnessContextMedia } from "./host-capability-types.js";
 
@@ -33,6 +35,8 @@ export async function prepareHarnessContextMedia(params: {
   accountId?: string;
   /** The attempt's workspace-only file policy (see `resolveAttemptFsWorkspaceOnly`). */
   workspaceOnly: boolean;
+  /** A non-full session permission mode keeps reads on the session's own roots. */
+  permissionMode?: EmbeddedRunAttemptParams["permissionMode"];
   sandbox?: { root: string; bridge: SandboxFsBridge };
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -105,6 +109,9 @@ export async function prepareHarnessContextMedia(params: {
           cfg: params.config,
           agentId: params.agentId,
           sessionWorkspaceDir: params.workspaceDir,
+          sessionOnly:
+            params.permissionMode !== undefined &&
+            resolveSessionPermissionCoreToolPolicy({ mode: params.permissionMode }).workspaceOnly,
         }),
     sandbox: params.sandbox,
     ...limits,

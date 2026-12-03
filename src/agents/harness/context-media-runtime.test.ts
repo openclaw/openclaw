@@ -231,7 +231,7 @@ describe("prepareHarnessContextMedia", () => {
           workspaceDir: string;
           imagePath: string;
           factWorkspaceDir: string;
-          policy?: Pick<EmbeddedRunAttemptParams, "requireWorkspaceOnly">;
+          policy?: Pick<EmbeddedRunAttemptParams, "permissionMode" | "requireWorkspaceOnly">;
           configWorkspaceOnly?: true;
           admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
         }) => {
@@ -293,9 +293,19 @@ describe("prepareHarnessContextMedia", () => {
         }),
     );
 
+    it("widens a worktree attempt with Full permission like an unset mode", () =>
+      withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+        const read = { workspaceDir: worktree, imagePath, factWorkspaceDir: canonicalWorkspace };
+        expect(await replay({ ...read, policy: { permissionMode: "full" } })).toEqual(loaded);
+      }));
+
     it.each([
       ["a required workspace", { policy: { requireWorkspaceOnly: true } }],
       ["tools.fs.workspaceOnly", { configWorkspaceOnly: true }],
+      ["the workspace permission mode", { policy: { permissionMode: "workspace" } }],
+      ["the guarded permission mode", { policy: { permissionMode: "guarded" } }],
+      ["the read-only permission mode", { policy: { permissionMode: "read-only" } }],
     ] as const)("keeps a worktree attempt with %s on its own workspace", (_, narrowing) =>
       withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
         const canonical = await stage(canonicalWorkspace, "before-worktree.png");

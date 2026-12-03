@@ -90,6 +90,7 @@ export function bindHarnessMedia(params: {
         requireWorkspaceOnly: attempt.requireWorkspaceOnly,
         admittedRunContext: attempt.admittedRunContext,
       }),
+      permissionMode: attempt.permissionMode,
       ...(attempt.sandbox?.enabled && attempt.sandbox.fsBridge
         ? {
             sandbox: {
