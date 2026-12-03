@@ -30,7 +30,7 @@ export const ADMISSION_FILES = new Map([
   ["src/flows/doctor-member-roles.store.ts", 2],
   ["src/gateway/agent-turn/agent-session-persist.ts", 2],
   ["src/gateway/assistant-media-policy.ts", 2],
-  ["src/gateway/channel-operator-authority.ts", 6],
+  ["src/gateway/channel-operator-authority.ts", 5],
   ["src/gateway/control-ui-session-pr-read.ts", 4],
   ["src/gateway/factory-github-proof.ts", 2],
   ["src/gateway/github-publication-inspect-reader.ts", 2],
