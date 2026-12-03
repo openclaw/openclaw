@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { isCodeFile } from "./check-file-utils.ts";
 import { classifyReleaseNotesDelta } from "./full-release-validation-policy.mjs";
 import { getChangedPathFacts } from "./lib/changed-path-facts.mjs";
@@ -127,6 +128,7 @@ export function checkFinalReleaseNotes({
   const packaged = new Set<string>(JSON.parse(readSourceFile(targetSha, "package.json")).files);
   const scope = "Not noted for " + tag;
   const named = recordedReleaseDecisions(record, scope);
+  const ids: string[] = [];
   const shipped: string[] = [];
   const other: string[] = [];
   const range = recordedTarget + ".." + targetSha;
@@ -146,9 +148,6 @@ export function checkFinalReleaseNotes({
     const sha = line.slice(0, 40);
     const parent = before;
     before = sha;
-    if (named.has(sha)) {
-      continue;
-    }
     const files = changes(parent, sha).filter(({ filename }) => review.has(filename));
     if (!files.length) {
       continue;
@@ -173,24 +172,53 @@ export function checkFinalReleaseNotes({
       continue;
     }
     const reason = files.map(({ filename }) => review.get(filename)).find(Boolean);
-    (files.some(({ filename }) => isShippedStablePath(filename, packaged)) ? shipped : other).push(
-      "- " + line + (reason ? " (" + reason + ")" : ""),
+    ids.push(sha);
+    const group = files.some(({ filename }) => isShippedStablePath(filename, packaged))
+      ? shipped
+      : other;
+    group.push(
+      "- " +
+        line +
+        (reason ? " (" + reason + ")" : "") +
+        (named.has(sha) ? " (decision recorded)" : ""),
     );
   }
-  if (shipped.length || other.length) {
-    throw new Error(
-      [
-        ...(shipped.length
-          ? ["Review these changes to shipped code for missing release notes:", ...shipped]
-          : []),
-        ...(other.length ? ["Other changes to review for release notes:", ...other] : []),
-        'Refresh the notes and contribution record, or record "' +
-          scope +
-          ' <full commit SHA>: <reason>" for each change that needs no note.',
-        "https://github.com/" + repository + "/compare/" + recordedTarget + "..." + targetSha,
-      ].join("\n"),
-    );
+  if (!ids.length) {
+    return;
   }
+  const set = "set-" + hash("sha256", JSON.stringify(ids.toSorted()));
+  const setLine = scope + " " + set + ": ";
+  const reason = named.get(set);
+  const acceptedSet = reason && reason !== "<reason>";
+  const missing = acceptedSet ? 0 : ids.filter((sha) => !named.has(sha)).length;
+  const report = [
+    ...(shipped.length
+      ? ["Review these changes to shipped code for missing release notes:", ...shipped]
+      : []),
+    ...(other.length ? ["Other changes to review for release notes:", ...other] : []),
+    "https://github.com/" + repository + "/compare/" + recordedTarget + "..." + targetSha,
+  ].join("\n");
+  if (!missing) {
+    console.warn(
+      report +
+        "\n" +
+        (acceptedSet ? setLine + reason : "Individual decisions cover every listed change."),
+    );
+    return;
+  }
+  throw new Error(
+    [
+      report,
+      missing +
+        " of " +
+        ids.length +
+        ' changes still need a decision. Refresh the notes, or record individual decisions as "' +
+        scope +
+        ' <full commit SHA>: <reason>".',
+      "To acknowledge this exact list, copy this line into the contribution record and replace <reason>:",
+      setLine + "<reason>",
+    ].join("\n"),
+  );
 }
 
 if (import.meta.main) {

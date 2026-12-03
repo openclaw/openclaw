@@ -32,10 +32,10 @@ export function frozenStableBaseline(tag: string, record: string) {
 }
 
 export function recordedReleaseDecisions(record: string, scope: string) {
-  return new Set(
-    [...record.matchAll(/^(.*?) (#[1-9]\d*|[a-f0-9]{40}): [^\s][^\r\n]*$/gmu)]
+  return new Map(
+    [...record.matchAll(/^(.*?) (#[1-9]\d*|[a-f0-9]{40}|set-[a-f0-9]{64}): (\S[^\r\n]*)$/gmu)]
       .filter((match) => match[1] === scope)
-      .map((match) => match[2]),
+      .map((match) => [match[2]!, match[3]!.trimEnd()]),
   );
 }
 

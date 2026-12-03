@@ -139,6 +139,7 @@ describe("candidate publication changelog scope", () => {
       f.write(path, reply + "\nexport const text = `hello\n// inside the reply`;\n");
     f.write("package.json", '{"files":[]}');
     writeReply("// A greeting.");
+    f.write("src/help.mjs", "// Help.\nexport const help = true;\n");
     const audited = f.commit();
     const freeze = (decisions = "") => f.writeSelected(clean, clean + decisions, false, audited);
     const publish = (targetSha: string) =>
@@ -150,6 +151,7 @@ describe("candidate publication changelog scope", () => {
       });
     freeze();
     writeReply("// The initial greeting.");
+    f.write("src/help.mjs", "// More detail.\nexport const help = true;\n");
     f.write("test-fixtures/reply.json", "{}");
     f.write("src/reply.test.ts", "// New examples");
     publish(f.commit());
@@ -163,7 +165,24 @@ describe("candidate publication changelog scope", () => {
     publish(f.commit());
     f.write(path, "// @ts-nocheck\nexport const text = `hello\n// new reply`;\n");
     const directive = f.commit();
-    expect(() => publish(directive)).toThrow("- " + directive + " freeze notes");
+    const report = spawnSync(
+      process.execPath,
+      [
+        resolve("scripts/check-release-notes-range.mts"),
+        "v" + version,
+        directive,
+        "example/project",
+      ],
+      { cwd: f.root, encoding: "utf8" },
+    ).stderr;
+    expect(report).toContain("- " + directive + " freeze notes");
+    const line = report.match(/^Not noted for .* set-[a-f0-9]{64}: <reason>$/mu)?.[0];
+    expect(line).toBeDefined();
+    freeze("\n" + line!.replace("<reason>", "covered by the existing greeting note."));
+    publish(f.commit());
+    f.write(path, "export const text = 'another greeting';");
+    const later = f.commit();
+    expect(() => publish(later)).toThrow("- " + later + " freeze notes");
   });
 
   it.each([true, false])("ignores archived bot credits with split=%s", (split) => {

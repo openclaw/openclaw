@@ -211,7 +211,10 @@ Release SHA. Tests, test fixtures, ordinary JavaScript or TypeScript comments, s
 verified version stamps need no notes refresh. Review the listed changes. Refresh
 the notes and record once at the final green Code SHA, or explain an individual
 omission in the selected contribution record:
-`Not noted for vYYYY.M.PATCH <full commit SHA>: reason`. This decision does not waive product qualification.
+`Not noted for vYYYY.M.PATCH <full commit SHA>: reason`. To acknowledge the whole
+list, copy the `Not noted for ... set-...: <reason>` line printed by the checker
+and supply the reason. The checker still prints every listed change. A different
+set needs a new decision. Neither form waives product qualification.
 
 For either path, final SDK reports cover both
 beta and latest; publication selects the appropriate one. Run release-note,
