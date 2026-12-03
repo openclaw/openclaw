@@ -110,22 +110,25 @@ export function getRequesterProfile(context: MsgContext): PreparedRequesterProfi
 }
 
 /**
- * The refusal for a linked channel sender whose role or access refuses them, read where a turn
- * would start. A role-bound link that stopped being current since ingress refuses too.
+ * A linked channel sender whose role or access refuses them never starts work. Read where a turn
+ * would start; the refusal text goes to messages addressed to the agent, never to ambient room
+ * traffic. A role-bound link that stopped being current since ingress refuses too.
  */
-export function readChannelOperatorRefusal(context: MsgContext): string | undefined {
+export function readChannelOperatorRefusal(context: MsgContext): { text?: string } | undefined {
   const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context, false);
   const authority = identity && "id" in identity ? identity.operatorAuthority : undefined;
-  if (!authority) {
+  // A configured owner keeps owner authority; only a role-bound link refuses once it changes.
+  const refusal = !authority
+    ? undefined
+    : "refusal" in authority
+      ? authority.refusal
+      : authority.channelOwner || identity?.isCurrent()
+        ? undefined
+        : "access-ended";
+  if (!refusal) {
     return undefined;
   }
-  if ("refusal" in authority) {
-    return operatorRefusalText(authority.refusal);
-  }
-  // A configured owner keeps owner authority; only a role-bound link refuses once it changes.
-  return authority.channelOwner || identity?.isCurrent()
-    ? undefined
-    : operatorRefusalText("access-ended");
+  return context.InboundEventKind === "room_event" ? {} : { text: operatorRefusalText(refusal) };
 }
 
 /** Transfer ingress identity to its runtime carriers, never serialized requester facts. */

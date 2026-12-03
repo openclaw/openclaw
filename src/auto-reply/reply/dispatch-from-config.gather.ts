@@ -167,7 +167,9 @@ export async function gatherDispatchRequest(
   bindReplyDispatcherConversationContext(dispatcher, ctx.agentText);
   const operatorRefusal = readChannelOperatorRefusal(ctx);
   if (operatorRefusal) {
-    const queuedFinal = dispatcher.sendFinalReply({ text: operatorRefusal, isError: true });
+    const queuedFinal =
+      operatorRefusal.text !== undefined &&
+      dispatcher.sendFinalReply({ text: operatorRefusal.text, isError: true });
     noteDispatchProcessedOutcome({ outcome: "error", reason: "operator-refused" });
     messageAuditTerminal?.note("error", { reason: "operator-refused" });
     return {

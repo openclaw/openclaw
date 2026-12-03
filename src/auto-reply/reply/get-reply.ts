@@ -107,7 +107,9 @@ async function resolveReplyFromConfig(
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const operatorRefusal = readChannelOperatorRefusal(ctx);
   if (operatorRefusal) {
-    return { text: operatorRefusal, isError: true };
+    return operatorRefusal.text === undefined
+      ? undefined
+      : { text: operatorRefusal.text, isError: true };
   }
   let opts = prepareInternalGetReplyOptions(options, ctx);
   const isFastTestEnv = isFastTestRuntimeEnv();

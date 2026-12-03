@@ -31,7 +31,7 @@ const testRoles: typeof roles = {
 it.each(["empty", "nomodel"])(
   "refuses a linked sender whose %s role denies every turn instead of running it as unlinked",
   (deniedRole) =>
-    withAdminIngress(async ({ admins, activatePolicy, context }) => {
+    withAdminIngress(async ({ admins, activatePolicy, context, ingress, buildContext }) => {
       await activatePolicy({ roles: testRoles });
       const denied = expectDefined(admins[0], "denied member");
       const member = expectDefined(admins[1], "member");
@@ -40,10 +40,38 @@ it.each(["empty", "nomodel"])(
 
       const deniedTurn = await context(denied.identity.senderId);
       expect(getRequesterProfile(deniedTurn)?.id).toBe(denied.profile.id);
-      expect(readChannelOperatorRefusal(deniedTurn)).toBe(operatorRefusalText("role-denies"));
+      expect(readChannelOperatorRefusal(deniedTurn)).toEqual({
+        text: operatorRefusalText("role-denies"),
+      });
       expect(
         prepareInternalGetReplyOptions(undefined, deniedTurn)?.operatorAuthority,
       ).toBeUndefined();
+      // Ambient room traffic from the same sender never runs and gets no refusal text.
+      const ambient = ingressMessage(
+        "discord",
+        "agent:main:discord:channel:maintainers",
+        denied.identity.senderId,
+        {
+          accountId: "team",
+          messageId: "ambient",
+          message: { rawBody: "talking to the room", inboundEventKind: "room_event" },
+        },
+      );
+      const ambientIngress = await ingress.resolveStable(
+        ingressInput(ambient, {
+          identity: { authentication: "verified" },
+          subject: { stableId: denied.identity.senderId },
+          contextBinding: {
+            agentId: "main",
+            sessionKey: ambient.route.routeSessionKey,
+            messageId: "ambient",
+            inboundEventKind: "room_event",
+          },
+        }),
+      );
+      const ambientTurn = buildContext({ ...ambient, channelIngress: ambientIngress });
+      expect(getRequesterProfile(ambientTurn)?.id).toBe(denied.profile.id);
+      expect(readChannelOperatorRefusal(ambientTurn)).toEqual({});
 
       const memberTurn = await context(member.identity.senderId);
       expect(readChannelOperatorRefusal(memberTurn)).toBeUndefined();
@@ -77,6 +105,6 @@ it("refuses a linked sender whose access ended between ingress and the turn", ()
 
     const turn = buildContext({ ...message, channelIngress });
 
-    expect(readChannelOperatorRefusal(turn)).toBe(operatorRefusalText("access-ended"));
+    expect(readChannelOperatorRefusal(turn)).toEqual({ text: operatorRefusalText("access-ended") });
     expect(prepareInternalGetReplyOptions(undefined, turn)?.operatorAuthority).toBeUndefined();
   }));
