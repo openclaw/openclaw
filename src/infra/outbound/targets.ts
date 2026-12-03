@@ -208,8 +208,12 @@ async function resolveProactiveOwnerRoute(
   // Both exhaust configured owners before channel-local allowFrom.
   const configuredOwners = concreteAllowFromEntries(params.cfg.commands?.ownerAllowFrom);
   const candidates = configuredOwners.some((entry) => parseAccountQualifiedCommandOwner(entry))
-    ? configuredOwners.flatMap((entry) => plugins.map((channel) => ({ ...channel, entry })))
-    : plugins.flatMap((channel) => configuredOwners.map((entry) => ({ ...channel, entry })));
+    ? configuredOwners.flatMap((entry) =>
+        plugins.map(({ plugin, accountId }) => ({ plugin, accountId, entry })),
+      )
+    : plugins.flatMap(({ plugin, accountId }) =>
+        configuredOwners.map((entry) => ({ plugin, accountId, entry })),
+      );
   for (const { plugin, accountId, entry } of candidates) {
     const ownerId = resolveCommandOwnerEntryForAccount(entry, {
       channelId: plugin.id,
