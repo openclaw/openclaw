@@ -38,10 +38,9 @@ export function resolveOpenClawCompileCacheRespawnEnv({
   env = process.env,
   foregroundGateway = false,
 }) {
-  // Keep caller-owned caches when replacement would lose IPC or violate permissions.
+  // Keep a caller-owned cache when Node permissions can forbid process replacement.
   if (
     process.permission ||
-    (typeof process.send === "function" && process.connected === true) ||
     env.NODE_DISABLE_COMPILE_CACHE !== undefined ||
     (env.OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED === "1" && !foregroundGateway) ||
     !directory ||

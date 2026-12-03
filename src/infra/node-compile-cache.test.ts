@@ -1,4 +1,4 @@
-import { execFile, fork } from "node:child_process";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -216,31 +216,3 @@ it.each(["root", "version", "build"] as const)(
     expect(await fs.readdir(outside)).toEqual(["keep"]);
   },
 );
-
-it("keeps an inherited Gateway cache only when launcher IPC is connected", async () => {
-  const root = tempDirs.make("openclaw-cache-ipc-");
-  const childPath = path.join(root, "check.mjs");
-  await fs.writeFile(
-    childPath,
-    `
-    import { resolveOpenClawCompileCacheRespawnEnv } from ${JSON.stringify(new URL("../../node-compile-cache.mjs", import.meta.url).href)};
-    const respawn = resolveOpenClawCompileCacheRespawnEnv({ directory: process.argv[2], foregroundGateway: true });
-    if (process.send) process.send({ kept: respawn === undefined });
-    else process.stdout.write(JSON.stringify(respawn));
-  `,
-  );
-  const candidate = path.join(root, "candidate");
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    NODE_COMPILE_CACHE: path.join(root, "inherited"),
-    OPENCLAW_LAUNCHER_IPC: "1",
-  };
-  delete env.NODE_DISABLE_COMPILE_CACHE;
-  const child = fork(childPath, [candidate], { env, execArgv: [] });
-  const exit = once(child, "exit");
-  const [receipt] = await once(child, "message");
-  expect(receipt).toEqual({ kept: true });
-  expect(await exit).toEqual([0, null]);
-  const { stdout } = await promisify(execFile)(process.execPath, [childPath, candidate], { env });
-  expect(JSON.parse(stdout)).toMatchObject({ NODE_COMPILE_CACHE: candidate });
-});
