@@ -139,7 +139,10 @@ it("redacts the actual request credential from Google media errors", async () =>
   await expect(failure).rejects.not.toThrow(credential);
 });
 
-it.each([
+it.each<{
+  query: Parameters<typeof transcribeGeminiAudio>[0]["query"];
+  expected: unknown;
+}>([
   { query: undefined, expected: undefined },
   { query: { unrelated: "x" }, expected: undefined },
   { query: { thinkingLevel: " low " }, expected: { thinkingConfig: { thinkingLevel: "low" } } },
