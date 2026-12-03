@@ -509,7 +509,6 @@ export function createWebFetchTool(options?: {
     execute: async (_toolCallId, args, signal, onUpdate) => {
       const {
         config,
-        preferRuntimeProviders,
         providerSelectionId,
         runtimeMetadata: runtimeWebFetch,
       } = resolveWebToolRuntimeContext({
@@ -547,7 +546,6 @@ export function createWebFetchTool(options?: {
           config,
           sandboxed: options?.sandboxed,
           runtimeWebFetch,
-          preferRuntimeProviders,
         });
       });
       const params = args as Record<string, unknown>;
