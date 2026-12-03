@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { escapeRegExp } from "../shared/regexp.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { buildGuardedPayloadCandidates } from "./command-analysis/risks.js";
@@ -303,86 +304,101 @@ function resolvesInsideStateDir(token: string, context: ExecControlShellCommandC
 const MAX_GUARD_SHELL_LINE_DEPTH = 32;
 const MAX_GUARD_PAYLOAD_DEPTH = 512;
 
-const PATH_LIKE_TOKEN_PATTERN = /[\\/~$]|\.sqlite3?$|\.db$/iu;
+// A database file ending. The live state directory holds the gateway and agent databases,
+// so a raw-text mention of the state directory (or of a database file inside it) is the
+// fail-closed evidence this path uses.
+const RAW_DB_ENDING_PATTERN = "\\.(?:sqlite3?|db)\\b";
 
-function stripWrappingQuotes(token: string): string {
-  if (token.length >= 2) {
-    const quote = token[0];
-    if ((quote === '"' || quote === "'") && token[token.length - 1] === quote) {
-      return token.slice(1, -1);
+// A POSIX `\`-newline continues the logical line, so a state path the author wrapped onto
+// the next physical line survives the flattening below. Only an unescaped backslash
+// continues; `\\` stays a literal backslash.
+function joinLineContinuations(text: string): string {
+  let joined = "";
+  let index = 0;
+  while (index < text.length) {
+    const ch = text.charAt(index);
+    if (ch !== "\\") {
+      joined += ch;
+      index += 1;
+      continue;
     }
+    const start = index;
+    while (text.charAt(index) === "\\") {
+      index += 1;
+    }
+    const count = index - start;
+    const next = text.charAt(index);
+    const continued =
+      count % 2 === 1 && (next === "\n" || (next === "\r" && text.charAt(index + 1) === "\n"));
+    if (continued) {
+      joined += "\\".repeat(count - 1);
+      index += next === "\r" ? 2 : 1;
+      continue;
+    }
+    joined += "\\".repeat(count);
   }
-  return token;
+  return joined;
 }
 
-// Word-splits one line of raw shell text while honoring quoting, so a quoted path with
-// spaces (or an escaped space) stays a single token instead of being torn apart. Unbalanced
-// quoting still yields the well-formed prefix tokens; a wrapper character stays in the
-// token so `stripWrappingQuotes` can remove a matched pair.
-function splitLooseShellTokens(line: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let quote: "'" | '"' | undefined;
-  let escaped = false;
-  const push = () => {
-    if (current.length > 0) {
-      tokens.push(current);
-      current = "";
-    }
-  };
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line.charAt(i);
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      continue;
-    }
-    if (quote) {
-      current += ch;
-      if (ch === quote) {
-        quote = undefined;
-      }
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      current += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (/\s/u.test(ch)) {
-      push();
-      continue;
-    }
-    current += ch;
-  }
-  push();
-  return tokens;
+function collapseRawWhitespace(value: string): string {
+  return value.replace(/\s+/gu, " ").trim();
 }
 
-// The raw text of a command whose syntax could not be verified. A token only counts as a
-// state path when it looks like a path and resolves inside the state directory, so a
-// `sqlite3` word that is only an argument (or an offline copy) never trips this. Each line
-// is tokenized quoting-aware: a quoted path with spaces stays one token, and a broken quote
-// on one line cannot swallow a path that sits on another line (the base line split).
+// One blunt read of the raw text of an unparseable command: join `\`-newline continuations,
+// drop the remaining backslashes, expand the state and home variables the shell would expand,
+// and collapse every whitespace run. The transform only *gains* matches, so a hit here was
+// already carried by the raw text. Nothing interprets quoting or escapes: an unparseable
+// command is not guessed at, it is searched for evidence.
+function normalizeRawCommandText(
+  rawCommand: string,
+  context: ExecControlShellCommandContext,
+): string {
+  const stateDir = context.stateDir?.trim() ?? "";
+  return collapseRawWhitespace(
+    joinLineContinuations(rawCommand)
+      .replace(/\\/gu, "")
+      .replace(/\$(?:\{OPENCLAW_STATE_DIR\}|OPENCLAW_STATE_DIR)/gu, stateDir)
+      .replace(/\$(?:\{HOME\}|HOME)/gu, os.homedir())
+      .replace(/~/gu, os.homedir()),
+  );
+}
+
+// The state directory readings a shell could have written: the configured value, its
+// canonical form, and its workdir-relative form (a relative open resolves against the
+// workdir). The absolute readings count as a plain substring, because the raw text names the
+// directory itself; the relative reading is anchored by a separator or database ending so a
+// bare directory word does not count.
+function rawStateDirNeedles(context: ExecControlShellCommandContext): RegExp[] {
+  const stateDir = context.stateDir?.trim();
+  if (!stateDir) {
+    return [];
+  }
+  const normalizedStateDir = collapseRawWhitespace(stateDir);
+  const normalizedCanonical = collapseRawWhitespace(resolvePathViaExistingAncestorSync(stateDir));
+  const relative = collapseRawWhitespace(path.relative(context.workdir ?? process.cwd(), stateDir));
+  const absoluteForms = [...new Set([normalizedStateDir, normalizedCanonical])].filter(
+    (form) => form.length > 0,
+  );
+  const needles = absoluteForms.map((form) => new RegExp(escapeRegExp(form), "iu"));
+  if (relative && !relative.startsWith("..")) {
+    needles.push(
+      new RegExp(`${escapeRegExp(relative)}(?=$|[\\\\/]|${RAW_DB_ENDING_PATTERN})`, "iu"),
+    );
+  }
+  return needles;
+}
+
+// The raw text of a command whose syntax could not be verified. Evidence is a blunt substring
+// test on the normalized text: the command mentions the live state directory (or a database
+// file inside it) together with a guarded marker word. A report of a path that points
+// elsewhere (an offline copy) carries no state-dir mention and stays allowed.
 function rawNamesStatePath(rawCommand: string, context: ExecControlShellCommandContext): boolean {
-  for (const line of rawCommand.split(/\r?\n/u)) {
-    const tokens = splitShellArgs(line) ?? splitLooseShellTokens(line);
-    for (const rawToken of tokens) {
-      const token = stripWrappingQuotes(rawToken);
-      if (!token || !PATH_LIKE_TOKEN_PATTERN.test(token)) {
-        continue;
-      }
-      if (resolvesInsideStateDir(token, context)) {
-        return true;
-      }
-    }
+  const needles = rawStateDirNeedles(context);
+  if (needles.length === 0) {
+    return false;
   }
-  return false;
+  const normalizedText = normalizeRawCommandText(rawCommand, context);
+  return needles.some((needle) => needle.test(normalizedText));
 }
 
 // Partial-parse fallback. `/approve` and the channels-login phrase fire on any marker
