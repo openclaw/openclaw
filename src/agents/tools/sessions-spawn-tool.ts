@@ -144,6 +144,7 @@ export function createSessionsSpawnTool(
   const sessionToolsVisibility = resolveEffectiveSessionToolsVisibility({
     cfg: effectiveConfig,
     sandboxed: opts?.sandboxed === true,
+    requesterAgentId,
   });
   const { restrictToSpawned } = resolveSandboxedSessionToolContext({
     cfg: effectiveConfig,

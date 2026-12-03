@@ -124,6 +124,11 @@ is on by default. Use `agent`, `tree`, or `self` to narrow visibility.
 }
 ```
 
+Set `agents.entries.<id>.tools.sessions.visibility` on an individual agent to override the global
+visibility for that requester. For example, set the global value to `"agent"` and
+set `agents.entries.coordinator.tools.sessions.visibility` to `"all"` to give only the coordinator ordinary cross-agent session
+access. The global agent-to-agent policy and the sandbox clamp still apply.
+
 <AccordionGroup>
   <Accordion title="Visibility scopes">
     - `self`: only the current session key.

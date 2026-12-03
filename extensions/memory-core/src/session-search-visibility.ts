@@ -153,11 +153,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   if (!params.hits.some((hit) => hit.source === "sessions")) {
     return params.conversationRecall?.corpus === "sessions" ? [] : params.hits;
   }
-  const visibility = resolveEffectiveSessionToolsVisibility({
-    cfg: params.cfg,
-    sandboxed: params.sandboxed,
-  });
-  const a2aPolicy = createAgentToAgentPolicy(params.cfg);
   const requesterAgentId = params.requesterSessionKey
     ? resolveSessionAgentIdStrict({
         sessionKey: params.requesterSessionKey,
@@ -165,6 +160,12 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
         agentId: params.agentId,
       })
     : undefined;
+  const visibility = resolveEffectiveSessionToolsVisibility({
+    cfg: params.cfg,
+    sandboxed: params.sandboxed,
+    requesterAgentId,
+  });
+  const a2aPolicy = createAgentToAgentPolicy(params.cfg);
   const scopedAgentId = params.agentId?.trim() || requesterAgentId;
 
   const identities = new Map(

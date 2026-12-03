@@ -119,7 +119,11 @@ export async function prepareSessionsSendCommunication(params: {
       requesterAgentId: params.source.agentId,
       sandboxed,
     }),
-    visibility: resolveEffectiveSessionToolsVisibility({ cfg: policyConfig, sandboxed }),
+    visibility: resolveEffectiveSessionToolsVisibility({
+      cfg: policyConfig,
+      sandboxed,
+      requesterAgentId: params.source.agentId,
+    }),
     a2aPolicy: createAgentToAgentPolicy(policyConfig, { sandboxed }),
   }));
   let acceptedRunId: string | undefined;

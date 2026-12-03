@@ -559,6 +559,8 @@ const MessageToolConfigSchema = z
   })
   .optional();
 
+const SessionToolsVisibilitySchema = z.enum(["self", "tree", "agent", "all"]);
+
 const AgentToolsSchema = z
   .strictObject({
     ...CommonToolPolicyFields,
@@ -575,6 +577,7 @@ const AgentToolsSchema = z
     /** Filesystem tool path guards. */
     fs: ToolFsSchema,
     loopDetection: ToolLoopDetectionSchema,
+    sessions: z.strictObject({ visibility: SessionToolsVisibilitySchema.optional() }).optional(),
     /** Explicit outbound destinations; does not grant session reads or bypass global/sandbox policy. */
     agentToAgent: z
       .strictObject({
@@ -655,7 +658,7 @@ const ToolsObjectSchema = z
          * - "agent": any session belonging to the current agent id (can include other users)
          * - "all": any session (default; cross-agent access is governed by tools.agentToAgent)
          */
-        visibility: z.enum(["self", "tree", "agent", "all"]).optional(),
+        visibility: SessionToolsVisibilitySchema.optional(),
         /** Allow sessions_send to target thread/topic sessions (default: false). */
         allowThreadTargets: z.boolean().optional(),
       })

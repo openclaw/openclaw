@@ -175,7 +175,7 @@ export function collectCrossAgentSessionAccessFindings(
   openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg),
 ): SecurityAuditFinding[] {
   const agentIds = listAgentIds(cfg);
-  if (agentIds.length < 2 || resolveSessionToolsVisibility(cfg) !== "all") {
+  if (agentIds.length < 2) {
     return [];
   }
   // Even blank allow entries are a configured restriction: the runtime denies them.
@@ -201,8 +201,9 @@ export function collectCrossAgentSessionAccessFindings(
       "sessions_send",
       "session_status",
     ].filter((name) => isToolAllowedByPolicies(name, policies));
+    const visibility = resolveSessionToolsVisibility(cfg, agentId);
     const unclamped = sandboxMode !== "all" || sandboxClamp === "all";
-    if (unclamped && allowedTools.length > 0) {
+    if (visibility === "all" && unclamped && allowedTools.length > 0) {
       const context =
         sandboxMode === "off"
           ? "unsandboxed sessions"
@@ -211,9 +212,11 @@ export function collectCrossAgentSessionAccessFindings(
             : "sandboxed sessions (clamp disabled)";
       reachers.push(`- ${agentId}: ${context}; allowed session tools: ${allowedTools.join(", ")}.`);
     } else {
-      const reason = unclamped
-        ? "session tools removed by agent tool policy"
-        : "sandboxed sessions clamped to their spawn tree";
+      const reason = !unclamped
+        ? "sandboxed sessions clamped to their spawn tree"
+        : visibility !== "all"
+          ? `session visibility is "${visibility}"`
+          : "session tools removed by agent tool policy";
       nonReachers.push(
         `- ${agentId}: ${reason}; its chat history remains readable by the agents above.`,
       );
@@ -231,6 +234,7 @@ export function collectCrossAgentSessionAccessFindings(
     return [];
   }
   signals.push(...listPotentialMultiUserSignals(cfg, openInboundPolicies));
+  const defaultIsAll = resolveSessionToolsVisibility(cfg) === "all";
   const trustDetail =
     signals.length > 0
       ? "\nTrust-boundary signals:\n" +
@@ -242,15 +246,20 @@ export function collectCrossAgentSessionAccessFindings(
     {
       checkId: "security.trust_model.cross_agent_session_access_default",
       severity: signals.length > 0 ? "warn" : "info",
-      title: "Agents share Gateway-wide session access (default)",
+      title: defaultIsAll
+        ? "Agents share Gateway-wide session access (default)"
+        : "Agent overrides grant Gateway-wide session access",
       detail:
         `Agents: ${agentIds.join(", ")}\n` +
-        'tools.sessions.visibility resolves to "all" and tools.agentToAgent is enabled with no allow list.\n' +
+        (defaultIsAll
+          ? 'tools.sessions.visibility resolves to "all"'
+          : 'Per-agent tools.sessions.visibility overrides resolve to "all"') +
+        " and tools.agentToAgent is enabled with no allow list.\n" +
         "Agents that can reach other agents' sessions, including other users' transcripts:\n" +
         [...reachers, ...nonReachers, "Incognito sessions remain hidden."].join("\n") +
         trustDetail,
       remediation:
-        'Set tools.sessions.visibility to "agent", "tree", or "self"; use agents.entries.<id>.tools.agentToAgent.send for explicit send-only destinations when needed. Restrict tools.agentToAgent.allow to the intended requester and target ids, or set tools.agentToAgent.enabled: false. See https://docs.openclaw.ai/gateway/config-tools#tools-agenttoagent and https://docs.openclaw.ai/gateway/security#scope-one-trust-boundary-per-gateway.',
+        'Set tools.sessions.visibility and any agent overrides to "agent", "tree", or "self"; use agents.entries.<id>.tools.agentToAgent.send for explicit send-only destinations when needed. Restrict tools.agentToAgent.allow to the intended requester and target ids, or set tools.agentToAgent.enabled: false. See https://docs.openclaw.ai/gateway/config-tools#tools-agenttoagent and https://docs.openclaw.ai/gateway/security#scope-one-trust-boundary-per-gateway.',
     },
   ];
 }

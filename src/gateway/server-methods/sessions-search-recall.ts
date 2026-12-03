@@ -67,11 +67,14 @@ export async function searchRecallSessionTranscripts(params: {
     });
     const restrictToSpawned = context.restrictToSpawned || recall.restrictToSpawned;
     const guards = [
-      context,
+      {
+        sessionVisibility: context.resolveSessionVisibility(recall.requesterAgentId),
+        mainSessionKey: context.mainSessionKey,
+        a2aPolicy: context.a2aPolicy,
+      },
       ...(recall.visibility
         ? [
             {
-              ...context,
               sessionVisibility: recall.visibility,
               mainSessionKey: recall.mainSessionKey,
               a2aPolicy: createAgentToAgentPolicy({

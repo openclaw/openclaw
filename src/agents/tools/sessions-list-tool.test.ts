@@ -143,6 +143,41 @@ describe("sessions-list-tool", () => {
     },
   );
 
+  it("applies session visibility to the requesting agent without widening other agents or sandboxes", async () => {
+    const coordinator = "agent:coordinator:main";
+    const member = "agent:member:main";
+    mockRows([
+      sessionRow(coordinator, "main", "coordinator"),
+      sessionRow(member, "main", "member"),
+    ]);
+    const config: OpenClawConfig = {
+      agents: {
+        entries: { coordinator: { tools: { sessions: { visibility: "all" } } }, member: {} },
+      },
+      tools: { sessions: { visibility: "agent" } },
+    };
+
+    expect(
+      (await list({}, { config, agentSessionKey: coordinator })).sessions?.map((row) => row.key),
+    ).toEqual([coordinator, member]);
+    expect(
+      (await list({}, { config, agentSessionKey: member })).sessions?.map((row) => row.key),
+    ).toEqual([member]);
+    expect(
+      (await list({}, { config, agentSessionKey: coordinator, sandboxed: true })).sessions?.map(
+        (row) => row.key,
+      ),
+    ).toEqual([coordinator]);
+    const blockedByAgentPolicy = await list(
+      {},
+      {
+        config: { ...config, tools: { ...config.tools, agentToAgent: { enabled: false } } },
+        agentSessionKey: coordinator,
+      },
+    );
+    expect(blockedByAgentPolicy.sessions?.map((row) => row.key)).toEqual([coordinator]);
+  });
+
   it("never exposes incognito rows or hidden hierarchy references to cross-session tools", async () => {
     mocks.gatewayCall.mockResolvedValue({
       path: "(multiple)",
