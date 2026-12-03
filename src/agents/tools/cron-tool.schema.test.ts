@@ -27,7 +27,7 @@ const schema = schemaTool.parameters;
 
 describe("cron model schema regressions", () => {
   it("omits command edits when management is retained but command jobs are prohibited", () => {
-    const restricted = createCronToolSchema({ management: "also", allowCommandJobs: false });
+    const restricted = createCronToolSchema({ management: true, allowCommandJobs: false });
     expect(propertyAt(restricted, "job.payload.kind")?.enum).not.toContain("command");
     expect(propertyAt(restricted, "job.schedule.kind")?.enum).not.toContain("on-exit");
     expect(propertyAt(restricted, "job.payload.argv")).toBeUndefined();

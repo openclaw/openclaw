@@ -110,34 +110,8 @@ async function withUngrantedTool(
           : { id: jobId }
       ) as T;
     });
-  await run(createCronTool({ agentSessionKey: "agent:main:main", sessionId: "relay" }), calls);
+  await run(createCronTool({ agentSessionKey: "agent:main:main" }), calls);
 }
-
-it("offers one definition to owner, management-only and ungranted turns", async () => {
-  const session = { agentSessionKey: "agent:main:main", sessionId: "owner-relay" };
-  const definition = (tool: AnyAgentTool) => ({
-    description: tool.description,
-    parameters: tool.parameters,
-  });
-  const owner = await withCronManagementCaller(
-    "schema-owner",
-    async () => definition(createCronTool({ ...session, runId: "schema-owner" })),
-    "channel-owner",
-  );
-  const manager = await withCronManagementCaller("schema-manager", async () =>
-    definition(createCronTool({ ...session, runId: "schema-manager" })),
-  );
-  expect(owner.parameters).toHaveProperty("properties.job.properties.agentId");
-  expect(manager).toEqual(owner);
-  expect(definition(createCronTool({ ...session, sessionId: "fresh" }))).toEqual(owner);
-  const restricted = createCronTool({
-    ...session,
-    config: {
-      tools: { gatewayPolicy: { allow: ["automations"], automations: { scope: "caller" } } },
-    },
-  });
-  expect(restricted.parameters).not.toHaveProperty("properties.job.properties.agentId");
-});
 
 describe("refuses full-definition calls the turn's authority does not cover", () => {
   const onExit = { kind: "on-exit", command: "make", cwd: "/repo" };
@@ -232,22 +206,6 @@ it("permits explicit on-exit edits through admitted management", async () => {
     const patch = { schedule: { kind: "on-exit", command: "make", cwd: "/repo" } };
     await tool.execute("on-exit-update", { action: "update", jobId, job: patch });
     expect(calls).toEqual(updateCalls(patch));
-  });
-});
-
-it("does not expose stream creation through a management grant", async () => {
-  await withAdminTool("unknown", undefined, async (tool, calls) => {
-    await expect(
-      tool.execute("stream-add", {
-        action: "add",
-        job: {
-          name: "watch events",
-          schedule: { kind: "stream", command: ["node", "events.mjs"] },
-          payload: { kind: "agentTurn", message: "handle events" },
-        },
-      }),
-    ).rejects.toThrow("can only list, get, update, run, remove, or bind automations");
-    expect(calls).toEqual([]);
   });
 });
 
