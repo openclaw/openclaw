@@ -16,7 +16,7 @@ import {
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
-import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
+import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 
@@ -51,6 +51,8 @@ export function createToolTerminalObserver(
   let failedDispatchTarget: string | undefined;
   // Inspections and their own errors may settle while a publication is still blocked.
   const unresolvedPublications = new Map<string, ToolErrorSummary>();
+  // Whether the failed call, with its own arguments, was replay-safe (read-only).
+  let failedReplaySafe = false;
 
   return (observation) => {
     const effectReceipt = readToolEffectReceipt(observation.result);
@@ -155,6 +157,7 @@ export function createToolTerminalObserver(
       } else {
         lastToolError = failure;
         failedDispatchTarget = typeof dispatchedToolId === "string" ? dispatchedToolId : undefined;
+        failedReplaySafe = replaySafe;
       }
     } else if (
       !preservesFailure &&
@@ -171,9 +174,7 @@ export function createToolTerminalObserver(
         : isToolCallDispatcherName(lastToolError.toolName)
           ? isDispatch &&
             (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
-          : lastToolError.executionStarted &&
-              !lastToolError.mutatingAction &&
-              isReplaySafeToolCall(lastToolError.toolName, {})
+          : lastToolError.executionStarted && !lastToolError.mutatingAction && failedReplaySafe
             ? executionStarted
             : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
               normalizeLowercaseStringOrEmpty(observation.toolName))
