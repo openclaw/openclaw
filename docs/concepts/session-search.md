@@ -89,21 +89,28 @@ group: conversations whose content matches the query semantically, for example a
 grammatical form of the same word or a description of the topic. Memory indexes an agent's
 transcripts when [remember across conversations](/concepts/session#remember-across-conversations)
 applies to it, or when `experimental.sessionMemory` is enabled with the `sessions` source; see
-[session memory search](/concepts/memory-search#session-memory-search). Search reads that
-existing index and never turns indexing on. When no selected agent indexes transcripts, the
-group does not appear and literal search is unchanged.
+[session memory search](/concepts/memory-search#session-memory-search). Semantic search uses
+that existing configuration and adds no setting of its own. The memory index covers the
+conversations that configuration admits, so group and channel conversations may be missing
+from it. When no selected agent indexes transcripts, the group does not appear and literal
+search is unchanged.
 
 These matches come from a separate `sessions.search` request with `mode: "semantic"`, so
 literal results never wait for them. The Gateway applies the same session filters and
 visibility rules as literal search before it uses any memory hit: it keeps a hit only when it
-belongs to the current transcript of a conversation in the caller's selected scope. Archived
-transcripts, conversations outside that scope, other agents' transcripts and memory notes are
-dropped. Each conversation appears once, with its best-matching passage. Opening a match
-opens the conversation; semantic matches do not point at one message.
+belongs to the current transcript of a conversation in the caller's selected scope.
+Transcripts replaced by a reset or deletion, conversations outside that scope, other agents'
+transcripts and memory notes are dropped. Each conversation appears once, with its
+best-matching passage. Opening a match opens the conversation; semantic matches do not
+point at one message.
 
-If an agent's embedding provider or memory index is unavailable, that agent contributes no
-semantic matches and the response reports `semantic: "partial"` or `"unavailable"`; literal
-results are not affected. Memory search may fall back to keyword matching when embeddings
+Each request embeds the query once per agent that indexes transcripts, at most four agents
+at a time, and stops waiting for an agent after 10 seconds. The command palette waits for at
+least three characters before it asks for semantic matches.
+
+If an agent's embedding provider or memory index is unavailable or too slow, that agent
+contributes no semantic matches, the Gateway logs a warning, and the response reports
+`semantic: "partial"` or `"unavailable"`; literal results are not affected. Memory search may fall back to keyword matching when embeddings
 are not configured.
 
 Search returns a bounded set of the best matches. More matches than the result limit is

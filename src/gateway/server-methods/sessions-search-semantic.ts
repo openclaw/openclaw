@@ -2,18 +2,36 @@ import type {
   SessionsSearchSemanticHit,
   SessionsSearchSemanticStatus,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { listAgentIds } from "../../agents/agent-scope.js";
 import { resolveMemorySearchIndexConfig } from "../../agents/memory-search.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { MemorySearchHit } from "../../plugins/memory-provider-runtime-types.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import type {
+  MemoryProviderHandle,
+  MemorySearchHit,
+} from "../../plugins/memory-provider-runtime-types.js";
 import { getActiveMemoryProviderCore } from "../../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
-import type { GatewayClient } from "./types.js";
+import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 /** Memory search caps one request at 50 hits; several passages can share a session. */
 const SEMANTIC_CANDIDATES_PER_AGENT = 50;
+/** Interactive search must not wait on a slow embedding provider or a first index build. */
+const SEMANTIC_AGENT_TIMEOUT_MS = 10_000;
+const SEMANTIC_AGENT_CONCURRENCY = 4;
 
-/** One physical session store and the admitted rows it may return, keyed by transcript id. */
+/** A meaning-based passage from one agent's session-memory index, before roster admission. */
+type SemanticCandidate = { sessionId: string; snippet: string; score: number };
+
+export type SemanticSearchCandidates = {
+  status: SessionsSearchSemanticStatus;
+  /** Best passage per transcript id, keyed by normalized agent id. */
+  byAgent: ReadonlyMap<string, ReadonlyMap<string, SemanticCandidate>>;
+};
+
+/** One physical session store and the rows the caller may see, keyed by transcript id. */
 export type SemanticSearchStore = {
   agentId: string;
   storePath: string;
@@ -26,39 +44,38 @@ export type SemanticSearchPage = {
   hits: SessionsSearchSemanticHit[];
 };
 
-export type SemanticSearchOutcome = {
-  status: SessionsSearchSemanticStatus;
-  pages: SemanticSearchPage[];
-};
-
 type AgentOutcome = "disabled" | "failed" | "partial" | "complete";
+type Log = Pick<GatewayRequestContext["logGateway"], "warn">;
+type TranscriptIdentityParser = (
+  hitPath: string,
+) => { stem: string; ownerAgentId?: string; archived: boolean } | null;
 
 /**
  * The agent's memory index holds its session transcripts: either `experimental.sessionMemory`
  * with the `sessions` source, or `rememberAcrossConversations` (on by default for single-user
- * installs). Search here reads only that indexed corpus; it never enables or extends indexing.
+ * installs). Semantic session search uses only this existing configuration.
  */
-function sessionMemorySearchEnabled(cfg: OpenClawConfig, agentId: string): boolean {
+function sessionMemorySearchEnabled(cfg: OpenClawConfig, agentId: string, log: Log): boolean {
   try {
     return resolveMemorySearchIndexConfig(cfg, agentId)?.sources.includes("sessions") === true;
-  } catch {
-    // An agent whose memory secrets are unavailable cannot search; report it as failed.
+  } catch (error) {
+    // Unreadable memory settings cannot be searched; report the agent as failed.
+    log.warn(
+      `semantic session search: memory settings for agent ${agentId} unavailable: ${formatErrorMessage(error)}`,
+    );
     return true;
   }
 }
 
 /**
- * Maps a provider hit to an admitted session of this store, or drops it.
- * Only current, non-archived transcripts of rows already selected for the caller qualify:
- * the memory index can hold transcripts the caller's roster scope excludes.
+ * Keeps passages from the agent's own live transcripts. Archived generations, other agents'
+ * transcripts and memory notes never become session matches.
  */
-function admitHit(
+function readCandidate(
   hit: MemorySearchHit,
-  store: SemanticSearchStore,
-  parseIdentity: (
-    hitPath: string,
-  ) => { stem: string; ownerAgentId?: string; archived: boolean } | null,
-): SessionsSearchSemanticHit | undefined {
+  agentId: string,
+  parseIdentity: TranscriptIdentityParser,
+): SemanticCandidate | undefined {
   if (hit.source !== "sessions") {
     return undefined;
   }
@@ -66,113 +83,149 @@ function admitHit(
   if (!identity || identity.archived) {
     return undefined;
   }
-  if (identity.ownerAgentId && identity.ownerAgentId !== normalizeAgentId(store.agentId)) {
-    return undefined;
-  }
-  const sessionKey = store.sessionKeysBySessionId.get(identity.stem);
-  if (!sessionKey) {
+  if (identity.ownerAgentId && identity.ownerAgentId !== agentId) {
     return undefined;
   }
   return {
-    sessionKey,
     sessionId: identity.stem,
     snippet: hit.excerpt,
     score: typeof hit.score === "number" && Number.isFinite(hit.score) ? hit.score : 0,
   };
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  run: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 /**
- * Meaning-based matches from each selected agent's session-memory corpus.
- * Agents without session memory search are skipped. Provider failures never fail the
- * request; they downgrade the status so literal search stays the dependable path.
+ * Meaning-based passages from the session-memory index of every agent the request may
+ * cover. This runs before the roster selection is held, because embedding a query can be
+ * slow; `admitSemanticCandidates` later keeps only passages of rows the caller can see.
+ * Provider failures and timeouts downgrade the status instead of failing the request.
  */
-export async function searchSessionMemoryByMeaning(params: {
+export async function searchSessionMemoryCandidates(params: {
   cfg: OpenClawConfig;
   client: GatewayClient | null;
   query: string;
-  stores: readonly SemanticSearchStore[];
-  assertCurrent: () => void;
+  /** Restricts the search to one agent, as the roster scope does. */
+  agentId?: string;
   signal?: AbortSignal;
-}): Promise<SemanticSearchOutcome> {
-  const roleAgents = resolveOperatorRoleAgents(params.client, params.cfg);
-  const eligible = params.stores.filter(
-    (store) =>
-      store.sessionKeysBySessionId.size > 0 &&
-      (!roleAgents || roleAgents.includes(store.agentId)) &&
-      sessionMemorySearchEnabled(params.cfg, store.agentId),
-  );
-  if (eligible.length === 0) {
-    return { status: "disabled", pages: [] };
+  log: Log;
+}): Promise<SemanticSearchCandidates> {
+  const roleAgents = resolveOperatorRoleAgents(params.client, params.cfg)?.map(normalizeAgentId);
+  const requested = params.agentId ? normalizeAgentId(params.agentId) : undefined;
+  const agentIds = listAgentIds(params.cfg)
+    .map(normalizeAgentId)
+    .filter(
+      (agentId) =>
+        (!requested || agentId === requested) &&
+        (!roleAgents || roleAgents.includes(agentId)) &&
+        sessionMemorySearchEnabled(params.cfg, agentId, params.log),
+    );
+  if (agentIds.length === 0) {
+    return { status: "disabled", byAgent: new Map() };
   }
   const connect = params.client?.connect;
-  if (connect?.role !== "operator" || !params.client?.connId) {
-    return { status: "unavailable", pages: [] };
+  const connId = params.client?.connId;
+  if (connect?.role !== "operator" || !connId) {
+    return { status: "unavailable", byAgent: new Map() };
   }
   const scopes = Object.freeze([...(connect.scopes ?? [])]);
   const { extractTranscriptIdentityFromSessionsMemoryHit } =
     await import("../../plugin-sdk/session-transcript-hit.js");
-  const byAgent = new Map<string, SemanticSearchStore[]>();
-  for (const store of eligible) {
-    const stores = byAgent.get(store.agentId) ?? [];
-    stores.push(store);
-    byAgent.set(store.agentId, stores);
-  }
-  const results = await Promise.all(
-    Array.from(byAgent, async ([agentId, stores]) => {
-      let provider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
+  const outcomes = await mapWithConcurrency(
+    agentIds,
+    SEMANTIC_AGENT_CONCURRENCY,
+    async (agentId): Promise<{ outcome: AgentOutcome; hits?: Map<string, SemanticCandidate> }> => {
+      const deadline = AbortSignal.timeout(SEMANTIC_AGENT_TIMEOUT_MS);
+      const signal = params.signal ? AbortSignal.any([params.signal, deadline]) : deadline;
+      const lease: { provider?: MemoryProviderHandle } = {};
       try {
-        const acquired = await getActiveMemoryProviderCore({
-          cfg: params.cfg,
-          agentId,
-          // Interactive search shares the agent's resident index manager. One-shot `cli`
-          // readers resync before every query, which is too costly per keystroke.
-          purpose: "default",
-          context: {
-            authority: { kind: "operator", scopes, connId: params.client?.connId },
-            assertCurrent: params.assertCurrent,
-            ...(params.signal ? { signal: params.signal } : {}),
-          },
-        });
-        provider = acquired.provider;
-        if (!provider) {
-          return { outcome: "failed" as AgentOutcome, pages: [] };
-        }
-        if (!provider.capabilities.sources.includes("sessions")) {
-          return { outcome: "disabled" as AgentOutcome, pages: [] };
-        }
-        const page = await provider.search({
-          query: params.query,
-          maxResults: SEMANTIC_CANDIDATES_PER_AGENT,
-          sources: ["sessions"],
-        });
-        params.assertCurrent();
-        const pages = stores.map((store) => {
-          // Keep the best passage per session; the UI lists sessions, not passages.
-          const best = new Map<string, SessionsSearchSemanticHit>();
-          for (const hit of page.hits) {
-            const admitted = admitHit(hit, store, extractTranscriptIdentityFromSessionsMemoryHit);
-            const current = admitted && best.get(admitted.sessionKey);
-            if (admitted && (!current || admitted.score > current.score)) {
-              best.set(admitted.sessionKey, admitted);
-            }
+        const page = await racePromiseWithAbortSignal(async () => {
+          const acquired = await getActiveMemoryProviderCore({
+            cfg: params.cfg,
+            agentId,
+            // Interactive search shares the agent's resident index manager. One-shot `cli`
+            // readers resync before every query, which is too costly per keystroke.
+            purpose: "default",
+            context: {
+              authority: { kind: "operator", scopes, connId },
+              assertCurrent: () => signal.throwIfAborted(),
+              signal,
+            },
+          });
+          const provider = acquired.provider;
+          if (!provider) {
+            throw new Error(acquired.error ?? "memory provider unavailable");
           }
-          return { storePath: store.storePath, hits: [...best.values()] };
-        });
-        return {
-          outcome: (page.coverage === "partial" ? "partial" : "complete") as AgentOutcome,
-          pages,
-        };
-      } catch {
-        // A stale request must not publish; any other failure only degrades the status.
+          lease.provider = provider;
+          // Only the legacy memory contract names session transcripts by path; native
+          // provider references are opaque and cannot be mapped to a conversation.
+          if (
+            acquired.adapter !== "legacy" ||
+            !provider.capabilities.sources.includes("sessions")
+          ) {
+            return undefined;
+          }
+          return await provider.search({
+            query: params.query,
+            maxResults: SEMANTIC_CANDIDATES_PER_AGENT,
+            sources: ["sessions"],
+          });
+        }, signal);
+        if (!page) {
+          return { outcome: "disabled" };
+        }
+        // Keep the best passage per transcript; the UI lists conversations, not passages.
+        const hits = new Map<string, SemanticCandidate>();
+        for (const hit of page.hits) {
+          const candidate = readCandidate(
+            hit,
+            agentId,
+            extractTranscriptIdentityFromSessionsMemoryHit,
+          );
+          const current = candidate && hits.get(candidate.sessionId);
+          if (candidate && (!current || candidate.score > current.score)) {
+            hits.set(candidate.sessionId, candidate);
+          }
+        }
+        return { outcome: page.coverage === "partial" ? "partial" : "complete", hits };
+      } catch (error) {
+        // A cancelled request must not publish a degraded result.
         params.signal?.throwIfAborted();
-        params.assertCurrent();
-        return { outcome: "failed" as AgentOutcome, pages: [] };
+        params.log.warn(
+          `semantic session search: agent ${agentId} memory search failed: ${
+            deadline.aborted
+              ? `timed out after ${SEMANTIC_AGENT_TIMEOUT_MS} ms`
+              : formatErrorMessage(error)
+          }`,
+        );
+        return { outcome: "failed" };
       } finally {
-        await provider?.close().catch(() => undefined);
+        await lease.provider?.close().catch(() => undefined);
       }
-    }),
+    },
   );
-  const enabled = results.filter(({ outcome }) => outcome !== "disabled");
+  const byAgent = new Map<string, ReadonlyMap<string, SemanticCandidate>>();
+  outcomes.forEach(({ hits }, index) => {
+    if (hits) {
+      byAgent.set(agentIds[index]!, hits);
+    }
+  });
+  const enabled = outcomes.filter(({ outcome }) => outcome !== "disabled");
   const status: SessionsSearchSemanticStatus =
     enabled.length === 0
       ? "disabled"
@@ -181,5 +234,26 @@ export async function searchSessionMemoryByMeaning(params: {
         : enabled.some(({ outcome }) => outcome !== "complete")
           ? "partial"
           : "ok";
-  return { status, pages: results.flatMap(({ pages }) => pages) };
+  return { status, byAgent };
+}
+
+/**
+ * Keeps passages whose transcript is the current transcript of a selected, visible row in
+ * the same agent's store. The memory index can hold transcripts the roster scope excludes.
+ */
+export function admitSemanticCandidates(
+  candidates: SemanticSearchCandidates,
+  stores: readonly SemanticSearchStore[],
+): SemanticSearchPage[] {
+  return stores.map((store) => {
+    const agentHits = candidates.byAgent.get(normalizeAgentId(store.agentId));
+    const hits: SessionsSearchSemanticHit[] = [];
+    for (const [sessionId, sessionKey] of store.sessionKeysBySessionId) {
+      const candidate = agentHits?.get(sessionId);
+      if (candidate) {
+        hits.push({ sessionKey, ...candidate });
+      }
+    }
+    return { storePath: store.storePath, hits };
+  });
 }

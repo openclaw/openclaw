@@ -26,8 +26,8 @@ import {
   prepareSessionSearchIdentityNames,
 } from "../session-utils-list.js";
 import {
-  searchSessionMemoryByMeaning,
-  type SemanticSearchOutcome,
+  admitSemanticCandidates,
+  searchSessionMemoryCandidates,
   type SemanticSearchPage,
 } from "./sessions-search-semantic.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
@@ -131,7 +131,19 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.score - left.hit.score ||
           left.hit.sessionKey.localeCompare(right.hit.sessionKey),
       );
-  const semantic = params.mode === "semantic";
+  // Embedding the query can be slow, so it never runs while the roster selection is held.
+  // Retries after a scope change reuse these passages and only repeat the cheap admission.
+  const semanticCandidates =
+    params.mode === "semantic"
+      ? await searchSessionMemoryCandidates({
+          cfg: params.context.getRuntimeConfig(),
+          client: params.client,
+          query: params.query,
+          agentId: params.scope.agentId,
+          signal: getAsyncWorkSignal(),
+          log: params.context.logGateway,
+        })
+      : undefined;
   return projection.withSelectionPreparation(async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       do {
@@ -148,14 +160,11 @@ export async function searchProjectedSessionTranscripts(params: {
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
       const selected = select();
-      let semanticOutcome: SemanticSearchOutcome | undefined;
-      if (semantic) {
-        const signal = getAsyncWorkSignal();
-        semanticOutcome = await searchSessionMemoryByMeaning({
-          cfg: params.context.getRuntimeConfig(),
-          client: params.client,
-          query: params.query,
-          stores: Array.from(selected.stores, ([storePath, { target, rows }]) => ({
+      const semanticPages =
+        semanticCandidates &&
+        admitSemanticCandidates(
+          semanticCandidates,
+          Array.from(selected.stores, ([storePath, { target, rows }]) => ({
             agentId: target.agentId,
             storePath,
             sessionKeysBySessionId: new Map(
@@ -164,18 +173,10 @@ export async function searchProjectedSessionTranscripts(params: {
                 .map((row) => [row.entry.sessionId, row.key] as const),
             ),
           })),
-          assertCurrent: () => {
-            signal?.throwIfAborted();
-            if (getSessionRowProjection(params.context) !== projection) {
-              throw new Error("Session search owner changed while reading; retry the request");
-            }
-          },
-          ...(signal ? { signal } : {}),
-        });
-      }
+        );
       // Filter every physical store before LIMIT. Never dispatch an empty key set.
       const pages = await Promise.all(
-        Array.from(semantic ? [] : selected.stores, async ([path, { target, rows }]) => ({
+        Array.from(semanticPages ? [] : selected.stores, async ([path, { target, rows }]) => ({
           path,
           page: await searchSessionTranscripts(
             {
@@ -209,10 +210,8 @@ export async function searchProjectedSessionTranscripts(params: {
         continue;
       }
       const literalHits = matchingHits(current, pages);
-      const semanticHits = semanticOutcome
-        ? semanticMatchingHits(current, semanticOutcome.pages)
-        : [];
-      const hits = semanticOutcome ? semanticHits : literalHits;
+      const semanticHits = semanticPages ? semanticMatchingHits(current, semanticPages) : [];
+      const hits = semanticPages ? semanticHits : literalHits;
       const matches = hits.slice(0, limit);
       const matchedRows = new Set(matches.map(({ row }) => row));
       // Resolve only missing titles for distinct, admitted hits on the globally ranked page.
@@ -326,10 +325,10 @@ export async function searchProjectedSessionTranscripts(params: {
           );
           params.onResult({
             results: literalHits.slice(0, limit).map((match) => match.hit),
-            ...(semanticOutcome
+            ...(semanticCandidates
               ? {
                   semanticResults: semanticHits.slice(0, limit).map((match) => match.hit),
-                  semantic: semanticOutcome.status,
+                  semantic: semanticCandidates.status,
                 }
               : {}),
             sessions,
