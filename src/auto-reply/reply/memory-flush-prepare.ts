@@ -23,7 +23,6 @@ import {
   isToolsMemoryFlushPlan,
   type MemoryFlushPlanForRunResolution,
 } from "./memory-flush-plan.js";
-import { buildMemoryFlushRequest } from "./memory-flush-request.js";
 import {
   deriveMemoryFlushId,
   ensureMemoryFlushTargetFile,
@@ -209,19 +208,7 @@ export async function prepareMemoryFlushAttempt(params: {
     );
     return {
       writePath: isToolsMemoryFlushPlan(plan) ? undefined : plan.relativePath,
-      // Per candidate model: only a session pinned on that model shares its prefix.
-      buildRequest: (provider: string, model: string) =>
-        buildMemoryFlushRequest({
-          sessionManager: memorySession.sessionManager,
-          provider,
-          model,
-          plan,
-          memoryFlushTools,
-          recovery: params.recoveryContextTokenBudget !== undefined,
-          writePath: isToolsMemoryFlushPlan(plan) ? undefined : plan.relativePath,
-          sourceExtraSystemPrompt: followupRun.run.extraSystemPrompt,
-          flushExtraSystemPrompt: systemPrompt,
-        }),
+      systemPrompt,
       selection,
       preparedRunAdmission,
       memorySession: {

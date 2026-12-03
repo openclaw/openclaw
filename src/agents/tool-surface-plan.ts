@@ -29,6 +29,8 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
+  /** Restore only the restricted catalog of a memory flush on its source's Tool Search pin. */
+  memoryFlushToolSearch?: boolean;
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
@@ -74,7 +76,8 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   // Apply restrictions after snapshot selection so config rebinding cannot
   // restore discovery for direct-tool or persistence-only turns.
   const isMemoryFlushRun = params.trigger === "memory";
-  const disablesToolSearch = params.disableToolSearch || isMemoryFlushRun;
+  const disablesToolSearch =
+    params.disableToolSearch || (isMemoryFlushRun && !params.memoryFlushToolSearch);
   const toolSearchRuntimeConfig = disablesToolSearch
     ? {
         ...selectedToolConfig,
@@ -115,14 +118,13 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   };
   const toolsAvailable =
     params.toolsEnabled &&
-    !isMemoryFlushRun &&
     getActiveAgentRingZeroTools().length === 0 &&
     params.disableTools !== true &&
     !params.isRawModelRun &&
     restrictions.every((allow) => allow.length > 0) &&
     !completionPrivateMessageOnly;
   const codeModeControlsEnabled =
-    toolsAvailable && isCodeModeEngagedForModel(codeModeConfig, params.model);
+    toolsAvailable && !isMemoryFlushRun && isCodeModeEngagedForModel(codeModeConfig, params.model);
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {

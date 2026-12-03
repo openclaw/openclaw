@@ -78,20 +78,11 @@ With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
   disconnects, or changes its tools later reaches the model as an appended
   prompt update.
 
-These exceptions keep the earlier behavior, where `message`, `toolsAllow`, and
-sender policy filter the list: Tool Search off (`tools.toolSearch: false`) or
-disabled for a run (Code Mode and runs that disable Tool Search),
-`include` or `exclude` selections, and `mode: "directory"`. On these opt-out
-surfaces a later turn can still add a tool to the pinned list mid-session, for
-example `skills_read` or `skills_search`, by design.
-
-The pre-compaction memory flush sends the session's own request: the pinned system
-prompt and tool definitions, every earlier message, and one appended prompt that carries
-the flush instructions. The provider serves the session's cached prefix. The flush can still
-only write its memory target: its tools stay listed, and every other tool refuses its calls.
-A session with no pinned prompt on the flush's model, and an overflow-recovery flush, send the
-flush's own smaller request, which keeps its own tool list like the Tool Search opt-out
-surfaces above.
+With Tool Search off (including Code Mode), selectors, or `mode: "directory"`,
+`message`, `toolsAllow`, and sender policy still filter the list. Later turns can
+add tools such as `skills_read`. A memory flush reuses matching session prompts
+and tools without widening what it can execute; overflow recovery and flushes
+without a usable pin keep their smaller request.
 
 Within an embedded run, bounded transcript reloads retain the admitted history
 boundary even when its compaction summary falls outside the loaded window.

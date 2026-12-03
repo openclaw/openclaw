@@ -149,6 +149,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     {
       config: attempt.config,
       trigger: attempt.trigger,
+      // Only restore discovery for a pinned plugin plan. Its catalog is built after the
+      // ordinary flush policy projection, from that plan's writers and lookup tools alone.
+      memoryFlushToolSearch: attempt.memoryFlushPin?.needsDispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
       forceMessageTool: forceDirectMessageTool,
@@ -188,11 +191,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
   // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  const fixedListing = listsFixedToolSet(
-    toolSearchConfig,
-    toolSearchControlsEnabledForRun,
-    attempt.sessionKey,
-  );
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    listsFixedToolSet(toolSearchConfig, toolSearchControlsEnabledForRun, attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -469,7 +470,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         modelCompat: extractModelCompat(attempt.model),
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
-        includeToolSearchControls: toolSearchControlsEnabledForRun,
+        includeToolSearchControls: attempt.trigger !== "memory" && toolSearchControlsEnabledForRun,
         toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
