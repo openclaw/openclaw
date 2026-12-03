@@ -2,16 +2,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { resolveOpenClawPluginToolInputs } from "../agents/openclaw-tools.plugin-context.js";
-import {
-  captureGatewayToolCallerAssertion,
-  withGatewayToolCallerIdentity,
-} from "../agents/tools/gateway-caller-context.js";
-import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
-=======
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 import { createPluginRuntimeMock } from "../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { InvocationFrame } from "./plugin-instance-invocation.js";
 import { markPluginRegistryRetired } from "./registry-lifecycle.js";

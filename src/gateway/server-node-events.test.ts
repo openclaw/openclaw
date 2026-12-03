@@ -629,12 +629,7 @@ describe("notifications changed events", () => {
       const { notify } = nodeFixture();
       await notify({ change, packageName, sessionKey: requestedKey });
 
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-      const routing = { sessionKey, contextKey: "notification:notif" };
-        replace: true,
-=======
       const routing = { sessionKey, contextKey };
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       expect(enqueue).toHaveBeenCalledWith(
         `Notification ${change} (node=node key=notif${packageName ? ` package=${packageName}` : ""})`,
         expect.objectContaining(routing),

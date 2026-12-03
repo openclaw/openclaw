@@ -40,7 +40,6 @@ vi.mock("./channel-react-action.runtime.js", async () => {
       args: Record<string, unknown>;
       toolContext?: { currentMessageId?: string | number | null };
     }) => args.messageId ?? toolContext?.currentMessageId ?? null,
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
     readStringOrNumberParam: (
       params: Record<string, unknown>,
       key: string,
@@ -60,8 +59,6 @@ vi.mock("./channel-react-action.runtime.js", async () => {
       }
       return undefined;
     },
-=======
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
     isWhatsAppGroupJid: (value?: string | null) => (value ?? "").trim().endsWith("@g.us"),
     normalizeWhatsAppTarget: (value?: string | null) => {
       const raw = (value ?? "").trim();

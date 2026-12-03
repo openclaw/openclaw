@@ -13,6 +13,7 @@ import {
   resolveReactionMessageId,
   handleWhatsAppAction,
   normalizeWhatsAppTarget,
+  readStringOrNumberParam,
   readStringParam,
   sendMessageWhatsApp,
   type OpenClawConfig,

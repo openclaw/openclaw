@@ -1,8 +1,5 @@
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
-=======
 import type { ProviderStateScope } from "@openclaw/ai/internal/runtime";
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
+import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { ReasoningStreamPayload } from "../../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
 import type { SessionDeliveryState } from "../../../config/sessions/types.js";

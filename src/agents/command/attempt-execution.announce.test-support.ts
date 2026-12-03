@@ -234,8 +234,6 @@ export const INTER_SESSION_REPLY_POLICY_CASES = [
     undefined,
     { spawnDepth: 1 },
   ],
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-=======
   // A sessions_create session keeps spawn lineage but receives sends as a peer.
   [
     "required",
@@ -265,5 +263,4 @@ export const INTER_SESSION_REPLY_POLICY_CASES = [
     undefined,
     INDEPENDENT_SESSION_ENTRY,
   ],
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
 ] as const;

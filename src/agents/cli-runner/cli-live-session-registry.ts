@@ -421,8 +421,7 @@ export function createCliLiveSessionCapability(params: {
       await restartCliLiveSession(params.context, params.abortSignal);
     },
     register: (handle) => {
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-      assertActive();
+      params.abortSignal?.throwIfAborted();
       const retired = retiredSessionCleanup.get(ownerKey);
       if (retired) {
         // Only positive terminal evidence releases the owner: the retired child
@@ -438,11 +437,6 @@ export function createCliLiveSessionCapability(params: {
         if (retiredSessionCleanup.get(ownerKey) === retired) {
           retiredSessionCleanup.delete(ownerKey);
         }
-=======
-      params.abortSignal?.throwIfAborted();
-      if (retiredSessionCleanup.has(ownerKey)) {
-        throw new Error("Previous CLI live session cleanup has not settled.");
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
       }
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");

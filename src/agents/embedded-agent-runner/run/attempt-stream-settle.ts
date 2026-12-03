@@ -576,19 +576,15 @@ export async function prepareEmbeddedAttemptTransport(input: {
               allowedTools: attempt.toolExecutionAllow ?? [],
             }),
         }
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
-      : {}),
-    ...(attempt.skillExposure
-      ? { skillExposure: { runId: attempt.runId, collector: attempt.skillExposure } }
-      : {}),
-=======
       : settledRequest
         ? {
             finalizePayload: (payload: Record<string, unknown>) =>
               applySettledTurnRequest(payload, settledRequest, attempt.model.api),
           }
         : {}),
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
+    ...(attempt.skillExposure
+      ? { skillExposure: { runId: attempt.runId, collector: attempt.skillExposure } }
+      : {}),
   });
   session.agent.streamFn = wrapStreamFnWithProviderReviewContinuation({
     streamFn: session.agent.streamFn,

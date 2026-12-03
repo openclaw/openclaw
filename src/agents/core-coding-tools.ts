@@ -203,12 +203,9 @@ type CoreCodingToolsOptions = {
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
   memoryWriteProvenance?: MemoryWriteProvenanceObserver;
-<<<<<<< 873b5918bef7b2d479c8b73acc7dd6ab5d202e62
   /** Per-model path visibility rules; every filesystem tool refuses covered paths through the guard. */
   pathScopePolicy?: ResolvedPathScopePolicy;
-=======
   prepareHostFileMutation?: HostFileMutationPreparer;
->>>>>>> 6a27c358fd6ccffdaa274b0760eb99085835b588
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
