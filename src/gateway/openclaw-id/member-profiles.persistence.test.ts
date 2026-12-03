@@ -563,6 +563,10 @@ it("folds a placeholder into the profile its invitee's account already holds", a
   ).toMatchObject({ ok: true });
   expect(await readOpenClawIdLinkedProfile("acct-bob")).toMatchObject({ profileId: holder.id });
   expect((await prepareUserProfileRoleAuthority(profileId!))?.profileId).toBe(holder.id);
+  // The person keeps no invite mark: later links still work and no pending label appears.
+  await linkCanonicalUserProfileEmail("bob@example.test", holder.id);
+  const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+  await mergeCanonicalUserProfiles(other.id, holder.id);
   expect(
     claw.authority.current()?.invite_reports?.[invite.inviteId]?.existingProfile?.fallbackReason,
   ).toBeUndefined();
