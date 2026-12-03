@@ -275,12 +275,14 @@ The bundled `fal` video-generation provider defaults to
 The bundled `fal` plugin also registers a music-generation provider for the
 shared `music_generate` tool.
 
-| Capability    | Value                                                                                                                    |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Default model | `fal/fal-ai/minimax-music/v2.6`                                                                                          |
-| Models        | `fal-ai/minimax-music/v2.6` (mp3), `fal-ai/ace-step/prompt-to-audio` (wav), `fal-ai/stable-audio-25/text-to-audio` (wav) |
-| Duration      | MiniMax: automatic; ACE-Step: 5–240 seconds; Stable Audio: integer seconds from 1–190                                    |
-| Runtime       | Synchronous request plus generated audio download                                                                        |
+| Capability    | Value                                                                                                                         |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Default model | `fal/fal-ai/minimax-music/v2.6`                                                                                               |
+| Models        | `fal-ai/minimax-music/v2.6` (mp3, wav), `fal-ai/ace-step/prompt-to-audio` (wav), `fal-ai/stable-audio-25/text-to-audio` (wav) |
+| Duration      | MiniMax: automatic; ACE-Step: 5–240 seconds; Stable Audio: integer seconds from 1–190                                         |
+| Runtime       | Synchronous request plus generated audio download                                                                             |
+
+The [MiniMax Music 2.6 schema](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/minimax-music/v2.6) lists MP3 as the default (checked December 2, 2026).
 
 Use fal as the default music provider:
 

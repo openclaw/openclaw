@@ -198,6 +198,10 @@ export function resolveGatewayOptions(opts?: GatewayCallOptions) {
         })
       : undefined;
   const explicitToken = trimToUndefined(opts?.gatewayToken);
+  // An override naming the configured remote Gateway in remote mode resolves like no override,
+  // so URL, credentials and TLS pin come from the configured remote connection.
+  const configuredRemoteOverride =
+    validatedOverride?.target === "remote" && cfg.gateway?.mode === "remote";
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const context =
     cfg.gateway?.mode === "remote" && !validatedOverride && !explicitToken && resolveGatewayContext
@@ -205,28 +209,29 @@ export function resolveGatewayOptions(opts?: GatewayCallOptions) {
       : undefined;
   const localConfig =
     context && context.localEmbedded !== true ? context.getRuntimeConfig() : undefined;
-  const token = validatedOverride
-    ? resolveGatewayOverrideToken({
-        cfg,
-        target: validatedOverride.target,
-        explicitToken,
-      })
-    : explicitToken;
+  const token =
+    validatedOverride && !configuredRemoteOverride
+      ? resolveGatewayOverrideToken({
+          cfg,
+          target: validatedOverride.target,
+          explicitToken,
+        })
+      : explicitToken;
   const timeoutMs = resolveIntegerOption(opts?.timeoutMs, 30_000, { min: 1 });
   const envGatewayUrl = trimToUndefined(process.env.OPENCLAW_GATEWAY_URL);
   const target: GatewayOverrideTarget = localConfig
     ? "local"
     : (validatedOverride?.target ?? resolveDefaultGatewayTarget({ cfg, envGatewayUrl }));
   return {
-    url: validatedOverride?.url,
+    url: configuredRemoteOverride ? undefined : validatedOverride?.url,
     token,
     timeoutMs,
     target,
+    ignoreEnvUrlOverride: localConfig !== undefined || configuredRemoteOverride,
     ...(localConfig
       ? {
           config: localConfig,
           localPortOverride: resolveGatewayPort(localConfig),
-          ignoreEnvUrlOverride: true,
           tlsFingerprint: context?.gatewayTlsFingerprint,
         }
       : {}),
@@ -386,6 +391,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
   required?: boolean;
   signal?: AbortSignal;
   inProcess: boolean;
+  nodeInvokeToolCallId?: string;
 }): Promise<string | AgentRuntimeIdentity | undefined> {
   const optionalLocalIdentity = OPTIONAL_LOCAL_AGENT_RUNTIME_IDENTITY_METHODS.has(params.method);
   if (
@@ -404,6 +410,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
   }
   const hasGatewayUrlOverride = trimToUndefined(params.opts.gatewayUrl) !== undefined;
   const hasGatewayTokenOverride = trimToUndefined(params.opts.gatewayToken) !== undefined;
+  const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
   if (hasGatewayUrlOverride || hasGatewayTokenOverride || params.target !== "local") {
     // Optional provenance must never turn a supported remote call into an auth failure.
     if (optionalLocalIdentity && !params.required) {
@@ -421,7 +428,9 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     if (!verified) {
       throw new Error("invalid agent runtime identity token");
     }
-    return verified;
+    // The current host knows this exact invocation. A worker's opaque run token
+    // cannot attest to a specific call and is never rewritten for a wire request.
+    return nodeInvokeToolCallId ? { ...verified, nodeInvokeToolCallId } : verified;
   }
   // Independent CLI runs have local claims, not authority in the target Gateway.
   if (optionalLocalIdentity && !params.required && !identity.gatewayContextResolver) {
@@ -472,6 +481,7 @@ async function resolveAgentRuntimeIdentityForGatewayTool(params: {
     const prepared: AgentRuntimeIdentityTokenParams = {
       ...identity,
       operationalRunInstance: identity.operationalRunInstance,
+      ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
       approvalAuthority,
       ...(lineageHandoff ? { executionIdentityToken: undefined } : {}),
       ...(lineageHandoff
@@ -618,6 +628,8 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     expectFinal?: boolean;
     scopes?: OperatorScope[];
     requireAgentRuntimeIdentity?: boolean;
+    /** Host-owned provenance. Never copy this value from node.invoke params. */
+    nodeInvokeToolCallId?: string;
     signal?: AbortSignal;
     onHelloOk?: CallGatewayOptions["onHelloOk"];
     dispatchAuthority?: Parameters<typeof prepareQuestionGatewayDispatch>[0];
@@ -643,6 +655,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     opts,
     target: inProcess ? "local" : gateway.target,
     required: extra?.requireAgentRuntimeIdentity,
+    nodeInvokeToolCallId: method === "node.invoke" ? extra?.nodeInvokeToolCallId : undefined,
     signal: extra?.signal,
     inProcess,
   });
@@ -685,10 +698,10 @@ export async function callGatewayTool<T = Record<string, unknown>>(
       ? {
           config: gateway.config,
           localPortOverride: gateway.localPortOverride,
-          ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
           tlsFingerprint: gateway.tlsFingerprint,
         }
       : {}),
+    ignoreEnvUrlOverride: gateway.ignoreEnvUrlOverride,
     url: gateway.url,
     token: gateway.token,
     method,

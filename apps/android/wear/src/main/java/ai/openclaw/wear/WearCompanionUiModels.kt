@@ -40,6 +40,7 @@ internal data class WearConversationSnapshot(
   val gatewayControlsSupported: Boolean = false,
   val activeSessionId: String? = null,
   val activeSessionTitle: String? = null,
+  val draftTarget: WearDraftTarget? = null,
   val sessions: List<WearSessionSummary> = emptyList(),
   val sessionSearchQuery: String? = null,
   val sessionSearchResults: List<WearSessionSummary> = emptyList(),
@@ -76,6 +77,19 @@ internal enum class WearConversationFailure(
   INTERNAL_ERROR(R.string.something_went_wrong, R.string.try_again),
 }
 
+internal sealed class WearDraftNotice(
+  @StringRes val title: Int,
+  @StringRes val detail: Int,
+) {
+  data object Saved : WearDraftNotice(R.string.draft_saved, R.string.draft_saved_detail)
+
+  data object Sent : WearDraftNotice(R.string.draft_sent, R.string.draft_sent_detail)
+
+  class Unconfirmed(
+    val attempt: WearSendAttempt?,
+  ) : WearDraftNotice(R.string.draft_delivery_unconfirmed, R.string.draft_delivery_unconfirmed_detail)
+}
+
 internal enum class WearInteractionState {
   READY,
   LISTENING,
@@ -109,6 +123,7 @@ internal fun WearUiState.toConversationSnapshot(): WearConversationSnapshot? {
     gatewayControlsSupported = WearProxyCapability.GatewayControls in proxyCapabilities,
     activeSessionId = selectedSession?.key,
     activeSessionTitle = selectedSession?.title,
+    draftTarget = draftTarget,
     sessions = sessions.map(::sessionSummary),
     sessionSearchQuery = sessionSearchQuery,
     sessionSearchResults = sessionSearchResults.map(::sessionSummary),

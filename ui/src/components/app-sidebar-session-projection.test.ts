@@ -48,6 +48,7 @@ function projectionInput(
     collapsedSections: new Set(),
     emptyGroupsMode: "filtering",
     showEmptyOther: false,
+    draggingPinToOther: false,
     ownerFilter: null,
     visibleSessionLimits: new Map(),
     sortMode: "created",

@@ -24,6 +24,7 @@ import {
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
+import type { UpdateRunOutcome } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
@@ -91,7 +92,11 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
 }));
 const prepared = vi.hoisted(() => [] as unknown[]);
 const prepareReply = vi.hoisted(() =>
-  vi.fn(async () => ({ status: "current" as const, version: "2026.11.6", pluginsChanged: false })),
+  vi.fn<() => Promise<UpdateRunOutcome>>(async () => ({
+    status: "current",
+    version: "2026.11.6",
+    pluginsChanged: false,
+  })),
 );
 // mock-isolation: preparation builds a real release; this test checks only the channel it is given.
 vi.mock("./run.js", async (importOriginal) => ({
@@ -386,6 +391,105 @@ it("says the update is still running when the --timeout budget ends first", asyn
   expect(process.exitCode).toBe(1);
 });
 
+it.each([true, false])(
+  "reports activation expiry without changing JSON (json=%s)",
+  async (json) => {
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const deadline = Date.now() + 5_000;
+    runsGet.push(() => {
+      vi.setSystemTime(deadline);
+      return {
+        run: {
+          status: "running",
+          phase: "activating",
+          finishedAtMs: null,
+          steps: [{ step: "notice:activating", status: "completed" }],
+        },
+      };
+    });
+    await runReleaseUpdateCli({ json, restart: true, runningRoot: root, timeoutMs: 5_000 });
+    if (json) {
+      expect(output).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "running", phase: "activating", finishedAtMs: null }),
+      );
+      expect(log).not.toHaveBeenCalled();
+    } else {
+      expect(log.mock.calls.map(([message]) => message)).toContain(
+        "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result.",
+      );
+      expect(log.mock.calls.flat().join("\n")).not.toMatch(
+        /notice:activating|starts the next time/,
+      );
+    }
+    expect(process.exitCode).toBe(0);
+  },
+);
+
+it.each(["followed", "expired-before-restart", "restart-unconfirmed", "no-restart"] as const)(
+  "reserves next-start guidance for --no-restart (%s)",
+  async (scenario) => {
+    const restart = scenario !== "no-restart";
+    install.kind = "package";
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const deadline = Date.now() + 5_000;
+    localRun.status = "running";
+    localRun.phase = "activating";
+    vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
+      createUpdateRunRecordFixture("run-cli", { ...localRun, after: { version: VERSION } }),
+    );
+    prepareReply.mockImplementationOnce(async () => {
+      if (scenario === "expired-before-restart") {
+        vi.setSystemTime(deadline);
+      }
+      return { status: "pending", target: { version: VERSION }, releaseRoot: root };
+    });
+    if (scenario === "restart-unconfirmed") {
+      restartReply.mockRejectedValueOnce(
+        new GatewayCredentialsRequiredError({
+          method: "gateway.restart.request",
+          configPath: "/tmp/openclaw-package/openclaw.json",
+        }),
+      );
+    }
+    if (scenario === "followed") {
+      runsGet.push(() => {
+        vi.setSystemTime(deadline);
+        return { run: { status: "running", phase: "activating", steps: [] } };
+      });
+    }
+    await runReleaseUpdateCli({
+      json: false,
+      restart,
+      runningRoot: "/tmp/openclaw-package",
+      yes: true,
+      tag: VERSION,
+      timeoutMs: 5_000,
+    });
+    expect(
+      log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
+    ).toBe(!restart);
+    if (scenario === "expired-before-restart") {
+      expect(log).toHaveBeenCalledWith(
+        "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result.",
+      );
+      expect(sent).toEqual([]);
+    } else if (scenario === "restart-unconfirmed") {
+      expect(log).toHaveBeenCalledWith(
+        "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+      );
+      expect(log.mock.calls.flat().join("\n")).not.toContain("continues without the CLI");
+      expect(sent).toEqual([expect.objectContaining({ method: "gateway.restart.request" })]);
+    } else if (restart) {
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("continues without the CLI"));
+      expect(sent).toEqual([expect.objectContaining({ method: "gateway.restart.request" })]);
+    }
+    expect(process.exitCode).toBe(0);
+  },
+);
+
 it.each(
   ([undefined, "stable"] as const).flatMap((storedChannel) =>
     (
@@ -422,7 +526,14 @@ it.each(
       runsGet.push(() => ({ run: { status: "succeeded" } }));
     }
     if (outcome === "local-failed") {
-      localRun.status = "failed";
+      const reason = "database-schema-preflight";
+      prepareReply.mockResolvedValueOnce({
+        status: "failed",
+        reason,
+        message: "Target schema is older",
+        record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+      });
+      vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(undefined);
     } else if (outcome !== "refused") {
       vi.useFakeTimers({ toFake: ["Date"] });
       const deadline = Date.now() + 5_000;
@@ -454,6 +565,16 @@ it.each(
       );
     } else {
       await update;
+    }
+    if (outcome === "local-failed") {
+      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: gatewayRunId,
+          status: "failed",
+          reason: "database-schema-preflight",
+        }),
+      );
+      expect(process.exitCode).toBe(1);
     }
     const saved = JSON.parse(await fs.readFile(configPath, "utf8"));
     const restore = ["refused", "failed", "local-failed", "rolled-back"].includes(outcome);
@@ -581,6 +702,16 @@ it("does not claim consent was applied when the replacement Gateway still lacks 
   );
   expect(sent).toEqual([{}]);
   expect(prepared).toEqual([]);
+});
+
+it("keeps a global package inside a Git prefix on the package update path", async () => {
+  const pkg = path.join(root, "lib", "node_modules", "openclaw");
+  await fs.mkdir(pkg, { recursive: true });
+  await fs.writeFile(path.join(pkg, "package.json"), '{"name":"openclaw"}');
+  expect(await installationIdentity.detectUpdateInstall(pkg)).toEqual({ kind: "package" });
+  expect(await installationIdentity.resolveUpdateInstallationIdentity(pkg)).toEqual({
+    packageRoot: await fs.realpath(pkg),
+  });
 });
 
 it("refuses --no-restart from another checkout before preparation or creating a trial", async () => {

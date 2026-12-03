@@ -26,6 +26,7 @@ import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { BackfillNotices } from "./backfill-notices.tsx";
 import { ImportFileLabel } from "./import-file-label.tsx";
 import "../../styles/memory-import.css";
 import type { MemoryImportViewProps } from "./view-types.ts";
@@ -600,11 +601,10 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                         </For>
                       </ul>
                     </Show>
-                    <Show when={result().truncated}>
-                      <InlineAlert tone="warning">
-                        {t("memoryImport.backfill.previewTruncated")}
-                      </InlineAlert>
-                    </Show>
+                    <BackfillNotices
+                      hasLegacyMatches={Boolean(result().legacyProgress?.length)}
+                      truncated={result().truncated}
+                    />
                   </div>
                 )}
               </Show>
@@ -630,6 +630,7 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                   })}{" "}
                   · {countLabel("backfill.processedDayCount", progress().days)}
                 </span>
+                <BackfillNotices hasLegacyMatches={progress().hasLegacyMatches} />
               </div>
             )}
           </Show>

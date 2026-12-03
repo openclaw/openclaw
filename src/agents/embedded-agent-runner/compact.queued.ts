@@ -403,6 +403,7 @@ async function compactEmbeddedAgentSessionImpl(
       const {
         runtimePolicySessionKey,
         runtimePolicyAgentId,
+        boundHarnessRuntime,
         selectedHarnessRuntime,
         target: resolvedCompactionTarget,
         runtimeModelAuth: { plan: reusableRuntimeAuthPlan, modelAuth: initialModelAuth },
@@ -428,7 +429,7 @@ async function compactEmbeddedAgentSessionImpl(
         modelId: ceModelId,
         agentId: runtimePolicyAgentId,
         sessionKey: runtimePolicySessionKey,
-        agentHarnessId: params.agentHarnessId,
+        agentHarnessId: boundHarnessRuntime,
         agentHarnessRuntimeOverride: selectedHarnessRuntime,
         workspaceDir: resolvedWorkspaceDir,
         pluginRegistry: requireActivePluginRegistry(),

@@ -154,7 +154,9 @@ export async function runPreparedEmbeddedLoop(
   const runRetryBudget = createRunRetryBudget(
     resolveMaxRunRetryIterations(profileCandidates.length),
   );
-  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState = createEmbeddedRunContextRecoveryState(
+    transcriptContinuation ? true : undefined,
+  );
   let bootstrapPromptWarningSignaturesSeen =
     params.bootstrapPromptWarningSignaturesSeen ??
     (params.bootstrapPromptWarningSignature ? [params.bootstrapPromptWarningSignature] : []);
@@ -166,7 +168,10 @@ export async function runPreparedEmbeddedLoop(
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   // Presentation survives retry attempts, but a newer tool result must clear stale text.
   const terminalToolPresentation = createTerminalToolPresentationTracker();
-  const turnTaintState = createAgentTurnTaintState(params.initialTurnTainted === true);
+  const turnTaintState = createAgentTurnTaintState(
+    params.initialTurnTainted === true,
+    params.replyOperation,
+  );
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
     turnTaintState.observe(observation);

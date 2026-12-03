@@ -13,6 +13,7 @@ import type {
   PreparedPostSessionPluginMigration,
 } from "../infra/state-migrations.types.js";
 import type { UpdatePostInstallDoctorResult } from "../infra/update-doctor-result.js";
+import type { UpdateRecoveryBaselineRef } from "../infra/update-recovery-baseline-capture.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { AgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
@@ -88,6 +89,7 @@ export type DoctorHealthFlowContext = {
   postConfigWriteRepairsCommitted?: boolean;
   sourceConfigValid: boolean;
   configPath: string;
+  originalCapture?: UpdateRecoveryBaselineRef;
   /** Whether the selected state directory already existed before doctor startup work. */
   stateDirExistedAtStart?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -138,6 +140,11 @@ export type DoctorHealthContribution = {
    * contribution whose results no later repair reads may declare it.
    */
   placement?: "after-restart";
+  /** Read-only collection, without printing or changing the flow; its report runs in list order. */
+  backgroundReport?: {
+    during: "doctor:database-engine" | "doctor:db-bloat";
+    prepare: (ctx: DoctorHealthFlowContext) => Promise<() => void | Promise<void>>;
+  };
   run: (ctx: DoctorHealthFlowContext) => Promise<void>;
 };
 

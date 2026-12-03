@@ -302,6 +302,30 @@ it("rebuilds a stale prep branch and reruns gates before push", () => {
   );
   expect(result.stdout).toContain("prepare-push complete");
 });
+it("submits committed blobs above 5 MiB and surfaces transport refusals", () => {
+  const { repoDir, headSha } = makeRetryRepo();
+  const contents = "x".repeat(5 * 1024 * 1024 + 1);
+  commitFile(repoDir, "large.txt", contents);
+  writeFileSync(join(repoDir, "large.txt"), "uncommitted");
+  const result = runGatesBash(
+    [
+      "revalidate_pr_publication() { return 0; }",
+      'pr_gh_plain() { cp "$4" .local/payload.json; echo "transport refused" >&2; return 1; }',
+      `graphql_push_to_fork example/repo topic ${headSha} 42 '{}' HEAD`,
+    ].join("\n"),
+    { cwd: repoDir, sourcePush: true },
+  );
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("GraphQL push failed: transport refused");
+  const { input } = JSON.parse(
+    readFileSync(join(repoDir, ".local/payload.json"), "utf8"),
+  ).variables;
+  expect(input.expectedHeadOid).toBe(headSha);
+  expect(input.fileChanges.additions).toEqual([
+    { path: "large.txt", contents: Buffer.from(contents).toString("base64") },
+  ]);
+});
+
 it.each([
   ["merge", "cannot preserve merge ancestry"],
   ["rewritten", "refused rewritten history"],

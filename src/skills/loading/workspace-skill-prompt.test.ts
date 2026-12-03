@@ -254,7 +254,6 @@ describe("applySkillsPromptLimits (via buildWorkspaceSkillsPrompt)", () => {
   });
 
   it("skills are sorted alphabetically regardless of entry insertion order", async () => {
-    // Regression: #64167.
     const entries = ["zoo", "apple", "mango", "banana"].map((n) =>
       makeEntry(makeSkill(n, `${n} skill`)),
     );

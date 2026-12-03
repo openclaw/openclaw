@@ -8,7 +8,6 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CONFIG_DIR, resolveUserPath } from "../../utils.js";
 import { resolveBundledSkillsDir } from "./bundled-dir.js";
-import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import {
   capturePluginAgentSkillsDirs,
   resolvePluginAgentSkillsDirs,
@@ -45,7 +44,7 @@ export function splitSkillSourcePlan(
     ((root.tier === "managed" || root.tier === "extra") &&
       !plan.pluginSkillRoots.some((plugin) => plugin.dir === root.dir) &&
       isPathInside(plan.workspaceDir, root.dir));
-  const roots = plan.roots.map((root, order) => ({ ...root, order }));
+  const roots = plan.roots.map((root, index) => ({ ...root, order: root.order ?? index }));
   const gatewayRoots = roots.filter((root) => !isWorkspaceOwned(root));
   const workspaceRoots = roots.filter(isWorkspaceOwned);
   return {
@@ -94,7 +93,7 @@ export type WorkspaceSkillSourcePlanOptions = {
   pluginSkillsDir?: string;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   /** Prepared on the discovery worker when the caller only needs root composition. */
-  pluginSkillRoots?: PluginSkillRoot[];
+  pluginSkillRoots?: ReturnType<typeof resolvePluginSkillRoots>;
   /** Plugin-declared per-agent learned skill folder names, captured with the plugin roots. */
   agentSkillsDirs?: string[];
 };
@@ -140,13 +139,18 @@ export function resolveWorkspaceSkillSourcePlan(
         tier: "extra" as const,
       })),
     );
-    roots.push(
-      ...pluginSkillRoots.map((root) => ({
-        ...root,
-        source: "openclaw-extra",
-        tier: "extra" as const,
-      })),
-    );
+    // The first declared root has priority. Its Agent Plugin children are scanned
+    // individually for visibility, but confirmed SDK links break ties between siblings.
+    let order = roots.length + pluginSkillRoots.length;
+    let previousContainer: string | undefined;
+    for (const { linkTargets: _linkTargets, ...root } of pluginSkillRoots) {
+      const container = root.terminal ? path.dirname(root.dir) : undefined;
+      if (container === undefined || container !== previousContainer) {
+        order -= 1;
+      }
+      previousContainer = container;
+      roots.push({ ...root, source: "openclaw-extra", tier: "extra", order });
+    }
     if (bundledSkillsDir) {
       roots.push({ dir: bundledSkillsDir, source: "openclaw-bundled", tier: "bundled" });
       if (resolveCustodianSkillAgentId(opts?.config, opts?.agentId)) {

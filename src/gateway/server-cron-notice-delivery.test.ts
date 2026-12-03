@@ -3,11 +3,13 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { captureSessionGeneration } from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
+import * as cronJobTurnTarget from "./cron-job-turn-target.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   createCronFixture,
@@ -26,7 +28,9 @@ installRequesterCronAuthorityTestHooks();
 
 const NOTICE = '⚠️ Automation "Health check" was auto-disabled: proof notice.';
 
-async function shownNoticeRoles(): Promise<unknown[]> {
+async function shownNoticeRoles(
+  noticeTail = "was auto-disabled: proof notice.",
+): Promise<unknown[]> {
   const generation = await captureSessionGeneration({
     config: getRuntimeConfigSnapshot()!,
     agentId: "main",
@@ -40,11 +44,11 @@ async function shownNoticeRoles(): Promise<unknown[]> {
   });
   // Roles of what chat shows; JSON escapes the notice's quotes, so match its unquoted tail.
   return projectChatDisplayMessages(entries.map((entry) => entry.message))
-    .filter((message) => JSON.stringify(message).includes("was auto-disabled: proof notice."))
+    .filter((message) => JSON.stringify(message).includes(noticeTail))
     .map((message) => message.role);
 }
 
-it("shows a cron system notice once when the owner conversation's model cannot run", async () => {
+async function createNoticeFixture() {
   // The owner conversation runs on a provider with no usable account, like a signed-out one.
   const config = {
     agents: { entries: { main: { model: "openai/gpt-4.1" } } },
@@ -62,17 +66,17 @@ it("shows a cron system notice once when the owner conversation's model cannot r
     delivery: { mode: "none" },
     owner: { agentId: "main", sessionKey: SESSION },
   });
+  const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() }, () => context);
+  const enqueueNotice = (text = NOTICE) =>
+    resolver.enqueueSessionEvent(text, { agentId: "main", sessionKey: SESSION, jobId: job.id });
+  return { context, job, enqueueNotice };
+}
+
+it("shows a cron system notice once when the owner conversation's model cannot run", async () => {
+  const { enqueueNotice } = await createNoticeFixture();
   const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
   try {
-    await createGatewayCronTargetResolver(
-      process.env,
-      { warn: vi.fn() },
-      () => context,
-    ).enqueueSessionEvent(NOTICE, {
-      agentId: "main",
-      sessionKey: SESSION,
-      jobId: job.id,
-    });
+    await enqueueNotice();
     const receipt = expectDefined(handoff.mock.results[0]?.value, "notice receipt");
     const settled = await receipt.settled;
     expect(settled.status).not.toBe("completed");
@@ -84,3 +88,37 @@ it("shows a cron system notice once when the owner conversation's model cannot r
     handoff.mockRestore();
   }
 });
+
+it.each(["session replaced", "job removed"] as const)(
+  "does not show a notice when its captured target is stale: %s",
+  async (change) => {
+    const { context, job, enqueueNotice } = await createNoticeFixture();
+    const target = await cronJobTurnTarget.captureCronJobTurnTarget({
+      job,
+      agentId: "main",
+      sessionKey: SESSION,
+      context,
+    });
+    // Return the actual captured target after invalidating it, without racing the notice writer.
+    const capture = vi
+      .spyOn(cronJobTurnTarget, "captureCronJobTurnTarget")
+      .mockResolvedValue(target);
+    try {
+      if (change === "session replaced") {
+        replaceSessionEntrySync(
+          { sessionKey: SESSION },
+          { sessionId: "replacement-session", lifecycleRevision: "replacement", updatedAt: 2 },
+        );
+      } else {
+        await context.cron.remove(job.id);
+      }
+      const notice = `Cron stale-target proof: ${change}.`;
+      const outcome = await enqueueNotice(notice);
+      expect(await shownNoticeRoles(notice)).toEqual([]);
+      expect(outcome).toMatchObject({ ok: false });
+      expect(peekSystemEvents(SESSION)).not.toContain(notice);
+    } finally {
+      capture.mockRestore();
+    }
+  },
+);

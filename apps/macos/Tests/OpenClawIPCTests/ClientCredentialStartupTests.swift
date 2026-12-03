@@ -136,6 +136,13 @@ struct ClientCredentialStartupTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
     }
 
+    @Test func `Gateway replacement failure retains its update error`() {
+        let failure = StaleGatewayServiceReplacement.Failure(message: "The replacement Gateway did not start.")
+        let alert = AppDelegate.credentialStartupAlert(for: failure, installedService: nil)
+        #expect(alert.title == "OpenClaw could not update its Gateway")
+        #expect(alert.message == failure.message)
+    }
+
     @Test func `only a separately managed service is offered the CLI update`() {
         let refusal = ClientCredentialStartup.GatewayServiceSchemaRefusal(
             message: "Refusing a forward database schema migration: this CLI is 2026.10.5 but the Gateway " +

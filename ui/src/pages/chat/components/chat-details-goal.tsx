@@ -14,7 +14,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalRecovery,
 } from "../../../lib/chat/chat-types.ts";
@@ -41,7 +41,7 @@ export type ChatDetailsGoalProps = {
   canAct: boolean;
   resumeBusy?: boolean;
   recovery?: ChatGoalRecovery;
-  onGoalAction?: (goalId: string, action: ChatGoalAction) => void;
+  onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
   /** Reads the native owner's failure after submission settles. */
   getGoalSubmitError?: () => string | null | undefined;
@@ -320,6 +320,7 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             <Show when={props.goal}>
               <ChatGoalActions
                 goal={props.goal!}
+                sessionId={props.sessionId}
                 canAct={canAct()}
                 resumeBusy={props.resumeBusy}
                 connected={props.connected && props.presented}

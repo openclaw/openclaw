@@ -196,6 +196,11 @@ export function createBlockReplyDeliveryHandler(params: {
       replyToId:
         payload.replyToId ?? (implicitCurrentMessageAllowed ? params.currentMessageId : undefined),
     });
+    if (!payload.replyToId && normalizedPayload.replyToId) {
+      setReplyPayloadMetadata(normalizedPayload, {
+        replyToIdExplicit: Boolean(payload.replyToTag || payload.replyToCurrent),
+      });
+    }
 
     // Let through payloads with audioAsVoice flag even if empty (need to track it).
     if (!isRenderablePayload(normalizedPayload) && !payload.audioAsVoice) {

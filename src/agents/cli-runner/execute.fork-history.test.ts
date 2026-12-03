@@ -185,19 +185,16 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   expect.soft(partialText.endsWith(STOPPED_PARTIAL_MODEL_TAG)).toBe(true);
   expect.soft(partialText.length).toBeLessThanOrEqual(2_000);
   if (checkpoint !== "summary at reset") {
-    expect
-      .soft(quoted)
-      .toContain(
-        checkpoint === "reply"
-          ? 'using "other-cli/other-model"'
-          : 'using "openclaw/gateway-injected", "other-cli/other-model"',
-      );
+    expect.soft(quoted).toContain('using "other-cli/other-model"');
     expect
       .soft(quoted)
       .toContain(`mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey, limit: 100 })})`);
   }
   expect(quoted).not.toMatch(/other model (question|answer)/u);
   expect(request.promptContext?.prependContext).not.toMatch(
-    /already at checkpoint|saved anchor|parent only after fork|unrelated queued input|before compaction|old stopped reply/,
+    /already at checkpoint|saved anchor|parent only after fork|unrelated queued input|before compaction/,
+  );
+  expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
+    checkpoint === "compaction summary" ? 1 : 0,
   );
 });

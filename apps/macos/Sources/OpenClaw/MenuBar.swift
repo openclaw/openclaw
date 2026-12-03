@@ -357,14 +357,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     installedService = GatewayLaunchAgentManager.installedServiceCLI()
                     if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
                         self.credentialLogger
-                            .info("Replacing the previous build's Gateway service before credential preparation")
-                        if let error = try await replacement.run(prepareCredentials: prepare) {
-                            self.credentialLogger
-                                .error("Stale Gateway service replacement failed: \(error, privacy: .public)")
-                        }
-                    } else {
-                        try await prepare()
+                            .info("Moving the previous build's Gateway to this build before credential preparation")
+                        try await replacement.run()
                     }
+                    try await prepare()
                 }
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
@@ -406,16 +402,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for error: Error,
         installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
     {
+        if let update = error as? StaleGatewayServiceReplacement.Failure {
+            return (String(localized: "OpenClaw could not update its Gateway"), update.message)
+        }
         if let mismatch = error as? NewerStateSchemaError {
-            return ("OpenClaw app update required", mismatch.localizedDescription)
+            return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
         }
         if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
            !installedService.usesAppManagedCLI
         {
-            return ("The macOS app and Gateway are on different versions", "Run openclaw update.")
+            return (
+                String(localized: "The macOS app and Gateway are on different versions"),
+                String(localized: "Run openclaw update."))
         }
         return (
-            "OpenClaw client credentials need recovery",
+            String(localized: "OpenClaw client credentials need recovery"),
             "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
                 "If you restored a backup, restore its matching client credentials too.")
     }

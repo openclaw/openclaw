@@ -13,12 +13,12 @@ import type { InternalSessionEntry } from "./types.js";
  * Cold storage preserves logical owners; only activity and explicit cross-generation references
  * (previous session, compaction checkpoints) protect bytes.
  */
-export function readSessionColdStorageProtection(
+export function readSessionColdNodeProtection(
   database: { db: EngineConnection },
   beforeMs: number,
   liveSessionKeys: ReadonlySet<string>,
   sessionIds?: readonly string[],
-): Set<string> {
+) {
   const db = getNodeSqliteKysely<DB>(database.db);
   const protectedIds = new Set<string>();
   const busyKeys = new Set(liveSessionKeys);
@@ -83,6 +83,22 @@ export function readSessionColdStorageProtection(
       }
     }
   }
+  return { protectedIds, busyKeys };
+}
+
+export function readSessionColdStorageProtection(
+  database: { db: EngineConnection },
+  beforeMs: number,
+  liveSessionKeys: ReadonlySet<string>,
+  sessionIds?: readonly string[],
+): Set<string> {
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const { protectedIds, busyKeys } = readSessionColdNodeProtection(
+    database,
+    beforeMs,
+    liveSessionKeys,
+    sessionIds,
+  );
   for (const row of iterateSqliteQuerySync(
     database.db,
     db

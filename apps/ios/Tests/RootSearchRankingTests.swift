@@ -16,7 +16,7 @@ struct RootSearchRankingTests {
     @Test func `pages rank exact then prefix then contains, alphabetical inside a rank`() {
         let base = ["Skill Workshop", "Usage", "Sessions"].map { Self.page($0) }
         let catalog = ["Skills", "speech skills", "Azure skill", "skill"].map { Self.page($0, kind: .skill) }
-        let titles = RootSearchRanking.pages(base: base, catalog: catalog, query: "skill").map(\.title)
+        let titles = RootSearchRanking.pages(base: base, catalog: catalog, query: "  SkIlL\n").map(\.title)
         #expect(titles == ["skill", "Skill Workshop", "Skills", "Azure skill", "speech skills"])
     }
 
@@ -34,7 +34,7 @@ struct RootSearchRankingTests {
             Self.session("c", label: "Wedding speech draft", updatedAt: 5),
             Self.session("d", label: "Grocery list", updatedAt: 9),
         ]
-        #expect(RootSearchRanking.sessions(sessions, query: "Speech").map(\.key) == ["b", "c", "a"])
+        #expect(RootSearchRanking.sessions(sessions, query: "  sPeEcH\n").map(\.key) == ["b", "c", "a"])
     }
 
     @Test func `messages skip sessions already found by title and keep one row per session`() {
@@ -70,6 +70,65 @@ struct RootSearchRankingTests {
         #expect(RootSearchRanking.tabCount(0, isSettled: true) == nil)
         #expect(RootSearchRanking.tabCount(3, isSettled: false) == nil)
         #expect(RootSearchRanking.tabCount(3, isSettled: true) == 3)
+    }
+
+    @Test(arguments: [true, false]) func retryOnlyRequestsMessages(archiveHasMatch: Bool) async {
+        let model = RootSearchModel()
+        let gateway = SearchGateway(archiveHasMatch: archiveHasMatch)
+        let request: RootSearchModel.Request = { try await gateway.request($0) }
+        let expectedKeys = archiveHasMatch ? ["agent:main:archived"] : []
+        model.query = "speech"
+        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        #expect(model.archivedPhase == .done)
+        #expect(model.archived.map(\.key) == expectedKeys)
+        #expect(model.messagePhase == .failed)
+
+        model.retryMessages()
+        #expect(model.archivedPhase == .done)
+        #expect(model.archived.map(\.key) == expectedKeys)
+        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        #expect(model.archived.map(\.key) == expectedKeys)
+        #expect(model.messagePhase == .done)
+        #expect(await gateway.archiveCalls == 1)
+        #expect(await gateway.messageQueries == ["speech", "speech"])
+
+        let id = model.serverSearchID
+        model.serverScopeChanged()
+        #expect(model.archived.isEmpty)
+        #expect(model.archivedPhase == .loading)
+        #expect(model.serverSearchID != id)
+
+        model.query = "another query"
+        #expect(model.archived.isEmpty)
+        await model.runServerSearch(agentID: "main", titleMatches: { [] }, request: request)
+        #expect(await gateway.archiveCalls == 2)
+        #expect(await gateway.messageQueries == ["speech", "speech", "another query"])
+    }
+
+    private actor SearchGateway {
+        let archiveHasMatch: Bool
+        private(set) var archiveCalls = 0
+        private(set) var messageQueries: [String] = []
+
+        init(archiveHasMatch: Bool) {
+            self.archiveHasMatch = archiveHasMatch
+        }
+
+        func request(_ request: OpenClawChatGatewayRequest) throws -> Data {
+            switch request.method {
+            case "sessions.list":
+                self.archiveCalls += 1
+                let row = #"{"key":"agent:main:archived","label":"Speech notes","updatedAt":1}"#
+                return Data("{\"sessions\":[\(self.archiveHasMatch ? row : "")]}".utf8)
+            case "sessions.search":
+                self.messageQueries.append(request.params["query"]?.value as? String ?? "")
+                if self.messageQueries.count == 1 { throw CocoaError(.fileReadUnknown) }
+                return Data(#"{"results":[]}"#.utf8)
+            default:
+                Issue.record("Unexpected search request: \(request.method)")
+                throw CocoaError(.featureUnsupported)
+            }
+        }
     }
 
     @Test func `the message search reports loading from the first keystroke it will ask about`() {
