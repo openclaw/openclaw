@@ -68,6 +68,7 @@ import type {
 export async function authorizeGatewayRequestPreDispatch(params: {
   method: string;
   requestParams: unknown;
+  expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestContext;
   methodRegistry: GatewayMethodRegistryView;
@@ -381,6 +382,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       client: params.client ?? null,
       method: params.method,
       requestParams,
+      expectedTarget: params.expectedSessionMutationTarget,
       context: params.context,
       sessionScope: scopeAuthorization.sessionScope,
       databaseAdmission:
