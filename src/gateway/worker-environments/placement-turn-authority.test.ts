@@ -603,6 +603,39 @@ it.each(["preparing", "bound", "final source check"] as const)(
   },
 );
 
+it("names the retained delegated source failure in the worker turn refusal", async () => {
+  const active = await advanceToActive();
+  const claim = await store.claimTurn(workerClaimInput("delegated-source-failure", active));
+  const instance = createOperationalRunInstanceRef(claim.runId);
+  let fail = false;
+  const delegated = claimAgentRunDelegatedAuthority(instance, () => {
+    if (fail) {
+      throw Object.assign(
+        new Error(
+          "session changed before sessions.send; retry the request [lifecycle revision changed]",
+        ),
+        { name: "SessionMutationAuthorizationChangedError" },
+      );
+    }
+  });
+  try {
+    const { capability } = await bindWorkerTurnOwner(
+      store,
+      claim,
+      undefined,
+      instance,
+      sessionTarget,
+      () => {},
+    );
+    fail = true;
+    expect(() => capability.receiptAuthority()).toThrow(
+      /delegated source binding no longer current; source check failed: SessionMutationAuthorizationChangedError: session changed before sessions\.send/,
+    );
+  } finally {
+    releaseAgentRunDelegatedAuthority(delegated);
+  }
+});
+
 it("retains original requester, transcript, and prompt cache facts while claim authority is prepared", async () => {
   const active = await advanceToActive();
   const claim = await store.claimTurn(workerClaimInput("target-snapshot", active));

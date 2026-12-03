@@ -438,11 +438,18 @@ export async function resolveSessionMutationAuthorizationAsync(
       reads.push(retained);
       const initialFacts = retained.readCurrent(cfg);
       const readCurrent = () => {
+        // The binding re-reads itself at the access scope before a refusal (see
+        // prepareSessionMutationFacts); what reaches here is the exhausted budget or a
+        // genuinely unreadable target, which stays a refusal.
         try {
           return retained.readCurrent(params.context.getRuntimeConfig());
         } catch (error) {
           if (error instanceof SessionMutationFactsUnavailableError) {
-            throw sessionMutationTargetChanged(params.method, target.sessionKey);
+            throw sessionMutationTargetChanged(
+              params.method,
+              target.sessionKey,
+              "session facts unavailable",
+            );
           }
           throw error;
         }
@@ -570,10 +577,27 @@ export async function resolveSessionMutationAuthorizationAsync(
           });
           creationReleases.push(retained.release);
           const readScope = sessionAccessOnly ? "session-access" : "sharing";
+          // Same bounded re-read as the retained preparation: a pending publication that changes
+          // only the run-owned writer fields is not a changed created-session target.
+          const readScopes: readonly ("sharing" | "session-access")[] =
+            readScope === "session-access" ? [readScope] : [readScope, "session-access"];
+          const readCreatedFacts = () => {
+            for (const scope of readScopes) {
+              const current = retained.readCurrent(scope);
+              if (current) {
+                return current;
+              }
+            }
+            return undefined;
+          };
           const read = () => {
-            const current = retained.readCurrent(readScope);
+            const current = readCreatedFacts();
             if (!active || !current?.entry) {
-              throw sessionMutationTargetChanged(params.method, created.sessionKey);
+              throw sessionMutationTargetChanged(
+                params.method,
+                created.sessionKey,
+                "created session facts unavailable",
+              );
             }
             return {
               target: {
@@ -593,8 +617,12 @@ export async function resolveSessionMutationAuthorizationAsync(
               members: [],
               isMember: (identityId: string) => current.membership.has(identityId),
               assertCurrent: () => {
-                if (!active || !retained.readCurrent(readScope)) {
-                  throw sessionMutationTargetChanged(params.method, created.sessionKey);
+                if (!active || !readCreatedFacts()) {
+                  throw sessionMutationTargetChanged(
+                    params.method,
+                    created.sessionKey,
+                    "created session facts unavailable",
+                  );
                 }
               },
             };

@@ -65,6 +65,9 @@ import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 export { SessionMutationFactsUnavailableError, captureSessionMutationRouting };
 export type { PreparedSessionSourceFacts, SessionFactsRead };
 
+/** Access facts do not depend on which run currently owns transcript writes. */
+type SessionFactsReadScope = "sharing" | "session-access";
+
 /** Negative reads retain the same keyed publication and source guards as existing rows. */
 export function prepareSessionMutationFacts(
   params: SessionFactsRequest & { allowMissing: true },
@@ -95,7 +98,7 @@ export async function prepareSessionMutationFacts(
   // Artifact-preserving reads qualify paths off the Gateway thread.
   const inspection = isArtifactPreservingStateRead();
   const initialStoreKeys = [params.sessionKey.trim(), canonicalKey];
-  const readScope = params.sessionAccessOnly ? "session-access" : "sharing";
+  const readScope: SessionFactsReadScope = params.sessionAccessOnly ? "session-access" : "sharing";
   const releases: Array<() => void> = [];
   let active = true;
   let beforeDiscovery = params.storageReady !== undefined;
@@ -489,7 +492,7 @@ export async function prepareSessionMutationFacts(
       acquisition.retainCandidate(candidate);
       acquisition.capture(candidate.path, initialStoreKeys, identity);
     }
-    let readFacts = () => facts!;
+    let readFacts = (_scope: SessionFactsReadScope) => facts!;
     const { candidates: discoveryCandidates, ...inventory } = discoveryInventory;
     const inventoryRead = prepareSessionStoreTargetInventoryRead(
       discoveryInventory,
@@ -609,8 +612,8 @@ export async function prepareSessionMutationFacts(
           },
         };
       };
-      readFacts = () => {
-        const current = retained?.readCurrent(readScope);
+      readFacts = (scope: SessionFactsReadScope) => {
+        const current = retained?.readCurrent(scope);
         if (facts!.target && current?.entry) {
           return {
             ...facts!,
@@ -653,8 +656,8 @@ export async function prepareSessionMutationFacts(
       if (!retained) {
         throw new SessionMutationFactsUnavailableError();
       }
-      readFacts = () => {
-        const current = retained.readCurrent(readScope);
+      readFacts = (scope: SessionFactsReadScope) => {
+        const current = retained.readCurrent(scope);
         if (!current?.entry) {
           throw new SessionMutationFactsUnavailableError();
         }
@@ -673,17 +676,34 @@ export async function prepareSessionMutationFacts(
     pendingTopologyChanges = undefined;
     assertActive();
     assertSource = inventoryRead.assertRegistryCurrent;
+    // Two attempts, no delay. The strict request scope is tried first so a genuine change is
+    // caught by the strongest check. The fallback re-reads at the access scope, which provably
+    // ignores only the run-owned writer fields (`sessionSharingEntriesEqual(..., "session-access")`):
+    // a pending writer claim or transcript write by this run is not a target change
+    // (live `worker turn authority changed` abort, 2026-12-03). Authority is not weakened -
+    // identity, lifecycle, visibility and membership must still be equal, and every caller
+    // re-checks the resolved target against its expected binding. The consumer contract is
+    // synchronous ("Sharing authorization consumers must remain synchronous"), so there is no
+    // time-based backoff; the access scope is the weakest sound scope, so further repetitions
+    // cannot add information.
+    const readScopes: readonly SessionFactsReadScope[] =
+      readScope === "session-access" ? [readScope] : [readScope, "session-access"];
     const readCurrent = (cfg: OpenClawConfig) => {
-      try {
-        assertActive();
-        assertRoutingCurrent(cfg);
-        assertSource();
-        return readFacts();
-      } catch (error) {
-        throw error instanceof SessionMutationFactsUnavailableError
-          ? error
-          : new SessionMutationFactsUnavailableError({ cause: error });
+      let unavailable: SessionMutationFactsUnavailableError | undefined;
+      for (const scope of readScopes) {
+        try {
+          assertActive();
+          assertRoutingCurrent(cfg);
+          assertSource();
+          return readFacts(scope);
+        } catch (error) {
+          if (!(error instanceof SessionMutationFactsUnavailableError)) {
+            throw new SessionMutationFactsUnavailableError({ cause: error });
+          }
+          unavailable = error;
+        }
       }
+      throw unavailable!;
     };
     const bindCreation = (operation: SessionEntryCreationOperation) => {
       // Existing rows already follow write receipts; only absence needs a creation transition.

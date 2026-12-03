@@ -147,7 +147,11 @@ export function withPreparedSessionSharingSource(params: {
     AuthorizedSessionMutationTarget,
     NonNullable<ReturnType<typeof captureSessionSharingMemoryFacts>>
   >();
-  const targetChanged = (key: string) => sessionMutationTargetChanged(params.request.method, key);
+  // Diagnostic only: `cause` names the exact collapsed source check that refused.
+  const targetChanged = (key: string, cause?: string) =>
+    sessionMutationTargetChanged(params.request.method, key, cause);
+  // 12.1 re-reads the runtime config here; the own-session authorization re-check that the
+  // live line added is not part of this signature's scope on the reconciled branch.
   const assertSource = () => params.request.context.getRuntimeConfig();
   const assertCurrent = () => {
     const cfg = assertSource();
@@ -167,17 +171,17 @@ export function withPreparedSessionSharingSource(params: {
       );
     }
   };
-  const changed = () => targetChanged(params.targets[0]?.sessionKey ?? "");
+  const changed = (cause?: string) => targetChanged(params.targets[0]?.sessionKey ?? "", cause);
   const assertRoutingCurrent = captureSessionMutationRouting(
     params.sourceConfig,
-    changed,
+    () => changed("session routing changed (config publication)"),
     params.targets,
   );
   const assertSourceCurrent = () => {
     const cfg = assertSource();
     assertRoutingCurrent(cfg);
     if (params.talk?.kind === "relay" && !params.talk.isCurrent()) {
-      throw changed();
+      throw changed("talk relay target changed");
     }
     return cfg;
   };
@@ -266,7 +270,10 @@ export function withPreparedSessionSharingSource(params: {
               predicate,
               refuse: (facts: SessionSourcePredicateFacts) => {
                 assertPrepared(index, facts);
-                throw targetChanged(expected.sessionKey);
+                throw targetChanged(
+                  expected.sessionKey,
+                  "prepared session source no longer current",
+                );
               },
             },
           ];
@@ -338,7 +345,12 @@ export function createAdmittedSessionSharingAuthority(params: {
     prepared?: Parameters<typeof params.assertTargetCurrent>[4],
   ) => {
     if (selected === target && isAdoptingEffectActive && !isAdoptingEffectActive()) {
-      throw params.changed(selected.sessionKey);
+      // Diagnostic only: name the collapsed sub-check. The refusal itself is unchanged.
+      throw sessionMutationTargetChanged(
+        params.request.method,
+        selected.sessionKey,
+        "adopting session effect is no longer active",
+      );
     }
     params.assertTargetCurrent(
       selected,

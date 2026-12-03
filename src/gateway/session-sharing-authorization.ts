@@ -216,11 +216,27 @@ export function resolveOwnSessionProfileAuthorization(params: {
   };
 }
 
-export function sessionMutationTargetChanged(method: string, sessionKey: string) {
+/**
+ * Diagnostic only: the optional `cause` names which of the collapsed source checks refused
+ * (adopting-effect inactive / target mismatch {field} / routing changed). The error is still
+ * thrown under the same first-failing condition; only the message/details gain the sub-reason.
+ */
+export function sessionMutationTargetChanged(method: string, sessionKey: string, cause?: string) {
   return new SessionMutationAuthorizationChangedError(
-    errorShape(ErrorCodes.INVALID_REQUEST, `session changed before ${method}; retry the request`, {
-      details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED", method, sessionKey },
-    }),
+    errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      cause
+        ? `session changed before ${method}; retry the request [${cause}]`
+        : `session changed before ${method}; retry the request`,
+      {
+        details: {
+          code: "SESSION_MUTATION_AUTHORIZATION_CHANGED",
+          method,
+          sessionKey,
+          ...(cause ? { cause } : {}),
+        },
+      },
+    ),
   );
 }
 
