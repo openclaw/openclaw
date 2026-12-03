@@ -1,6 +1,12 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { resolveGroupThreadMentionFacts } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-types";
+import { markReplyPayloadAsTtsSupplement } from "openclaw/plugin-sdk/reply-payload";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
+import { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { createTelegramDispatchHttpFixture } from "./bot-message-dispatch.telegram-http.test-support.js";
 
@@ -106,6 +112,117 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       expect(sentAnyContaining(untagged)).toBe(model === "well-behaved");
     },
   );
+
+  it.each([
+    { model: "leaky", kind: "block", text: "Let me reason privately.", visible: [], voices: 0 },
+    {
+      model: "leaky",
+      kind: "final",
+      text: "<think>Private.</think>Reply.",
+      visible: ["Reply."],
+      voices: 0,
+    },
+    { model: "leaky", kind: "final", text: "<think>Private only.</think>", visible: [], voices: 0 },
+    // Final-mode speech of earlier blocks, sent after them with no text of its own.
+    { model: "leaky", kind: "final", text: "", visible: [], voices: 0 },
+    {
+      model: "well-behaved",
+      kind: "block",
+      text: "Normal block.",
+      visible: ["Normal block."],
+      voices: 1,
+    },
+  ] as const)(
+    "drops automatic speech that reads a flagged model's reasoning ($model $kind: $text)",
+    async ({ model, kind, text, visible, voices }) => {
+      // Core persists synthesized speech under the state media root.
+      const speech = path.join(http.state.stateDir, "media", "speech.ogg");
+      await fs.mkdir(path.dirname(speech), { recursive: true });
+      const opus = [
+        Buffer.from("OggS"),
+        Buffer.alloc(24),
+        Buffer.from("OpusHead"),
+        Buffer.alloc(11),
+      ];
+      await fs.writeFile(speech, Buffer.concat(opus));
+      // Core attaches automatic speech before Telegram gates the text it reads aloud.
+      const audio = { mediaUrl: speech, audioAsVoice: true, trustedLocalMedia: true };
+      const spoken = text
+        ? markReplyPayloadAsTtsSupplement({ text, ...audio })
+        : markReplyPayloadAsTtsSupplement(audio, "Block text.", {
+            visibleTextAlreadyDelivered: true,
+          });
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          selectModel(replyOptions, model);
+          dispatcher[kind === "block" ? "sendBlockReply" : "sendFinalReply"](spoken);
+          await dispatcher.waitForIdle();
+          if (kind === "block") {
+            dispatcher.sendFinalReply(silentFinal());
+          }
+          const counts = dispatcher.getQueuedCounts();
+          return { queuedFinal: counts.final > 0, counts };
+        },
+        { telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } },
+      );
+      expect(http.texts()).toEqual(visible);
+      expect(http.callsFor("sendVoice")).toHaveLength(voices);
+    },
+  );
+
+  it("gates each parallel group participant on its own model's flag", async () => {
+    const context = http.createContext();
+    const cfg: OpenClawConfig = {
+      ...flaggedCfg,
+      agents: { ownership: "explicit", entries: { root: {}, alice: {}, bob: {} } },
+      bindings: [{ agentId: "root", match: { channel: "telegram", accountId: "default" } }],
+      broadcast: { "telegram:123": ["alice", "bob"] },
+    };
+    context.route = {
+      ...context.route,
+      agentId: "root",
+      sessionKey: "agent:root:telegram:direct:123",
+    };
+    context.ctxPayload = finalizeInboundContext({
+      ...context.ctxPayload,
+      AgentId: "root",
+      SessionKey: context.route.sessionKey,
+      OriginatingChannel: "telegram",
+      OriginatingTo: "telegram:123",
+      GroupThread: resolveGroupThreadMentionFacts({
+        cfg,
+        channel: "telegram",
+        peerId: "123",
+        text: "Both of you, answer.",
+        sessionKey: context.route.sessionKey,
+      }),
+    });
+    const aliceSelected = createDeferred<void>();
+    const bobSelected = createDeferred<void>();
+    await produce(
+      async ({ ctx, dispatcher, replyOptions }) => {
+        // Alice's flagged model is still streaming when Bob selects a well-behaved one.
+        if (ctx.AgentId === "alice") {
+          selectModel(replyOptions, "leaky");
+          aliceSelected.resolve();
+          await bobSelected.promise;
+        } else {
+          await aliceSelected.promise;
+          selectModel(replyOptions, "well-behaved");
+          bobSelected.resolve();
+        }
+        dispatcher.sendBlockReply({ text: `${ctx.AgentId} block text.` });
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply({ text: `${ctx.AgentId} reply.` });
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+      { cfg, context, telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } },
+    );
+    expect(sentAnyContaining("alice block text.")).toBe(false);
+    expect(sentAnyContaining("bob block text.")).toBe(true);
+    expect(sentAnyContaining("alice reply.")).toBe(true);
+  });
 
   it("settles a flagged final that strips to nothing as silent and clears its preview", async () => {
     const streamed = "Primary model preview that pages past the limit. ".repeat(3);

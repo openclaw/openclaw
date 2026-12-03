@@ -20,7 +20,6 @@ import {
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
-import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import {
   deliverFinalAnswerText,
   handlePreviewFinalizedResult,
@@ -63,6 +62,10 @@ import {
 } from "./error-policy.js";
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import { applyTextToPayload, markTelegramDroppedControlFallback } from "./interactive-fallback.js";
+import {
+  stripFlaggedModelReasoning,
+  turnEmitsReasoningInContent,
+} from "./model-reasoning-compat.js";
 import { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
 
@@ -312,26 +315,21 @@ async function deliverReplyWithNormalization(
   const controls = resolvePayloadTelegramControls(turn, deduped);
   let effectivePayload = controls.payload;
   let strippedFinalToEmpty = false;
+  const emitsReasoningInContent = turnEmitsReasoningInContent(turn);
   // Models flagged emitsReasoningInContent can carry tagged reasoning sections
   // inside delivered text. Strip them before any delivery decision so a final
   // whose text reduces to nothing settles as silent instead of leaking the tags.
   if (
-    turn.emitsReasoningInContent &&
+    emitsReasoningInContent &&
     (info.kind === "final" || info.kind === "block") &&
     payload.isError !== true &&
     effectivePayload.channelData?.askUser === undefined &&
-    effectivePayload.interactive === undefined &&
-    typeof effectivePayload.text === "string"
+    effectivePayload.interactive === undefined
   ) {
-    const stripped = stripReasoningTagsFromText(effectivePayload.text, {
-      mode: "strict",
-      trim: "both",
-      recoverUnclosed: true,
-    });
-    if (stripped !== effectivePayload.text) {
-      effectivePayload = applyTextToPayload(effectivePayload, stripped);
-      strippedFinalToEmpty = info.kind === "final" && stripped.length === 0;
-    }
+    ({ payload: effectivePayload, strippedFinalToEmpty } = stripFlaggedModelReasoning(
+      effectivePayload,
+      info.kind,
+    ));
   }
   const onMediaAccepted =
     info.kind === "block"
@@ -382,7 +380,7 @@ async function deliverReplyWithNormalization(
   const split = splitTextIntoLaneSegments(turn, lanePayload.text, payload.isReasoning);
   const { segment } = split;
   if (
-    turn.emitsReasoningInContent &&
+    emitsReasoningInContent &&
     info.kind === "block" &&
     segment?.lane === "answer" &&
     !hasMediaOrControls &&

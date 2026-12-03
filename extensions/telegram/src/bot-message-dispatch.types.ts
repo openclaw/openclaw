@@ -195,4 +195,9 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
      * reasoning sections; resolved from onModelSelected, never from session state.
      */
     emitsReasoningInContent: boolean;
+    /**
+     * The same flag per group-thread delivery session. Parallel participants share
+     * this turn but select their own models, so none may set another's flag.
+     */
+    emitsReasoningInContentBySession?: Map<string, boolean>;
   };
