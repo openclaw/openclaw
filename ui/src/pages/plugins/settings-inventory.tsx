@@ -86,7 +86,9 @@ function InstalledRows(
       >
         <For each={visible.items()} keyed={(plugin) => plugin.id}>
           {(plugin) => {
-            const state = createMemo(() => plugin().state);
+            const state = createMemo(() =>
+              plugin().runtime?.state === "service-failed" ? "error" : plugin().state,
+            );
             return (
               <article
                 class="settings-row settings-row--nav plugins-settings-row oc-settings-row"

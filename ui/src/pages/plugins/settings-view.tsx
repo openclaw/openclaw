@@ -3,6 +3,7 @@ import { Errored, Loading, Show, createMemo, isPending } from "solid-js";
 import { isKnownCoreToolId } from "../../../../src/agents/tool-catalog.js";
 import { createToolPolicyMatcher } from "../../../../src/agents/tool-policy-match.js";
 import { normalizeToolPolicyName } from "../../../../src/agents/tool-policy-shared.js";
+import { ErrorDetails } from "../../components/config-error.tsx";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
 import { flattenConfigLeafFields } from "../../components/config-form.leaf-fields.ts";
 import { resolveConfigObjectFields } from "../../components/config-form.node.collection.ts";
@@ -236,6 +237,12 @@ function PluginNotices(props: DetailProps) {
     <>
       {props.error ? <PluginRetryError error={props.error} onRetry={props.onRefresh} /> : null}
       <PluginInspectionStatus {...props} />
+      <Show when={plugin()?.runtime?.state === "service-failed"}>
+        <InlineAlert tone="danger" title={t("pluginsPage.needsAttention")}>
+          {t("pluginsPage.serviceNotRunning", { name: plugin()!.name })}
+          <ErrorDetails error={plugin()?.runtime?.error} />
+        </InlineAlert>
+      </Show>
       {plugin()?.error ? (
         <InlineAlert tone="danger">{formatUiExternalText(plugin()!.error!)}</InlineAlert>
       ) : null}

@@ -160,6 +160,26 @@ it("retains installed settings and an unfinished input across transport loss, bu
   }
 });
 
+it("shows an observed service failure without turning the plugin off", async () => {
+  const error = "Could not open the board database";
+  const result = createResult(
+    createPlugin({ enabled: true, state: "enabled", runtime: { state: "service-failed", error } }),
+  );
+  const harness = pageFixture({
+    "plugins.list": () => result,
+    "plugins.inspect": () => createInspectResult(),
+  });
+  const list = await harness.mount("/settings/plugins", result);
+  await waitForSolid(() =>
+    expect(list.find(".settings-status--danger")?.textContent).toBe("Needs attention"),
+  );
+  const detail = await harness.mount("/settings/plugins/workboard", result);
+  await waitForSolid(() =>
+    expect(detail.find("[role=alert] details")?.textContent).toContain(error),
+  );
+  expect(findPluginSwitch(detail.page, "Workboard")?.checked).toBe(true);
+});
+
 it("retains installed rows through a failed refresh and its retry", async () => {
   const first = deferred<ReturnType<typeof createResult>>();
   const retry = deferred<ReturnType<typeof createResult>>();

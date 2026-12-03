@@ -489,6 +489,7 @@ const enPluginManagement = {
     enabling: "Enabling",
     disabling: "Disabling",
     needsAttention: "Needs attention",
+    serviceNotRunning: "A service for {name} isn’t running.",
     needsSetup: "Needs setup",
     included: "Included",
     global: "Global",

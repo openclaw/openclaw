@@ -49,7 +49,9 @@ effective access in plain language, and keeps raw capability declarations and
 grants under **Advanced**. Its **Lifecycle** section shows source and version
 details and lets administrators **Reload** a plugin or uninstall removable plugins
 after confirmation.
-Open `/settings/plugins` for the searchable installed inventory. Its
+Open `/settings/plugins` for the searchable installed inventory. If the Gateway reports that a
+plugin service failed, the row shows **Needs attention**. Open the plugin and choose **Show details**
+to read the reported error. The enable switch still shows your saved setting. The inventory’s
 **Advanced** tab owns global plugin loading policy, allow and deny lists, load
 paths, and capability slots.
 
