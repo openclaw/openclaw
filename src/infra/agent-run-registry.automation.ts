@@ -118,7 +118,7 @@ export function createAutomationRunGuard(runId: string, jobId: string): () => vo
 export function createAutomationResultRecorder(
   runId: string,
   jobId: string,
-): (result: unknown) => AutomationResult {
+): (result: unknown) => AutomationResult & { warning?: string } {
   const run = getAgentRunContext(runId)?.cronRunsByJobId?.get(jobId);
   const assertCurrent = createAutomationRunGuard(runId, jobId);
   return (result) => {
@@ -128,11 +128,16 @@ export function createAutomationResultRecorder(
     }
     const normalized = parseAutomationResult(result);
     if (run.result) {
-      // Repeating the accepted result changes nothing, so it is not a failure.
+      // The first accepted result stands. A different later one is not recorded, but the run's
+      // work is already done, so tell the model instead of failing the run.
       if (normalized?.outcome === run.result.outcome && normalized.summary === run.result.summary) {
         return run.result;
       }
-      throw new Error("record_result already accepted for this automation run");
+      return {
+        ...run.result,
+        warning:
+          "record_result already accepted for this automation run; the first result stands and this call did not replace it",
+      };
     }
     if (!normalized) {
       throw new ToolInputError(

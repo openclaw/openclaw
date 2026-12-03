@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Agent } from "../../../packages/agent-core/src/agent.js";
+import { resolveCronPayloadOutcome } from "../../cron/isolated-agent/helpers.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -8,7 +10,12 @@ import {
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
+import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "../code-mode.test-support.js";
+import { buildPayloads } from "../embedded-agent-runner/run/payloads.test-helpers.js";
+import { createSubscribedSessionHarness } from "../embedded-agent-subscribe.e2e-harness.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { toolSearchTestModel } from "../tool-search-loop.test-support.js";
 import {
   createToolSearchCatalogRef,
   createToolSearchTools,
@@ -27,6 +34,12 @@ const runId = "automation-result-run";
 const jobId = "automation-result-job";
 const sessionKey = "agent:main:cron:automation-result-job";
 let ownedClaim: string | undefined;
+const makeToolCall = (id: string, name: string, args: Record<string, unknown>) => ({
+  type: "toolCall" as const,
+  id,
+  name,
+  arguments: args,
+});
 type Invocation =
   NonNullable<AgentRunContext["cronRunsByJobId"]> extends Map<string, infer T> ? T : never;
 
@@ -132,8 +145,86 @@ describe("automation invocation tools", () => {
         outcome: "done",
         summary: "Changed my mind.",
       }),
-    ).rejects.toThrow("record_result already accepted");
+    ).resolves.toMatchObject({
+      details: {
+        ok: true,
+        outcome: "no_change",
+        summary: "Nothing new.",
+        warning: expect.stringContaining("record_result already accepted"),
+      },
+    });
+    expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
     expect(callGatewayMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a quiet scheduled run green when the model revises its accepted result", async () => {
+    const { invocation, tool } = createInvocation();
+    const accepted = "Nothing new since the 22:35 check; marker 15:08 UTC.";
+    const turns = [
+      [
+        makeToolCall("first", tool.name, {
+          action: "record_result",
+          outcome: "no_change",
+          summary: accepted,
+        }),
+      ],
+      [
+        makeToolCall("revised", tool.name, {
+          action: "record_result",
+          outcome: "no_change",
+          summary: "Nothing new since the 22:35 check; marker 15:07 UTC.",
+        }),
+      ],
+      [{ type: "text" as const, text: "NO_REPLY" }],
+    ];
+    const { emit, subscription } = createSubscribedSessionHarness({ runId: "revised-result" });
+    const agent = new Agent({
+      initialState: { model: toolSearchTestModel, tools: [tool] },
+      streamFn: () => {
+        const content = turns.shift() ?? [];
+        const message = makeAgentAssistantMessage({
+          content,
+          stopReason: content.some((block) => block.type === "toolCall") ? "toolUse" : "stop",
+        });
+        const stream = createAssistantMessageEventStream();
+        stream.push({
+          type: "done",
+          reason: message.stopReason === "toolUse" ? "toolUse" : "stop",
+          message,
+        });
+        stream.end();
+        return stream;
+      },
+    });
+    const unsubscribe = agent.subscribe(emit);
+    try {
+      await agent.prompt("Run the scheduled check.");
+      await subscription.waitForPendingEvents();
+      const payloads = buildPayloads({
+        isCronTrigger: true,
+        assistantTexts: subscription.assistantTexts,
+        lastAssistant: subscription.getCurrentAttemptAssistant(),
+        lastToolError: subscription.getLastToolError(),
+      });
+      expect(invocation.result).toEqual({ outcome: "no_change", summary: accepted });
+      expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+    } finally {
+      unsubscribe();
+      subscription.unsubscribe();
+    }
+  });
+
+  it("completes a Code Mode cell that revises the accepted result", async () => {
+    const { invocation, tool } = createInvocation();
+    onTestFinished(resetCodeModeTestState);
+    const { complete } = createCatalogCodeModeHarness([tool]);
+    const record = (summary: string) =>
+      complete(
+        `return await automations(${JSON.stringify({ action: "record_result", outcome: "no_change", summary })});`,
+      );
+    expect((await record("Marker 15:08 UTC.")).status).toBe("completed");
+    expect(await record("Marker 15:07 UTC.")).toMatchObject({ status: "completed" });
+    expect(invocation.result).toEqual({ outcome: "no_change", summary: "Marker 15:08 UTC." });
   });
 
   it("reports a missing outcome through Code Mode and accepts a corrected call", async () => {
