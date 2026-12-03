@@ -78,6 +78,54 @@ it("adopts shortened effective idle policy and surfaces successful heartbeat not
   await provider.destroy(lifecycleLease());
 });
 
+it("obeys live idle demand after provisioning without waiting for inspection", async () => {
+  vi.useFakeTimers();
+  const heartbeat = vi.fn();
+  const provider = createProvider({
+    runCommand: async (argv) => {
+      if (argv[1] === "config")
+        return commandResult({ stdout: JSON.stringify({ aws: { instanceProfile: "" } }) });
+      if (argv[1] === "heartbeat") heartbeat();
+      return commandResult({
+        stdout:
+          argv[1] === "inspect"
+            ? inspectJson({ providerMetadata: { instanceProfileAttached: false } })
+            : "",
+      });
+    },
+  });
+  let needed = true;
+  await provider.provision(PROFILE, `provision:v2:${"0".repeat(64)}`, {
+    assertCurrent: () => {},
+    beginNodeEnrollment: async () => nodeEnrollmentFixture("fixture-setup-code", "Idle worker"),
+    needsIdleProtection: async () => needed,
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+  needed = false;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+});
+
+it("does not touch an unused lease on inspection and resumes immediately when work arrives", async () => {
+  const { provider, heartbeat } = heartbeatFixture(async () => commandResult());
+  let inUse = true;
+  const lease = { ...lifecycleLease(), needsIdleProtection: async () => inUse };
+  await provider.inspect(lease);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+  inUse = false;
+  await provider.inspect(lease);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+  inUse = true;
+  provider.noteLeaseActivity?.(lease.leaseId);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(heartbeat).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(heartbeat).toHaveBeenCalledTimes(3);
+});
+
 it("re-arms a pending heartbeat when inspection shortens the idle window", async () => {
   let idleTimeout = "60m";
   const { provider, heartbeat } = heartbeatFixture(

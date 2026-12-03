@@ -18,6 +18,7 @@ import type { WorkerNodeDesktopCarrier } from "./node-desktop-carrier.js";
 import type { NodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
+import { noteWorkerLeaseActivity } from "./provider-lease-activity.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
@@ -500,6 +501,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
         options.resolveProvider(record.providerId)?.allowsDesktopResize === true &&
         desktop.allowsResize !== false;
       const transport = desktopTransport(record, leaseId);
+      noteWorkerLeaseActivity(options.resolveProvider(record.providerId), leaseId);
       if (transport.kind === "ssh") {
         return {
           canResize,
@@ -569,6 +571,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       const transport = desktopTransport(record, leaseId);
       // Queued launches need current request authority; admitted launches may finish.
       authorize?.();
+      noteWorkerLeaseActivity(options.resolveProvider(record.providerId), leaseId);
       return {
         launchEpoch: record.ownerEpoch,
         startup:

@@ -76,6 +76,35 @@ async function beginTeardown(record: Environment, lastError?: string) {
 describe("worker environment service", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
+  it("restores idle protection from the current attachment rather than the inspected snapshot", async () => {
+    const environment = await support.seedReady("ready-lease");
+    const inspect = vi.fn(async (_lease: WorkerLifecycleLease) => ({ status: "active" as const }));
+    const workerService = service({
+      inspect,
+      noteLeaseActivity: () => {
+        throw new Error("provider unavailable");
+      },
+    });
+    const signal = new AbortController().signal;
+    await workerService.reconcileOnce();
+    const needsProtection = inspect.mock.calls[0]?.[0].needsIdleProtection;
+    await expect(needsProtection?.(signal)).resolves.toBe(false);
+    const attach = (ownerEpoch: number) =>
+      workerService.attachSession({
+        environmentId: environment.environmentId,
+        ownerEpoch,
+        sessionId: "quiet-session",
+      });
+    await attach(environment.ownerEpoch);
+    await expect(needsProtection?.(signal)).resolves.toBe(true);
+    const idle = await transition(environment.environmentId, "attached", "idle", {
+      attachedSessionIds: [],
+    });
+    await expect(needsProtection?.(signal)).resolves.toBe(false);
+    await attach(idle.ownerEpoch);
+    await expect(needsProtection?.(signal)).resolves.toBe(true);
+  });
+
   it("defers teardown admitted during suspension and retries its intent after resume", async () => {
     const environment = await support.seedReady("suspended-teardown");
     const destroy = vi.fn(async () => {});

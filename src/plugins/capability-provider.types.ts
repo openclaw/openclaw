@@ -418,6 +418,8 @@ export type WorkerProvider = {
     options?: {
       /** Configured profile id for display; settings and operation id own allocation identity. */
       profileId?: string;
+      /** Live host demand for idle keepalives, independent of this request and total TTL. */
+      needsIdleProtection?: (signal: AbortSignal) => Promise<boolean>;
       /** Attempt-scoped display facts; the host rejects reports after provisioning closes. */
       reportStartStatus?: (status: WorkerEnvironmentStartStatus) => void;
       /**
@@ -551,6 +553,7 @@ export type WorkerProvider = {
   inspect: (lease: {
     leaseId: string;
     profile: WorkerProfile;
+    needsIdleProtection?: (signal: AbortSignal) => Promise<boolean>;
     resourceReceipt?: WorkerResourceReceipt;
     retention?: WorkerRetentionPolicy;
     signal?: AbortSignal;
@@ -574,6 +577,8 @@ export type WorkerProvider = {
    */
   resolveSshIdentity?: (request: WorkerSshIdentityRequest) => Promise<WorkerSshIdentity>;
   renew?: (leaseId: string) => Promise<void>;
+  /** A session or desktop has started using an existing lease. Never extend total TTL. */
+  noteLeaseActivity?: (leaseId: string) => void;
   /**
    * Bounded cleanup for configured profiles, including when no leases remain. Core schedules
    * one pass at a time without blocking allocation. Check authority before external effects

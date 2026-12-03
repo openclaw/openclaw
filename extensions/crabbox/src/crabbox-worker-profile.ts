@@ -4,6 +4,7 @@ import {
   WorkerProviderError,
   type WorkerMachineOption,
   type WorkerProfile,
+  type WorkerProvider,
   type WorkerRetentionPolicy,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isSecretRef, isValidSecretRef } from "openclaw/plugin-sdk/secret-input";
@@ -589,6 +590,14 @@ export function assertCrabboxLeaseId(leaseId: string): void {
     throw new Error("Crabbox lease id is invalid");
   }
 }
+
+export const resolveCrabboxWorkerAllocation: WorkerProvider["resolveAllocation"] = async (
+  _profile,
+  operationId,
+) => ({
+  leaseId: operationLeaseId(operationId),
+  sharedHost: false,
+});
 
 export function operationLeaseId(operationId: string): string {
   if (!operationId.trim()) {

@@ -57,8 +57,7 @@ export function createCrabboxWorkerLeaseLifecycle(options: {
     };
   };
 
-  return {
-    resolveLeaseContext,
+  const operations = {
     async inspect(
       this: void,
       lease: Parameters<WorkerProvider["inspect"]>[0],
@@ -87,7 +86,11 @@ export function createCrabboxWorkerLeaseLifecycle(options: {
         return { status: "unknown", ...receipt };
       }
       // `ready` is an SSH probe; every recognized nonterminal lease remains active.
-      heartbeats.start({ ...context, lifetime: inspected.lifetime });
+      heartbeats.start({
+        ...context,
+        lifetime: inspected.lifetime,
+        needsIdleProtection: lease.needsIdleProtection,
+      });
       return { status: "active", sharedHost: false, ...receipt };
     },
     async setRetainedState(
@@ -171,4 +174,5 @@ export function createCrabboxWorkerLeaseLifecycle(options: {
       return observed;
     },
   };
+  return { resolveLeaseContext, operations };
 }

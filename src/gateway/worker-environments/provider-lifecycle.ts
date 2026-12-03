@@ -16,6 +16,7 @@ import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projectio
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import { createWorkerProviderIntent } from "./provider-intent.js";
+import { createWorkerLeaseActivity } from "./provider-lease-activity.js";
 import { createWorkerLeaseInspection, ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import { createWorkerMachineCatalog } from "./provider-machine-catalog.js";
@@ -40,7 +41,7 @@ import { boundedWorkerError as boundedError } from "./worker-error.js";
 export function createWorkerProviderLifecycle(
   options: WorkerProviderLifecycleOptions & { ownerSignal: AbortSignal },
 ) {
-  const { store, callProvider, move, saveError, now = Date.now } = options;
+  const { store, callProvider, move, saveError } = options;
   const startStatuses = new Map<
     string,
     { ownerEpoch: number; status: WorkerEnvironmentStartStatus }
@@ -65,7 +66,7 @@ export function createWorkerProviderLifecycle(
     stopOwner,
     beginDrain,
     finishProvenDestroy,
-    lifecycleLease,
+    lifecycleLease: resourceLease,
     finishDestroy,
     failBootstrap,
     finishConfirmedProvisionCleanup,
@@ -79,6 +80,13 @@ export function createWorkerProviderLifecycle(
     onOwnerStopped: dedicatedLeases.retire,
   });
 
+  const { idleProtection, expirePrepared, lifecycleLease } = createWorkerLeaseActivity(
+    options,
+    (id) => runtimeRefresher.read(id) !== undefined,
+    requireCurrentOwner,
+    resourceLease,
+  );
+
   const leaseInspection = createWorkerLeaseInspection({
     ...options,
     providerFor,
@@ -90,16 +98,6 @@ export function createWorkerProviderLifecycle(
     finishDestroy,
   });
   const machineCatalog = createWorkerMachineCatalog(options);
-
-  const expirePrepared = async (record: WorkerEnvironmentRecord) =>
-    record.preparation?.consumedAtMs === null && record.preparation.expiresAtMs <= now()
-      ? store.requestDestroy({
-          environmentId: record.environmentId,
-          state: record.state,
-          lastError: "Unused prepared worker expired",
-          assertCurrent: () => requireCurrentOwner(record),
-        })
-      : record;
 
   const nodeProvisioning = createWorkerNodeProvisioning({
     ...options,
@@ -280,6 +278,7 @@ export function createWorkerProviderLifecycle(
       }
       const provisionOptions = {
         nodeBootstrapTimeoutMs,
+        needsIdleProtection: idleProtection(record.environmentId),
         profileId: record.profileId,
         assertCurrent,
         ...(record.resourceReceipt ? { resourceReceipt: record.resourceReceipt } : {}),

@@ -39,6 +39,11 @@ export type WorkerProviderLifecycleInputOptions = {
     options: { signal: AbortSignal; assertCurrent: () => void },
   ) => Promise<void>;
   getConfig: () => OpenClawConfig;
+  hasUnassignedWorkerActivity?: (
+    environmentId: string,
+    ownerEpoch: number,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   resolveProvider: (providerId: string) => WorkerProvider | undefined;
   prepareInstallation: (
     install: WorkerInstallationArtifact["install"],

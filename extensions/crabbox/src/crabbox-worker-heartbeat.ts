@@ -16,11 +16,14 @@ type HeartbeatContext = {
   idleTimeout: string;
   provider: string;
   lifetime?: CrabboxLeaseLifetime;
+  needsIdleProtection?: (signal: AbortSignal) => Promise<boolean>;
 };
 
 type HeartbeatEntry = HeartbeatContext & {
   controller: AbortController;
   failureWarned: boolean;
+  idle?: boolean;
+  activityPending?: boolean;
   pending?: Promise<void>;
   timer?: ReturnType<typeof setTimeout>;
   notice?: string;
@@ -97,6 +100,18 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
     let result: SpawnResult;
     const startedAt = Date.now();
     try {
+      const needed =
+        !entry.needsIdleProtection ||
+        entry.activityPending ||
+        (await entry.needsIdleProtection(entry.controller.signal));
+      entry.idle = !needed && !entry.activityPending;
+      entry.activityPending = false;
+      if (entry.idle) {
+        return true;
+      }
+      if (!isCurrent(entry)) {
+        return false;
+      }
       result = await runCrabboxCommandWithCoordinatorRetry({
         action: "heartbeat",
         args: [
@@ -191,6 +206,8 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
       const existing = entries.get(context.id);
       if (existing) {
         if (isCurrent(existing)) {
+          existing.needsIdleProtection =
+            context.needsIdleProtection ?? existing.needsIdleProtection;
           const previousInterval = existing.heartbeatIntervalMs;
           observe(existing, context.lifetime);
           if (existing.timer && existing.heartbeatIntervalMs < previousInterval) {
@@ -206,6 +223,17 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
       schedule(entry, 0);
     },
     stop,
+    noteActivity(this: void, leaseId: string) {
+      const entry = entries.get(leaseId);
+      if (!entry || !isCurrent(entry)) {
+        return;
+      }
+      entry.activityPending = true;
+      if (entry.idle && entry.timer) {
+        clearTimeout(entry.timer);
+        schedule(entry, 0);
+      }
+    },
     async dispose(): Promise<void> {
       disposed = true;
       await Promise.all([...entries.keys()].map(stop));

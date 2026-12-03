@@ -7,6 +7,7 @@ import type { WorkerInstallationArtifact } from "./bundle.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import type { WorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
+import { noteWorkerLeaseActivity } from "./provider-lease-activity.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import { requireWorkerLeaseStatus } from "./service-validation.js";
@@ -109,6 +110,7 @@ export function createWorkerRuntimeRefresher(options: WorkerRuntimeRefreshOption
         // Stop the old process and revoke its credential, but retain the epoch: it also owns
         // the node workspace directory. A new turn gets a new claim and credential below.
         await stopOwner(record, undefined, { assertCurrent });
+        noteWorkerLeaseActivity(provider, record.leaseId);
         const receipt = await callBootstrap(installation, async (timeoutSignal) => {
           const refreshSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
           assertCurrent();

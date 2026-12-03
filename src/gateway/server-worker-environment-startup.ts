@@ -437,6 +437,17 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     closeEnvironmentComputers: computers.closeEnvironment,
     hasAttachedEnvironmentActivity: (environmentId, ownerEpoch) =>
       params.desktopSessionRegistry.hasActivity(environmentId, ownerEpoch),
+    hasUnassignedWorkerActivity: async (environmentId, ownerEpoch, signal) => {
+      if (params.desktopSessionRegistry.hasActivity(environmentId, ownerEpoch)) {
+        return true;
+      }
+      // A dispatch owns its environment before the session credential is attached.
+      const placement = await params.startup.placementStore.readEnvironmentOwner(
+        environmentId,
+        signal,
+      );
+      return placement !== undefined && !["failed", "reclaimed", "local"].includes(placement.state);
+    },
     store: params.startup.store,
     getConfig: getRuntimeConfig,
     resolveHumanPresenceDemand: () => {

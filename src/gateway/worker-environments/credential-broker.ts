@@ -2,6 +2,7 @@ import {
   type WorkerAdmissionHandshake,
   WORKER_RPC_SET_VERSION,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import type { WorkerProvider } from "../../plugins/types.js";
 import { sameWorkerBuild } from "../../worker/worker-build-identity.js";
 import { StaleWorkerBuildError, type ExpectedWorkerBuild } from "./admission.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
@@ -16,6 +17,7 @@ import { workerEnvironmentServiceError as serviceError } from "./environment-err
 import type { WorkerLiveEventReceiver } from "./live-events.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementGate } from "./placement-worker-gate.js";
+import { noteWorkerLeaseActivity } from "./provider-lease-activity.js";
 import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 import { WorkerSessionAlreadyAttachedError } from "./session-attachment.js";
 import type { WorkerEnvironmentState } from "./state.js";
@@ -29,6 +31,7 @@ import type { WorkerTunnelManager } from "./tunnel.js";
 
 type WorkerCredentialBrokerOptions = {
   store: WorkerEnvironmentStore;
+  resolveProvider?: (id: string) => WorkerProvider | undefined;
   prepareInstallation: (
     install: WorkerInstallationArtifact["install"],
   ) => Promise<WorkerInstallationArtifact>;
@@ -285,6 +288,7 @@ export function createWorkerCredentialBroker(options: WorkerCredentialBrokerOpti
         throw error;
       }
       // Commit transfers custody: caller closure cannot undo attachment or skip exact cleanup.
+      noteWorkerLeaseActivity(options.resolveProvider?.(current.providerId), current.leaseId);
       pendingCredentials.delete(request.environmentId);
       await tunnels?.stop(request.environmentId, current.ownerEpoch);
       return stageCredential(

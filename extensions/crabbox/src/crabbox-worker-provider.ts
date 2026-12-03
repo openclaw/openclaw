@@ -24,7 +24,7 @@ import {
 } from "./crabbox-worker-preflight.js";
 import {
   CRABBOX_WORKER_PROVIDER_ID,
-  operationLeaseId,
+  resolveCrabboxWorkerAllocation,
   operationSlug,
   parseCrabboxProfile,
   parseCrabboxCleanupProfile,
@@ -169,11 +169,6 @@ export function createCrabboxWorkerProvider(
     resolveLeaseContext,
   });
 
-  const resolveAllocation: WorkerProvider["resolveAllocation"] = async (_profile, operationId) => ({
-    leaseId: operationLeaseId(operationId),
-    sharedHost: false,
-  });
-
   const prepareProvision: NonNullable<WorkerProvider["prepareProvision"]> = async (
     profile: WorkerProfile,
     operationId: string,
@@ -231,7 +226,7 @@ export function createCrabboxWorkerProvider(
       ...(signal ? [signal] : []),
       ...(project?.signal ? [project.signal] : []),
     ]);
-    const allocation = await resolveAllocation(profile, operationId);
+    const allocation = await resolveCrabboxWorkerAllocation(profile, operationId);
     signal?.throwIfAborted();
     const { binary, version: cliVersion } = await resolveBinary(parsed.binary, preparationSignal);
     preparationSignal?.throwIfAborted();
@@ -372,6 +367,7 @@ export function createCrabboxWorkerProvider(
           heartbeats.start({
             binary,
             id: leaseId,
+            needsIdleProtection: options?.needsIdleProtection,
             provider: parsed.provider,
             heartbeatIntervalMs: parsed.heartbeatIntervalMs,
             heartbeatTimeoutMs: parsed.heartbeatTimeoutMs,
@@ -713,7 +709,7 @@ export function createCrabboxWorkerProvider(
     }),
     notePreparedDemand: async (lease, preparation) =>
       await warmImages.notePreparedDemand(lease.leaseId, preparation),
-    resolveAllocation,
+    resolveAllocation: resolveCrabboxWorkerAllocation,
     resolveProvisionTimeoutMs(profile, options) {
       return resolveCrabboxProvisionCallTimeoutMs(
         parseCrabboxProfile(profile),
@@ -725,12 +721,11 @@ export function createCrabboxWorkerProvider(
     },
     prepareProvision,
     async provision(...args) {
-      return await (
-        await prepareProvision(...args)
-      )();
+      const provision = await prepareProvision(...args);
+      return provision();
     },
-    inspect: leaseLifecycle.inspect,
-    setRetainedState: leaseLifecycle.setRetainedState,
+    ...leaseLifecycle.operations,
+    noteLeaseActivity: heartbeats.noteActivity,
     destroy,
   };
 }
