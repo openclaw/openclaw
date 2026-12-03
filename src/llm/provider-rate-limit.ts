@@ -93,7 +93,9 @@ export async function withTargetedRateLimitProbe<T>(
   } finally {
     probe.admission = "closed";
     const held = probe.observed?.gate;
-    if (held && held.probe !== "shared") held.probe = undefined;
+    if (held && held.probe !== "shared") {
+      held.probe = undefined;
+    }
   }
 }
 
@@ -351,8 +353,12 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
         }
       }
       if (!gate || probe?.observed?.gate === gate) {
-        if (probe) probe.admission = { scope };
-        if (retryDeadline && !inherited) retryDeadline.pendingUntil = undefined;
+        if (probe) {
+          probe.admission = { scope };
+        }
+        if (retryDeadline && !inherited) {
+          retryDeadline.pendingUntil = undefined;
+        }
         return;
       }
       await new Promise<void>((resolve, reject) => {
