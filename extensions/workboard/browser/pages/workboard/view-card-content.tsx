@@ -36,7 +36,7 @@ function alertLabel(alert: CardAlert) {
   }
   return formatUiExternalText(alert.title);
 }
-export function CardAlertBadge(input: { alert: CardAlert }) {
+function CardAlertBadge(input: { alert: CardAlert }) {
   return (
     <div class={["workboard-card__alert", `workboard-card__alert--${input.alert.severity}`]}>
       <span class="workboard-truncate">{alertLabel(input.alert)}</span>

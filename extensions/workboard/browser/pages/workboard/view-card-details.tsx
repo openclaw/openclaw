@@ -10,8 +10,9 @@ import {
   WORKBOARD_ALL_BOARDS_FILTER,
 } from "../../lib/workboard/board-filter.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
-import { missingEvidenceAlert } from "../../lib/workboard/card-alerts.ts";
+import { getCardAlerts } from "../../lib/workboard/card-alerts.ts";
 import { getWorkboardDependencyState } from "../../lib/workboard/card-state.ts";
+import { workboardCardMissingEvidence } from "../../lib/workboard/derived.ts";
 import { getWorkboardLifecycle } from "../../lib/workboard/lifecycle.ts";
 import { addWorkboardCardComment } from "../../lib/workboard/mutations.ts";
 import { getWorkboardState } from "../../lib/workboard/runtime.ts";
@@ -19,7 +20,7 @@ import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/types.
 import { cardAgentLabel } from "./agent-filter.ts";
 import { automationDetailFields, BoardAutomation } from "./view-automation.tsx";
 import { getCardActionState, CardAction, StartExecutionButton } from "./view-card-actions.tsx";
-import { CardAlertBadge } from "./view-card-content.tsx";
+import { CardAlertView } from "./view-card-content.tsx";
 import {
   DependencyDetailList,
   DetailRow,
@@ -303,6 +304,19 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                 </button>
               </div>
             </header>
+            <Show when={workboardCardMissingEvidence(card())}>
+              <div
+                class="workboard-detail__alerts"
+                role="group"
+                aria-labelledby={workboardCardDetailTitleId}
+                aria-describedby="workboard-detail-alert-description"
+              >
+                <CardAlertView
+                  alerts={getCardAlerts(card(), lifecycle(), dependencies(), Date.now())}
+                  descriptionId="workboard-detail-alert-description"
+                />
+              </div>
+            </Show>
             <div
               class="workboard-detail__tabs"
               role="tablist"
@@ -445,9 +459,6 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                     </div>
                   </aside>
                   <div class="workboard-detail__content">
-                    <Show when={missingEvidenceAlert(card())}>
-                      {(alert) => <CardAlertBadge alert={alert()} />}
-                    </Show>
                     <InlineText
                       owner={props}
                       card={card()}

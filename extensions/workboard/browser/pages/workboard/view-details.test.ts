@@ -46,10 +46,10 @@ describe("WorkboardView", () => {
     state.cards = [card];
     state.detailCardId = card.id;
     renderView();
-    expect(
-      container.querySelector(".workboard-card .workboard-card__alert--error")?.textContent?.trim(),
-    ).toBe("Repeated run failures");
-    for (const surface of [".workboard-card", ".workboard-detail"]) {
+    for (const surface of [".workboard-card", ".workboard-detail > .workboard-detail__alerts"]) {
+      expect(
+        container.querySelector(`${surface} .workboard-card__alert--error`)?.textContent?.trim(),
+      ).toBe("Repeated run failures");
       expect(
         container.querySelector(`${surface} .workboard-card__alert--warning`)?.textContent?.trim(),
       ).toBe("Done without evidence");

@@ -54,7 +54,7 @@ export function selectCardAlert(alerts: readonly CardAlert[]): CardAlert | undef
   );
 }
 
-export function missingEvidenceAlert(card: WorkboardCard): CardAlert | undefined {
+function missingEvidenceAlert(card: WorkboardCard): CardAlert | undefined {
   return workboardCardMissingEvidence(card)
     ? {
         kind: "missingProof",
