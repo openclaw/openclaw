@@ -48,11 +48,6 @@ import {
 import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
 import { normalizeOpenAIStrictCompatSchema } from "openclaw/plugin-sdk/provider-tools";
 import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
-  resolveLiveToolResultMaxChars,
-  sliceToolResultTextToBudget,
-} from "openclaw/plugin-sdk/text-utility-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import type { AgentsApiFunctionCall, AgentsApiFunctionResult } from "./agentsapi-client.js";
 import { recordAgentsApiToolTranscript } from "./agentsapi-transcript.js";
@@ -263,11 +258,6 @@ export async function buildAgentsApiToolSurface(
   let lastToolError: AgentsApiToolSurface["lastToolError"];
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const contextTokens = params.contextTokenBudget ?? params.model.contextWindow;
-  // Cap for strings this adapter builds after the result bound (errors, serialized output).
-  const maxOutputChars =
-    contextTokens === undefined
-      ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS
-      : resolveLiveToolResultMaxChars({ contextWindowTokens: contextTokens });
 
   return {
     declarations,
@@ -584,12 +574,9 @@ export async function buildAgentsApiToolSurface(
           assertCurrent();
           signal.throwIfAborted();
           dispatchAfterHook(presented);
-          // The bound reserved this serialization's separators and placeholders; the cap here
-          // never cuts a bounded result.
-          const text = sliceToolResultTextToBudget(
-            serializeFunctionOutput(presented.content) || "Tool completed with no text output.",
-            maxOutputChars,
-          );
+          // The bound reserved this serialization's separators and placeholders.
+          const text =
+            serializeFunctionOutput(presented.content) || "Tool completed with no text output.";
           return {
             transcriptResult: observed,
             ...(isError
@@ -599,6 +586,7 @@ export async function buildAgentsApiToolSurface(
         },
         onError: ({
           error,
+          message,
           boundary,
           executedArguments,
           rawResult,
@@ -607,7 +595,6 @@ export async function buildAgentsApiToolSurface(
           executionBoundary = boundary;
           executedArgs = executedArguments;
           startedAt = invocationStartedAt;
-          const message = formatToolExecutionErrorMessage(error, "OpenClaw tool failed");
           const disposition =
             getBeforeToolCallFailureDisposition(error) ??
             (signal.aborted ? "cancelled" : resolveToolExecutionErrorKind(error));
@@ -617,11 +604,7 @@ export async function buildAgentsApiToolSurface(
           signal.throwIfAborted();
           assertCurrent();
           dispatchAfterHook(undefined, message);
-          return {
-            transcriptResult: failed,
-            success: false,
-            error: sliceToolResultTextToBudget(message, maxOutputChars),
-          };
+          return { transcriptResult: failed, success: false, error: message };
         },
       });
       await recordAgentsApiToolTranscript(
