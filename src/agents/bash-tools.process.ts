@@ -232,6 +232,7 @@ function finishedPollResult(
     attachInternalToolResultAcknowledgement(
       textResult(text, {
         ...finishedSessionDetails(sessionId, finished),
+        output: text,
         aggregated: finished.aggregated,
       }),
       () => {
@@ -492,6 +493,7 @@ export function createProcessTool(
             textResult(text, {
               status: "running",
               sessionId,
+              output: text,
               aggregated: scopedSession.aggregated,
               name: deriveSessionName(scopedSession.command),
               ...runtime,

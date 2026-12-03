@@ -404,6 +404,8 @@ Run noninteractive work that survives a Gateway restart on a supported Linux hos
 
 Use `process poll` for on-demand status and bounded waits when no automatic completion wake is available. Avoid rapid status loops; pass a timeout (at most 30000 ms) while waiting for a result the current task needs. If only waiting remains and the exit wakes this conversation, end the turn instead of polling. New output while it is still running does not wake the session.
 
+In Code Mode, `process poll` returns the ordinary poll text in `output`, including unread stdout and stderr and any omission notice. `aggregated` is the rolling combined log. A short stderr diagnostic can still be in `output` after later stdout has pushed it out of `aggregated`.
+
 Send keys (tmux-style):
 
 ```json
