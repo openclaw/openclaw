@@ -341,7 +341,7 @@ it.each(["retained", "skipped", "rebound"] as const)(
   async (kind) => {
     await withOpenClawTestState({ label: "import-cold-restore" }, async (state) => {
       const {
-        options,
+        cfg,
         sessions: [session],
       } = await seedImportedHistory(
         state,
@@ -405,7 +405,8 @@ it.each(["retained", "skipped", "rebound"] as const)(
         report = await withDoctorSqliteMaintenanceLock({
           env: state.env,
           operation: "reimport cold June history",
-          run: async () => await runDoctorSessionSqlite({ ...options, mode: "import" }),
+          run: async () =>
+            await runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: "import" }),
         });
       } catch (error) {
         importError = error;
