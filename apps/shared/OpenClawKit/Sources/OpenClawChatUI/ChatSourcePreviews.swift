@@ -320,7 +320,7 @@ struct ChatSourcePreviewProjector {
     }
 
     private static func frameBody(_ value: String) -> Substring? {
-        guard let regex = Self.externalContentFrame,
+        guard let regex = externalContentFrame,
               let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
               let bodyRange = Range(match.range(at: 3), in: value)
         else { return nil }
