@@ -615,10 +615,12 @@ function createRawOllamaStreamFn(
           let discardPartialContent = false;
           finishPartialContent = () => {
             closeThinkingBlock();
+            // A text_end can flush a buffered reply. Never finalize text the guard rejected.
+            if (discardPartialContent) {
+              return [];
+            }
             closeTextBlock();
-            return discardPartialContent
-              ? []
-              : buildCurrentContent().filter((part) => part.type !== "toolCall");
+            return buildCurrentContent().filter((part) => part.type !== "toolCall");
           };
 
           const flushVisibleText = (

@@ -707,6 +707,25 @@ describe("createOllamaStreamFn streaming events", () => {
     },
   );
 
+  it("does not finalize streamed GLM text rejected by the garbled-output guard", async () => {
+    const garbled = "#$&%+?-><:.^@".repeat(10);
+    const events = await collectMockedOllamaEvents(
+      [ndjson({ content: garbled }), ndjson({}, successCounts)],
+      { model: { id: "glm-4.7:cloud", provider: "ollama", reasoning: false } },
+    );
+    expect(events).not.toContainEqual(
+      expect.objectContaining({ type: "text_end", content: garbled }),
+    );
+    expect(events.at(-1)).toMatchObject({
+      type: "error",
+      error: {
+        stopReason: "error",
+        content: [],
+        errorMessage: expect.stringContaining("garbled visible text"),
+      },
+    });
+  });
+
   it("buffers Kimi inline reasoning until the streaming boundary is safe", async () => {
     vi.useFakeTimers();
     const source = createControlledNdjsonFetch();
