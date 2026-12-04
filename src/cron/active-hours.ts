@@ -1,5 +1,10 @@
+/// <reference lib="esnext.temporal" />
+import { CronPattern } from "croner";
 import { resolveUserTimezone } from "../agents/date-time.js";
+import { resolveCronTimezone } from "./expression.js";
+import { resolveCronStaggerMs } from "./stagger.js";
 import type { CronActiveHours } from "./types-shared.js";
+import type { CronSchedule } from "./types.js";
 
 export const OUTSIDE_CRON_ACTIVE_HOURS = "Outside this automation's active hours";
 
@@ -17,6 +22,71 @@ export function assertCronActiveHours(active: CronActiveHours): void {
       throw new Error("cron activeHours.timezone must be user, local, or an IANA timezone");
     }
   }
+}
+
+function activeHoursTimezone(active: CronActiveHours, userTimezone?: string) {
+  const zone = active.timezone;
+  return !zone || zone === "user"
+    ? resolveUserTimezone(userTimezone)
+    : zone === "local"
+      ? resolveCronTimezone()
+      : zone;
+}
+
+function sameTimeZone(left: string, right: string): boolean {
+  if (left === right) {
+    return true;
+  }
+  // Temporal compares IANA aliases by identity. Older Node uses ICU's canonical names.
+  if (typeof Temporal !== "undefined") {
+    return new Temporal.ZonedDateTime(0n, left).equals(new Temporal.ZonedDateTime(0n, right));
+  }
+  const canonical = (timeZone: string) =>
+    new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions().timeZone;
+  return canonical(left) === canonical(right);
+}
+
+function containsMinute({ start, end }: CronActiveHours, minute: string) {
+  return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
+}
+
+/** Reject only proven mismatches: dates can remove clock slots, never add them. */
+export function canCronScheduleReachActiveHours(
+  schedule: CronSchedule,
+  active: CronActiveHours,
+  runAtMs: number,
+  userTimezone?: string,
+): boolean {
+  if (active.start === active.end) {
+    return false;
+  }
+  if (schedule.kind !== "cron" || resolveCronStaggerMs(schedule) !== 0) {
+    return true;
+  }
+  const timezone = resolveCronTimezone(schedule.tz);
+  // Catch-up and paced runs need not land on the authored cron expression.
+  if (isCronWithinActiveHours(active, runAtMs, userTimezone)) {
+    return true;
+  }
+  if (!sameTimeZone(timezone, activeHoursTimezone(active, userTimezone))) {
+    return true;
+  }
+  // Cron also accepts one-time ISO dates, which have no repeating clock pattern.
+  let pattern: CronPattern;
+  try {
+    pattern = new CronPattern(schedule.expr, timezone);
+  } catch {
+    return false;
+  }
+  return pattern.hour.some(
+    (hourSet, h) =>
+      hourSet &&
+      pattern.minute.some(
+        (minuteSet, m) =>
+          minuteSet &&
+          containsMinute(active, `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`),
+      ),
+  );
 }
 
 /** Wall-clock comparison preserves overnight windows and both DST occurrences. */
@@ -41,23 +111,16 @@ export function firstCronActiveTimeInRange(
   if (active.start === active.end) {
     return undefined;
   }
-  const timezone = active.timezone;
-  const timeZone =
-    !timezone || timezone === "user"
-      ? resolveUserTimezone(userTimezone)
-      : timezone === "local"
-        ? Intl.DateTimeFormat().resolvedOptions().timeZone
-        : timezone;
+  const timeZone = activeHoursTimezone(active, userTimezone);
   const formatter = new Intl.DateTimeFormat("en-US", {
     timeZone,
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   });
-  const { start, end } = active;
   for (let at = fromMs; at <= throughMs; at = (Math.floor(at / 60_000) + 1) * 60_000) {
     const minute = formatter.format(at);
-    if (end > start ? minute >= start && minute < end : minute >= start || minute < end) {
+    if (containsMinute(active, minute)) {
       return at;
     }
   }

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTelegramHandlerAuthorization } from "./bot-handlers.inbound-authorization.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
+import { resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
 import { telegramPlugin } from "./channel.js";
 import { setTelegramRuntime } from "./runtime.js";
 import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
@@ -187,6 +188,93 @@ it.each([
         commandAuthorized: false,
       });
       expect(owner.senderIsOwner).toBe(senderId === ownerId);
+    },
+  ),
+);
+
+// A button press reaches the message pipeline as a synthetic message from the presser; the
+// router's sender check returns the ingress the host binds to that turn.
+it.each([
+  { name: "forum topic", chat: forumChat, topic: topicId, senderId: ownerId },
+  { name: "listed group without a sender list", chat: listedChat, senderId: "77" },
+  { name: "private topic", chat: privateChat, topic: topicId, senderId: ownerId },
+  { name: "unthreaded DM", chat: privateChat, senderId: ownerId },
+])("binds the sender of a button press in a $name to the turn it starts", (row) =>
+  withRegisteredChannelIngress(
+    { plugin: telegramPlugin, config: cfg, setRuntime: setTelegramRuntime },
+    async (runtime) => {
+      const { chat, topic, senderId } = row;
+      const isGroup = chat.type === "supergroup";
+      const authorization = createTelegramHandlerAuthorization({
+        accountId: "default",
+        ownerAgentId: "main",
+        bot: {} as RegisterTelegramHandlerParams["bot"],
+        cfg,
+        mediaMaxBytes: 1,
+        opts: { token: "test-token" },
+        runtime: { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
+        telegramCfg: telegram,
+        logger: getChildLogger({ module: "telegram/admission-test" }),
+        resolveGroupPolicy: (chatId) => ({
+          allowlistEnabled: true,
+          allowed: true,
+          ...(chatId === listedChatId ? { groupConfig: listedConfig } : {}),
+        }),
+        resolveGroupActivation: () => undefined,
+        resolveGroupRequireMention: () => false,
+        resolveTelegramGroupConfig,
+        shouldSkipUpdate: () => false,
+        processMessage: async () => ({ kind: "completed" }),
+      });
+      const pressed = {
+        message_id: 7,
+        date: 1_700_000_000,
+        chat,
+        from: { id: Number(senderId), is_bot: false, first_name: "Pat" },
+        message_thread_id: topic,
+        is_topic_message: topic === undefined ? undefined : true,
+        text: "callback_data: pick",
+      } as Message;
+      const context = await authorization.resolveTelegramEventAuthorizationContext({
+        cfg,
+        chatId: chat.id,
+        isGroup,
+        senderId,
+        threadSpec: resolveTelegramMessageThreadSpec(pressed, chat.id === forumChatId),
+      });
+      const senderIngress = await authorization.authorizeTelegramEventSender({
+        chatId: chat.id,
+        isGroup,
+        senderId,
+        mode: isGroup ? "callback-scope" : "callback-allowlist",
+        context,
+      });
+      if (!senderIngress) {
+        throw new Error("expected the press to be admitted");
+      }
+
+      const built = await buildTelegramMessageContextForTest({
+        message: pressed as unknown as Record<string, unknown>,
+        cfg,
+        accountId: "default",
+        buildContext: runtime.channel.inbound.buildContext,
+        options: {
+          threadSpec: context.threadSpec,
+          forceWasMentioned: true,
+          messageIdOverride: "cbq-1",
+          channelIngressResolvers: [senderIngress],
+        },
+        resolveTelegramGroupConfig,
+      });
+      if (!built) {
+        throw new Error("expected a message context");
+      }
+      expect(
+        consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(built.ctxPayload)),
+      ).toMatchObject({
+        ingressState: "present",
+        invoker: { state: "present", kind: "person" },
+      });
     },
   ),
 );

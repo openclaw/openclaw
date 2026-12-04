@@ -24,6 +24,10 @@ const refusalCauses = {
     why: "Your access to this Gateway has ended.",
     nextStep: "Ask a Gateway admin to restore it.",
   },
+  "access-check-unavailable": {
+    why: "Your access to this Gateway cannot be checked right now.",
+    nextStep: "Try again in a moment.",
+  },
   "sign-in-ended": {
     why: "The sign-in it was started with is no longer valid.",
     nextStep: "Reconnect to the Gateway, then send your message again.",
@@ -108,6 +112,11 @@ const refusalCauses = {
     why: "The automation's human owner is not recorded.",
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  },
+  "automation-edit-chat-unrecorded": {
+    why: "This automation isn’t linked to a chat for editing.",
+    nextStep:
+      "To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   },
   "automation-owner-catalog-unavailable": {
     why: "The automation's human owner could not be checked because the profile catalog is not ready.",

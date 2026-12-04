@@ -7,7 +7,7 @@ import { copyString } from "../../../packages/agent-core/src/harness/utils/trunc
 import type { Model } from "../../llm/types.js";
 import { extractKeywords, isQueryStopWordToken } from "../../memory-host-sdk/query.js";
 import type { CompactionSummarizationInstructions } from "../compaction-summary.types.js";
-import { wrapUntrustedPromptDataBlock } from "../sanitize-for-prompt.js";
+import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 
 const MAX_EXTRACTED_IDENTIFIERS = 12;
 const MAX_UNTRUSTED_INSTRUCTION_CHARS = 4000;
@@ -96,7 +96,7 @@ export function formatGeneratedSplitTurnSection(
 
 /** Wraps operator-provided compaction instruction text as untrusted prompt data. */
 export function wrapUntrustedInstructionBlock(label: string, text: string): string {
-  return wrapUntrustedPromptDataBlock({
+  return wrapPromptDataBlock({
     label,
     text,
     maxChars: MAX_UNTRUSTED_INSTRUCTION_CHARS,

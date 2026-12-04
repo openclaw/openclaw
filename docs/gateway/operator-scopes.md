@@ -43,6 +43,12 @@ require the `node` role.
 | `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                                                 |
 | `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                                               |
 
+`config.get` answers by scope. With `operator.admin`, it returns the redacted
+snapshot, including `raw` source text. Without it, it returns only a fixed set of
+display and policy values (appearance, session keys, agent models and tool policy,
+MCP server names and origins, plugin activation) in `config` and `runtimeConfig`,
+with `raw` and `parsed` set to `null`.
+
 `operator.cron` allows a fresh authenticated conversation turn to create automations
 and manage jobs owned by that conversation and account. It does not make the
 requester a Gateway owner. Combine it with `operator.sessions.write` when the
@@ -1299,7 +1305,9 @@ non-operator roles is admin-only even when those sessions can otherwise use
 
 For paired-device token sessions, management is self-scoped unless the caller
 has `operator.admin`: a non-admin caller sees only its own pairing entries, and
-can approve, reject, rotate, revoke, or remove only its own device entry.
+can approve, reject, rotate, revoke, or remove only its own device entry. This
+holds on every transport: a device token used as the bearer on a Gateway HTTP
+plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
 
 ## Node pairing approvals
 

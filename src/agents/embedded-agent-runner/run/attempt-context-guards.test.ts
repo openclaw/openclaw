@@ -266,7 +266,7 @@ describe("installEmbeddedAttemptContextGuards", () => {
   it("bounds the result a prior afterToolCall hook returned and spills it", async () => {
     const huge = `${"row\n".repeat(30_000)}LAST`;
     const previous = vi.fn(async () => ({ content: [{ type: "text" as const, text: huge }] }));
-    const spillOwner = { agentId: "main", sessionKey: randomUUID() };
+    const spillOwner = { agentId: "main", sessionId: randomUUID() };
     const input = createInput({
       spillOwner,
       sessionManager: guardSessionManager(SessionManager.inMemory(), {
