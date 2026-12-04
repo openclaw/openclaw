@@ -16,32 +16,33 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out trusted notification script and plugin manifests
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
           filter: blob:none
-          sparse-checkout: |
-            /scripts/github/new-plugin-notify.mjs
-            /extensions/*/openclaw.plugin.json
+          sparse-checkout: /extensions/*/openclaw.plugin.json
           sparse-checkout-cone-mode: false
 
-      - name: Fetch the previous main tree
+      # Tideclaw posts one message per push listing each newly added plugin manifest.
+      # Edits and renames stay silent. A batch too large for one Discord message fails visibly.
+      - name: Announce new plugins
         env:
           BEFORE_SHA: ${{ github.event.before }}
-        run: git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE_SHA"
-
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24.22.1"
-          package-manager-cache: false
-
-      - name: Announce newly merged plugins
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-          AFTER_SHA: ${{ github.sha }}
-          BARNACLE_DISCORD_BOT_TOKEN: ${{ secrets.BARNACLE_DISCORD_BOT_TOKEN }}
-          DISCORD_MAINTAINERS_CHANNEL_ID: ${{ secrets.DISCORD_MAINTAINERS_CHANNEL_ID }}
-        run: node scripts/github/new-plugin-notify.mjs
+          TOKEN: ${{ secrets.TIDECLAW_DISCORD_BOT_TOKEN }}
+          CHANNEL_ID: ${{ vars.DISCORD_MAINTAINERS_CHANNEL_ID }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE_SHA"
+          mapfile -t added < <(git diff --name-only --diff-filter=A "$BEFORE_SHA" "$GITHUB_SHA" -- 'extensions/*/openclaw.plugin.json')
+          if [ "${#added[@]}" -eq 0 ]; then echo "No new plugins."; exit 0; fi
+          : "${TOKEN:?Set the TIDECLAW_DISCORD_BOT_TOKEN secret}" "${CHANNEL_ID:?Set the DISCORD_MAINTAINERS_CHANNEL_ID variable}"
+          content=$(jq -rs --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+            ["🧩 **New plugin alert!** Merged into main:"]
+            + map("• **\(.name // .id)** (`\(.id)`)" + (if .description then " — " + .description[:200] else "" end))
+            + ["<https://github.com/\($repo)/commit/\($sha)>"] | join("\n")' "${added[@]}")
+          jq -n --arg content "$content" --arg nonce "plugin-${GITHUB_SHA:0:18}" \
+            '{content: $content, flags: 4, allowed_mentions: {parse: []}, nonce: $nonce, enforce_nonce: true}' |
+            curl -fsS --retry 3 -o /dev/null -X POST --data @- \
+              -H "Authorization: Bot $TOKEN" -H "Content-Type: application/json" \
+              "https://discord.com/api/v10/channels/$CHANNEL_ID/messages"
+          echo "Announced ${#added[@]} new plugin(s)."

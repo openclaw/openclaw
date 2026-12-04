@@ -793,22 +793,11 @@ automatically re-executes those workflows.
 
 ### New Plugin Notifications
 
-`New Plugin Notifications` runs on pushes to `main` that touch an
-`extensions/*/openclaw.plugin.json` manifest. It posts one **New plugin alert!**
-message to the Discord maintainers channel listing each plugin whose manifest
-was added since the previous `main` commit, with its name, ID, description and
-the merge commit link. Edited manifests and moved or renamed plugin directories
-stay silent. If a batch exceeds Discord's message limit, the alert drops
-descriptions first, then summarizes any remaining entries and keeps the commit link.
-
-The message is sent by the Barnacle Discord bot. Save the bot token as the
-`BARNACLE_DISCORD_BOT_TOKEN` repository secret and the maintainers channel ID
-as `DISCORD_MAINTAINERS_CHANNEL_ID`; the bot needs View Channel and Send
-Messages there. Mentions and link embeds are disabled. Transient Discord errors
-get bounded retries that reuse a per-commit nonce, so Discord returns the
-original message instead of posting a duplicate; a manual rerun after a few
-minutes can post again. Missing secrets or exhausted retries fail only this
-workflow.
+`New Plugin Notifications` posts one **New plugin alert!** to the Discord
+maintainers channel when a push to `main` adds an `extensions/*/openclaw.plugin.json`
+manifest. It sends as the Tideclaw bot: set the `TIDECLAW_DISCORD_BOT_TOKEN`
+secret and the `DISCORD_MAINTAINERS_CHANNEL_ID` variable, and give the bot Send
+Messages in that channel.
 
 ### Comment automation
 
