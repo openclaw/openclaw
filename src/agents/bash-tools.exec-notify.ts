@@ -222,8 +222,9 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
     const quietMs = Date.now() - lastOutputAt;
     // A command still inside its exec call reports to that call; only a handle is noticed.
+    // The 60 s floor keeps a quiet foreground command from re-checking in a tight loop.
     if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
-      return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 1_000));
+      return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
     }
     execStallNoticed.add(session);
     notifyExecStall(session, sessionKey, quietMs);

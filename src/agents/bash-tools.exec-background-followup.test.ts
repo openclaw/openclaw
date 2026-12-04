@@ -4,7 +4,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -35,7 +44,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { waitForExecScope } from "./bash-process-registry.js";
+import { getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
   awaitExecsForYield,
@@ -626,6 +635,9 @@ test("starts and notifies when identity enrichment fails, then resolves child id
 });
 
 function waitForRelease(release: string) {
+  // A test that fails before its release step must not leave the waiter running. A removed
+  // workspace has no waiter left to release.
+  onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
 }
 
@@ -774,11 +786,21 @@ test("notices a quiet background command once, and its exit still wakes the chat
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
   const calls = wakes.mock.calls.length;
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  const session = expectDefined(getSession(processId), "quiet process");
+  const rescheduled = vi.spyOn(globalThis, "setTimeout");
   try {
+    // Still inside its exec call: no notice, and the next check waits at least a minute.
+    session.backgrounded = false;
+    check();
+    expect(rescheduled.mock.calls.map(([, delay]) => delay)).toEqual([60_000]);
+    expect(wakes.mock.calls.length).toBe(calls);
+    session.backgrounded = true;
+    rescheduled.mockRestore();
     // The deadline fires twice; the command is noticed once and never stopped.
     check();
     check();
   } finally {
+    rescheduled.mockRestore();
     clock.mockRestore();
   }
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
