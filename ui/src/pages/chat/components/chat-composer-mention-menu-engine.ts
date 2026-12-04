@@ -7,6 +7,7 @@ import {
 } from "../../../api/gateway-connect-errors.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
+import { openMentionInviteDialog } from "../../../lib/openclaw-id/mention-invite-availability.ts";
 import {
   findMentionTarget,
   type HumanMentionAccess,
@@ -292,10 +293,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       const result = await requestPeople(email, source);
       return result.users.find((user) => user.profileId === profileId);
     };
-    void import("../../../components/openclaw-id/mention-invite-dialog.tsx")
-      .then(({ showMentionInviteDialog }) =>
-        showMentionInviteDialog({ client: source.client, email: target.query, resolvePerson }),
-      )
+    void openMentionInviteDialog({ client: source.client, email: target.query, resolvePerson })
       .then((person) => {
         const textarea = host.getTextarea();
         if (!person || owner.directory !== source || !textarea) {

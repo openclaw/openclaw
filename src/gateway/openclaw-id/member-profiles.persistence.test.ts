@@ -472,7 +472,7 @@ it("creates a role-holding placeholder for an email invite, reuses it, and links
         context: { getRuntimeConfig: () => ({}) },
         respond,
       } as unknown as GatewayRequestHandlerOptions);
-      return (respond.mock.calls[0]?.[1] as UsersListResult).profiles.find(
+      return (respond.mock.lastCall![1] as UsersListResult).profiles.find(
         ({ id }) => id === profileId,
       );
     };

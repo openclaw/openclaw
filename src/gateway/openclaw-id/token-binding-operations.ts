@@ -1,6 +1,7 @@
 // Device-token bindings: which tunnel device key each issued token belongs to.
-import type { DeviceTokenRef } from "./authority.js";
 import type { StoredClaw } from "./claw-store.js";
+
+export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string };
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 

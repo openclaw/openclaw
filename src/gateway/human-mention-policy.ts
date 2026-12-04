@@ -601,7 +601,7 @@ export function createHumanMentionPolicy(params: {
             : candidate.displayName,
         avatarUrl: candidate.avatarUrl,
         online: online.has(candidate.profileId),
-        ...(showsInvitePending && candidate.invitePending ? { invitePending: true as const } : {}),
+        invitePending: showsInvitePending && candidate.invitePending ? (true as const) : undefined,
         inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
       }));
       const ranking = prepared?.readRanking?.();

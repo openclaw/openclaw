@@ -13,6 +13,8 @@ import { findPrimaryButton } from "./chat-composer.test-support.ts";
 
 afterEach(resetMentionComposerFixture);
 
+// This suite covers how the composer inserts the person the invite dialog resolves.
+// mock-isolation: the real dialog signs with an owner key held in IndexedDB.
 vi.mock("../../components/openclaw-id/mention-invite-dialog.tsx", () => ({
   showMentionInviteDialog: vi.fn(
     async (params: {
@@ -535,8 +537,8 @@ it("invites someone new from the picker and mentions their placeholder with send
     invitePending: true as const,
     inviteAccessOptions: ["read", "suggest", "send"] as const,
   };
-  view.request.mockImplementation(async (_method: string, params?: { query?: string }) =>
-    params?.query === "dana@example.test"
+  view.request.mockImplementation(async (_method: string, params?: unknown) =>
+    (params as { query?: string } | undefined)?.query === "dana@example.test"
       ? {
           users: [{ ...dana, inviteAccessOptions: [...dana.inviteAccessOptions] }],
           truncated: false,

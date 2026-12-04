@@ -3524,7 +3524,7 @@ const reviewedOperations = new Map([
         tier: "W",
         operations: ["mergeUserProfiles"],
         evidence:
-          "Only src/state/user-profile-writes.worker.ts:375,425,482 executes mergeUserProfiles.",
+          "Only src/state/user-profile-writes.worker.ts:453,505,562 and the OpenClaw ID placeholder fold in user-profile-openclaw-id.worker.ts:linkOpenClawIdUserProfile execute mergeUserProfiles.",
       },
     ],
   ],

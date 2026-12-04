@@ -270,12 +270,12 @@ describe("committed human mentions", () => {
         sessionKey: fixture.scope.sessionKey,
         query: "dana",
       });
-      return (respond.mock.calls[0]?.[1] as { users: Array<Record<string, unknown>> }).users;
+      return (respond.mock.lastCall![1] as { users: Array<Record<string, unknown>> }).users;
     };
     expect(await lookup(["invite-pending-profiles"])).toEqual([
       expect.objectContaining({ profileId: placeholder.id, invitePending: true, online: false }),
     ]);
-    expect((await lookup([]))[0]).not.toHaveProperty("invitePending");
+    expect((await lookup([]))[0]?.invitePending).toBeUndefined();
   });
 
   it("keeps session-only mention lookup and sending within current authority", async () => {

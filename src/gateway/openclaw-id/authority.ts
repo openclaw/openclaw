@@ -74,7 +74,7 @@ import {
 } from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
 import { createRebindOperations } from "./rebind-operations.js";
-import { createTokenBindingOperations } from "./token-binding-operations.js";
+import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 import { createUnlinkOperations } from "./unlink-operations.js";
 
@@ -108,7 +108,6 @@ export type RedemptionSender = {
 };
 
 /** A tunnel-issued device token and the device key it is bound to. */
-export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string };
 
 /** Creates the authority owner over the persisted claw record. */
 export function createOpenClawIdAuthority(

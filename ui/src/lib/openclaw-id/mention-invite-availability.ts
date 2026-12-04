@@ -16,3 +16,14 @@ export function canInviteNewFromMentions(context: ApplicationContext): boolean {
     isGatewayMethodAdvertised(snapshot, "session.members.setAccess") === true
   );
 }
+
+/** Opens the owner-signed invite dialog; it loads only when an owner starts an invitation. */
+export async function openMentionInviteDialog(
+  params: Parameters<
+    typeof import("../../components/openclaw-id/mention-invite-dialog.tsx").showMentionInviteDialog
+  >[0],
+) {
+  const { showMentionInviteDialog } =
+    await import("../../components/openclaw-id/mention-invite-dialog.tsx");
+  return showMentionInviteDialog(params);
+}
