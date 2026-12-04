@@ -51,7 +51,7 @@ function createAutoAbortController() {
 
 async function runMonitor(opts: MonitorOptions) {
   return monitor({
-    channelRuntime: await createSignalToolResultChannelRuntime(),
+    channelRuntime: createSignalToolResultChannelRuntime(),
     runtime: { log: vi.fn(), error: vi.fn(), exit: createNonExitingRuntime().exit },
     ...opts,
   });
@@ -64,9 +64,9 @@ async function expectStartupFailure(error: string, opts: MonitorOptions) {
 function expectOptions(mock: typeof probeEndpoint, options: Record<string, unknown>) {
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(options));
 }
-async function runExternal(abortSignal: AbortSignal, opts: MonitorOptions = {}) {
+function runExternal(abortSignal: AbortSignal, opts: MonitorOptions = {}) {
   return monitor({
-    channelRuntime: await createSignalToolResultChannelRuntime(),
+    channelRuntime: createSignalToolResultChannelRuntime(),
     autoStart: false,
     baseUrl: SIGNAL_BASE_URL,
     abortSignal,
