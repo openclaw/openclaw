@@ -25,7 +25,9 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     lms daemon up
     ```
 
-    If using the desktop app, enable JIT for smooth model loading; see the
+    Just-in-time (JIT) loading helps with chat requests after setup, not during setup.
+    OpenClaw preloads models by default. To let LM Studio's JIT manage loading instead,
+    see [Disabling preload](/providers/lmstudio#disabling-preload) and the
     [LM Studio JIT and TTL guide](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict).
 
   </Step>
@@ -36,6 +38,11 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
 
     If LM Studio authentication is disabled, leave the API key blank during setup. See
     [LM Studio Authentication](https://lmstudio.ai/docs/developer/core/authentication).
+
+  </Step>
+  <Step title="Load a model">
+    Load a model in the LM Studio app, or run `lms load <model>` with its model key.
+    Setup only offers and accepts loaded models. Wait for loading to finish before continuing.
 
   </Step>
   <Step title="Run onboarding">
@@ -49,11 +56,11 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     Invalid URLs stay in the prompt so you can correct them before model discovery.
 
     On a fresh guided setup, OpenClaw first queries `/api/v1/models` on the
-    default or configured LM Studio host. An existing LLM is offered automatically
+    default or configured LM Studio host. OpenClaw automatically offers a loaded LLM
     only when LM Studio reports tool training and at least 16K of effective
-    context. For loaded models, the loaded instance context takes precedence over
-    the larger advertised maximum. The same CLI/macOS setup ladder verifies the
-    route with a real completion before saving it. The automatic check never
+    context. The loaded instance context takes precedence over the larger advertised
+    maximum. The same CLI/macOS setup ladder verifies the route with a real completion
+    before saving it. The automatic check never
     downloads a model and ignores embedding-only catalog entries.
 
   </Step>
@@ -86,6 +93,8 @@ server. `models.mode: "replace"` keeps only explicitly configured models.
 
 ## Non-interactive onboarding
 
+Load a model in LM Studio before running non-interactive onboarding.
+
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health --auth-choice lmstudio
 ```
@@ -103,8 +112,9 @@ openclaw onboard \
   --custom-model-id qwen/qwen3.5-9b
 ```
 
-`--custom-model-id` takes the model key as returned by LM Studio (e.g. `qwen/qwen3.5-9b`), without
-the `lmstudio/` provider prefix. Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
+`--custom-model-id` must name a loaded model. Use the model key returned by LM Studio
+(e.g. `qwen/qwen3.5-9b`), without the `lmstudio/` provider prefix.
+Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
 servers; omit it for unauthenticated servers and OpenClaw stores a local non-secret marker instead.
 `--custom-api-key` is still accepted for compatibility, but `--lmstudio-api-key` is preferred.
 
