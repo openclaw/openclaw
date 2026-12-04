@@ -288,7 +288,11 @@ describe("repeated identical failures", () => {
 });
 
 describe("completed-effect budget (side_effect_budget)", () => {
-  function sideEffectTool(name: string, executed: string[], details: unknown = { ok: true }): AgentTool {
+  function sideEffectTool(
+    name: string,
+    executed: string[],
+    details: unknown = { ok: true },
+  ): AgentTool {
     return {
       ...makeTool(name, executed),
       parameters: Type.Object({}, { additionalProperties: true }),
@@ -305,15 +309,11 @@ describe("completed-effect budget (side_effect_budget)", () => {
     // Alternating wrapper/dispatch style calls: distinct arguments every time,
     // so the consecutive streak never reaches its cap — only the completed-effect
     // budget can stop this loop.
-    const { agent, requests } = captureAgent(
-      [sideEffectTool("lobster", executed)],
-      {},
-      [
-        [makeCall("lobster", { action: "run", pipeline: "a" }, "c1")],
-        [makeCall("lobster", { action: "resume", token: "t1" }, "c2")],
-        answer,
-      ],
-    );
+    const { agent, requests } = captureAgent([sideEffectTool("lobster", executed)], {}, [
+      [makeCall("lobster", { action: "run", pipeline: "a" }, "c1")],
+      [makeCall("lobster", { action: "resume", token: "t1" }, "c2")],
+      answer,
+    ]);
     setInternalToolRepeatPolicy(agent, { enabled: true });
     await agent.prompt("start");
 
@@ -324,7 +324,10 @@ describe("completed-effect budget (side_effect_budget)", () => {
     });
     expect(requests).toHaveLength(2);
     // A capped turn ends with a terminal assistant message carrying the stop code.
-    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", errorCode: "side_effect_budget" });
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      errorCode: "side_effect_budget",
+    });
   });
 
   it("does not spend the budget on failed or self-reported-failure results", async () => {
@@ -352,9 +355,6 @@ describe("completed-effect budget (side_effect_budget)", () => {
     expect(executed).toHaveLength(2);
   });
 
-
-
-
   it("honours a per-tool numeric budget", async () => {
     const executed: string[] = [];
     const tool: AgentTool = { ...sideEffectTool("send", executed), sideEffect: 2 };
@@ -379,7 +379,8 @@ describe("completed-effect budget (side_effect_budget)", () => {
       ...makeTool("send", executed),
       parameters: Type.Object({}, { additionalProperties: true }),
       sideEffect: 2,
-      execute: async (_id: string, args: Record<string, unknown>) => {
+      execute: async (_id: string, params: unknown) => {
+        const args = (params ?? {}) as Record<string, unknown>;
         executed.push(String(args.to));
         if (executed.length === 2) {
           return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
@@ -388,7 +389,11 @@ describe("completed-effect budget (side_effect_budget)", () => {
       },
     };
     const { agent } = captureAgent([tool], {}, [
-      [makeCall("send", { to: "a" }, "m1"), makeCall("send", { to: "b" }, "m2"), makeCall("send", { to: "c" }, "m3")],
+      [
+        makeCall("send", { to: "a" }, "m1"),
+        makeCall("send", { to: "b" }, "m2"),
+        makeCall("send", { to: "c" }, "m3"),
+      ],
       answer,
     ]);
     await agent.prompt("start");
@@ -409,7 +414,13 @@ describe("completed-effect budget (side_effect_budget)", () => {
     const tool = { name: "run_pipeline", sideEffect: true } as never;
     // Declared failure fields with a clean transport flag must not charge.
     observeSideEffectCompletion(state, "run_pipeline", tool, { details: { exitCode: 1 } }, false);
-    observeSideEffectCompletion(state, "run_pipeline", tool, { details: { timedOut: true } }, false);
+    observeSideEffectCompletion(
+      state,
+      "run_pipeline",
+      tool,
+      { details: { timedOut: true } },
+      false,
+    );
     expect(state.counts.size).toBe(0);
     // A zero exit with ok status is a real completion and does charge.
     observeSideEffectCompletion(
@@ -431,7 +442,6 @@ describe("completed-effect budget (side_effect_budget)", () => {
   // to close fully. A robust test for that gap needs a controllable
   // preparation/launch seam in agent-loop.test-support; tracking separately
   // rather than pinning timing-fragile behaviour here.
-
 
   it("keeps batch termination non-terminal when every admitted call failed to settle", async () => {
     // ClawSweeper P2: parallel admission can record a stop verdict for the
@@ -462,24 +472,20 @@ describe("completed-effect budget (side_effect_budget)", () => {
     expect(executed).toBe(1);
     const last = agent.state.messages.at(-1);
     expect(last).toMatchObject({ role: "assistant" });
-    expect(
-      (agent.state.messages.at(-1) as { errorCode?: string } | undefined)?.errorCode,
-    ).not.toBe("side_effect_budget");
+    expect((agent.state.messages.at(-1) as { errorCode?: string } | undefined)?.errorCode).not.toBe(
+      "side_effect_budget",
+    );
   });
 
   it("terminates the turn after a settled completion spends the budget", async () => {
     // Counterpart guard: with a real success the refusal verdict IS terminal
     // (the existing alternate-signature stop behaviour must survive).
     const executed: string[] = [];
-    const { agent } = captureAgent(
-      [sideEffectTool("lobster", executed)],
-      {},
-      [
-        [makeCall("lobster", { action: "run" }, "t1")],
-        [makeCall("lobster", { action: "resume" }, "t2")],
-        answer,
-      ],
-    );
+    const { agent } = captureAgent([sideEffectTool("lobster", executed)], {}, [
+      [makeCall("lobster", { action: "run" }, "t1")],
+      [makeCall("lobster", { action: "resume" }, "t2")],
+      answer,
+    ]);
     await agent.prompt("start");
     expect(executed).toEqual(["lobster"]);
     expect(agent.state.messages.at(-1)).toMatchObject({
@@ -490,7 +496,11 @@ describe("completed-effect budget (side_effect_budget)", () => {
 
   it("leaves tools without the sideEffect declaration unaffected by the budget", async () => {
     const executed: string[] = [];
-    const { agent } = captureAgent([makeTool("read", executed)], {}, turns(5, (i) => makeCall("read", {}, `r${i}`)));
+    const { agent } = captureAgent(
+      [makeTool("read", executed)],
+      {},
+      turns(5, (i) => makeCall("read", {}, `r${i}`)),
+    );
     await agent.prompt("start");
     expect(executed).toHaveLength(5);
   });
