@@ -105,6 +105,7 @@ describe("config draft revision ownership", () => {
   });
 
   it("keeps a failed first load retryable after a raw draft is reverted", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const server = createConfigServerMock();
     server.request.mockRejectedValueOnce(new Error("unavailable"));
     const { runtimeConfig } = createConfigCapabilityHarness(
@@ -116,10 +117,13 @@ describe("config draft revision ownership", () => {
       runtimeConfig.setRaw(runtimeConfig.state.configRawOriginal);
       expect(runtimeConfig.state.configSnapshot).toBeNull();
       expect(runtimeConfig.state.configFormDirty).toBe(false);
+      // A failed read waits out its retry delay before an ensure repeats it.
+      vi.setSystemTime(Date.now() + 5_000);
       await runtimeConfig.ensureLoaded();
       expect(runtimeConfig.state.configForm).toEqual({ count: 1 });
     } finally {
       runtimeConfig.dispose();
+      vi.useRealTimers();
     }
   });
 });

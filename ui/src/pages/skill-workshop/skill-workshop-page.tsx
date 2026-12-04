@@ -110,12 +110,14 @@ class SkillWorkshopPageState {
     }
   }
 
-  private async load(): Promise<void> {
+  private async load(retry = false): Promise<void> {
     const scope = this.scope;
     if (!scope) {
       return;
     }
-    void this.context?.runtimeConfig.ensureLoaded();
+    // Retry is the user's explicit reread; ensure waits out a recent failed read.
+    const runtimeConfig = this.context?.runtimeConfig;
+    void (retry ? runtimeConfig?.refresh() : runtimeConfig?.ensureLoaded());
     this.loading = true;
     this.error = null;
     this.changed();
@@ -422,7 +424,7 @@ class SkillWorkshopPageState {
       }),
       learningBusy: this.learningBusy,
       learningError: this.learningError,
-      onRetry: () => void this.load(),
+      onRetry: () => void this.load(true),
       onSelectSkill: this.selectSkill,
       onOpen: (target: WorkshopViewerTarget) => void this.open(target),
       onMutate: (mutation: WorkshopMutation, key: string) => void this.mutate(mutation, key),
