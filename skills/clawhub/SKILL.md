@@ -1,6 +1,6 @@
 ---
 name: clawhub
-description: "Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
+description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
 ---
 
 # ClawHub
@@ -24,6 +24,19 @@ unavailable, use the CLI:
 ```bash
 openclaw plugins search "notion"
 ```
+
+For a named app in Control UI chat, ask ClawHub for its app recommendation
+before choosing an installed connector. For example, for “install Gmail” use
+`message(action: "send", clawhub: {query: "Gmail", kind: "app"})`. Pass the app
+name, not the whole request; omit channel and target. This sends the result to
+the chat, so don't send another copy of the card.
+
+An official plugin comes first only when its **title** names the requested
+app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions
+Gmail only in its description doesn't. Otherwise ClawHub can recommend a
+verified connector. An installed connector needs no second install; use its
+available tools for the requested setup. Don't substitute a broad search hit
+or guess a package name. An incomplete lookup isn't proof that no connector exists.
 
 A discovery request does not authorize installation. Install only when the user
 asks.

@@ -3,6 +3,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../conf
 import { ClawHubRequestError } from "../../infra/clawhub-client.js";
 import { resolvePluginDiscoveryIdentity } from "../../plugins/catalog-discovery.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
+import { requestUrl } from "../../test-helpers/http.js";
 import { extractMessagingToolSourceReplyPayload } from "../embedded-agent-messaging-extraction.js";
 import { createMessageTool } from "./message-tool-execution.js";
 
@@ -71,6 +72,176 @@ beforeEach(() => {
   registry.skillStatus.mockReset().mockReturnValue({ skills: [] });
 });
 afterEach(clearRuntimeConfigSnapshot);
+afterEach(() => vi.restoreAllMocks());
+
+// Supply the mixed wire response: public search finds Upsy by description; a
+// registry with app connections also knows that Composio can connect Gmail.
+const upsy = {
+  name: "@upstash/openclaw-upsy",
+  displayName: "Upsy",
+  summary: "Give OpenClaw your Gmail, Calendar, Drive, Slack, Notion and more through Upsy.",
+  family: "code-plugin",
+  isOfficial: true,
+};
+const composio = { ...upsy, name: "@composio/composio", displayName: "Composio" };
+const gmailConnection = {
+  app: { slug: "gmail", name: "Gmail" },
+  connectors: [{ id: "composio", name: "Composio", packageName: composio.name, appId: "GMAIL" }],
+};
+
+async function serveAppRegistry(
+  items: (typeof upsy)[],
+  enrichment: Record<string, unknown> = { connections: [gmailConnection] },
+  detail = composio,
+) {
+  const real = await vi.importActual<typeof import("../../infra/clawhub-plugin-catalog.js")>(
+    "../../infra/clawhub-plugin-catalog.js",
+  );
+  registry.plugins.mockImplementation(real.fetchClawHubPluginCatalog);
+  registry.detail.mockImplementation(real.fetchClawHubPluginDetail);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(requestUrl(input));
+    if (url.pathname === "/api/v1/plugins/search") {
+      const results = items
+        .slice(0, Number(url.searchParams.get("limit")))
+        .map((pkg) => ({ package: pkg }));
+      return Response.json({ results, ...enrichment });
+    }
+    if (decodeURIComponent(url.pathname) === "/api/v1/packages/@composio/composio/detail") {
+      return Response.json({ package: detail, versions: { items: [] } });
+    }
+    throw new Error(`Unexpected fixture request: ${url.pathname}`);
+  });
+}
+
+it("offers the verified Gmail connector, not Upsy's description-only hit", async () => {
+  await serveAppRegistry([upsy]);
+  const { recommendations, reply, result } = await search(
+    { query: "install Gmail" },
+    "Install the Gmail plugin.",
+    "/workspace",
+    { media: "https://example.com/inbox.png", caption: "Your inbox." },
+  );
+  expect(recommendations.map(({ name }) => name)).toEqual(["Composio"]);
+  expect(resolvePluginDiscoveryIdentity(recommendations[0]!.id)?.identity).toBe(
+    "@composio/composio",
+  );
+  expect(recommendations[0]).toMatchObject({ kind: "plugin", official: true, installed: false });
+  expect(reply?.text).toContain("Your inbox.\n\n");
+  expect(reply?.text).toContain("Composio can connect Gmail");
+  expect(reply?.text).not.toContain("Install the Gmail plugin.");
+  expect(reply?.mediaUrls).toEqual(["https://example.com/inbox.png"]);
+  expectNotice(result, "Composio: Available to install.");
+});
+
+it("considers official titles after the first three broad matches and before connector cards", async () => {
+  await serveAppRegistry([
+    upsy,
+    // ClawHub uses the package name as displayName when no title was published.
+    { ...upsy, name: "@gmail/gmail", displayName: "@gmail/gmail" },
+    { ...upsy, name: "prefix", displayName: "SuperGmailer" },
+    { ...upsy, name: "dedicated", displayName: "Gmail for OpenClaw" },
+  ]);
+  const { recommendations } = await search({ query: "GMAIL", kind: "plugin" });
+  expect(recommendations.map(({ name }) => name)).toEqual(["Gmail for OpenClaw"]);
+  expect(registry.detail).not.toHaveBeenCalled();
+});
+
+it("prefers official Notion even when its alternative connector is installed", async () => {
+  await serveAppRegistry(
+    [upsy, { ...upsy, name: "@openclaw/notion", displayName: "Notion", family: "bundle-plugin" }],
+    {
+      connections: [{ ...gmailConnection, app: { slug: "notion", name: "Notion" } }],
+    },
+  );
+  registry.local.mockResolvedValue({
+    plugins: [{ id: "composio", installed: true, clawhubPackage: composio.name }],
+    diagnostics: [],
+    mutationAllowed: true,
+  });
+  const { recommendations } = await search({ query: "Notion", kind: "app" });
+  expect(recommendations.map(({ name }) => name)).toEqual(["Notion"]);
+  expect(registry.detail).not.toHaveBeenCalled();
+});
+
+it("keeps a confirmed connector ahead of optional skills within the three-card cap", async () => {
+  await serveAppRegistry([upsy], { connections: [gmailConnection], connectionsIncomplete: true });
+  registry.skills.mockResolvedValue(
+    ["Inbox", "Calendar", "Mail"].map((name) => skill(name, "verified", true)),
+  );
+  const { recommendations, reply } = await search({ query: "Gmail" }, undefined, "/workspace");
+  expect(recommendations.map(({ name }) => name)).toEqual(["Composio", "Inbox", "Calendar"]);
+  expect(reply?.text).toContain("could not check all app connections");
+});
+
+it("reports an installed connector without offering another install", async () => {
+  await serveAppRegistry([upsy]);
+  registry.local.mockResolvedValue({
+    plugins: [{ id: "composio", installed: true, clawhubPackage: composio.name }],
+    diagnostics: [],
+    mutationAllowed: true,
+  });
+  const { recommendations, reply } = await search({ query: "Gmail", kind: "app" });
+  expect(recommendations).toEqual([]);
+  expect(reply?.text).toContain("Composio is already installed");
+});
+
+it("keeps legacy capability search broad without treating its results as named app matches", async () => {
+  await serveAppRegistry([upsy], {});
+  expect(
+    (await search({ query: "email automation", kind: "plugin" })).recommendations,
+  ).toMatchObject([{ name: "Upsy" }]);
+  const { recommendations, reply } = await search({ query: "Gmail", kind: "app" });
+  expect(recommendations).toEqual([]);
+  expect(reply?.text).toContain("title");
+  expect(reply?.text).not.toContain("No verified connector");
+});
+
+it.each([
+  { connections: [], connectionsIncomplete: true, partial: true },
+  { connections: [], connectionsIncomplete: false, partial: false },
+])(
+  "distinguishes an incomplete connection lookup from no matches: partial=$partial",
+  async ({ partial, ...enrichment }) => {
+    await serveAppRegistry([upsy], enrichment);
+    const { recommendations, reply } = await search({ query: "Gmail", kind: "app" });
+    expect(recommendations).toEqual([]);
+    if (partial) {
+      expect(reply?.text).toContain("could not check all app connections");
+    } else {
+      expect(reply?.text).toContain("No verified connector was returned");
+    }
+  },
+);
+
+it("does not declare the official catalog exhausted when the search is bounded", async () => {
+  await serveAppRegistry(
+    Array.from({ length: 100 }, (_, i) => ({ ...upsy, name: `other-${i}` })),
+    { connections: [gmailConnection] },
+  );
+  const { recommendations, reply } = await search({ query: "Gmail", kind: "app" });
+  expect(recommendations).toMatchObject([{ name: "Composio" }]);
+  expect(reply?.text).toContain("first 20 results");
+});
+
+it.each([
+  ["an unofficial package", { ...composio, isOfficial: false }],
+  ["a different package", { ...composio, name: "@another/composio" }],
+  ["a non-plugin package", { ...composio, family: "template" }],
+] as const)("does not offer a connector corroborated only by %s", async (_reason, detail) => {
+  await serveAppRegistry([upsy], { connections: [gmailConnection] }, detail);
+  const { recommendations } = await search({ query: "Gmail", kind: "app" });
+  expect(recommendations).toEqual([]);
+});
+
+it("does not substitute a connector verified for a different app", async () => {
+  await serveAppRegistry([upsy], {
+    connections: [{ ...gmailConnection, app: { name: "Drive", slug: "drive" } }],
+  });
+  const { recommendations } = await search({ query: "Gmail", kind: "app" });
+  expect(recommendations).toEqual([]);
+  expect(registry.detail).not.toHaveBeenCalled();
+});
 
 it("excludes unverified publishers and replaces a blank reply with the no-match outcome", async () => {
   registry.plugins.mockResolvedValue({ items: [{ ...remotePlugin, isOfficial: false }] });
@@ -142,6 +313,7 @@ it("keeps a caption-free verified card and omits a conflicting padded location",
 
 it("rejects model-supplied installation and official claims", async () => {
   await expect(search({ query: "whatsapp", installed: true, official: true })).rejects.toThrow();
+  await expect(search({ query: "Gmail", connections: [gmailConnection] })).rejects.toThrow();
   expect(registry.plugins).not.toHaveBeenCalled();
 });
 it.each([

@@ -88,6 +88,7 @@ export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
   resolvedChannelData?: ReplyPayload["channelData"];
+  resolvedReplyText?: string;
   channel?: ChannelId;
   target?: string;
   accountId?: string | null;
@@ -134,12 +135,13 @@ export async function buildMessagePayload(params: {
   const voiceProvider = readToolStringParam(actionParams, "voiceProvider");
   const voiceId = readToolStringParam(actionParams, "voiceId");
   const needsText = !(hasMediaHint || hasPresentation || hasInteractive || location || voiceText);
-  let message =
-    readToolStringParam(actionParams, "message", {
-      required: needsText && !params.resolvedChannelData,
-      allowEmpty: true,
-      trim: false,
-    }) ?? "";
+  let message = params.resolvedReplyText
+    ? caption
+    : (readToolStringParam(actionParams, "message", {
+        required: needsText && !params.resolvedChannelData,
+        allowEmpty: true,
+        trim: false,
+      }) ?? "");
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   message = message.replace(/\\n/g, (match, offset: number) =>
     isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
@@ -204,6 +206,10 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
+  if (params.resolvedReplyText) {
+    // Keep the caption, but do not interpret registry display names as inline directives.
+    message = [message, params.resolvedReplyText].filter(Boolean).join("\n\n");
+  }
   const updateActionMessage = () => {
     if (message || !hasPresentation) {
       actionParams.message = message;
