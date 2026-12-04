@@ -119,7 +119,7 @@ describe("browser remote profile tab ops via Playwright", () => {
     expect(closePageByTargetIdViaPlaywright).toHaveBeenCalledWith({
       cdpUrl: "https://1.1.1.1:9222/chrome?token=abc",
       targetId: "T1",
-      ssrfPolicy: permissiveRemoteCdpPolicy,
+      cdpPolicy: permissiveRemoteCdpPolicy,
     });
     expect(fetchMock).toHaveBeenCalledOnce();
   });
