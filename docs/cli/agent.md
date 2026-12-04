@@ -10,6 +10,8 @@ title: "Agent"
 
 Run one agent turn through the Gateway. The explicit `--local` flag and `agent exec` are the embedded execution paths.
 
+When a `--local` error points you to logs, the terminal names the local log file or tells you if file logging is off or unavailable. `openclaw logs --follow` follows the Gateway instead.
+
 Gateway-backed turns are operator input. An agent's `exec` subprocess carrying
 `OPENCLAW_SHELL=exec` cannot use this command to report back to another session;
 use its attributed session tool or normal subagent completion instead. This

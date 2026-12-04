@@ -39,7 +39,11 @@ import {
 } from "./operational-run-instance.js";
 import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
 
-type OperatorModelSelection = ModelRef & { cyberAccessProgram?: CyberAccessProgram };
+type OperatorModelSelection = ModelRef & {
+  cyberAccessProgram?: CyberAccessProgram;
+  /** The caller took this model from config, not from the request. */
+  configuredDefault?: boolean;
+};
 
 export {
   createOperationalRunInstanceRef,

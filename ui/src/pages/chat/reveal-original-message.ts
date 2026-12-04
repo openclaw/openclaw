@@ -5,6 +5,7 @@ import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { requestOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatPaneReplyNavigation } from "./chat-pane-reply-navigation.ts";
+import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { buildMessageItems, persistedMessageEntryId } from "./chat-thread-items.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
@@ -113,11 +114,12 @@ export async function revealOriginalMessage(
         currentPassage() &&
         ownsConnection() &&
         scopedAgentIdForSession(state, state.sessionKey) === agentId;
+      const anchor = { messageId, sessionId: transcript };
       const result = await requestOlderChatHistoryPage(
         state.client,
         state.sessionKey,
         agentId,
-        { messageId, sessionId: transcript },
+        anchor,
         ownsRead,
       ).catch(() => undefined);
       if (!ownsRead()) {
@@ -128,6 +130,25 @@ export async function revealOriginalMessage(
         (currentTranscript || result.sessionInfo?.sessionId === state.currentSessionId)
       ) {
         parts = result.messages?.filter(isOriginal) ?? [];
+        // A source read folds display siblings together. Only replace a single capped original,
+        // never a selected commentary segment or an oversized reference to a whole group.
+        const row = parts.length === 1 ? asOptionalRecord(parts[0]) : undefined;
+        const meta = asOptionalRecord(row?.["__openclaw"]);
+        if (
+          meta?.truncated === true &&
+          meta.reason === "display-cap" &&
+          !meta.truncatedField &&
+          !row?.openclawStreamFallback
+        ) {
+          const load = createSidebarFullMessageLoader(state, pane.context.gateway);
+          const full = await load?.({ ...anchor, sessionKey: state.sessionKey, agentId }).catch(
+            () => undefined,
+          );
+          if (!ownsRead()) {
+            return;
+          }
+          parts = full?.ok && full.message ? [full.message] : [];
+        }
       }
     }
     if (!parts?.length) {

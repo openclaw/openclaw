@@ -706,6 +706,8 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
+Approving a profile's first membership does the same when the newly enforced role
+reduces its access, even if the saved role name is unchanged.
 An individual request already admitted may finish, including a pending history
 or file read. An open history stream can receive later canonical messages, and a
 previously issued connection-bound file ticket may start a later HTTP read within
@@ -891,14 +893,22 @@ not establish which model a native runtime actually uses. Isolated prompt-only
 completions keep their separate exact-route contract and bind the selected model
 through completion and cleanup.
 
-Talk realtime sessions (`talk.client.create`, and `talk.session.create` in
-realtime mode) check the realtime voice model the same way when the call starts,
-whether the request, Talk configuration, or the provider default chose it. A
-denied model is refused with the role refusal before any provider session is
-opened; the Gateway does not substitute another voice model. A policy without
-`allow` follows the source agent's text models, which do not include realtime
-voice models, so a role that may start voice calls lists them in `allow`, for
-example `openai/gpt-realtime-*`.
+Talk sessions (`talk.client.create`, and `talk.session.create` in realtime or
+streaming transcription mode) check the realtime voice or transcription model
+the same way when the session starts, whether the request, Talk configuration,
+or the provider default chose it. A denied model is refused with the role
+refusal before any provider session is opened; the Gateway does not substitute
+another model. The `image_generate`, `video_generate`, and `music_generate` tools
+refuse a requested model the role denies, and skip denied models in the
+configured generation chain; a chain with no permitted model is refused.
+
+A policy without `allow` follows the configured models of each kind, minus
+`deny`: the source agent's text models, and the configured Talk voice and
+transcription models, generation chains, and image and PDF models. A model the
+request names (the tool's `model` argument, or a Talk `provider` or `model`
+parameter) must be one of the source agent's text models and not denied. With
+`allow`, every model, configured or requested, must match `allow`, for example
+`openai/gpt-realtime-*` or `openai/gpt-image-*`.
 
 Progress narration uses the turn's role: execution skips utility models the role
 refuses, and a role that refuses every utility model gets no narration. Session
@@ -978,11 +988,15 @@ overwrites emit a `session-sqlite` warning. Inspect them with
 whose creator does not require sandboxing retain their existing behavior.
 
 Session-run admission rejects a target lacking the required sandbox stamp, even
-when the requester is explicitly invited. For a required session's exec and file
-tools, an unavailable sandbox backend or failed provisioning is an error, not a
-fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
-configured host targets do not bypass that exec-tool policy. This is not a
-restriction on every execution path available to the role.
+when the requester is explicitly invited. A `wake` without `sessionKey` is
+admitted as a run in the agent's main session. For a required session's exec and
+file tools, an unavailable sandbox backend or failed provisioning is an error,
+not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
+configured host targets do not bypass that exec-tool policy. Direct messages and
+side questions keep the session's requirement when their sandbox mode is
+classified under a per-sender key, the chat bash command (`!`, `/bash`) is
+refused, and automation scripts of a child of a required session do not run.
+This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed
 execution: `GH_CONFIG_DIR` is absent, and `GH_TOKEN` and `GITHUB_TOKEN` are blanked.

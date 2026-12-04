@@ -73,6 +73,7 @@ describe("isRetryableAssistantError", () => {
     "STATE_DATABASE_READ_ADMISSION_INVALIDATED",
     "tool_repeat_limit",
     "openclaw_repetitive_output",
+    "reasoning_disabled",
   ])("does not retry terminal outcome %s", (errorCode) => {
     expectRetry("The WebSocket closed after dispatch", false, { errorCode }, true);
   });

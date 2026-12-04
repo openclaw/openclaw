@@ -14,8 +14,11 @@ import {
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
+import type { OpenClawPluginDefinition } from "../../../plugins/types.js";
 import { buildRealtimeVoiceAgentErrorProviderResult } from "../../../talk/agent-run-control.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createCapturedPluginRegistration } from "../../../test-utils/plugin-registration.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { createApiKeyCredential } from "../../auth-profiles/credential-fixtures.test-support.js";
 import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -738,6 +741,55 @@ describe("handleEmbeddedAssistantFailure", () => {
 });
 
 describe("assistant failure fallback guards", () => {
+  beforeEach(() => {
+    providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockReset();
+  });
+
+  it.each(["Model is not cached at", "Model file is damaged or incomplete at"])(
+    "surfaces llama.cpp cache repair once without empty-error retries: %s",
+    async (problem) => {
+      const { default: plugin } = await loadBundledPluginFacade<{
+        default: OpenClawPluginDefinition;
+      }>({ pluginId: "llama-cpp", artifactBasename: "index.js" });
+      const { api, providers } = createCapturedPluginRegistration({ id: "llama-cpp" });
+      plugin.register?.(api);
+      const errorMessage =
+        `${problem} /models/chat.gguf. ` +
+        "Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "llama-cpp",
+          model: "qwen3.5-4b-q4_k_m",
+          content: [],
+          errorMessage,
+        },
+        { fallbackConfigured: false },
+      );
+      input.providerOwner = providers.find((provider) => provider.id === "llama-cpp");
+      expect(input.providerOwner).toBeDefined();
+      providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockImplementation(
+        ({ context }) => input.providerOwner?.classifyFailoverReason?.(context),
+      );
+      await expect(handleEmbeddedAssistantFailure(input)).rejects.toMatchObject({
+        reason: "model_not_found",
+        userMessage: errorMessage,
+        providerAuthoredUserMessage: true,
+      });
+      expect(input.traceAttempts).toEqual([
+        {
+          provider: "llama-cpp",
+          model: "qwen3.5-4b-q4_k_m",
+          result: "error",
+          reason: "model_not_found",
+          stage: "assistant",
+          status: 404,
+        },
+      ]);
+      expect(input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+    },
+  );
+
   async function failureFor(input: AssistantFailureInput): Promise<FailoverError> {
     const failure: unknown = await handleEmbeddedAssistantFailure(input).catch(
       (error: unknown) => error,
