@@ -6,6 +6,8 @@ const image =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAARcnVOZAAAAKIDABCDEFGHIJKLMNOP8JJRuAAAAABJRU5ErkJggg==";
 const ciphertext =
   "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
+// Gemini through OpenRouter joins a base64 ciphertext and a base64url segment with a dot.
+const geminiToken = "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ";
 const route = { provider: "openai", api: "openai-responses", model: "test-model" };
 const anthropicRoute = { provider: "anthropic", api: "anthropic-messages" };
 const replay = {
@@ -96,8 +98,7 @@ it.each([
   );
 });
 
-// Gemini through OpenRouter joins a base64 ciphertext and a base64url segment with a dot.
-it.each([ciphertext, "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ"])(
+it.each([ciphertext, geminiToken])(
   "canonicalizes OpenAI-compatible tool reasoning without changing arguments: %s",
   (data) => {
     const signature = { type: "reasoning.encrypted", data, format: null };
@@ -112,6 +113,21 @@ it.each([ciphertext, "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ"])(
     });
   },
 );
+
+it("keeps the stored bytes of tool reasoning with nothing to drop", () => {
+  // Provider key order, as the stream tracker stores the record.
+  const thoughtSignature = JSON.stringify({
+    type: "reasoning.encrypted",
+    data: geminiToken,
+    format: "google-gemini-v1",
+    id: "call_1",
+    index: 0,
+  });
+  const result = sanitizeAssistant([{ ...toolCall(), thoughtSignature }], {
+    api: "openai-completions",
+  });
+  expect(result).toHaveProperty("content.0.thoughtSignature", thoughtSignature);
+});
 
 it.each([
   { type: "openai-responses-retained-compaction" },
