@@ -12,7 +12,11 @@ import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
 } from "./command-explainer/extract.js";
-import type { CommandExplanation, CommandStep } from "./command-explainer/types.js";
+import type {
+  CommandExplanation,
+  CommandOperator,
+  CommandStep,
+} from "./command-explainer/types.js";
 import { isPathInside } from "./path-guards.js";
 
 type UnsafeExecControlShellCommandKind =
@@ -561,6 +565,44 @@ type GuardedCandidate = {
   readings: readonly WorkdirReading[];
 };
 
+// The cd door on the unparseable path. A `cd` mention whose chain the syntax analysis could
+// not verify leaves the workdir unknown, so a relative database operand beside it is the same
+// fail-closed evidence the parsed path uses for an unknown `cd` target. The scan is blunt by
+// design, like the rest of this stage: it reads the normalized text, requires the `cd` command
+// word at a boundary, and only counts an operand that looks like a database file (a `/` or a
+// database ending), so an option value such as `.tables` is never read as a target.
+const RAW_CD_MENTION_PATTERN = /(?:^|[\s;&|()'"])cd(?=[\s;&|)]|$)/u;
+const RAW_SQLITE3_OPERAND_TEXT_PATTERN = /\bsqlite3(?:\.exe|\.cmd)?\b([^;&|()<>]*)/giu;
+const RAW_DB_LOOKING_OPERAND_PATTERN = /^[^/]*\/|\.(?:sqlite3?|db)$/iu;
+
+function rawNamesRelativeSqlite3Target(
+  rawCommand: string,
+  context: ExecControlShellCommandContext,
+): boolean {
+  const text = normalizeRawCommandText(rawCommand, context);
+  if (!RAW_CD_MENTION_PATTERN.test(text)) {
+    return false;
+  }
+  for (const match of text.matchAll(RAW_SQLITE3_OPERAND_TEXT_PATTERN)) {
+    const operand =
+      (match[1] ?? "")
+        .trim()
+        .split(/\s+/u)[0]
+        ?.replace(/^["']+|["']+$/gu, "") ?? "";
+    if (!operand || operand === ":memory:" || operand.startsWith("-")) {
+      continue;
+    }
+    // A recognized absolute, home, or state-variable form is not a relative target.
+    if (operand.startsWith("/") || operand.startsWith("~") || operand.startsWith("$")) {
+      continue;
+    }
+    if (RAW_DB_LOOKING_OPERAND_PATTERN.test(operand)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 type GuardCandidateSink = {
   candidates: GuardedCandidate[];
   keys: Set<string>;
@@ -604,24 +646,56 @@ async function collectGuardedCandidates(
   }
 }
 
+// Operators that make a step conditional: the step runs only when the shell keeps going past
+// its predecessor. `sequence` and `newline-sequence` always continue, so they are not gates.
+const CONDITIONAL_OPERATOR_KINDS = new Set(["and", "or", "pipe", "stderr-pipe", "background"]);
+
 // The reading a step runs under, keyed by its index in the step list. `cd` steps are applied
 // in source order, so every later step sees the shifts (or the unknown marker) written before
-// it. Steps the explainer records without source order keep the declared reading.
+// it.
+//
+// A `cd` may only pin the workdir when it is guaranteed to run: the step is read as pinned
+// when every operator that gates it is a plain sequence or a preceding `cd` (a `cd` that
+// gates the step must have succeeded for the step to run at all, so its shift holds). A `cd`
+// behind any other gated predecessor (`foo && cd state && …`, `foo || cd state && …`) is not
+// inferred: the workdir becomes unknown, which keeps a relative database candidate unsafe.
 function guardStepWorkdirReadings(
   steps: readonly CommandStep[],
   base: readonly WorkdirReading[],
+  operators: readonly CommandOperator[] = [],
 ): readonly WorkdirReading[][] {
   const order = steps.map((step, index) => ({ index, startIndex: step.span.startIndex }));
   order.sort((left, right) => left.startIndex - right.startIndex);
+  const kindsByFromId = new Map<string, string[]>();
+  for (const operator of operators) {
+    const kinds = kindsByFromId.get(operator.fromCommandId) ?? [];
+    kinds.push(operator.kind);
+    kindsByFromId.set(operator.fromCommandId, kinds);
+  }
   const byIndex: WorkdirReading[][] = steps.map(() => [...base]);
+  const pinned: boolean[] = steps.map(() => true);
   let readings: WorkdirReading[] = [...base];
+  let previousIndex: number | undefined;
   for (const { index } of order) {
-    const argv = steps[index]?.argv ?? [];
-    const cd = resolveCdWorkdirReadings(argv);
+    const step = steps[index];
+    if (previousIndex !== undefined) {
+      const previous = steps[previousIndex];
+      const previousKinds = previous?.id ? (kindsByFromId.get(previous.id) ?? []) : [];
+      const gated = previousKinds.some((kind) => CONDITIONAL_OPERATOR_KINDS.has(kind));
+      if (gated) {
+        pinned[index] =
+          resolveCdWorkdirReadings(previous?.argv ?? []) !== null && pinned[previousIndex] === true;
+      }
+    }
+    const cd = resolveCdWorkdirReadings(step?.argv ?? []);
     if (cd) {
-      readings = applyCdWorkdirReadings(readings, cd);
+      readings = applyCdWorkdirReadings(
+        readings,
+        pinned[index] === true ? cd : [{ kind: "unknown" }],
+      );
     }
     byIndex[index] = readings;
+    previousIndex = index;
   }
   return byIndex;
 }
@@ -644,7 +718,7 @@ async function collectGuardShellLine(
   }
   if (explanation?.ok) {
     const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
-    const stepReadings = guardStepWorkdirReadings(steps, readings);
+    const stepReadings = guardStepWorkdirReadings(steps, readings, explanation.operators);
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(step.argv, sink, shellDepth, stepReadings[index] ?? readings);
     }
@@ -686,7 +760,11 @@ export async function detectUnsafeExecControlShellCommand(
   };
   if (explanation?.ok) {
     const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
-    const stepReadings = guardStepWorkdirReadings(steps, declaredWorkdirReadings(context));
+    const stepReadings = guardStepWorkdirReadings(
+      steps,
+      declaredWorkdirReadings(context),
+      explanation.operators,
+    );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(
         step.argv,
@@ -713,7 +791,10 @@ export async function detectUnsafeExecControlShellCommand(
     }
   }
   if (analysisIncomplete) {
-    return detectUnparsedExecControlShellCommand(rawCommand, context);
+    return (
+      detectUnparsedExecControlShellCommand(rawCommand, context) ??
+      (rawNamesRelativeSqlite3Target(rawCommand, context) ? "live-state-sqlite" : null)
+    );
   }
   return null;
 }

@@ -240,6 +240,74 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: `cd ${JSON.stringify(fixture.stateDir)} && grep x y`,
       expected: null,
     },
+    // Guarded `cd`: only a `cd` that is guaranteed to run may pin the workdir. A `cd` behind a
+    // fallible predecessor (`foo && cd state`, `foo || cd state`) leaves it unknown, so a
+    // relative database candidate beside it stays unsafe — including a foreign target, which
+    // the shift alone would not reach.
+    {
+      name: "gated: foo && cd state && relative target",
+      command: "foo && cd state && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "gated: foo && cd /tmp && x.sqlite stays unsafe (unknown workdir)",
+      command: "foo && cd /tmp && sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "gated: foo || cd state && relative target",
+      command: "foo || cd state && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "gated: foo && cd state; relative target",
+      command: "foo && cd state; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "gated: foo && cd state without a database candidate stays allowed",
+      command: "foo && cd state && grep x y",
+      expected: null,
+    },
+    {
+      name: "gated: a sequence keeps the shift (echo hi; cd state && relative target)",
+      command: "echo hi; cd state && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    // Chaining: every target resolves against the current workdir, so the last `cd` wins and
+    // an earlier reading can only be stricter.
+    {
+      name: "chain: cd a && cd b && relative target stays allowed",
+      command: "cd a && cd b && sqlite3 openclaw.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "chain: cd state && cd ../state && relative target",
+      command: "cd state && cd ../state && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    // Nested shell strings are the same class; a payload whose syntax cannot be verified keeps
+    // a relative database candidate unsafe.
+    {
+      name: "nested: sh -c 'cd state && relative target'",
+      command: "sh -c 'cd state && sqlite3 openclaw.sqlite .tables'",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "nested: sh -c payload behind a broken quote",
+      command: `sh -c 'cd state && sqlite3 openclaw.sqlite .tables' "unterminated`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "nested: eval payload behind a broken quote",
+      command: `eval 'cd state && sqlite3 openclaw.sqlite .tables "unterminated'`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "raw: cd state && relative target",
+      command: brokenQuote("cd state && sqlite3 openclaw.sqlite .tables"),
+      expected: "live-state-sqlite",
+    },
   ];
 
   it("holds the ruled verdict on every cd-chain row", async () => {
