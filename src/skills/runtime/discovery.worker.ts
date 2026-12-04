@@ -24,6 +24,7 @@ import {
   type PluginCache,
 } from "../../plugins/plugin-cache.js";
 import { pinConfigDir } from "../../utils.js";
+import type { ResolvedPluginSkillRoot } from "../loading/plugin-skill-root.js";
 import {
   resolvePluginSkillRoots,
   resolvePluginSkillRootsFromContributions,
@@ -60,24 +61,28 @@ function applyEnvironment(environment: SkillsDiscoveryEnvironment) {
 function resolveInputPlan(input: SkillsSourcePlanInput, cache: PluginCache = createPluginCache()) {
   return withPluginCache(cache, () => {
     const options = input.options;
+    const agentSkillContainers = new Set<string>();
     const pluginSkillRoots = options?.workspaceOnly
       ? []
       : input.pluginContributions
         ? resolvePluginSkillRootsFromContributions({
             contributions: input.pluginContributions,
+            agentSkillContainers,
             pluginSkillsDir: options?.pluginSkillsDir,
           })
         : resolvePluginSkillRoots({
             workspaceDir: input.workspaceDir,
+            agentSkillContainers,
             config: options?.config,
             pluginSkillsDir: options?.pluginSkillsDir,
             acpRuntimeAvailable: input.acpRuntimeAvailable,
           });
-    return resolveWorkspaceSkillSourcePlan(input.workspaceDir, {
+    const plan = resolveWorkspaceSkillSourcePlan(input.workspaceDir, {
       ...options,
       pluginSkillRoots,
       ...(input.agentSkillsDirs ? { agentSkillsDirs: input.agentSkillsDirs } : {}),
     });
+    return { plan, agentSkillContainers };
   });
 }
 
@@ -237,7 +242,7 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   }
   if (request.kind === "plan") {
     applyEnvironment(request.input.environment);
-    return { kind: "plan", plan: resolveInputPlan(request.input) };
+    return { kind: "plan", plan: resolveInputPlan(request.input).plan };
   }
   if (request.kind === "project") {
     applyEnvironment(request.environment);
@@ -287,12 +292,12 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
     // Each read must finish before the next workspace replaces process.env.
     for (const { key, environment, selection } of request.requests) {
       applyEnvironment(environment);
-      const resolvedPlan =
+      const { plan: resolvedPlan, agentSkillContainers } =
         selection.kind === "planned"
           ? selectPlan(selection.plan.input)
           : selection.plan
             ? selectPlan(selection.plan.input)
-            : selection.request.sourcePlan;
+            : { plan: selection.request.sourcePlan, agentSkillContainers: undefined };
       const sourceRequest = {
         ...selection.request,
         sourcePlan:
@@ -321,7 +326,12 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       );
       // Generated plugin links are shared outputs; watch their canonical sources instead.
       const watchDirectories = new Set([
-        ...sourceRequest.sourcePlan.roots.map((root) => root.dir),
+        // A bundle's admitted container covers existing children and future siblings.
+        ...(agentSkillContainers ?? []),
+        ...sourceRequest.sourcePlan.roots.flatMap(
+          ({ dir, terminal }: Pick<ResolvedPluginSkillRoot, "dir" | "terminal">) =>
+            terminal && agentSkillContainers?.has(path.dirname(dir)) ? [] : [dir],
+        ),
         ...(sourceRequest.executionWorkspaceDir
           ? resolveWorkspaceSkillDirectories(sourceRequest.executionWorkspaceDir).map(
               (root) => root.dir,

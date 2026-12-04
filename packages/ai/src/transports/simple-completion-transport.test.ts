@@ -102,7 +102,7 @@ describe("prepareModelForSimpleCompletion", () => {
 
   afterAll(() => configureAiTransportHost(initialHost));
 
-  it("keeps each selected auth and agent policy when completions share a model registry", () => {
+  it("keeps each selected auth and agent scope when completions share a model registry", () => {
     registerApi.mockImplementation(registerSynchronousTestApi);
     wrapStream.mockImplementation(
       ({ context }) =>
@@ -112,6 +112,7 @@ describe("prepareModelForSimpleCompletion", () => {
             headers: {
               "x-test-auth-policy": `${context.auth.mode}:${context.auth.authFlow ?? ""}`,
               "x-test-agent-policy": context.agentId ?? "unscoped",
+              "x-test-agent-dir": context.agentDir ?? "unscoped",
             },
           }),
     );
@@ -125,6 +126,8 @@ describe("prepareModelForSimpleCompletion", () => {
       { auth: { mode: "oauth", authFlow: "test-identity" } },
       { auth: { mode: "api-key" } },
       { auth: { mode: "api-key" }, agentId: "alpha" },
+      { auth: { mode: "api-key" }, agentId: "alpha", agentDir: "alpha-dir" },
+      { auth: { mode: "api-key" }, agentId: "alpha", agentDir: "separate-alpha-dir" },
       { auth: { mode: "api-key" }, agentId: "beta" },
     ].map((selection) => prepare({ model, ...selection }));
 
@@ -144,14 +147,17 @@ describe("prepareModelForSimpleCompletion", () => {
       pluginStreamFn.mock.calls.map((call) => [
         call[2]?.headers?.["x-test-auth-policy"],
         call[2]?.headers?.["x-test-agent-policy"],
+        call[2]?.headers?.["x-test-agent-dir"],
       ]),
     ).toEqual([
-      ["oauth:test-subscription", "unscoped"],
-      ["oauth:test-identity", "unscoped"],
-      ["api-key:", "unscoped"],
-      ["api-key:", "alpha"],
-      ["api-key:", "beta"],
-      ["oauth:test-subscription", "unscoped"],
+      ["oauth:test-subscription", "unscoped", "unscoped"],
+      ["oauth:test-identity", "unscoped", "unscoped"],
+      ["api-key:", "unscoped", "unscoped"],
+      ["api-key:", "alpha", "unscoped"],
+      ["api-key:", "alpha", "alpha-dir"],
+      ["api-key:", "alpha", "separate-alpha-dir"],
+      ["api-key:", "beta", "unscoped"],
+      ["oauth:test-subscription", "unscoped", "unscoped"],
     ]);
   });
 

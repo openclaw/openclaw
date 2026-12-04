@@ -161,7 +161,8 @@ public struct OpenClawChatView: View {
                     .ignoresSafeArea()
             }
 
-            self.content
+            // PR links in the transcript and composer follow Settings › Coding; the chat's other sheets don't.
+            self.content.chatPullRequestLinks(self.viewModel)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear {
@@ -1486,7 +1487,7 @@ extension OpenClawChatView {
             self.scroll.hasNewerContentBelow = false
             // The anchored-question layout assumes a viewport tall enough to read the turn
             // below the anchor. With the keyboard up that space is gone and the reply streams
-            // straight past the fold (#108692), so follow the live edge instead.
+            // straight past the fold, so follow the live edge instead.
             if self.isKeyboardVisible {
                 self.scroll.followTarget = .latest
                 self.moveScrollPosition(to: self.scrollerBottomID)

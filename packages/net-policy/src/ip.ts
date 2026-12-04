@@ -80,7 +80,7 @@ export type Ipv4SpecialUseBlockOptions = {
 /**
  * Per-call exemptions for `isBlockedSpecialUseIpv6Address`. Mirror of
  * {@link Ipv4SpecialUseBlockOptions} for the IPv6 side. Currently only
- * `allowUniqueLocalRange` is exposed (#74351); other reserved IPv6 ranges stay
+ * `allowUniqueLocalRange` is exposed; other reserved IPv6 ranges stay
  * unconditionally blocked because they have no documented fake-ip / proxy
  * use case.
  */
@@ -279,7 +279,7 @@ export function isBlockedSpecialUseIpv6Address(
   if (range === "uniqueLocal" && options.allowUniqueLocalRange === true) {
     // Operators running fake-ip proxy stacks (sing-box, Clash, Surge) opt in
     // to fc00::/7 reaching the network — same intent as
-    // `allowRfc2544BenchmarkRange` for the IPv4 side (#74351).
+    // `allowRfc2544BenchmarkRange` for the IPv4 side.
     return false;
   }
   return !UNBLOCKED_IPV6_RANGES.has(range);

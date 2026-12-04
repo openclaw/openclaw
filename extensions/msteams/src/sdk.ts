@@ -22,6 +22,8 @@ export type MSTeamsCardActionResponse =
   import("@microsoft/teams.api/dist/models/adaptive-card/adaptive-card-action-response.js").AdaptiveCardActionResponse;
 
 type SigninEventCtx = import("@microsoft/teams.apps/dist/contexts/index.js").IActivitySignInContext;
+type MSTeamsProcess = import("@microsoft/teams.apps").App["process"];
+type MSTeamsProcessEvent = Parameters<MSTeamsProcess>[0];
 
 type MSTeamsAppOn = <Name extends keyof MSTeamsRoutes>(
   name: Name,
@@ -35,7 +37,12 @@ export type MSTeamsApp = {
   reply(conversationId: string, messageId: string, activity: unknown): Promise<{ id?: string }>;
   on: MSTeamsAppOn;
   event(name: "signin", cb: (ctx: SigninEventCtx) => void | Promise<void>): MSTeamsApp;
-  process: import("@microsoft/teams.apps").App["process"];
+  /** Bot Framework supplies the provider namespace after SDK token validation. */
+  process(
+    event: MSTeamsProcessEvent & {
+      body: MSTeamsProcessEvent["body"] & { channelId?: string };
+    },
+  ): ReturnType<MSTeamsProcess>;
   initialize(): Promise<void>;
   tokenProvider: Pick<import("@microsoft/teams.api").ITokenProvider, "getAppToken">;
   credentials?: Pick<import("@microsoft/teams.api").Credentials, "tenantId">;

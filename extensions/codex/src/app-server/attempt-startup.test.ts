@@ -75,6 +75,8 @@ async function startIsolatedPairedAttempt(params: {
   sessionId: string;
   runtime: NonNullable<Parameters<typeof startCodexAttemptThread>[0]["runtime"]>;
   paths?: AttemptPaths;
+  signal?: AbortSignal;
+  abortSignal?: AbortSignal;
 }) {
   const paths = params.paths ?? createAttemptPaths(tempRoots);
   const sandbox = {
@@ -89,7 +91,7 @@ async function startIsolatedPairedAttempt(params: {
     placementSessionId: params.sessionId,
     placementOwnerEpoch: 1,
   };
-  const run = startThreadWithHarness(5_000, new AbortController().signal, {
+  const run = startThreadWithHarness(5_000, params.signal, {
     harness: params.harness,
     paths,
     skipStartSpy: true,
@@ -98,6 +100,7 @@ async function startIsolatedPairedAttempt(params: {
     attemptClientFactory: () => createIsolatedCodexAppServerClient,
     buildAttemptParams: () => ({
       ...createAttemptParams(paths),
+      abortSignal: params.abortSignal,
       sessionId: params.sessionId,
       sessionKey: `agent:agent-1:${params.sessionId}`,
     }),
@@ -655,6 +658,8 @@ describe("startCodexAttemptThread", () => {
   it("closes each paired-node environment and client without interrupting an overlapping sibling", async () => {
     const first = createAttemptClientHarness();
     const second = createAttemptClientHarness();
+    const permissionChange = new AbortController();
+    const upstreamStop = new AbortController();
     const runtime = createPairedAttemptRuntime();
     const firstPaths = createAttemptPaths(tempRoots);
     const secondPaths = createAttemptPaths(tempRoots);
@@ -674,12 +679,14 @@ describe("startCodexAttemptThread", () => {
         sessionId: "overlap-1",
         runtime: runtime.runtime,
         paths: firstPaths,
+        signal: permissionChange.signal,
       }),
       startIsolatedPairedAttempt({
         harness: second,
         sessionId: "overlap-2",
         runtime: runtime.runtime,
         paths: secondPaths,
+        abortSignal: upstreamStop.signal,
       }),
     ]);
 
@@ -689,6 +696,13 @@ describe("startCodexAttemptThread", () => {
     expect(start).toHaveBeenCalledTimes(2);
     const firstChannel = runtime.channels.find(({ sessionId }) => sessionId === "overlap-1");
     const secondChannel = runtime.channels.find(({ sessionId }) => sessionId === "overlap-2");
+    const channelSignal = (sessionId: string) =>
+      runtime.openDuplex.mock.calls.find(
+        ([request]) => (request.params as { sessionId: string }).sessionId === sessionId,
+      )?.[0].signal;
+    // An internal permission restart still needs the old exec-server for native cleanup.
+    permissionChange.abort("permission-change");
+    expect(channelSignal("overlap-1")?.aborted).toBe(false);
     await releaseCodexSandboxExecServerEnvironment(
       firstAttempt.sandbox,
       firstAttempt.result.sandboxEnvironment,
@@ -698,6 +712,8 @@ describe("startCodexAttemptThread", () => {
     expect(second.process.stdin.destroyed).toBe(false);
     expect(firstChannel?.close).toHaveBeenCalledOnce();
     expect(secondChannel?.close).not.toHaveBeenCalled();
+    upstreamStop.abort("explicit-stop");
+    expect(channelSignal("overlap-2")?.aborted).toBe(true);
     await releaseCodexSandboxExecServerEnvironment(
       secondAttempt.sandbox,
       secondAttempt.result.sandboxEnvironment,

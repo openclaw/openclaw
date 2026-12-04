@@ -6,43 +6,24 @@ import {
   boundSessionTranscriptSearchSnippet,
   SESSION_SEARCH_SNIPPET_TOKENS,
   sessionTranscriptSearchLimit,
-  sessionTranscriptSearchTerms,
   transcriptLineAt,
 } from "./session-transcript-search-policy.js";
+import {
+  phraseOffsets,
+  tokenize,
+  transcriptSearchPhrases,
+  type Phrase,
+  type Token,
+} from "./session-transcript-search-tokens.js";
 import type { SessionTranscriptSearchResult } from "./session-transcript-search.types.js";
 
 type SearchInput = SessionActorMemorySearchReads["session.history.search"]["input"];
-type Token = { term: string; start: number; end: number };
-type Phrase = { terms: RegExp[] };
 type SearchRow = SessionTranscriptSearchResult["hits"][number] & {
   text: string;
   tokens: Token[];
   matches: number[][];
   order: number;
 };
-
-/** Uncommon Unicode and tied snippets may differ from SQLite; ephemeral search uses runtime Unicode. */
-function tokenize(text: string): Token[] {
-  return [...text.matchAll(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu)].map((match) => ({
-    // As with unicode61, Latin accents do not affect matching. Other scripts keep theirs.
-    term: match[0].normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1"),
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
-}
-
-function phraseOffsets(tokens: Token[], phrase: Phrase): number[] {
-  if (!phrase.terms.length) {
-    return [];
-  }
-  const offsets: number[] = [];
-  for (let start = 0; start + phrase.terms.length <= tokens.length; start++) {
-    if (phrase.terms.every((term, offset) => term.test(tokens[start + offset]!.term))) {
-      offsets.push(start);
-    }
-  }
-  return offsets;
-}
 
 /** BM25 uses the whole owner's searchable corpus, before role/window/result filtering. */
 function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
@@ -125,15 +106,7 @@ export function readSessionActorMemorySearch(
   context: SessionActorMemoryStorageContext,
   input: SearchInput,
 ): SessionTranscriptSearchResult {
-  const terms = sessionTranscriptSearchTerms(input.query);
-  const phrases = terms.map((term, index) => ({
-    terms: tokenize(term).map((token, offset, tokens) => {
-      const prefix =
-        input.match === "prefix" && index === terms.length - 1 && offset === tokens.length - 1;
-      // Tokens contain only Unicode letters, numbers, private-use characters and marks.
-      return new RegExp(`^${token.term}${prefix ? "" : "$"}`, "iu");
-    }),
-  }));
+  const phrases = transcriptSearchPhrases(input.query, input.match);
   if (phrases.some((phrase) => phrase.terms.length === 0)) {
     return { hits: [], indexing: false, truncated: false };
   }
@@ -159,7 +132,7 @@ export function readSessionActorMemorySearch(
           sessionKey,
           sessionId,
           tokens,
-          matches: phrases.map((phrase) => phraseOffsets(tokens, phrase)),
+          matches: phrases.map((phrase) => [...phraseOffsets(tokens, phrase)]),
           order: row.searchOrder ?? rows.length,
           snippet: "",
           score: 0,

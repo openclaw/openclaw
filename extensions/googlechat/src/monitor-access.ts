@@ -242,7 +242,7 @@ export async function applyGoogleChatInboundAccessPolicy(params: {
         aliases: { email: senderEmail },
       },
       conversation: {
-        kind: isGroup ? "group" : "direct",
+        kind: isGroup ? "channel" : "direct",
         id: spaceId,
       },
       contextBinding: params.contextBinding,

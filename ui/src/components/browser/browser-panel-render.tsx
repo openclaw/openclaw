@@ -259,6 +259,12 @@ function ViewportContent(
               autocorrect="off"
               autocapitalize="off"
               spellcheck="false"
+              onMouseDown={(event) => {
+                // The click focuses this proxy after mapping the tap to the remote page.
+                if (event.button === 0) {
+                  event.preventDefault();
+                }
+              }}
               onClick={(event) => remoteInput()?.handleStageClick(event)}
               onContextMenu={(event) => remoteInput()?.handleStageClick(event)}
               onBeforeInput={(event) => props.controller.input.handleTextInput(event)}
@@ -298,6 +304,23 @@ function ViewportContent(
                   ref={(el) =>
                     queueMicrotask(() => el.isConnected && el.focus({ preventScroll: true }))
                   }
+                  onTouchEnd={(event) => {
+                    const option = event.target;
+                    const touch = event.changedTouches[0];
+                    if (
+                      event.cancelable &&
+                      event.touches.length === 0 &&
+                      touch &&
+                      option instanceof HTMLOptionElement &&
+                      option === option.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)
+                    ) {
+                      // Consume the tap before removing the list so it cannot click the page below.
+                      event.preventDefault();
+                      if (!option.disabled) {
+                        props.controller.input.finishSelect(Number(option.value));
+                      }
+                    }
+                  }}
                   onClick={(event) => {
                     const option = event.currentTarget.selectedOptions[0];
                     if (

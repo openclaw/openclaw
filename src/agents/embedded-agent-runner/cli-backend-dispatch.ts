@@ -39,7 +39,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     return undefined;
   }
   // The CLI bridge supports only a named allowlist bounded by its loopback grant.
-  // Other policies stay on the embedded path so dispatch cannot widen tool access (#57326).
+  // Other policies stay on the embedded path so dispatch cannot widen tool access.
   // A plugin's own tools and a caller output cap do not reach a CLI process either.
   if (
     params.disableTools ||

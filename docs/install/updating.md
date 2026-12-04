@@ -16,8 +16,9 @@ openclaw update status
 ```
 
 The next version is prepared beside the serving installation, not over it.
-Git installs build a detached worktree; package installs download and extract the
-package outside `node_modules`, then install its production dependencies.
+Git installs build a detached worktree. For package installs under Node, npm
+installs the downloaded package into a private staging directory, preserving
+the dependencies bundled in the release.
 For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
@@ -27,6 +28,15 @@ keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
 The new release checks its own configuration and plugin surfaces with
 `update check-release` and maintains plugins with `update plugins`.
+Before those checks, the new release compares its bundled dependencies with
+the hashes in `dist/bundled-content-inventory.json`. Updaters through 2026.12.2
+let npm replace those packages with registry copies. The release then restores
+the changed files from its own package archive (`npm pack --prefer-offline`,
+usually served from npm's cache) within half of the check budget. If it cannot,
+the update is refused and the current version keeps running.
+Release checks share the remaining overall update budget set by `--timeout`.
+Standalone `update check-release` uses a three-minute budget unless the parent
+`update --timeout <seconds>` option is supplied before `check-release`.
 Targets that predate the release-update commands and launcher readiness contract
 are refused without changing the serving release. The error gives an exact manual
 install command. Targets supporting older database schemas are refused by the
@@ -60,6 +70,10 @@ for server-backed storage requirements.
 
 `--no-restart` prepares the release but leaves the running Gateway alone; its next
 start still receives the same automatic trial and rollback protection.
+Before another update can proceed, restart the Gateway service with
+`openclaw gateway restart`. If you run the Gateway yourself, start it with
+`openclaw gateway run` instead, after stopping it if it is running. Either path
+settles the prepared release; waiting alone does not start a Gateway.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
 The first conversion keeps existing PATH shims working through forwarding
@@ -80,6 +94,51 @@ the old serving version and the prepared new version. Run
 trial, and observed Gateway separately. An unavailable or remote Gateway is
 not treated as a verified local release. Saved update results are historical,
 not a current health check.
+
+An update requested in a chat can send one completion notice when the successor
+Gateway is ready. A run that finishes while the Gateway watches it can also send
+its completion notice. Startup does not send notices for older finished runs.
+If no route is available, the result remains in `openclaw update status` and the
+Control UI; no notice retry is added.
+
+If the CLI's update time limit ends while the Gateway is switching releases,
+the update continues without the CLI. Run `openclaw update status` to see the
+result; do not start another update just because the CLI stopped waiting.
+With `--json`, a pending activation still has `status: "running"` and
+`phase: "activating"`; this is not a completed update. `--no-restart` can return
+the same pending record by request, without waiting for activation. The CLI's
+time limit is not stored in the run record, and exit code 0 alone does not
+prove that the update finished.
+
+<a id="startup-tuning-blocks-updates" />
+
+**Update never finishes, or rolls back after 20 minutes:** on affected builds,
+`OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
+starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
+does not mean that the update completed.
+The same symptom and recovery also apply when updating to an older release.
+
+Remove both variables from the Gateway service environment, including any
+drop-ins or service-manager environment. For the usual systemd user service, run
+`systemctl --user edit openclaw-gateway.service` and add:
+
+```ini
+[Service]
+UnsetEnvironment=NODE_COMPILE_CACHE OPENCLAW_NO_RESPAWN
+```
+
+Then run:
+
+```bash
+systemctl --user unset-environment NODE_COMPILE_CACHE OPENCLAW_NO_RESPAWN
+systemctl --user daemon-reload
+systemctl --user restart openclaw-gateway.service
+```
+
+Use your actual unit name and service scope if they differ. Retry the same
+`openclaw update` command, including any `--tag` or `--channel` you selected.
+Keep your state and the prepared release; no package reinstall is needed.
 
 An older npm package does not silently downgrade a newer managed Gateway.
 Managed start/restart keeps the selected release. Use
@@ -284,13 +343,8 @@ keep these invariants. Implementation details and rationale are
   intentional schema, durability, retention, or permission changes, as required
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
-- **Keep the updater small.** Non-test TypeScript under `src/update/` has a
-  line budget in `config/update-lines-baseline.txt`, enforced by
-  `pnpm check:update-lines-ratchet` and allowed only to fall.
-  Count literal LF lines, including blanks and comments, but exclude tests and
-  test-support files.
-  A change adding lines must name what it removes; lower the baseline whenever
-  the total shrinks.
+- **Keep the updater small.** Prefer fixing the existing update path to adding
+  a parallel branch that handles the same step.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
   and check it at its serving path with its own loader; candidate checks must
   not write live state the running build still reads.
@@ -540,6 +594,11 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
 
+The Mac app's node worker releases its SQLite reader after each read. An older
+app can keep the reader open. If an in-place update names that worker during
+candidate admission, the Gateway is still serving its previous version. Quit
+OpenClaw.app, rerun `openclaw update`, and reopen the app.
+
 When the target Doctor contains the node-launcher repair, it also replaces a
 legacy direct `dist/index.js node run` service command with the node launcher
 during the update. The node must already be stopped, and the service must belong
@@ -555,7 +614,9 @@ Every attempt ends with one update run record. Its `cause` is one of `none`,
 `network`, `config-invalid`, `install-failed`, `state-migration-failed`,
 `plugin-failed`, `service-failed`, `interrupted`, `refused` or `unknown`.
 Reports print it as `Cause:`. It is a closed set, so redaction never hides it.
-`openclaw update status --json` shows it as `lastRun.origin.cause`.
+`openclaw update status --json` shows it as `lastRun.origin.cause`. If the updater
+could not find a release, the shared report also describes recognized Git or
+package registry errors without sharing repository addresses or private names.
 
 Starting with the release that adds [candidate-owned admission](/cli/update#candidate-owned-admission),
 package updates privately stage the target and let its code judge configuration,
@@ -1193,11 +1254,10 @@ A Git checkout that runs from releases keeps each release at
 `<state dir>/git-install/releases/<release>/openclaw`, behind the link
 `<state dir>/git-install/openclaw` that the service's launcher starts. Each release is
 built and checked at that path, so the update proves the release loads from where it
-serves. Dev-channel installs on `main` builds from 2026-11-17 until this change (they report
-version 2026.11.5; no published release has the release layout) keep the link and releases under
-`git-install/lib/node_modules/openclaw`, where Node refuses to load a bundled plugin's
-TypeScript sources ([#201874](https://github.com/openclaw/openclaw/issues/201874)). When a
-web search provider is configured, their Gateway fails at startup.
+serves. Some dev-channel builds of `main` between 2026-11-17 and 2026-11-19 put the link and
+releases under `git-install/lib/node_modules/openclaw`. They report version 2026.11.5, but
+no published release used that layout. Node refuses to load a bundled plugin's TypeScript
+sources there. When a web search provider is configured, the affected Gateway fails at startup.
 
 The updater in a checkout built from `main` between 2026-11-17 and 2026-11-19 (it builds
 releases under `git-install/releases/<release>/build`) never rebuilds the checkout, so after a
@@ -1520,8 +1580,7 @@ match its installation` and cannot settle the change themselves; starting with
 2026.10.7, the message also names the changed bindings. From an earlier
 release, install 2026.10.5 or newer with the
 [manual npm procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun),
-then run `openclaw update repair --yes` from the new installation. See
-[#170031](https://github.com/openclaw/openclaw/issues/170031).
+then run `openclaw update repair --yes` from the new installation.
 
 If the installed updater cannot read the journal, a separately installed OpenClaw
 version containing this fix provides the same settlement-only path:
@@ -1541,7 +1600,7 @@ after `brew install` and `brew upgrade`) removes dangling symlinks and empty
 directories below its prefix. That deletes the relative launcher copies retained
 in `<anchor>/launchers` and `<anchor>/previous-launchers`, leaving an anchor that
 holds only `previous`. Older updaters and helpers refuse that layout with
-`ENOENT` on `<anchor>/launchers` ([#197910](https://github.com/openclaw/openclaw/issues/197910)).
+`ENOENT` on `<anchor>/launchers`.
 Repair now settles it: settlement never republishes those copies, so an absent
 launcher root is accepted, while a present one must still match its recorded
 identity. The live launchers and all other checks below are still required.

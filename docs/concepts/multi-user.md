@@ -242,7 +242,8 @@ Other participants cannot invite new members. Draft and incognito restrictions
 remain in force, and mentions never change the session's visibility.
 
 Removing a member or lowering their access from send to read stops their work in that
-session unless their device can still send. For example, if an invitee starts a reply
+session unless their device can still send. Already admitted history reads and
+streams retain their original request lifetime. For example, if an invitee starts a reply
 in a shared session, making the session a draft does not stop that reply. Removing the
 invitee afterward does. A stopped reply keeps its partial text, and its child agents and
 commands end. Lowering a person's role with `users.setRole` stops their work in every
@@ -255,6 +256,8 @@ the sender receives a notice that the message was posted but notifications faile
 Membership does not grant broader operator scopes. See
 [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 
+Session membership follows profile merges. When a profile is merged into another one, for example an invite placeholder folded into an existing account, its session memberships and their access apply to the surviving profile. If several merged profiles held access, the highest level applies. The sharing roster lists the person once under the surviving profile, and changing that person's access or removing them updates every membership they hold through a merged profile. Mentions addressed to the merged profile reach the surviving profile's Inbox. Stored memberships keep their original profile IDs; no session data is rewritten.
+
 A message that starts with a selected person is addressed to them, not to the agent. The Gateway posts it to the transcript and notifies the recipients, but the agent does not reply, steer its current run, or queue a turn; it reads the message as context on its next turn. To involve the agent in the same message, name it in the text using its identity name (or a configured `mentionPatterns` entry), for example `@Bob look at this. Robo, put them on one sheet.` A selected person's own token is never treated as naming the agent. Mentions elsewhere in a request, such as `Please make poster previews. cc @Bob`, notify the person without suppressing the agent turn.
 
 Mentions work for ordinary messages, queued or steered input, and the first message of a new session, including a remotely placed session. They are unavailable in incognito, Goal, catalog, suggestion-only, command-send, or terminal-launch modes. If selected mentions remain after switching to an unsupported mode, the composer blocks the send. It asks you to remove them, or to return to a normal chat. It does not silently discard selected recipients.
@@ -263,7 +266,7 @@ Mentions work for ordinary messages, queued or steered input, and the first mess
 
 ## Mentions Inbox
 
-Open **Inbox → Mentions** to see messages addressed to your signed-in profile across accessible agents. Opening a mention opens its session without dismissing it. Select **Dismiss** to remove the entry from your Inbox. That change follows the same profile across connected browsers, without deleting the chat message.
+Open **Inbox → Mentions** to see messages addressed to your signed-in profile across accessible agents. Select **Open** on a mention to open its session and dismiss that entry. Expanding the preview leaves the entry in your Inbox. Select **Dismiss** to remove it without opening the session. Dismissals follow the same profile across connected browsers and don't delete chat messages.
 
 Mentions and dismissals survive Gateway restarts and upgrades. Entries keep their original identifiers and expiry times: **up to seven days**, with at most **100 entries per profile** and **10,000 across the Gateway**. Older entries can be evicted earlier by capacity limits. Refreshing or reconnecting reloads the retained Inbox without resending old browser alerts. Old transcript messages are not scanned to rebuild missing entries.
 
@@ -331,3 +334,12 @@ GitHub-backed sign-in through Cloudflare Access or Tailscale Serve automatically
 - [Session tools](/concepts/session-tool)
 - [Presence](/concepts/presence)
 - [Gateway security](/gateway/security)
+
+### Restarted command output without requester custody
+
+A legacy queued command result may predate recorded requester authority. On
+restart, OpenClaw retires that exact input as `restart-unrecoverable` and saves
+its output as a display-only System message in the original conversation. The
+report and retirement commit together. Replaying recovery does not duplicate
+the report, and the output is excluded from model context. It starts no model,
+tool, or automation turn and cannot borrow the session creator's permissions.

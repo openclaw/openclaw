@@ -345,6 +345,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       undefined,
       undefined,
       expect.any(Function),
+      false,
     );
   }
 
@@ -1841,4 +1842,3 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(rerun.sendInvokeResult, "safe-builtin-ok");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

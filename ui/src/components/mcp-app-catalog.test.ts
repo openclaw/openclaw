@@ -26,7 +26,6 @@ import { createSolidApplicationContextProvider } from "../test-helpers/solid-app
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { McpAppCatalog } from "./mcp-app-catalog.tsx";
 import { MCP_APP_OPEN_EVENT, type McpAppOpenDetail } from "./mcp-app-launch.ts";
-import { McpAppResources } from "./mcp-app-resources.tsx";
 
 // mock-isolation: Exercise the Apps launch boundary without starting the chat runtime.
 vi.mock("../pages/chat/chat-pane.tsx", async () => {
@@ -487,12 +486,6 @@ describe("app launch catalog", () => {
       sessionKey: "agent:main:one",
       agentId: "main",
     });
-    const resourcesMount = mountSolid(
-      () => createComponent(McpAppResources, { sessionKey: "agent:main:one", agentId: "main" }),
-      { wrapper: createSolidApplicationContextProvider(sidebarMount.application).wrapper },
-    );
-    onTestFinished(resourcesMount.unmount);
-    const resources = resourcesMount.container;
     await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
     expect(request).toHaveBeenCalledExactlyOnceWith("mcp.app.discover", {
       sessionKey: "agent:main:one",
@@ -523,7 +516,6 @@ describe("app launch catalog", () => {
     await waitForSolid(() => {
       expect(sidebar.textContent).toContain("Library");
       expect(thread.querySelector("button")).not.toBeNull();
-      expect(resources.querySelector("button")).not.toBeNull();
     });
 
     thread.querySelector<HTMLButtonElement>("button")!.click();

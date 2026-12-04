@@ -350,10 +350,10 @@ struct IOSGatewayChatTransportTests {
             try await first.setActiveSessionKey(key)
             try await other.setActiveSessionKey(key)
             await first.releaseActiveSessionSubscription()
-            let retained = await recorder.all()
+            let retained = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(retained.map(\.method) == ["sessions.messages.subscribe"])
             await other.releaseActiveSessionSubscription()
-            let released = await recorder.all()
+            let released = await recorder.all().filter { $0.method.hasPrefix("sessions.messages.") }
             #expect(released.map(\.method) == ["sessions.messages.subscribe", "sessions.messages.unsubscribe"])
             #expect(released.allSatisfy { $0.params["key"]?.value as? String == key })
         }

@@ -147,8 +147,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
+      runtimePlan: attempt.runtimePlan,
       config: attempt.config,
       trigger: attempt.trigger,
+      // Only restore discovery for a pinned plugin plan. Its catalog is built after the
+      // ordinary flush policy projection, from that plan's writers and lookup tools alone.
+      memoryFlushToolSearch: attempt.memoryFlushPin?.needsDispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
       forceMessageTool: forceDirectMessageTool,
@@ -183,15 +187,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
   // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  const fixedListing = listsFixedToolSet(
-    toolSearchConfig,
-    toolSearchControlsEnabledForRun,
-    attempt.sessionKey,
-  );
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    listsFixedToolSet(toolSearchConfig, toolSearchControlsEnabledForRun, attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -231,10 +234,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   // Compaction summaries omit screenshot image blocks. Frames are bound to this
   // generation so retained tool-result text cannot authorize stale coordinates.
   const computerContextEpoch: ComputerContextEpoch = { value: 0 };
-  const spillOwner = {
-    agentId: params.setup.sessionAgentId,
-    sessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
-  };
+  const spillOwner = { agentId: params.setup.sessionAgentId, sessionId: attempt.sessionId };
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
@@ -271,7 +271,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     requireExplicitMessageTarget,
     config: toolSearchRuntimeConfig,
     sessionKey: params.setup.sandboxSessionKey,
-    runSessionKey: spillOwner.sessionKey,
+    runSessionKey: attempt.sessionKey?.trim() || attempt.sessionId,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
     agentDir: params.agentDir,
@@ -468,7 +468,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         modelCompat: extractModelCompat(attempt.model),
         delegationCapability: attempt.delegationCapability,
         includeCoreTools: toolConstructionPlan.includeCoreTools,
-        includeToolSearchControls: toolSearchControlsEnabledForRun,
+        includeToolSearchControls: attempt.trigger !== "memory" && toolSearchControlsEnabledForRun,
+        toolSearchConfig,
         toolSearchCatalogExecutor: params.toolSearchCatalogExecutor,
         toolConstructionPlan: toolConstructionPlan.codingToolConstructionPlan,
         computerContextEpoch,
@@ -633,6 +634,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,
       nestedToolActivityState,

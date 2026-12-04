@@ -188,6 +188,7 @@ export class DiscordError extends Error {
   readonly status: number;
   readonly statusCode: number;
   readonly rawBody: unknown;
+  readonly retryAfterSeconds: number | undefined;
   discordCode?: number;
 
   constructor(response: Response, body: unknown) {
@@ -207,6 +208,12 @@ export class DiscordError extends Error {
     // Classification consumes only a parsed non-negative integer and must not
     // depend on diagnostic depth/node truncation in the sanitized raw body.
     this.discordCode = readDiscordCode(body);
+    // Non-429 throttles (e.g. DM-open 40003) report their cooldown in the body
+    // or only in the Retry-After header. Keep the parsed seconds without the
+    // readRetryAfter fallback so unrelated errors invent no cooldown.
+    this.retryAfterSeconds =
+      parseDiscordRetryAfterBodySeconds(asOptionalObjectRecord(body)?.retry_after) ??
+      parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
   }
 }
 
