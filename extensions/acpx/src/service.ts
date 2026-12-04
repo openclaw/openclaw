@@ -51,6 +51,7 @@ type AcpxBackendLifecycle = {
 };
 
 type CreateAcpxRuntimeServiceParams = {
+  runtimeSource?: string;
   probeAtStartup?: boolean;
   startupPurpose?: "gateway" | "inspection";
   assertCurrent?: () => void;
@@ -250,6 +251,7 @@ export function createAcpxRuntimeService(
       const pluginConfig = await measureAcpxStartup(ctx, "config.prepare-codex-auth", () =>
         prepareAcpxCodexAuthConfig({
           pluginConfig: basePluginConfig,
+          runtimeSource: params.runtimeSource,
           stateDir: ctx.stateDir,
         }),
       );

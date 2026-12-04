@@ -205,6 +205,7 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCliBackendId(context.backendResolved.id)
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
+  let freshImages: LiveCliForkRequester["freshImages"];
   if (sentForkHandoff && options?.forkImages) {
     const current = options.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, options.forkImages);
@@ -217,6 +218,9 @@ export async function executePreparedCliRun(
     }
     if (inherited.length) {
       promptContext.forkInputImages = [...inherited, ...current];
+      if (preparedFresh && context.freshImageSources) {
+        freshImages = inherited.flatMap((image) => context.freshImageSources?.get(image) ?? []);
+      }
     }
   }
   const skipFileImages = nodePlacement || promptContext?.forkInputImages;
@@ -671,8 +675,10 @@ export async function executePreparedCliRun(
                 // A request hook can remove or replace the prepared handoff.
                 userEntryIds: sentForkHandoff ? context.forkReplay.userEntryIds : new Set(),
               };
-              openingCliForks.set(run, openingFork);
+              openingCliForks.set(run, { opening: openingFork });
             }
+          } else if (freshImages?.length) {
+            openingCliForks.set(run, { freshImages });
           }
           return await executeAttempt();
         };
@@ -705,7 +711,7 @@ export async function executePreparedCliRun(
     }
     throw failure;
   } finally {
-    if (openingFork) {
+    if (openingFork || freshImages?.length) {
       openingCliForks.delete(run);
     }
     try {

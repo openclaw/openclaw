@@ -68,16 +68,17 @@ describe("resolveFailedAnnounceResponse", () => {
 
 describe("resolvePrivateCompletionDeliveryResult after a blocked run that already sent", () => {
   const origin = { channel: "discord", to: "channel:123" };
+  const sentTarget = { tool: "message", provider: origin.channel, to: origin.to };
   const attempt = {
     systemPromptReport: undefined,
     agentTerminal: undefined,
     terminal: { kind: "ok" as const },
     didSendViaMessagingTool: true,
-    messagingToolSentTargets: [{ tool: "message", provider: "discord", to: "channel:123" }],
+    messagingToolSentTargets: [sentTarget],
   };
   const progressAttempt = {
     ...attempt,
-    messagingToolSentTargets: [{ ...attempt.messagingToolSentTargets[0], sourceReplyFinal: false }],
+    messagingToolSentTargets: [{ ...sentTarget, sourceReplyFinal: false }],
   };
   const blockedResponse = (extra: Record<string, unknown> = {}, from = attempt) => ({
     status: "ok",

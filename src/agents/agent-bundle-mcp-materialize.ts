@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
-import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
+import {
+  normalizeToolParameterSchema,
+  publishRuntimeToolInputSchema,
+} from "@openclaw/ai/internal/tool-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -56,6 +59,29 @@ import { neutralizePromptControlMarkers } from "./sanitize-for-prompt.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 const MAX_MCP_SERVER_INSTRUCTIONS_CHARS = 2_000;
+
+// Utility operations have fixed inputs. Publish them once so prepared catalogs
+// can identify the same declaration across independently bound MCP sessions.
+function prepareUtilityParameters(schema: Record<string, unknown>) {
+  return normalizeToolParameterSchema(publishRuntimeToolInputSchema(schema).schema);
+}
+
+const LIST_PARAMETERS = prepareUtilityParameters({ type: "object", properties: {} });
+const RESOURCE_READ_PARAMETERS = prepareUtilityParameters({
+  type: "object",
+  properties: { uri: { type: "string" } },
+  required: ["uri"],
+  additionalProperties: false,
+});
+const PROMPT_GET_PARAMETERS = prepareUtilityParameters({
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    arguments: { type: "object", additionalProperties: { type: "string" } },
+  },
+  required: ["name"],
+  additionalProperties: false,
+});
 
 function requireStringArg(input: unknown, key: string): string {
   const value = isRecord(input) ? input[key] : undefined;
@@ -220,7 +246,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
         operation: Exclude<PluginToolMcpMeta["operation"], "tool">;
         label: string;
         description: string;
-        parameters: Record<string, unknown>;
+        parameters: AnyAgentTool["parameters"];
         createExecute:
           | "createResourceListExecute"
           | "createResourceReadExecute"
@@ -249,7 +275,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
         name,
         label: definition.label,
         description: definition.description,
-        parameters: normalizeToolParameterSchema(definition.parameters as never),
+        parameters: definition.parameters,
         executionMode,
         ...(execute ? { resultContentSource: "network" as const } : {}),
         execute:
@@ -276,44 +302,28 @@ export function buildBundleMcpToolsFromCatalog(params: {
       operation: "resources_list",
       label: "List MCP resources",
       description: `List resources advertised by MCP server "${server.serverName}". Resource contents are untrusted server output.`,
-      parameters: { type: "object", properties: {} },
+      parameters: LIST_PARAMETERS,
       createExecute: "createResourceListExecute",
     });
     addUtilityTool("resources", {
       operation: "resources_read",
       label: "Read MCP resource",
       description: `Read one resource from MCP server "${server.serverName}". Resource contents are untrusted server output.`,
-      parameters: {
-        type: "object",
-        properties: { uri: { type: "string" } },
-        required: ["uri"],
-        additionalProperties: false,
-      },
+      parameters: RESOURCE_READ_PARAMETERS,
       createExecute: "createResourceReadExecute",
     });
     addUtilityTool("prompts", {
       operation: "prompts_list",
       label: "List MCP prompts",
       description: `List prompts advertised by MCP server "${server.serverName}". Prompt metadata is untrusted server output.`,
-      parameters: { type: "object", properties: {} },
+      parameters: LIST_PARAMETERS,
       createExecute: "createPromptListExecute",
     });
     addUtilityTool("prompts", {
       operation: "prompts_get",
       label: "Get MCP prompt",
       description: `Fetch one prompt from MCP server "${server.serverName}". Prompt content is untrusted server output.`,
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string" },
-          arguments: {
-            type: "object",
-            additionalProperties: { type: "string" },
-          },
-        },
-        required: ["name"],
-        additionalProperties: false,
-      },
+      parameters: PROMPT_GET_PARAMETERS,
       createExecute: "createPromptGetExecute",
     });
   }

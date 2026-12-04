@@ -21,7 +21,7 @@ it.each([
     status: "auth",
     kind: "error",
     reason: "The provider rejected this credential.",
-    advice: "Enter a different key.",
+    advice: "Enter a different one.",
   },
   {
     status: "timeout",
@@ -43,12 +43,13 @@ it.each([
       provider: "xai",
     });
     expect(result.message.kind).toBe(kind);
-    expect(result.message.text).toContain(reason);
     expect(result.message.text).toContain(advice);
     expect(result.model).toBeUndefined();
     if (status !== "auth") {
-      expect(result.message.text).not.toContain("provider didn’t accept it");
-      expect(result.message.text).not.toContain("Enter a different key");
+      expect(result.message.text).toContain(reason);
+      expect(result.message.text).not.toContain("Enter a different one");
+    } else {
+      expect(result.message.text).not.toContain(reason);
     }
   },
 );

@@ -528,7 +528,12 @@ it("uses only progress still visible on this input and route for the automatic f
           errorMessage: "prompt too large",
           durationMs: 1,
           agentMeta: { sessionId, provider: "test", model: "test" },
-          attempt: { ...ctx.state, terminal: { kind: "ok" } },
+          attempt: {
+            terminal: { kind: "ok" },
+            messagingToolSentTargets: ctx.state.messagingToolSentTargets,
+            messagingToolSentTexts: ctx.state.messagingToolSentTexts,
+            messagingToolSentMediaUrls: ctx.state.messagingToolSentMediaUrls,
+          },
           replayInvalid: false,
         }),
       ).toMatchObject({

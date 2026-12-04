@@ -12,6 +12,7 @@ export type OnExitRunOptions = {
 };
 
 export type ManualRunOptions = {
+  manualRun?: boolean;
   event?: CronEventAdmission;
   onEventTransferred?: (receipt: CronRunReceiptHandle) => void;
   onExit?: OnExitRunOptions;
