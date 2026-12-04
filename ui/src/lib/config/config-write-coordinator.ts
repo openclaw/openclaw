@@ -58,6 +58,7 @@ export function createConfigWriteCoordinator({
 }: ConfigWriteCoordinatorContext): ConfigWriteCoordinator {
   let inFlight: ConfigWriteFlight | null = null;
   const autoSave = createConfigAutoSaveSchedule(state, CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS, publish);
+  let scheduledAutoSaveFeedback: ConfigFieldFailureReporter | undefined;
   let autoSaveDraftConnection: { client: GatewayBrowserClient; epoch: number } | null = null;
   let autoSaveRequiresExplicitSubmit = false;
   // Discard drains writes without resaving the draft it is about to remove.
@@ -153,7 +154,10 @@ export function createConfigWriteCoordinator({
       clearAutoSaveDraftConnection();
     }
   };
-  const cancelScheduledAutoSave = () => autoSave.cancel();
+  const cancelScheduledAutoSave = () => {
+    scheduledAutoSaveFeedback = undefined;
+    autoSave.cancel();
+  };
   const invalidateConfigLoad = () => {
     resetConfigLoad();
     nextRequestVersion(state);
@@ -199,7 +203,7 @@ export function createConfigWriteCoordinator({
     inFlight = flight;
     return submit;
   };
-  const runAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
+  const runAutoSave = () => {
     if (
       isDisposed() ||
       suppressAutoSave ||
@@ -207,6 +211,7 @@ export function createConfigWriteCoordinator({
       !canAutoSaveDraft() ||
       !canCallConfigMethod("config.set")
     ) {
+      scheduledAutoSaveFeedback = undefined;
       return;
     }
     if (inFlight) {
@@ -214,6 +219,9 @@ export function createConfigWriteCoordinator({
       autoSave.setTrailing(true);
       return;
     }
+    // The queued draft's reporter belongs to its dispatch, not the preceding flight or a retry.
+    const reportFailure = scheduledAutoSaveFeedback;
+    scheduledAutoSaveFeedback = undefined;
     appliedRefresh.cancel();
     void trackWrite(
       (onSubmitted) =>
@@ -237,7 +245,8 @@ export function createConfigWriteCoordinator({
   };
   const flushScheduledAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
     if (autoSave.stopTimer()) {
-      runAutoSave(reportFailure);
+      scheduledAutoSaveFeedback = reportFailure ?? scheduledAutoSaveFeedback;
+      runAutoSave();
     }
   };
   const scheduleAutoSave = () => {
@@ -583,8 +592,7 @@ export function createConfigWriteCoordinator({
       }
       // Field commits skip the debounce, but never rebind a retained draft as
       // manual Save does. A new revision alone cannot acknowledge this draft.
-      // Only this dispatch may borrow the field's notice, never a preceding flight.
-      if (reportFailure && !inFlight) {
+      if (reportFailure) {
         flushScheduledAutoSave(reportFailure);
       }
       await drainPendingWrites(true);

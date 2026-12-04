@@ -154,6 +154,8 @@ async function readConfig(
       const outcome = configMutationFailure(state, new GatewayRequestError(res.writeError));
       state.lastError = outcome.message;
       state.configAutoSaveStatus = "error";
+      // Cancel needs its own explanation, but it cannot replace shared write recovery.
+      options.onReadFailure?.();
       return failure(outcome.message);
     }
     if (state.configRecoveryError !== null && (!res.exists || !res.valid)) {

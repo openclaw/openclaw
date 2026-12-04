@@ -68,14 +68,21 @@ const featureMethods = [
 
 suite.define(() => {
   it.each([
-    { width: 390, readOnly: false, missing: false, deferred: false },
-    { width: 1174, readOnly: false, missing: false, deferred: false },
-    { width: 1174, readOnly: false, missing: false, deferred: true },
-    { width: 1174, readOnly: true, missing: false, deferred: false },
-    { width: 390, readOnly: false, missing: true, deferred: false },
+    { width: 390, scenario: "rejected" },
+    { width: 1174, scenario: "cancel-after-unconfirmed" },
+    { width: 1174, scenario: "cancel-recovery-error" },
+    { width: 1174, scenario: "deferred" },
+    { width: 1174, scenario: "queued-rejected" },
+    { width: 1174, scenario: "queued-deferred" },
+    { width: 1174, scenario: "read-only" },
+    { width: 390, scenario: "missing" },
   ])(
-    "edits the advertised nested credential at $width (readOnly=$readOnly, missing=$missing, deferred=$deferred)",
-    async ({ width, readOnly, missing, deferred }) => {
+    "edits the advertised nested credential at $width ($scenario)",
+    async ({ width, scenario }) => {
+      const readOnly = scenario === "read-only";
+      const missing = scenario === "missing";
+      const queued = scenario.startsWith("queued-");
+      const deferred = scenario.endsWith("deferred");
       await suite.withPage(
         { colorScheme: "dark", viewport: { width, height: 900 } },
         async ({ page }) => {
@@ -225,6 +232,17 @@ suite.define(() => {
           await page.reload();
           await reference.waitFor();
           await expect.poll(() => reference.isEnabled()).toBe(true);
+          if (queued) {
+            const beforeSibling = (await gateway.getRequests("config.set")).length;
+            await gateway.deferNext("config.set");
+            const mode = page.locator('input[aria-label$="Search mode"]');
+            await mode.fill("llm-context");
+            await mode.press("Tab");
+            const sibling = await gateway.waitForRequest("config.set", { after: beforeSibling });
+            expect(JSON.parse(String(asRecord(sibling.params).raw))).toEqual(
+              configWithSearch({ apiKey: changedRef, mode: "llm-context" }),
+            );
+          }
           await reference.click();
           expect(await identifier.inputValue()).toBe("/search/updated");
           expect(await provider.textContent()).toContain("team-backup");
@@ -232,9 +250,39 @@ suite.define(() => {
           const writesBeforeFailure = (await gateway.getRequests("config.set")).length;
           await gateway.deferNext("config.set");
           await save.click();
+          if (queued) {
+            // The modal submits its edit while the earlier Settings write still owns dispatch.
+            await expect.poll(() => cancel.isDisabled()).toBe(true);
+            const writes = await gateway.getRequests("config.set");
+            expect(writes).toHaveLength(writesBeforeFailure);
+            const siblingConfig = configWithSearch({ apiKey: changedRef, mode: "llm-context" });
+            const siblingHash = "workboard-sibling-saved";
+            await gateway.setMethodResponse("config.get", {
+              ...configMocks["config.get"],
+              config: siblingConfig,
+              hash: siblingHash,
+              raw: JSON.stringify(siblingConfig),
+            });
+            await gateway.setMethodResponse(
+              "plugins.credentials.inspect",
+              referenceInspection(changedRef, siblingHash),
+            );
+            await gateway.resolveDeferred("config.set", {
+              config: siblingConfig,
+              hash: siblingHash,
+            });
+          }
           const uncertainWrite = await gateway.waitForRequest("config.set", {
             after: writesBeforeFailure,
           });
+          if (queued) {
+            expect(JSON.parse(String(asRecord(uncertainWrite.params).raw))).toEqual(
+              configWithSearch({
+                apiKey: { ...changedRef, id: "/search/failed" },
+                mode: "llm-context",
+              }),
+            );
+          }
           if (deferred) {
             const raw = String(asRecord(uncertainWrite.params).raw);
             const config = JSON.parse(raw);
@@ -254,18 +302,23 @@ suite.define(() => {
               message: "Fixture config saved with deferred application",
               details: { persistedConfig: { config, hash }, application: { status: "deferred" } },
             });
-            await expect.poll(() => alert.textContent()).toContain("The reference was saved");
+            await expect
+              .poll(() => alert.evaluateAll((nodes) => nodes[0]?.textContent ?? ""))
+              .toContain("The reference was saved");
+            expect(await dialog.isVisible()).toBe(true);
             expect(await identifier.inputValue()).toBe("/search/failed");
             expect(await toast.count()).toBe(0);
             expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
             return;
           }
           await gateway.rejectDeferred("config.set", {
-            code: width === 390 ? "INVALID_REQUEST" : "UNAVAILABLE",
+            code: width === 390 || queued ? "INVALID_REQUEST" : "UNAVAILABLE",
             message: "Fixture write rejected",
           });
-          if (width === 390) {
-            await expect.poll(() => alert.textContent()).toContain("The Gateway rejected the save");
+          if (width === 390 || queued) {
+            await expect
+              .poll(() => alert.evaluateAll((nodes) => nodes[0]?.textContent ?? ""))
+              .toContain("The Gateway rejected the save");
             expect(await toast.count()).toBe(0);
           } else {
             await expect.poll(() => toast.count()).toBe(1);
@@ -276,21 +329,28 @@ suite.define(() => {
           }
           expect(await identifier.inputValue()).toBe("/search/failed");
           expect(await cancel.isEnabled()).toBe(true);
+          if (queued) {
+            expect(await dialog.isVisible()).toBe(true);
+            expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
+            return;
+          }
           if (width === 1174) {
             // Arm the failure and click in one task so a poll cannot consume Cancel's deferral.
-            const readsBeforeCancel = await cancel.evaluate((button: HTMLButtonElement) => {
-              const mock = (
-                window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway }
-              ).openclawControlUiE2eGateway;
-              if (!mock) {
-                throw new Error("Mock Gateway is not installed");
-              }
-              const reads = mock.findRequests("config.get").length;
-              mock.deferNext("config.get");
-              button.click();
-              return reads;
-            });
-            await gateway.waitForRequest("config.get", { after: readsBeforeCancel });
+            const deferCancelRead = async () => {
+              const reads = await cancel.evaluate((button: HTMLButtonElement) => {
+                const mock = (
+                  window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway }
+                ).openclawControlUiE2eGateway;
+                if (!mock) {
+                  throw new Error("Mock Gateway is not installed");
+                }
+                const before = mock.deferNext("config.get");
+                button.click();
+                return before;
+              });
+              await gateway.waitForRequest("config.get", { after: reads });
+            };
+            await deferCancelRead();
             await gateway.rejectDeferred("config.get", {
               code: "UNAVAILABLE",
               message: "Fixture config read unavailable",
@@ -310,8 +370,41 @@ suite.define(() => {
             expect(await dialog.isVisible()).toBe(true);
             expect(await identifier.inputValue()).toBe("/search/failed");
             expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
-            // A successful old snapshot cannot fence the unknown write. Its later
-            // persisted bytes let Cancel reconcile without restoring the older reference.
+            await toast.getByRole("button", { name: "Dismiss", exact: true }).click();
+
+            if (scenario === "cancel-recovery-error") {
+              // A successful RPC can still report that Gateway recovery has not finished.
+              await deferCancelRead();
+              await gateway.resolveDeferred("config.get", {
+                ...configMocks["config.get"],
+                exists: true,
+                valid: false,
+                writeError: {
+                  code: "UNAVAILABLE",
+                  message: "Fixture recovery pending",
+                  details: {
+                    publication: "partial",
+                    rollbackStatus: "unknown",
+                    configPath: "/synthetic/openclaw.json",
+                  },
+                },
+              });
+              const recovery = page.locator(".settings-save-indicator__reason");
+              await expect
+                .poll(() => recovery.textContent())
+                .toContain("Settings restoration could not be confirmed");
+              await expect
+                .poll(() => alert.evaluateAll((nodes) => nodes[0]?.textContent ?? ""))
+                .toContain("OpenClaw couldn’t reload the configuration");
+              expect(await toast.count()).toBe(0);
+              expect(await dialog.isVisible()).toBe(true);
+              expect(await identifier.inputValue()).toBe("/search/failed");
+              expect(await alert.textContent()).not.toContain("/synthetic/openclaw.json");
+              expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
+              return;
+            }
+
+            // The later persisted bytes let Cancel reconcile without restoring the older reference.
             const confirmedRaw = String(asRecord(uncertainWrite.params).raw);
             await gateway.setMethodResponse("config.get", {
               ...configMocks["config.get"],
