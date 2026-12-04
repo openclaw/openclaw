@@ -19,6 +19,7 @@ import {
   resolveVideoMaxBase64Bytes,
 } from "../../packages/media-understanding-common/src/video.js";
 import { resolveImageCompressionModelPolicy } from "../agents/image-compression-policy.js";
+import { normalizeBaseUrl } from "../agents/provider-request-config.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../auto-reply/templating.js";
 import { applyTemplate } from "../auto-reply/templating.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -254,10 +255,17 @@ export async function runProviderEntry(params: {
       throw error;
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
-    const baseUrl = (entry.baseUrl ?? params.config?.baseUrl)?.trim();
+    const imageBaseUrl = normalizeBaseUrl(params.config?.baseUrl);
+    const baseUrl = normalizeBaseUrl(entry.baseUrl, imageBaseUrl);
     const imageInput = {
       ...(baseUrl && {
-        requestEndpoint: { baseUrl, headers: { ...params.config?.headers, ...entry.headers } },
+        requestEndpoint: {
+          baseUrl,
+          headers: {
+            ...(baseUrl === imageBaseUrl ? params.config?.headers : undefined),
+            ...entry.headers,
+          },
+        },
       }),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
