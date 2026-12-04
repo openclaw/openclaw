@@ -29,7 +29,7 @@ afterEach(() => {
 const execFileAsync = promisify(execFile);
 const capabilityHelp = "  -upstream-proxy-env string\n";
 const egress: ConfiguredModelEgress = {
-  sentinel: "oc-sent-v2.synthetic-placeholder.end",
+  claimUrl: "https://api.example.com/.well-known/openclaw-model-job/cbx_owned/test",
   baseUrl: "https://api.example.com/v1/",
   model: "example-model",
   allowedHosts: ["api.example.com"],
@@ -65,7 +65,7 @@ it.each(["0x10", "1e3", "0b101", "0o17"])(
   },
 );
 
-it("runs an upgraded native job with a host-only proxy grant and sentinel-only app environment", async () => {
+it("runs an upgraded native job with a host-only proxy grant and claim locator instead of a key in the uploaded script", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("crabbox-model-managed-"));
   const binary = resolveManagedCrabboxBinaryPath();
   await fs.mkdir(path.dirname(binary), { recursive: true });
@@ -107,13 +107,27 @@ it("runs an upgraded native job with a host-only proxy grant and sentinel-only a
       model: process.env.OPENAI_MODEL, proxy: process.env.HTTPS_PROXY,
       ca: fs.readFileSync(process.env.SSL_CERT_FILE, 'utf8'), path: process.env.SSL_CERT_FILE
     }));`;
+  const bin = tempDirs.make("model-job-curl-");
+  const fixtureBearer = "oc-job-" + "x".repeat(43);
+  await fs.writeFile(
+    path.join(bin, "curl"),
+    `#!/bin/sh\nfor url do :; done\ntest "$url" = "${egress.claimUrl}" || exit 3\nprintf %s "$FIXTURE_BEARER"\n`,
+    { mode: 0o700 },
+  );
+  expect(remoteInput).not.toContain(fixtureBearer);
   const child = execFileAsync("bash", ["-s", "--", process.execPath, "-e", fixture], {
-    env: { ...process.env, NODE_OPTIONS: undefined },
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      FIXTURE_BEARER: fixtureBearer,
+      CRABBOX_LEASE_ID: "cbx_owned",
+      NODE_OPTIONS: undefined,
+    },
   });
   child.child.stdin!.end(remoteInput);
   const observed = JSON.parse((await child).stdout);
   expect(observed).toMatchObject({
-    key: egress.sentinel,
+    key: fixtureBearer,
     baseUrl: egress.baseUrl,
     model: egress.model,
     proxy: "http://127.0.0.1:3128",

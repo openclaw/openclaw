@@ -61,6 +61,16 @@ export type SecretEgressSentinelBinding = Readonly<{
   allowedHosts: readonly string[];
 }>;
 
+/** A different credential namespace, scoped to one authenticated job bridge. */
+export type ModelJobGrant = Readonly<{
+  claimUrl: string;
+  origin: string;
+  expiresAt: number;
+  bearer: string;
+  /** Only the owning host Worker can open this. It never crosses the bridge. */
+  upstreamSentinel: string;
+}>;
+
 export type SecretEgressProcessGrant = {
   env: Record<string, string>;
   revoke: () => void;
@@ -73,12 +83,15 @@ export type SecretEgressProxyHandle = {
   registerProcess: (
     bindings?: readonly SecretEgressSentinelBinding[],
     isActive?: () => boolean,
+    modelJob?: ModelJobGrant,
   ) => SecretEgressProcessGrant;
   stop: () => Promise<void>;
 };
 
 type ConnectTarget = { hostname: string; port: number };
 type RegisteredProcess = {
+  modelJob?: ModelJobGrant;
+  claimed: boolean;
   sentinelBindings: Map<string, { allowedHosts: Set<string>; name: string }>;
   token: Buffer;
   isActive: () => boolean;
@@ -391,6 +404,7 @@ export async function startSecretEgressProxyServer(params: {
     registered: RegisteredProcess;
     upgrade?: UpgradeRequest;
     allowLoopbackHttp?: boolean;
+    fromTlsTunnel?: boolean;
   }) => {
     ownResource(forward.registered, forward.request);
     ownResource(forward.registered, forward.response);
@@ -409,6 +423,37 @@ export async function startSecretEgressProxyServer(params: {
       return;
     }
     const { host } = forward;
+    const job = forward.registered.modelJob;
+    if (job) {
+      const deny = () => {
+        sendHttpRefusal(forward.response, 403);
+        forward.request.resume();
+      };
+      if (!forward.fromTlsTunnel || forward.target.origin !== job.origin) {
+        return deny();
+      }
+      if (forward.target.href === job.claimUrl) {
+        // Only the authenticated host side of the current exclusive lease bridge
+        // reaches this registration. The uploaded script carries a locator, not a key.
+        if (forward.request.method !== "POST" || forward.upgrade || forward.registered.claimed) {
+          return deny();
+        }
+        forward.registered.claimed = true;
+        forward.response.writeHead(200, {
+          "cache-control": "no-store",
+          "content-type": "text/plain",
+          "content-length": Buffer.byteLength(job.bearer),
+        });
+        forward.response.end(job.bearer);
+        return;
+      }
+      if (
+        !forward.registered.claimed ||
+        forward.request.headers.authorization !== `Bearer ${job.bearer}`
+      ) {
+        return deny();
+      }
+    }
     const loopbackHttp =
       forward.allowLoopbackHttp &&
       forward.target.protocol === "http:" &&
@@ -446,11 +491,20 @@ export async function startSecretEgressProxyServer(params: {
           error.message = hostNotAllowedBody(host).trimEnd();
           throw error;
         }
-        return substituteRequest({
+        const prepared = substituteRequest({
           target: forward.target,
           headers: forward.request.headers,
           resolveSentinel,
         });
+        if (job) {
+          const key = forward.registered.resolveSentinel(job.upstreamSentinel);
+          if (!key || containsSecretSentinel(key)) {
+            throw new SecretEgressSubstitutionError("unresolved-sentinel");
+          }
+          prepared.headers.authorization = `Bearer ${key}`;
+          prepared.substituted = true;
+        }
+        return prepared;
       },
       upstreamTlsAgent: forward.registered.upstreamTlsAgent,
       upstreamHttpAgent: forward.registered.upstreamHttpAgent,
@@ -482,6 +536,7 @@ export async function startSecretEgressProxyServer(params: {
           registered,
           upgrade,
           allowLoopbackHttp: scheme === "http" && !upgrade,
+          fromTlsTunnel: scheme === "https",
         });
       }
     };
@@ -581,7 +636,14 @@ export async function startSecretEgressProxyServer(params: {
       if (!authorization.isActive() || clientSocket.destroyed) {
         return;
       }
-      if (bypassHosts.has(target.hostname)) {
+      if (
+        authorization.modelJob &&
+        new URL(connectTargetOrigin("https", target)).origin !== authorization.modelJob.origin
+      ) {
+        clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      if (!authorization.modelJob && bypassHosts.has(target.hostname)) {
         const controller = new AbortController();
         const abort = () => controller.abort();
         clientSocket.once("close", abort);
@@ -693,11 +755,13 @@ export async function startSecretEgressProxyServer(params: {
     caCertPath: certificates.caCertPath,
     proxyOrigin,
     getCertificateStatus: certificates.getStatus,
-    registerProcess: (bindings = [], isActive = () => true) => {
+    registerProcess: (bindings = [], isActive = () => true, modelJob) => {
       if (stopped) {
         throw new Error("Secret egress proxy has stopped");
       }
       const registered: RegisteredProcess = {
+        modelJob,
+        claimed: false,
         sentinelBindings: new Map(
           bindings.map((binding) => [
             binding.sentinel,
@@ -708,7 +772,11 @@ export async function startSecretEgressProxyServer(params: {
           ]),
         ),
         token: randomBytes(32),
-        isActive: () => !stopped && registrations.has(registered) && isActive(),
+        isActive: () =>
+          !stopped &&
+          registrations.has(registered) &&
+          isActive() &&
+          (!modelJob || Date.now() < modelJob.expiresAt),
         resolveSentinel: params.resolveSentinel ?? resolveSecretSentinel,
         resources: new Set(),
         tlsServers: new Map(),

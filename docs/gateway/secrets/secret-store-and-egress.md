@@ -262,8 +262,9 @@ For an existing lease and configured OpenAI SecretRef, this example checks that
 cd ~/path/to/project
 crabbox run --id <lease-id> -- curl --version
 openclaw crabbox run --id <lease-id> --model openai/gpt-5.6-sol -- sh -c '
-  curl --fail-with-body --silent --show-error "${OPENAI_BASE_URL%/}/responses" \
-    -H "Authorization: Bearer $OPENAI_API_KEY" \
+  printf "Authorization: Bearer %s\n" "$OPENAI_API_KEY" |
+    curl --fail-with-body --silent --show-error "${OPENAI_BASE_URL%/}/responses" \
+    --header @- \
     -H "Content-Type: application/json" \
     --data "{\"model\":\"$OPENAI_MODEL\",\"input\":\"Reply with OK.\"}"
 '
@@ -280,10 +281,12 @@ immediately and give Crabbox 75 seconds for graceful cleanup.
 OpenClaw resolves the selected model's configured or provider-owned API endpoint
 and starts an isolated secret proxy. Crabbox's native `egress run` owns the
 foreground bridge, remote command, and session cleanup. OpenClaw supplies
-`OPENAI_API_KEY` as an opaque sentinel,
-`OPENAI_BASE_URL`, and `OPENAI_MODEL`, plus HTTP proxy settings and a temporary
-public CA bundle. The API key, upstream proxy authentication, and CA private key
-stay on the host. The bridge permits only the selected hostname; this does not
+`OPENAI_BASE_URL`, `OPENAI_MODEL`, HTTP proxy settings, and a temporary public CA
+bundle. The guest uses `curl` to claim a one-job bearer over the authenticated
+bridge and exports it as `OPENAI_API_KEY`. A nested Gateway can use this bearer
+without resolving another process’s secret. Only this job’s proxy accepts it,
+in the `Authorization` header at the configured HTTPS origin. The provider key,
+upstream proxy authentication, and CA private key stay on the host. The bridge permits only the selected hostname; this does not
 block a program from opening direct sockets. Model selection sets the app's
 default environment, not a limit on the provider credential's API operations or
 models.

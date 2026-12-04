@@ -11,6 +11,7 @@ import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveCrabboxBinary } from "./crabbox-binary.js";
 import { ensureManagedCrabboxBinary } from "./crabbox-managed-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
+import { assertCrabboxLeaseId } from "./crabbox-worker-profile.js";
 
 const UPSTREAM_PROXY_ENV = "CRABBOX_MODEL_PROXY";
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -24,7 +25,7 @@ function shellQuote(value: string): string {
   return shellEscape(value);
 }
 
-function remoteCommandScript(egress: ConfiguredModelEgress): string {
+function remoteCommandScript(egress: ConfiguredModelEgress, leaseId: string): string {
   const delimiter = `MODEL_EGRESS_CA_${randomBytes(12).toString("hex")}`;
   return `#!/bin/bash
 set -euo pipefail
@@ -34,7 +35,7 @@ trap 'rm -rf -- "$egress_dir"' EXIT
 cat > "$egress_dir/ca.pem" <<'${delimiter}'
 ${egress.caBundle}
 ${delimiter}
-export OPENAI_API_KEY=${shellQuote(egress.sentinel)}
+test "$CRABBOX_LEASE_ID" = ${shellQuote(leaseId)}
 export OPENAI_BASE_URL=${shellQuote(egress.baseUrl)}
 export OPENAI_MODEL=${shellQuote(egress.model)}
 export HTTPS_PROXY=http://127.0.0.1:3128 HTTP_PROXY=http://127.0.0.1:3128
@@ -45,6 +46,10 @@ export NODE_USE_ENV_PROXY=1
 export NODE_EXTRA_CA_CERTS="$egress_dir/ca.pem" SSL_CERT_FILE="$egress_dir/ca.pem"
 export CURL_CA_BUNDLE="$egress_dir/ca.pem" REQUESTS_CA_BUNDLE="$egress_dir/ca.pem"
 export GIT_SSL_CAINFO="$egress_dir/ca.pem"
+# The bridge, not this uploaded script or command line, delivers the one-job credential.
+OPENAI_API_KEY=$(curl --disable --silent --show-error --fail --max-time 15 --proxy "$HTTPS_PROXY" --noproxy '' --proto =https --request POST ${shellQuote(egress.claimUrl)})
+[[ "$OPENAI_API_KEY" =~ ^oc-job-[A-Za-z0-9_-]{43}$ ]]
+export OPENAI_API_KEY
 "$@"
 `;
 }
@@ -93,7 +98,9 @@ export function registerCrabboxModelRunCommand({
             pathEnv: process.env.PATH,
           });
           const { id, model: modelRef, provider } = options;
+          assertCrabboxLeaseId(id);
           const timeoutMs = seconds * 1000;
+          const expiresAt = Date.now() + timeoutMs;
           const model = parseModelRef(modelRef, "");
           if (!modelRef.includes("/") || !model?.provider || !model.model) {
             throw new Error("--model must name an explicit provider/model");
@@ -138,6 +145,8 @@ export function registerCrabboxModelRunCommand({
             {
               config,
               ...model,
+              leaseId: id,
+              expiresAt,
               signal,
               onOutput: (text, stream) => {
                 process[stream].write(text);
@@ -161,7 +170,7 @@ export function registerCrabboxModelRunCommand({
                 ],
                 {
                   env: { [UPSTREAM_PROXY_ENV]: egress.hostEnv.HTTPS_PROXY },
-                  input: remoteCommandScript(egress),
+                  input: remoteCommandScript(egress, id),
                   onOutputChunk: egress.onOutputChunk,
                 },
               );

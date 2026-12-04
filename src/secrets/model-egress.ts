@@ -13,8 +13,8 @@ import { withJobSecretEgress } from "./job-egress.js";
 import { resolveSecretRefString } from "./resolve.js";
 
 export type ConfiguredModelEgress = {
-  /** Opaque API-key substitute for the remote application. */
-  sentinel: string;
+  /** Delivered over the private job bridge; the locator contains no credential. */
+  claimUrl: string;
   baseUrl: string;
   model: string;
   allowedHosts: readonly string[];
@@ -26,10 +26,12 @@ export type ConfiguredModelEgress = {
 };
 
 export type ConfiguredModelEgressOptions = {
+  leaseId: string;
+  expiresAt: number;
   config: OpenClawConfig;
   provider: string;
   model: string;
-  signal?: AbortSignal;
+  signal: AbortSignal;
   onOutput?: (text: string, stream: "stdout" | "stderr") => void;
 };
 
@@ -135,6 +137,11 @@ export async function withConfiguredModelEgress<T>(
         },
       ],
       signal: params.signal,
+      modelJob: {
+        leaseId: params.leaseId,
+        expiresAt: params.expiresAt,
+        origin: new URL(selection.baseUrl).origin,
+      },
       allowedHosts: selection.allowedHosts,
     },
     async (egress) => {
@@ -158,7 +165,7 @@ export async function withConfiguredModelEgress<T>(
       resources.defer(stdout.flush);
       resources.defer(stderr.flush);
       const result = await run({
-        sentinel: egress.remoteEnv.OPENAI_API_KEY!,
+        claimUrl: egress.claimUrl!,
         baseUrl: selection.baseUrl,
         model: selection.model,
         allowedHosts: selection.allowedHosts,
