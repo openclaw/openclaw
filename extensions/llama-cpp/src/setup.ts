@@ -281,7 +281,7 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     return { profiles: [] };
   }
   // Reclaim interrupted staging before free space constrains the recommendation.
-  await cleanupLlamaCppSetupDownloads(cacheDir);
+  await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
   let asset: LlamaServerAsset;
   let runtimeNote: string | undefined;

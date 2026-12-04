@@ -171,7 +171,10 @@ be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
 Before measuring free space, setup removes managed download and extraction
-leftovers that have not been modified for more than ten minutes. Recent files
+leftovers that have not been modified for more than ten minutes. In the model cache,
+this preflight checks only partials for built-in chat, embedding, and media artifacts.
+A custom download checks partials for its own destination when it starts; a shared
+cache is not swept by a generic filename suffix. Recent files
 are left alone so another active download can continue. Interrupted downloads
 restart from the beginning; they are not resumed. Cleanup failures produce a
 warning without stopping setup.

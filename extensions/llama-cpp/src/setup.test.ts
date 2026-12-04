@@ -28,7 +28,13 @@ it("reclaims stale model and runtime staging before measuring setup disk space",
   ctx.config.memory = localMemory();
   vi.stubEnv("OPENCLAW_STATE_DIR", tempRoot);
   const runtimeDir = path.join(tempRoot, "tools", "llama.cpp");
-  const staleModel = path.join(tempRoot, `hf_old_model.gguf.partial-${randomUUID()}`);
+  const staleModel = path.join(
+    tempRoot,
+    `${DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE}.partial-${randomUUID()}`,
+  );
+  const unrelated = path.join(tempRoot, `notes.txt.partial-${randomUUID()}`);
+  const customModel = path.join(tempRoot, `personal.gguf.partial-${randomUUID()}`);
+  ctx.config.memory = localMemory(customModel);
   const staleRuntime = path.join(runtimeDir, `.extract-${randomUUID()}`);
   const old = new Date(Date.now() - 11 * 60_000);
   try {
@@ -36,6 +42,15 @@ it("reclaims stale model and runtime staging before measuring setup disk space",
     await fs.writeFile(staleModel, "partial");
     await fs.utimes(staleModel, old, old);
     await fs.utimes(staleRuntime, old, old);
+    for (const file of [unrelated, customModel]) {
+      await fs.writeFile(file, "GGUFkeep");
+      await fs.utimes(file, old, old);
+    }
+    const cancelled = new Error("setup cancelled");
+    await expect(
+      runLlamaCppSetup({ ...ctx, embeddingOnly: true, signal: AbortSignal.abort(cancelled) }),
+    ).rejects.toBe(cancelled);
+    expect(await fs.readFile(staleModel, "utf8")).toBe("partial");
     const hardware = mocks.hardware.getMockImplementation()!;
     mocks.hardware.mockImplementationOnce(async (...args) => {
       await expect(fs.stat(staleModel)).rejects.toMatchObject({ code: "ENOENT" });
@@ -46,6 +61,9 @@ it("reclaims stale model and runtime staging before measuring setup disk space",
     const result = await runLlamaCppSetup({ ...ctx, embeddingOnly: true });
 
     expect(result.configPatch?.models?.providers?.["llama-cpp"]?.localService).toBeDefined();
+    for (const file of [unrelated, customModel]) {
+      expect(await fs.readFile(file, "utf8")).toBe("GGUFkeep");
+    }
   } finally {
     vi.unstubAllEnvs();
   }

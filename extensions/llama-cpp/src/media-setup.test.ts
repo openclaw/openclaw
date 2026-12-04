@@ -85,7 +85,10 @@ it("cleans interrupted media downloads before measuring the recommendation budge
   ctx.config.models = { providers: { "llama-cpp": managedProvider() } };
   const provider = ctx.config.models.providers!["llama-cpp"]!;
   provider.params = { ...provider.params, modelCacheDir: root };
-  const stale = path.join(root, `hf_old_projector.gguf.partial-${randomUUID()}`);
+  const stale = path.join(
+    root,
+    `${LLAMA_CPP_MEDIA_RECIPES[0].projector.fileName}.partial-${randomUUID()}`,
+  );
   await fs.writeFile(stale, "partial");
   const old = new Date(Date.now() - 11 * 60_000);
   await fs.utimes(stale, old, old);
