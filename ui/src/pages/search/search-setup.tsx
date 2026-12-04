@@ -160,9 +160,6 @@ export function SearchSetup(
                   gateway: props.gateway,
                   canInspect: props.canEdit(),
                   getPresentationLifetime: () => props.getPresentationLifetime(),
-                  get saveError() {
-                    return props.state().lastError;
-                  },
                   onCommit: props.commit,
                   onDiscard: () => props.context.runtimeConfig.discardFormValue(descriptor().path),
                 }}

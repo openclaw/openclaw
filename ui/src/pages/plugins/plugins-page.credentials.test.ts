@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createClient,
@@ -14,16 +14,13 @@ import { createPluginsPage } from "./plugins-page.ts";
 
 afterEach(resetPluginsPageTestState);
 
-it("reads the latest config error from a retained credential context after discard", async () => {
+it("settles a credential edit from its exact config write", async () => {
   const { client } = createClient(async () => createResult());
   const { gateway } = createGateway(client);
   const context = createContext(gateway);
-  context.runtimeConfig.state.lastError = "Config read unavailable";
-  context.runtimeConfig.discardFormValue = async () => {
-    await Promise.resolve();
-    context.runtimeConfig.state.lastError = "The last save could not be confirmed";
-    return false;
-  };
+  context.runtimeConfig.state.connected = true;
+  const write = Promise.withResolvers<boolean>();
+  vi.mocked(context.runtimeConfig.flushFormChanges).mockReturnValue(write.promise);
   let page!: ReturnType<typeof createPluginsPage>;
   const host = document.createElement("div");
   mountSolid(() => {
@@ -37,6 +34,7 @@ it("reads the latest config error from a retained credential context after disca
   });
   const path = ["plugins", "entries", "workboard", "config", "apiKey"];
   page.setState({
+    installedDetailTab: "configuration",
     detail: {
       pluginId: "workboard",
       inspection: createInspectResult({
@@ -55,7 +53,9 @@ it("reads the latest config error from a retained credential context after disca
     disabled: false,
     onPatch: page.settings.patch,
   })!;
-  expect(credential.context.saveError).toBe("Config read unavailable");
-  await expect(credential.context.onDiscard()).resolves.toBe(false);
-  expect(credential.context.saveError).toBe("The last save could not be confirmed");
+  const submitted = credential.context.onCommit(path, "synthetic-draft");
+  expect(context.runtimeConfig.patchForm).toHaveBeenCalledExactlyOnceWith(path, "synthetic-draft");
+  expect(context.runtimeConfig.flushFormChanges).toHaveBeenCalledOnce();
+  write.resolve(false);
+  await expect(submitted).resolves.toBe(false);
 });

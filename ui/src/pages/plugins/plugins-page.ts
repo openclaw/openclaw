@@ -190,10 +190,6 @@ export function createPluginsPage(options: {
         gateway,
         canInspect: hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
         getPresentationLifetime: () => credentialPresentation.lifetime,
-        // Awaited writes and discards can settle before the presentation catches up.
-        get saveError() {
-          return runtime.state.lastError;
-        },
         onDiscard: () => runtime.discardFormValue(field.path),
         onCommit: async (path, value) => {
           const previous = write;
