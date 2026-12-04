@@ -505,6 +505,14 @@ describe("buildAgentSystemPrompt", () => {
     });
     expectPromptText(prompt, ["## Skills", "<name>demo</name>", "read exact `<location>`"]);
   });
+
+  it("asks for every applicable skill, not only the most specific one", () => {
+    expectPromptText(
+      renderPrompt({ toolNames: ["read"], skillsPrompt: SKILLS }),
+      ["Read every skill that applies, the most general rules first; read none if irrelevant;"],
+      ["at most one", "most specific"],
+    );
+  });
   it("removes shipped heartbeat prompt quotes from workspace context without dropping user guidance", () => {
     const heartbeatPrompts = [
       "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.",
