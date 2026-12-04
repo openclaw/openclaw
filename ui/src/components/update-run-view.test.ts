@@ -391,3 +391,71 @@ it("preserves early failure phases and renders diagnostic markup as text", () =>
   expect(find("img")).toBeNull();
   expect(find('[data-step="build"]')).toMatchObject({ ariaLabel: "Building OpenClaw: Failed" });
 });
+it("projects an older succeeded update run as historical when the connected gateway serves a newer version", () => {
+  const attempt = run({
+    phase: "finished",
+    status: "succeeded",
+    after: { version: "2026.9.5", buildId: "build-old" },
+    verification: {
+      serviceRunning: true,
+      runningVersion: "2026.9.5",
+      runningBuildId: "build-old",
+    },
+    steps: [makeStep("staging"), makeStep("verifying")],
+  });
+  const view = projectUpdateRun(attempt, true, { version: "2026.11.3", buildId: "build-new" });
+  expect(view.report.headline).toBe(
+    "Historical update run (version was 2026.9.5) — Gateway is now serving 2026.11.3.",
+  );
+  expect(view.report.markdown).not.toContain("OpenClaw updated to 2026.9.5");
+});
+
+it("preserves standalone repair reports even when the connected gateway serves a newer version", () => {
+  const attempt = run({
+    phase: "finished",
+    status: "succeeded",
+    after: { version: "2026.9.5", buildId: "build-old" },
+    verification: {
+      serviceRunning: true,
+      runningVersion: "2026.9.5",
+      runningBuildId: "build-old",
+    },
+    steps: [
+      makeStep("repairing", "completed"),
+      makeStep("finalize:repaired-run", "completed", "previous failed update 2026.9.4"),
+    ],
+  });
+  const view = projectUpdateRun(attempt, true, { version: "2026.11.3", buildId: "build-new" });
+  expect(view.report.headline).toContain("OpenClaw repair completed for 2026.9.5");
+  expect(view.report.lines).toContain("Repaired update: previous failed update 2026.9.4");
+  expect(view.report.headline).not.toContain("Historical update run");
+});
+
+it("preserves unresolved plugin failures, warnings, and owed work when labeling a succeeded run as historical", () => {
+  const nextAction = "openclaw plugins install example-plugin";
+  const attempt = run({
+    phase: "finished",
+    status: "succeeded",
+    after: { version: "2026.9.5", buildId: "build-old" },
+    origin: { nextAction },
+    verification: {
+      serviceRunning: true,
+      runningVersion: "2026.9.5",
+      runningBuildId: "build-old",
+    },
+    steps: [
+      makeStep("staging", "completed"),
+      makeStep("plugin updates", "failed", "Plugin download failed."),
+      makeStep("warning:plugin-check:1", "completed", "Plugin check warned."),
+      makeStep("finalize:owed:plugin-convergence", "skipped", "Re-run plugin convergence."),
+    ],
+  });
+  const view = projectUpdateRun(attempt, true, { version: "2026.11.3", buildId: "build-new" });
+  expect(view.report.headline).toBe(
+    "Historical update run (version was 2026.9.5) — Gateway is now serving 2026.11.3.",
+  );
+  expect(view.report.lines.some((line) => line.includes("Failed step: plugin updates."))).toBe(true);
+  expect(view.report.lines).toContain(`Next: ${nextAction}`);
+  expect(view.report.lines.some((line) => line.includes("Plugin check warned."))).toBe(true);
+  expect(view.report.lines.some((line) => line.includes("Re-run plugin convergence."))).toBe(true);
+});

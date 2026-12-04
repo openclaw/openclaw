@@ -3,6 +3,7 @@ import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update
 import { formatDurationPrecise } from "../../../src/infra/format-time/format-duration.ts";
 import {
   projectUpdateRunHistory,
+  projectHistoricalSucceededUpdateRun,
   type UpdateRunServingIdentity,
 } from "../../../src/infra/update-run-history-projection.ts";
 import { renderUpdateRunSummary } from "../../../src/infra/update-run-notice.ts";
@@ -74,23 +75,30 @@ export function projectUpdateRun(
   );
   const repairRun = isUpdateRepairRun(run);
   const managedByOcm = run.target.installationMethod === "ocm";
-  const historical = connected ? projectUpdateRunHistory(run, serving) : null;
+  const historicalFailure = connected ? projectUpdateRunHistory(run, serving) : null;
+  const historicalSuccess =
+    connected && !repairRun ? projectHistoricalSucceededUpdateRun(run, serving) : null;
+  const historical = historicalFailure ?? historicalSuccess;
   const targetNote =
-    historical && serving && isServingUpdateTarget(run, serving)
+    historicalFailure && serving && isServingUpdateTarget(run, serving)
       ? t("updates.run.servingTarget")
       : null;
-  const summary = historical
+  const renderedSummary = renderUpdateRunSummary(run);
+  const [, ...renderedSummaryLines] = renderedSummary.split("\n");
+  const summary = historicalFailure
     ? targetNote
-      ? `${historical}\n\n${targetNote}`
-      : historical
-    : renderUpdateRunSummary(run);
+      ? `${historicalFailure}\n\n${targetNote}`
+      : historicalFailure
+    : historicalSuccess
+      ? [historicalSuccess, ...renderedSummaryLines].join("\n")
+      : renderedSummary;
   const [headline = summary, ...summaryLines] = summary.split("\n");
   const report = {
     headline,
     lines: [
       ...summaryLines.filter(Boolean),
-      ...(historical ? [] : updateRunWarningMessages(visibleSteps)),
-      ...(historical ? [] : listUpdateOwedSteps(run).map(formatUpdateOwedStep)),
+      ...(historicalFailure ? [] : updateRunWarningMessages(visibleSteps)),
+      ...(historicalFailure ? [] : listUpdateOwedSteps(run).map(formatUpdateOwedStep)),
       ...(run.downtimeMs == null
         ? []
         : [`Gateway downtime: ${formatDurationPrecise(run.downtimeMs)}.`]),
