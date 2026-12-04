@@ -34,6 +34,7 @@ describe("WhatsApp text runtime", () => {
     ["use **`=-A!B1`** now", "use ```=-A!B1``` now"],
     ["use *`x`* and ~~`y`~~", "use ```x``` and ```y```"],
     ["**a `x` b**", "*a ```x``` b*"],
+    ["> **`x`**", "> ```x```"],
     ["  indented", "  indented"],
     [
       "\\*literal\\* \\_name\\_ \\~gone\\~ \\`code\\`",

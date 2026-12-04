@@ -28,6 +28,8 @@ describe("formatGoogleChatText", () => {
     ["use **`=-A!B1`** now", "use `=-A!B1` now"],
     ["use *`x`* now", "use `x` now"],
     ["**a `x` b**", "*a `x` b*"],
+    ["> `x`", "> `x`"],
+    ["> **`x`**", "> `x`"],
   ])("keeps emphasis markers out of code: %j", (input, expected) => {
     expect(formatGoogleChatText(input)).toBe(expected);
   });

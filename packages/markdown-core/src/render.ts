@@ -244,9 +244,10 @@ export function renderMarkdownWithMarkers(
     if (!marker) {
       continue;
     }
-    if (!marker.suppressNestedFormatting) {
+    if (!marker.suppressNestedFormatting && !STRUCTURAL_STYLES.has(span.style)) {
       // A style that covers the same text as a literal span, as in **`code`**,
-      // would otherwise open inside it and show its markers as text.
+      // would otherwise open inside it and show its markers as text. Structural
+      // spans, such as a blockquote around code-only text, keep their markers.
       const literal =
         literalStyleRanges[firstOverlappingRangeIndex(literalStyleRanges, span.start)];
       if (literal && literal.start <= span.start && span.end <= literal.end) {
