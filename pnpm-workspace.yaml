@@ -15,8 +15,8 @@ minimumReleaseAgeExclude:
   - "@openai/codex-*"
   # Reviewed libterminal 0.3.11 release; remove after 2026-11-08T02:20:47.166Z.
   - "@openclaw/libterminal@0.3.11"
-  # Reviewed tokenjuice 0.11.2 release; remove after 2026-11-25T22:21:57.586Z.
-  - "tokenjuice@0.11.2"
+  # Reviewed tokenjuice 0.11.3 release; remove after 2026-12-09T09:25:03.409Z.
+  - "tokenjuice@0.11.3"
   # Reviewed uirouter 0.1.3 release; remove after 2026-12-02T06:20:29.322Z.
   - "@openclaw/uirouter@0.1.3"
   # Reviewed agentprofiles 0.2.0 release; remove after 2026-12-09T23:41:34.921Z.

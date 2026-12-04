@@ -2575,8 +2575,8 @@ importers:
   extensions/tokenjuice:
     dependencies:
       tokenjuice:
-        specifier: 0.11.2
-        version: 0.11.2
+        specifier: 0.11.3
+        version: 0.11.3
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
@@ -10643,8 +10643,8 @@ packages:
     resolution: {integrity: sha512-dRXchy+C0IgK8WPC6xvCHFRIWYUbqqdEIKPaKo/AcTUNzwLTK6AH7RjdLWsEZcAN/TBdtfUw3PYEgPr5VPr6ww==}
     engines: {node: '>=14.16'}
 
-  tokenjuice@0.11.2:
-    resolution: {integrity: sha512-G4q24PkE1bbSJ3wldqx+k1XygXm0P7kiTcESgby5Fd9rrcMoz3Tn++tocnGXww3pQjUAklUYeyCcH3gnIMo8VA==}
+  tokenjuice@0.11.3:
+    resolution: {integrity: sha512-oOZDbWo692C1Gu8YDIas4XKPomrMw/ygz7rhzBnf9eHOLAWMci9/aaKCA4wpsZ0bHSXGUCbu2V3BH+TcR8CttQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -19042,7 +19042,7 @@ snapshots:
       '@tokenizer/token': 0.3.0
       ieee754: 1.2.1
 
-  tokenjuice@0.11.2: {}
+  tokenjuice@0.11.3: {}
 
   totalist@3.0.1: {}
 
