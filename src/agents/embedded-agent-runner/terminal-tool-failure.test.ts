@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatUnknownToolIdError } from "../tool-search-recovery.js";
 import { resolveEmbeddedRunTerminalToolFailure } from "./terminal-tool-failure.js";
 
 function resolve(error: string, toolName = "exec", errorCode?: string) {
@@ -91,18 +92,20 @@ describe("resolveEmbeddedRunTerminalToolFailure", () => {
       toolsAllow,
     });
 
-  it("names a Tool Search miss of a tool the run's allowlist still lists", () => {
-    expect(
-      dispatch(dispatchMiss("mcp:granola:granola__list_meetings"), [
-        "read",
-        "granola__list_meetings",
-      ]),
-    ).toEqual({
+  it.each([
+    ["catalog id", "mcp:granola:granola__list_meetings"],
+    ["bare name", "granola__list_meetings"],
+  ])("names a Tool Search miss by %s of a tool the run's allowlist still lists", (_form, id) => {
+    const expected = {
       source: "tool",
       toolName: "dispatch_action",
       code: "UNKNOWN_TOOL_ID",
       configuredToolName: "granola__list_meetings",
-    });
+    };
+    const allowlist = ["read", "granola__list_meetings"];
+    // The Tool Search runtime's own formatter, with and without suggestions.
+    expect(dispatch(formatUnknownToolIdError(id, []), allowlist)).toEqual(expected);
+    expect(dispatch(dispatchMiss(id), allowlist)).toEqual(expected);
   });
 
   it("keeps a Tool Search miss generic when the name is only model text", () => {
@@ -114,5 +117,7 @@ describe("resolveEmbeddedRunTerminalToolFailure", () => {
         "granola__list_meetings",
       ]),
     ).toBeUndefined();
+    // A bare core tool name is not an MCP tool.
+    expect(dispatch(formatUnknownToolIdError("browser", []), ["browser"])).toBeUndefined();
   });
 });

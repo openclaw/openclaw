@@ -15,10 +15,10 @@ import type { EmbeddedRunTerminalToolFailure } from "./result.types.js";
 // gated tool-search surface. Match the exact formatter line on the first line.
 const SAFE_MCP_CATALOG_MISS =
   /^(?:Error: )?Unknown tool id: MCP\.[A-Za-z0-9][A-Za-z0-9._-]*\. (?:Did you mean: [^\r\n]+\? )?Use (?:openclaw\.tools\.search to find a tool, openclaw\.tools\.describe to inspect it, then openclaw\.tools\.call|tools\.search to find a tool, tools\.describe to inspect it, then tools\.call) with the exact id or name\.$/;
-// Tool Search dispatch names a catalog id `mcp:<server>:<tool>`. The id is model text, so
-// only a tool name the run's own allowlist also names is persisted.
+// Tool Search dispatch takes a catalog id `mcp:<server>:<tool>` or the bare `<server>__<tool>`
+// name. Either is model text, so only a name the run's own allowlist also lists is persisted.
 const SAFE_DISPATCH_MCP_CATALOG_MISS =
-  /^(?:Error: )?Unknown tool id: mcp:[A-Za-z0-9][A-Za-z0-9._-]*:([A-Za-z0-9][A-Za-z0-9._-]*)\. (?:Did you mean: [^\r\n]+\? )?Use tool_search to find a tool, then dispatch_action with the exact id or name\.$/;
+  /^(?:Error: )?Unknown tool id: (?:mcp:[A-Za-z0-9][A-Za-z0-9._-]*:([A-Za-z0-9][A-Za-z0-9._-]*)|([A-Za-z0-9][A-Za-z0-9._-]*__[A-Za-z0-9._-]+))\. (?:Did you mean: [^\r\n]+\? )?Use tool_search to find a tool, then dispatch_action with the exact id or name\.$/;
 const CONFIGURED_TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CODE_MODE_MCP_CATALOG_MISS_MESSAGE = "Code Mode could not resolve a configured MCP tool.";
 
@@ -68,7 +68,8 @@ export function resolveEmbeddedRunTerminalToolFailure(params: {
     return undefined;
   }
   if (normalizedToolName === TOOL_CALL_RAW_TOOL_NAME) {
-    const missing = SAFE_DISPATCH_MCP_CATALOG_MISS.exec(failureFirstLine)?.[1];
+    const match = SAFE_DISPATCH_MCP_CATALOG_MISS.exec(failureFirstLine);
+    const missing = match?.[1] ?? match?.[2];
     return missing && params.toolsAllow?.includes(missing)
       ? {
           source: "tool",
