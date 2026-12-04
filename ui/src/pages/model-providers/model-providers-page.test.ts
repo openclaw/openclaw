@@ -30,6 +30,21 @@ import {
   expandProvider,
 } from "./model-providers-page.test-support.tsx";
 
+function createProviderAddHarness() {
+  const harness = createHarness("main");
+  const original = harness.request.getMockImplementation()!;
+  harness.request.mockImplementation(async (method) => {
+    if (method === "config.get") {
+      return { config: { agents: { defaults: { model: "openai/existing" } } }, hash: "existing" };
+    }
+    if (method === "models.authSetApiKey") {
+      return { provider: "anthropic", profileId: "anthropic:manual" };
+    }
+    return original(method);
+  });
+  return harness;
+}
+
 afterEach(() => {
   document.body.replaceChildren();
   vi.useRealTimers();
@@ -490,10 +505,7 @@ describe("ModelProvidersPage agent scope", () => {
       if (method === "models.authSetApiKey") {
         return { provider: "openai", profileId: "openai:key" };
       }
-      if (method === "models.probe") {
-        if (params?.profileId !== "openai:key") {
-          return { provider: "openai", status: "ok", results: [] };
-        }
+      if (method === "models.probe" && params?.profileId === "openai:key") {
         return { provider: "openai", status, error: "Provider diagnostic.", results: [] };
       }
       return originalRequest(method);
@@ -572,7 +584,7 @@ describe("ModelProvidersPage agent scope", () => {
   });
 
   it("keeps committed provider-add feedback visible when its refresh fails", async () => {
-    const { context, runtimeConfig, request } = createHarness("main");
+    const { context, runtimeConfig, request } = createProviderAddHarness();
     const page = appendPage(context);
     await waitForProviders(page);
     const originalRequest = request.getMockImplementation()!;
@@ -608,7 +620,7 @@ describe("ModelProvidersPage agent scope", () => {
     ["the added provider fails", "unavailable", "Couldn’t load more models. Try again."],
     ["the catalog request fails", "request-failed", "Catalog request failed."],
   ] as const)("provider-add feedback warns only when %s", async (_case, ownStatus, warning) => {
-    const { context, runtimeConfig, request } = createHarness("main");
+    const { context, runtimeConfig, request } = createProviderAddHarness();
     const originalRequest = request.getMockImplementation()!;
     request.mockImplementation(async (method) => {
       if (method === "models.list") {
