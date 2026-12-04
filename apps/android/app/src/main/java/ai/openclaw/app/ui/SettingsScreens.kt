@@ -1160,7 +1160,7 @@ private fun NotificationDestinationPanel(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       Box(modifier = Modifier.weight(1f)) {
         ClawSecondaryButton(
-          text = nativeString("Choose Conversation"),
+          text = nativeString("Choose Thread"),
           onClick = { expanded = true },
           modifier = Modifier.fillMaxWidth(),
           enabled = sessions.isNotEmpty(),
@@ -1178,7 +1178,7 @@ private fun NotificationDestinationPanel(
         )
       }
       if (selectedKey != null) {
-        ClawSecondaryButton(text = nativeString("Clear"), onClick = { onSelectedKeyChange(null) }, modifier = Modifier.weight(1f))
+        ClawSecondaryButton(text = nativeString("Use Main Thread"), onClick = { onSelectedKeyChange(null) }, modifier = Modifier.weight(1f))
       }
     }
   }

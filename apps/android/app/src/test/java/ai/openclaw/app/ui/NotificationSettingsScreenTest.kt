@@ -200,11 +200,11 @@ class NotificationSettingsScreenTest {
     prefs.gatewayRegistry.setActive(gateway.stableId)
     showNotificationSettings()
 
-    composeRule.onNodeWithText("Choose Conversation").performScrollTo().performClick()
+    composeRule.onNodeWithText("Choose Thread").performScrollTo().performClick()
     composeRule.onNodeWithText("Android QA").performClick()
     composeRule.runOnIdle { assertEquals("discord:android", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
 
-    composeRule.onNodeWithText("Clear").performScrollTo().performClick()
+    composeRule.onNodeWithText("Use Main Thread").performScrollTo().performClick()
     composeRule.runOnIdle { assertNull(prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
   }
 
