@@ -882,7 +882,9 @@ test.each([false, true])(
     harness.emitGatewayState({ state: "down" });
     await harness.advanceTime(450);
     harness.setMessage("Next question");
-    if (earlyFinal) harness.event("reply", "final");
+    if (earlyFinal) {
+      harness.event("reply", "final");
+    }
     harness.setGatewayUp();
     await harness.drain();
     expectState(harness, {
