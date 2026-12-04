@@ -500,6 +500,10 @@ adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
 
+If the connection drops before Quick Chat confirms your send, it keeps your
+draft. If the queued message was canceled in another window, press Send after
+reconnecting to send it again without editing it. Reconnecting alone does not resend it.
+
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
 nothing to stop. It does not start a new reply. If the acknowledgment is lost

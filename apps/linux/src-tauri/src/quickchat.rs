@@ -135,7 +135,7 @@ impl QuickChatState {
         scope: &str,
         main_key: &str,
         gateway_generation: GatewayGeneration,
-    ) -> Result<QuickChatRetryIdentity, String> {
+    ) -> Result<(QuickChatRetryIdentity, bool), String> {
         let mut retry = self
             .retry_identity
             .lock()
@@ -148,7 +148,7 @@ impl QuickChatState {
                 && current.main_key == main_key
             {
                 current.attempt = Uuid::new_v4();
-                return Ok(current.clone());
+                return Ok((current.clone(), true));
             }
         }
         let identity = QuickChatRetryIdentity {
@@ -163,7 +163,7 @@ impl QuickChatState {
             session_id: None,
         };
         *retry = Some(identity.clone());
-        Ok(identity)
+        Ok((identity, false))
     }
 
     fn clear_send_retry(&self, identity: &QuickChatRetryIdentity) {
@@ -247,7 +247,7 @@ impl QuickChatState {
                     "Stop not sent. The conversation changed. Open the original chat in OpenClaw to stop the reply.".into(),
                 );
             }
-            let identity = gateway.with_generation(generation, || {
+            let (mut identity, replay) = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
                     agent,
@@ -256,15 +256,32 @@ impl QuickChatState {
                     generation,
                 )
             })?;
-            let result = gateway
-                .chat_send(
-                    message,
-                    target,
-                    &identity.idempotency_key,
-                    expected_reply.and_then(|reply| reply.retry_run_id),
-                    identity.gateway_generation,
-                )
-                .await?;
+            let retry_run_id = expected_reply.and_then(|reply| reply.retry_run_id);
+            let retry_cancelled = replay && !message.eq_ignore_ascii_case("/stop");
+            let send = async |key: &str| {
+                gateway
+                    .chat_send(
+                        message.clone(),
+                        target.clone(),
+                        key,
+                        retry_run_id.clone(),
+                        generation,
+                    )
+                    .await
+            };
+            let result = match send(&identity.idempotency_key).await {
+                Err(error) if retry_cancelled && error.cancelled_chat_input => {
+                    // If the next ACK is lost, later retries must use the replacement key.
+                    identity.idempotency_key = gateway.with_generation(generation, || {
+                        self.update_retry(&identity, |current| {
+                            current.idempotency_key = Uuid::new_v4().to_string();
+                            Ok(current.idempotency_key.clone())
+                        })
+                    })?;
+                    send(&identity.idempotency_key).await?
+                }
+                result => result?,
+            };
             gateway.with_generation(generation, || {
                 if result.completed_run() {
                     self.update_retry(&identity, |current| {
@@ -1621,14 +1638,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconnect_without_reconfiguration_retains_the_failed_draft_key() {
+    async fn retry_after_reconnect_replaces_only_the_confirmed_cancelled_send() {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
         let owner = fixture.client.generation();
         let first = start_send(&state, &fixture, "same draft");
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
-        let key = request["params"]["idempotencyKey"].clone();
+        let original = request["params"].clone();
         drop(reply); // Close the real fixture transport without acknowledging this send.
         assert!(first.await.unwrap().is_err());
         fixture.reconnect().await;
@@ -1636,13 +1653,64 @@ mod tests {
         let retry = start_send(&state, &fixture, "same draft");
         answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
-        assert_eq!(request["params"]["idempotencyKey"], key);
+        assert_eq!(request["params"], original);
+        reply
+            .send(Err(json!({
+                "code": "INVALID_REQUEST", "message": "Rejected",
+                "details": {"reason": "chat-input-cancelled"},
+            })))
+            .unwrap();
+        let (request, reply) = fixture.request("chat.send").await;
+        let replacement = request["params"].clone();
+        let key = &replacement["idempotencyKey"];
+        assert_ne!(key, &original["idempotencyKey"]);
+        let mut expected = original;
+        expected["idempotencyKey"] = key.clone();
+        assert_eq!(replacement, expected);
+        drop(reply); // Losing this ACK must not create a third identity.
+        assert!(retry.await.unwrap().is_err());
+        fixture.reconnect().await;
+        let retry = start_send(&state, &fixture, "same draft");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"], replacement);
         reply
             .send(Ok(json!({"runId": key, "status": "in_flight"})))
             .unwrap();
         assert!(retry.await.unwrap().is_ok());
         fixture.no_request().await;
-        assert_eq!(fixture.chat_frames().len(), 2);
+        assert_eq!(fixture.chat_frames().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn first_sends_other_rejections_and_stop_retries_do_not_send_again() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        for (index, (draft, code, reason)) in [
+            ("draft", "INVALID_REQUEST", "chat-input-cancelled"),
+            ("draft", "UNAVAILABLE", "chat-input-cancelled"),
+            ("draft", "INVALID_REQUEST", "other"),
+            ("/STOP", "INVALID_REQUEST", "chat-input-cancelled"),
+            ("/STOP", "INVALID_REQUEST", "chat-input-cancelled"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let send = start_send(&state, &fixture, draft);
+            if index == 0 {
+                answer_catalog(&mut fixture).await;
+            }
+            let (_, reply) = fixture.request("chat.send").await;
+            reply
+                .send(Err(
+                    json!({"code": code, "message": "Cancelled", "details": {"reason": reason}}),
+                ))
+                .unwrap();
+            tokio::select! {
+                result = send => assert_eq!(result.unwrap().unwrap_err(), "Cancelled"),
+                _ = fixture.request("chat.send") => panic!("unexpected resend for {draft}: {code} / {reason}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -1863,7 +1931,9 @@ mod tests {
             .contains("newer Quick Chat request"));
         let (request, reply) = fixture.request("chat.send").await;
         let newer_key = request["params"]["idempotencyKey"].clone();
-        reply.send(Err("second ACK unavailable".into())).unwrap();
+        reply
+            .send(Err(json!({"message": "second ACK unavailable"})))
+            .unwrap();
         assert!(newer.await.unwrap().is_err());
         let retry = start_send(&state, &fixture, "newer draft");
         let (request, reply) = fixture.request("chat.send").await;
@@ -1923,7 +1993,9 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        reply.send(Err("ACK unavailable".to_string())).unwrap();
+        reply
+            .send(Err(json!({"message": "ACK unavailable"})))
+            .unwrap();
         assert!(first.await.unwrap().is_err());
 
         let retry = start_send(&state, &fixture, "hello");
@@ -1978,7 +2050,7 @@ mod tests {
         let retry = start_send(&state, &fixture, "hello");
         let (_, reply) = fixture.request("chat.history").await;
         reply
-            .send(Err("unknown method chat.history".to_string()))
+            .send(Err(json!({"message": "unknown method chat.history"})))
             .unwrap();
         assert!(retry
             .await
@@ -2225,7 +2297,9 @@ mod tests {
                     .unwrap()
                     .to_string();
                 assert_ne!(new_key, key);
-                reply.send(Err("B ACK unavailable".into())).unwrap();
+                reply
+                    .send(Err(json!({"message": "B ACK unavailable"})))
+                    .unwrap();
                 assert!(retry.await.unwrap().is_err());
                 let retry = start_send_to(&state, &fixture, "hello", displayed);
                 let (request, reply) = fixture.request("chat.send").await;
@@ -2776,13 +2850,13 @@ mod tests {
         let state = QuickChatState::new(true);
         let agent = test_agent("main", true);
         let generation = GatewayClient::new().generation();
-        let first = state
+        let (first, _) = state
             .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("first key");
-        let retry = state
+        let (retry, _) = state
             .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("retry key");
-        let edited = state
+        let (edited, _) = state
             .begin_send(
                 "hello again",
                 agent.clone(),
@@ -2801,6 +2875,7 @@ mod tests {
             state
                 .begin_send("hello again", agent, "per-sender", "main", generation)
                 .expect("post-ack key")
+                .0
                 .idempotency_key,
             edited.idempotency_key
         );
