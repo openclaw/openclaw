@@ -102,6 +102,32 @@ describe("promptCustomApiConfig", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    ["mistral-small-3.2-24b-instruct-2506", true, ["text", "image"]],
+    ["meta-llama/Llama-4-Scout-17B-16E-Instruct", true, ["text", "image"]],
+    ["microsoft/Phi-4-multimodal-instruct", true, ["text", "image"]],
+    ["meta-llama/Llama-3.3-70B-Instruct-Turbo", false, ["text"]],
+    ["Qwen/Qwen2.5-VL-7B-Instruct", false, ["text", "image"]],
+  ] as const)("confirms image input only when needed for %s", async (modelId, asks, input) => {
+    const prompter = createTestPrompter({
+      text: ["http://localhost:11434/v1", "fixture-key", modelId, "custom", ""],
+      confirm: [true],
+    });
+
+    const result = await runPromptCustomApi(prompter, { verification: "deferred" });
+
+    if (asks) {
+      expect(prompter.confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Does this model support image input?" }),
+      );
+    } else {
+      expect(prompter.confirm).not.toHaveBeenCalled();
+    }
+    expect(result.config.models?.providers?.custom?.models).toEqual([
+      expect.objectContaining({ id: modelId, input }),
+    ]);
+  });
+
   it("validates HTTP endpoints before asking for credentials", async () => {
     const prompter = createTestPrompter({
       text: [],

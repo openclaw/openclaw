@@ -24,14 +24,16 @@ import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
 } from "../../../config/validation.js";
-import { preparePluginDoctorContractModules } from "../../../plugins/doctor-contract-preparation.js";
-import { withDeferredPluginDoctorMigrations } from "../../../plugins/doctor-contract-registry.js";
+import {
+  readPluginDoctorContracts,
+  withDeferredPluginDoctorMigrations,
+} from "../../../plugins/doctor-contract-registry.js";
 import { dedupeByKey } from "../../../shared/dedupe-by-key.js";
 import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
 import { tryProjectRetiredHeartbeatConfig } from "../../doctor-heartbeat-legacy.js";
 import {
   prepareDoctorConfigReferenceSource,
-  restoreDoctorConfigEnvRefs,
+  restoreDoctorConfigReferences,
 } from "./config-flow-steps.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
@@ -107,15 +109,14 @@ async function planConfigRepair(
         )
       : run();
   const migrationSource = additionalMigration?.config ?? snapshot.sourceConfig;
-  if (pluginContracts) {
-    await withPluginContracts(() =>
-      preparePluginDoctorContractModules({
+  const contracts = pluginContracts
+    ? await readPluginDoctorContracts({
         config: migrationSource,
         env,
-        surfaces: ["configRepair"],
-      }),
-    );
-  }
+        surface: "configRepair",
+        deferredPluginMigrations,
+      })
+    : undefined;
   const migration = withPluginContracts(() =>
     applyLegacyDoctorMigrations(migrationSource, {
       sourceConfigBeforeMigrations: snapshot.sourceConfigBeforeMigrations,
@@ -124,7 +125,7 @@ async function planConfigRepair(
         resolvedRaw: snapshot.sourceConfig,
         preserveImplicitPrimary,
       },
-      pluginContracts,
+      ...(contracts ? { pluginCompatibility: contracts } : { pluginContracts: false as const }),
     }),
   );
   const migrated = preserveDeferredPluginMigrationConfig({
@@ -158,8 +159,12 @@ async function planConfigRepair(
   // reference again would make successful repairs look like unexpected config drift.
   // Core-only selection must not resolve plugin migration contracts before state admission.
   const { writeConfig, validation } = await withPluginContracts(async () => {
-    const authoredConfig = pluginContracts
-      ? restoreDoctorConfigEnvRefs(config, prepareDoctorConfigReferenceSource(snapshot))
+    const authoredConfig = contracts
+      ? restoreDoctorConfigReferences(
+          contracts,
+          config,
+          prepareDoctorConfigReferenceSource(snapshot),
+        )
       : config;
     const validationConfig = omitDeferredPluginMigrationConfig(config, deferredPluginMigrations);
     const validated = pluginContracts
@@ -170,9 +175,11 @@ async function planConfigRepair(
           },
         )
       : { ...validateConfigObjectRaw(validationConfig), warnings: snapshot.warnings };
-    const issues = (pluginContracts ? findDoctorLegacyConfigIssues : findLegacyConfigIssues)(
-      validationConfig,
-      validationConfig,
+    const issues = (
+      await (pluginContracts ? findDoctorLegacyConfigIssues : findLegacyConfigIssues)(
+        validationConfig,
+        validationConfig,
+      )
     ).filter(
       (issue) =>
         !issue.reviewOnly &&
