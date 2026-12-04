@@ -60,7 +60,8 @@ export function resolveCustomModelImageInputInference(
     /\bclaude-(?:3|4|sonnet|opus|haiku)\b/.test(normalized) ||
     /\bgemini\b/.test(normalized) ||
     /\b(?:qwen[\w.-]*-?vl|qwen-vl)\b/.test(normalized) ||
-    /\b(?:vision|llava|pixtral|internvl|mllama|minicpm-v|glm-4v)\b/.test(normalized) ||
+    /\b(?:vision|llava|pixtral|mllama|minicpm-v)\b/.test(normalized) ||
+    /\b(?:internvl(?:\d+(?:_\d+)?)?|glm-4(?:\.\d+)?v)\b/.test(normalized) ||
     /(?:^|[-_/])vl(?:[-_/]|$)/.test(normalized);
   const knownModel =
     matchesKnownVision ||

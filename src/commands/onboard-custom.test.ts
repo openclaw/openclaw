@@ -194,6 +194,18 @@ describe("promptCustomApiConfig", () => {
     expect(config).toEqual({});
   });
 
+  it.each(["OpenGVLab/InternVL3-8B", "OpenGVLab/InternVL2_5-8B", "zai-org/GLM-4.6V-Flash"])(
+    "enables image input for %s without confirmation",
+    async (modelId) => {
+      const prompter = createTestPrompter({
+        text: ["http://localhost:1234/v1", "", modelId, "custom", ""],
+      });
+      const { config } = await runPromptCustomApi(prompter, { verification: "deferred" });
+      expect(prompter.confirm).not.toHaveBeenCalled();
+      expect(config.models?.providers?.custom?.models[0]?.input).toEqual(["text", "image"]);
+    },
+  );
+
   it("selects an advertised model during deferred custom setup", async () => {
     mockDiscoveredModels(["local-small", "local-large"]);
     const prompter = createTestPrompter({
