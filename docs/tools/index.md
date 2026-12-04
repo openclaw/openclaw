@@ -215,8 +215,10 @@ automation `toolsAllow` lists.
 
 Every tool result has a size limit before the model sees it. This applies to core
 tools, MCP tools, and plugin tools, and also to errors the tool never produced
-(invalid arguments, a blocked call) and to text that a result hook adds or
-replaces. The limit depends on the model's context
+(invalid arguments, a blocked call), to text that a result hook adds or
+replaces (including `tool_result_persist` and `before_message_write`, which
+change the saved transcript), and to the result OpenClaw records for a call
+that got none. The limit depends on the model's context
 window: 16,000 characters below 100,000 tokens, 32,000 from 100,000 tokens, and
 64,000 from 200,000 tokens. It is never more than 30% of the window.
 
