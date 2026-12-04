@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import {
+  registerAgentRunContext,
+  resetAgentRunRegistryForTest,
+} from "../../../infra/agent-run-registry.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -107,6 +111,23 @@ describe("noticeStalledSubagentRuns", () => {
     expect(mocks.deliver).toHaveBeenCalledTimes(2);
     expect(mocks.deliver.mock.calls[1]?.[0].text).toContain(
       "A subagent run may be stalled. Nothing was stopped.\n- active (run active): no session activity for 15m",
+    );
+  });
+
+  it("treats a started child that waits for capacity again by its session activity", async () => {
+    mocks.waitingForCapacity.add("requeued");
+    registerAgentRunContext("requeued", { lifecycleStartedAt: now - 30 * MINUTE });
+    onTestFinished(() => resetAgentRunRegistryForTest());
+    mocks.updatedAt.set("agent:main:subagent:requeued", now - MINUTE);
+    const runs = [run("requeued")];
+
+    await tick(runs);
+    expect(mocks.deliver).not.toHaveBeenCalled();
+
+    mocks.updatedAt.set("agent:main:subagent:requeued", now - 15 * MINUTE);
+    await tick(runs);
+    expect(mocks.deliver.mock.calls[0]?.[0].text).toContain(
+      "- requeued (run requeued): no session activity for 15m, running 30m.",
     );
   });
 

@@ -1,4 +1,5 @@
 import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-wait.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { loadSubagentAnnounceModule } from "./subagent-registry-deps.js";
@@ -17,6 +18,14 @@ const noticed = new WeakSet<object>();
 function describeRun(entry: SubagentRunRecord): string {
   const name = (entry.label || entry.taskName || entry.task).replace(/\s+/g, " ").trim();
   return `${name.length > 140 ? `${name.slice(0, 139)}…` : name} (run ${entry.runId})`;
+}
+
+/** Waiting for its first admission; a started run that re-queues for capacity is not "queued". */
+function isQueuedNotStarted(entry: SubagentRunRecord): boolean {
+  return (
+    isAgentRunWaitingForCapacity(entry.runId) &&
+    getAgentRunContext(entry.runId)?.lifecycleStartedAt === undefined
+  );
 }
 
 /**
@@ -43,7 +52,7 @@ export async function noticeStalledSubagentRuns(params: {
     ) {
       continue;
     }
-    const due = isAgentRunWaitingForCapacity(entry.runId)
+    const due = isQueuedNotStarted(entry)
       ? now - entry.createdAt >= QUEUED_NOTICE_MS
       : now - (entry.execution.startedAt ?? entry.createdAt) >= QUIET_NOTICE_MS;
     if (!due) {
@@ -79,7 +88,7 @@ export async function noticeStalledSubagentRuns(params: {
           const lines: string[] = [];
           const stalled: SubagentRunRecord[] = [];
           for (const entry of batch) {
-            if (isAgentRunWaitingForCapacity(entry.runId)) {
+            if (isQueuedNotStarted(entry)) {
               lines.push(
                 `- ${describeRun(entry)}: queued and not started for ${formatDurationCompact(now - entry.createdAt)}.`,
               );
