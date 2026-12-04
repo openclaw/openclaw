@@ -277,17 +277,18 @@ async function recoverContextPressure(
   }
 
   input.assertRecoveryActive();
+  const reportedWindow = extractObservedOverflowContextWindow(contextOverflowError.text);
   const statedContextWindow =
-    extractObservedOverflowContextWindow(contextOverflowError.text) ??
+    reportedWindow ??
     (input.requestModel && readRecordedModelServingContextLimit(input.requestModel)
       ? readModelServingContextWindow(input.requestModel)
       : undefined);
   const contextTokenBudget = Math.min(input.contextTokenBudget, statedContextWindow ?? Infinity);
   if (statedContextWindow !== undefined && statedContextWindow < input.contextTokenBudget) {
     const model = input.requestModel;
-    if (model?.baseUrl) {
+    if (reportedWindow !== undefined && model?.baseUrl) {
       recordLiveServingContextLimit(
-        { id: model.id, api: model.api, baseUrl: model.baseUrl, tokens: statedContextWindow },
+        { id: model.id, api: model.api, baseUrl: model.baseUrl, tokens: reportedWindow },
         model.provider,
       );
     }

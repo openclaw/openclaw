@@ -16,6 +16,8 @@ export type ModelServingContextLimit = {
 export type ProviderServingContextLimits = ReadonlyMap<string, readonly ModelServingContextLimit[]>;
 
 type RuntimeServingContextLimit = ModelServingContextLimit & { observedAt: number };
+// A local server can restart at the same URL without publishing new catalog facts.
+const OVERFLOW_OBSERVATION_TTL_MS = 5 * 60_000;
 
 // Keep this owner in the bootstrap-safe model graph, below discovery's async capture.
 const runtimeServingLimits = resolveGlobalSingleton(
@@ -31,11 +33,14 @@ export function recordModelServingContextLimit(
   provider: string,
 ): void {
   const key = normalizeProviderId(provider);
-  const limits = runtimeServingLimits.get(key) ?? [];
+  const now = Date.now();
+  const limits = (runtimeServingLimits.get(key) ?? []).filter(
+    (entry) => now - entry.observedAt < OVERFLOW_OBSERVATION_TTL_MS,
+  );
   const index = limits.findIndex(
     (entry) => entry.id === limit.id && modelTransportRoutesMatch(entry, limit),
   );
-  const observed = { ...limit, observedAt: limit.observedAt ?? Date.now() };
+  const observed = { ...limit, observedAt: limit.observedAt ?? now };
   if (index < 0) {
     limits.push(observed);
   } else {
@@ -53,11 +58,18 @@ type ModelWithServingContextLimit = Pick<Model, "id"> &
 export function readRecordedModelServingContextLimit(
   model: ModelWithServingContextLimit,
 ): RuntimeServingContextLimit | undefined {
-  return model.provider && model.api && model.baseUrl
-    ? runtimeServingLimits
-        .get(normalizeProviderId(model.provider))
-        ?.find((entry) => entry.id === model.id && modelTransportRoutesMatch(entry, model))
-    : undefined;
+  if (!model.provider || !model.api || !model.baseUrl) {
+    return undefined;
+  }
+  const now = Date.now();
+  return runtimeServingLimits
+    .get(normalizeProviderId(model.provider))
+    ?.find(
+      (entry) =>
+        now - entry.observedAt < OVERFLOW_OBSERVATION_TTL_MS &&
+        entry.id === model.id &&
+        modelTransportRoutesMatch(entry, model),
+    );
 }
 
 /** An endpoint override cannot borrow the original server's observed capacity. */
