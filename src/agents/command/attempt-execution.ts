@@ -303,6 +303,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     allowCliAuthProfileForwarding && !cliAuthNeedsSessionBinding
       ? await resolveCliExecutionAuthProfileId(buildCliAuthContext())
       : runtimeAuthPlan.forwardedAuthProfileId;
+  if (params.requiredModelRunProfileId && authProfileId !== params.requiredModelRunProfileId) {
+    throw new Error("The selected model cannot use the pinned auth profile.");
+  }
   const embeddedAgentHarnessOverride =
     requestedAgentHarnessId ??
     sessionRuntimeOverride ??
@@ -656,7 +659,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     blindPrompt: params.sessionEntry?.blindPrompt,
     ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
     agentHarnessId: isRawModelRun ? undefined : resolveSessionPinnedHarnessId(params.sessionEntry),
-    modelSelectionLocked: !isRawModelRun && params.sessionEntry?.modelSelectionLocked === true,
+    modelSelectionLocked:
+      Boolean(params.requiredModelRunProfileId) ||
+      (!isRawModelRun && params.sessionEntry?.modelSelectionLocked === true),
     agentHarnessRuntimeOverride: embeddedAgentHarnessOverride,
     agentHarnessRuntimePreparationHint:
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,
@@ -675,6 +680,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     modelFallbacksOverride: params.modelFallbacksOverride,
     authProfileId,
     authProfileIdSource: authProfileId ? harnessAuthSelection.authProfileIdSource : undefined,
+    ...(params.requiredModelRunProfileId ? { allowAuthProfileFallback: false } : {}),
     isFinalFallbackAttempt: params.isFinalFallbackAttempt,
     verboseLevel: params.resolvedVerboseLevel,
     execSession: params.sessionEntry,

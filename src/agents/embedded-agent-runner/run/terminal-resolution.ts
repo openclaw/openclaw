@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   retainSilentFinalPayloads,
   setReplyPayloadMetadata,
@@ -628,7 +629,13 @@ async function completeEmbeddedRun(
       meta: {
         agentTerminal,
         durationMs: Date.now() - input.startedAtMs,
-        agentMeta: input.prepared.agentMeta,
+        agentMeta:
+          input.runParams.modelRun && !error && input.authProfileId
+            ? {
+                ...input.prepared.agentMeta,
+                authProfileIdHash: redactIdentifier(input.authProfileId),
+              }
+            : input.prepared.agentMeta,
         aborted: terminalAborted,
         systemPromptReport: input.attempt.systemPromptReport,
         finalPromptText: input.attempt.finalPromptText,

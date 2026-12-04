@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
@@ -14,6 +15,7 @@ import {
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { MODEL_RUN_OUTPUT } from "../../gateway/events.js";
@@ -411,12 +413,25 @@ export function registerModelCapabilityCommands(capability: Command): void {
             );
           }
           const agentMeta = response.result?.meta?.agentMeta;
+          const pinnedProfile = gatewayModel && splitTrailingAuthProfile(gatewayModel).profile;
+          if (pinnedProfile && agentMeta?.authProfileIdHash !== redactIdentifier(pinnedProfile)) {
+            throwExpectedCliError(
+              response.result?.meta?.error?.message ||
+                "The Gateway did not confirm that the pinned profile answered.",
+            );
+          }
+          const modelAttempts = agentMeta?.fallbackAttempts ?? [];
+          // The trace starts with those same model failures. Keep their existing details.
+          const accountAttempts = response.result?.meta?.executionTrace?.attempts?.slice(
+            modelAttempts.length,
+          );
           return {
             ok: true,
             capability: "model.run",
             transport: "gateway" as const,
             provider: agentMeta?.provider,
             model: agentMeta?.model,
+            authProfileIdHash: agentMeta?.authProfileIdHash,
             usage:
               agentMeta?.usage?.costStatus !== undefined || hasObservedModelUsage(agentMeta?.usage)
                 ? agentMeta?.usage
@@ -424,7 +439,10 @@ export function registerModelCapabilityCommands(capability: Command): void {
             lastCallUsage: hasObservedModelUsage(agentMeta?.lastCallUsage)
               ? agentMeta.lastCallUsage
               : undefined,
-            attempts: agentMeta?.fallbackAttempts ?? [],
+            attempts: [
+              ...modelAttempts,
+              ...(accountAttempts ?? []).filter((attempt) => attempt.result !== "success"),
+            ],
             outputs: (response?.result?.payloads ?? []).map((payload) => ({
               text: payload.text,
               mediaUrl: payload.mediaUrl,

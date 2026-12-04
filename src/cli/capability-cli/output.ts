@@ -8,6 +8,7 @@ export function formatEnvelopeForText(envelope: CapabilityEnvelope): string {
     `${envelope.capability} via ${envelope.transport}`,
     ...(envelope.provider ? [`provider: ${envelope.provider}`] : []),
     ...(envelope.model ? [`model: ${envelope.model}`] : []),
+    ...(envelope.authProfileIdHash ? [`auth profile: ${envelope.authProfileIdHash}`] : []),
     ...(envelope.normalization ? [`normalization: ${JSON.stringify(envelope.normalization)}`] : []),
     ...(envelope.ignoredOverrides && envelope.ignoredOverrides.length > 0
       ? [`ignoredOverrides: ${JSON.stringify(envelope.ignoredOverrides)}`]
