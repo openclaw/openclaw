@@ -3,11 +3,13 @@ import { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js
 import { isUnboundProjectSession } from "../config/sessions/session-project-eligibility.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readScheduledMemoryParent } from "../cron/execution-context-registry.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { resolveUserPath } from "../utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 
 /** Home is identified by routing configuration, not its label or workspace path. */
 export function isHomeProjectSession(
@@ -45,7 +47,26 @@ export function isSessionProjectMoveEligible(
   );
 }
 
-/** The harness requests this guidance only if it actually offers session_project. */
+/** An automation admitted with the owner's bit, in the direct session it was scheduled for. */
+function isOwnerAutomationInItsDirectSession(params: {
+  sessionKey?: string;
+  entry?: InternalSessionEntry;
+  operationalRunInstance?: OperationalRunInstanceRef;
+}): boolean {
+  const scheduled = readScheduledMemoryParent(params.operationalRunInstance);
+  return (
+    scheduled?.senderIsOwner === true &&
+    scheduled.sessionKey === params.sessionKey &&
+    params.entry?.chatType === "direct"
+  );
+}
+
+/**
+ * The harness requests this guidance only if it actually offers session_project. An owner's
+ * automation keeps it in the direct session it was scheduled for, so that prompt stays the same.
+ * This checks who scheduled the job, not whose chat it is: another person's direct chat or a
+ * shared Control UI session sees it too. Groups show it only on the owner's own turns.
+ */
 export function sessionProjectGuidanceSource(params: {
   workspaceDir: string;
   config?: OpenClawConfig;
@@ -54,6 +75,7 @@ export function sessionProjectGuidanceSource(params: {
   entry?: InternalSessionEntry;
   senderIsOwner?: boolean;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  operationalRunInstance?: OperationalRunInstanceRef;
 }) {
   const { config, agentId, sessionKey, entry, operatorAuthority } = params;
   if (
@@ -62,7 +84,7 @@ export function sessionProjectGuidanceSource(params: {
     !entry ||
     !isSessionProjectMoveEligible(config, agentId, entry, params.workspaceDir) ||
     !sessionKey ||
-    !(params.senderIsOwner || operatorAuthority)
+    !(params.senderIsOwner || operatorAuthority || isOwnerAutomationInItsDirectSession(params))
   ) {
     return undefined;
   }

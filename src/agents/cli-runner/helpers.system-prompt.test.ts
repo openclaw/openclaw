@@ -4,8 +4,12 @@ import { Type } from "typebox";
 // Verifies CLI system-prompt construction without loading the full runner.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { bindScheduledExecutionContext } from "../../cron/execution-context-registry.js";
+import type { ScheduledExecutionContext } from "../../cron/scheduled-occurrence.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
+import * as projects from "../../projects/project-registry.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
+import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { withPreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { prepareAgentPromptRepoRoot, withAgentPromptProjects } from "../prompt-projects.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
@@ -242,5 +246,68 @@ describe("buildCliAgentSystemPrompt", () => {
 
     expect(prompt).toContain("`send`: `target` + `message`; target required this turn");
     expect(prompt).not.toContain("current source is default target");
+  });
+
+  it("keeps the session project section on the owner's automations only in their direct chat", async () => {
+    const workspaceDir = "/workspace";
+    vi.spyOn(projects, "listProjectRegistry").mockResolvedValue([
+      {
+        id: "workspace:main",
+        displayName: "Workspace",
+        source: "workspace",
+        repoRoot: workspaceDir,
+      },
+      { id: "website", displayName: "Website", source: "registered", repoRoot: "/website" },
+    ]);
+    const sessionKey = "agent:main:telegram:direct:1222";
+    // An automation run carries no sender; cron admission records its parent and owner bit.
+    const automation = (owner: boolean, parentKey = sessionKey) => {
+      const operationalRunInstance = createOperationalRunInstanceRef("cron-run");
+      const context = {
+        resources: { memory: { source: "parent", parent: { sessionKey: parentKey }, owner } },
+      } as unknown as ScheduledExecutionContext;
+      bindScheduledExecutionContext(operationalRunInstance, context);
+      const noop = () => {};
+      return {
+        senderIsOwner: false,
+        preparedRunAdmission: {
+          operationalRunInstance,
+          admit: async () => await Promise.reject(new Error("not admitted in this test")),
+          assertSourceCurrent: noop,
+          assertCurrent: noop,
+          close: noop,
+        },
+      };
+    };
+    const turn = (
+      requester: Parameters<typeof prepareCliSystemPrompt>[0]["requester"],
+      chatType: "direct" | "group" = "direct",
+    ) =>
+      prepareCliSystemPrompt({
+        workspaceDir,
+        config: { agents: { entries: { main: { workspace: workspaceDir } } } },
+        agentId: "main",
+        sessionKey,
+        sessionId: "chat",
+        preparedSessionEntry: { sessionId: "chat", updatedAt: 1, chatType },
+        tools: [createStubTool("session_project")],
+        modelDisplay: "claude-cli/opus",
+        requester,
+      });
+
+    const first = await turn({ senderIsOwner: true });
+    expect(first).toContain('{"id":"website","name":"Website"}');
+    expect(await turn(automation(true))).toBe(first);
+    // A group, a non-owner's job, a job for another chat, and senderless turns get no list.
+    for (const prompt of [
+      await turn(automation(true), "group"),
+      await turn(automation(false)),
+      await turn(automation(true, "agent:main:telegram:direct:3333")),
+      await turn({ senderIsOwner: false }),
+    ]) {
+      expect(prompt).not.toContain("## Session project");
+      expect(prompt).not.toContain("Website");
+    }
+    expect(await turn({ senderIsOwner: true }, "group")).toContain("Website");
   });
 });

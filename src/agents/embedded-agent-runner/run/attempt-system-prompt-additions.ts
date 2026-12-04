@@ -123,6 +123,7 @@ export async function prepareAttemptSystemPromptAdditions(params: {
             entry: params.entry,
             senderIsOwner: params.senderIsOwner,
             operatorAuthority: readAdmittedRunOperatorAuthority(params.admittedRunContext),
+            operationalRunInstance: params.admittedRunContext?.operationalRunInstance,
           }),
         }
       : {}),

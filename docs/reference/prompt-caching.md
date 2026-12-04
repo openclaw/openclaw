@@ -825,6 +825,15 @@ The session prompt rebuilds only at these points:
 - An explicit compaction (`/compact` or automatic compaction).
 - A move from the default workspace into a project when the session had the
   project move tool. The fresh series removes that tool and its guidance.
+  Before the move, an automation the owner scheduled keeps the guidance when
+  it runs in the direct-chat session it was scheduled for, so that session's
+  prompt stays the same. The check is who scheduled the job, not whose chat it
+  is: an owner's job in another person's direct chat, or in a Control UI
+  session shared with other users, also shows them the project list. With the
+  default `session.dmScope: "main"`, all direct chats share one session, so
+  [isolate DM sessions](/gateway/security/access-control#dm-session-isolation-multi-user-mode)
+  when more than one person can message the agent. Groups show the list only
+  on the owner's own messages.
 - A model or provider switch, including a change of API, base URL, agent
   harness, tool surface (direct tools, tool search, or Code Mode), or the
   session's selected personal profile. The selection is a session fact (its
