@@ -203,7 +203,8 @@ export class GatewayClient {
   private deps: Required<GatewayClientHostDeps>;
   private stopped = false;
   private useLegacyNodeProtocolEnvelope = false;
-  private nodeProtocolRetry?: "without-computer-use" | "alternate-version";
+  private nodeProtocolTransitionPending = false;
+  private omitRejectedComputerUse = false;
   private pendingDeviceTokenRetry = false;
   private deviceTokenRetryBudgetUsed = false;
   private approvalRuntimeTokenCompatibilityDisabled = false;
@@ -356,7 +357,7 @@ export class GatewayClient {
             }),
             commands: Array.isArray(this.opts.commands) ? this.opts.commands : undefined,
             computerUse:
-              useLegacyNodeProtocolEnvelope || this.nodeProtocolRetry === "without-computer-use"
+              useLegacyNodeProtocolEnvelope || this.omitRejectedComputerUse
                 ? undefined
                 : this.opts.computerUse,
             workerRuns: useLegacyNodeProtocolEnvelope ? undefined : this.opts.workerRuns,
@@ -499,7 +500,8 @@ export class GatewayClient {
           if (reconnectWithCurrentNodeProtocol) {
             this.useLegacyNodeProtocolEnvelope = false;
           }
-          this.nodeProtocolRetry = undefined;
+          this.nodeProtocolTransitionPending = false;
+          this.omitRejectedComputerUse = false;
           this.pendingDeviceTokenRetry = false;
           this.deviceTokenRetryBudgetUsed = false;
           this.suppressedTransientPreHelloCleanCloses = 0;
@@ -892,26 +894,30 @@ export class GatewayClient {
     assembled: AssembledConnect,
   ) {
     // Both v3 and early v4 Gateways validate fields before negotiating the version.
-    const omitComputerUse =
+    if (
       assembled.params.computerUse &&
       shouldNegotiateLegacyNodeProtocol(this.opts) &&
-      this.isUnsupportedConnectField(error, "at root: unexpected property 'computeruse'");
-    if (omitComputerUse || this.shouldRetryWithAlternateNodeProtocol(error)) {
-      if (!this.nodeProtocolRetry) {
+      this.isUnsupportedConnectField(error, "at root: unexpected property 'computeruse'")
+    ) {
+      this.omitRejectedComputerUse = true;
+      this.protocol.resetReconnectBackoff(250);
+      return { closeCode: 1008, closeReason: "connect retry" };
+    }
+    if (this.shouldRetryWithAlternateNodeProtocol(error)) {
+      const resetBackoff = !this.nodeProtocolTransitionPending;
+      this.useLegacyNodeProtocolEnvelope = !this.useLegacyNodeProtocolEnvelope;
+      this.nodeProtocolTransitionPending = true;
+      if (resetBackoff) {
         this.protocol.resetReconnectBackoff(250);
       }
-      this.nodeProtocolRetry = omitComputerUse ? "without-computer-use" : "alternate-version";
-      if (!omitComputerUse) {
-        this.useLegacyNodeProtocolEnvelope = !this.useLegacyNodeProtocolEnvelope;
-      }
       this.logDebug(
-        omitComputerUse
-          ? "gateway rejected computerUse; retrying node host without the descriptor"
-          : `retrying node host with protocol v${this.useLegacyNodeProtocolEnvelope ? MIN_NODE_PROTOCOL_VERSION : PROTOCOL_VERSION}`,
+        this.useLegacyNodeProtocolEnvelope
+          ? `gateway rejected protocol v${PROTOCOL_VERSION}; retrying node host with protocol v${MIN_NODE_PROTOCOL_VERSION}`
+          : `gateway rejected protocol v${MIN_NODE_PROTOCOL_VERSION}; retrying node host with protocol v${PROTOCOL_VERSION}`,
       );
       return { closeCode: 1008, closeReason: "connect retry" };
     }
-    this.nodeProtocolRetry = undefined;
+    this.nodeProtocolTransitionPending = false;
     const grantScopes = this.resolveApprovedGrantScopes(error);
     if (grantScopes) {
       this.opts = { ...this.opts, scopes: grantScopes };
@@ -1029,7 +1035,7 @@ export class GatewayClient {
         details,
         deviceTokenRetryPending: this.pendingDeviceTokenRetry,
         tokenMismatchIsTerminal: true,
-        protocolMismatchIsTerminal: !this.nodeProtocolRetry,
+        protocolMismatchIsTerminal: !this.nodeProtocolTransitionPending,
         clientVersionMismatchIsTerminal: true,
       })
     ) {
