@@ -121,6 +121,45 @@ describe("cron failure alert outcome write-back", () => {
     );
   });
 
+  it.each([
+    {
+      name: "delivered",
+      deliveryState: withNotification({ delivered: true, status: "delivered" }),
+    },
+    {
+      name: "not-delivered",
+      deliveryState: withNotification({ delivered: false, status: "not-delivered" }),
+    },
+    { name: "unknown", deliveryState: withNotification({ delivered: false, status: "unknown" }) },
+  ])("keeps the webhook failure alert text unchanged when the reply is $name", async (c) => {
+    const store = fixtures.makeStorePath();
+    const job = createAlertJob({ id: `alert-webhook-${c.name}`, dueAt });
+    job.delivery = {
+      mode: "announce",
+      failureDestination: { mode: "webhook", to: "https://alerts.example.test/cron" },
+    };
+    await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+    const send = vi.fn<SendCronFailureAlert>(async () => {});
+    const state = createAlertState({
+      storePath: store.storePath,
+      nowMs: () => endedAt,
+      sendCronFailureAlert: send,
+    });
+    await finalizeAlertOutcome({
+      state,
+      job,
+      status: "error",
+      error: "provider unavailable",
+      deliveryState: c.deliveryState,
+      startedAt: dueAt,
+      endedAt,
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0].payload.text).toBe(
+      `Automation "${job.name}" failed\nLast error: provider unavailable`,
+    );
+  });
+
   it("leaves the alert without a delivery line when no delivery was requested", async () => {
     const store = fixtures.makeStorePath();
     const job = createAlertJob({ id: "alert-delivery-not-requested", dueAt });

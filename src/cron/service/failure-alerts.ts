@@ -346,7 +346,9 @@ function buildFailureAlertPayload(params: {
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
-    ...(params.status === "error" ? deliveryOutcomeLine(params.job.state) : []),
+    ...(params.status === "error" && params.route.mode !== "webhook"
+      ? deliveryOutcomeLine(params.job.state)
+      : []),
   ].join("\n");
   const signInFailure = params.status === "error" && isSignInFailure(errorReason);
   const oauthRefreshFailure = params.error ? classifyOAuthRefreshFailure(params.error) : null;
