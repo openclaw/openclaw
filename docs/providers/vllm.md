@@ -476,6 +476,10 @@ migration.
     Auto-discovery requires `VLLM_API_KEY` to be set. If you have defined `models.providers.vllm`, OpenClaw uses only your declared models unless `agents.defaults.models` includes `"vllm/*": {}`.
   </Accordion>
 
+  <Accordion title="Thinking levels are unavailable after setup">
+    Setup and discovery use the same model-ID rule to recognize reasoning models. If an earlier setup saved `reasoning: false` for a reasoning model, set `reasoning: true` on its row under `models.providers.vllm.models`. Existing rows are not migrated, and an explicit `reasoning: false` still disables reasoning.
+  </Accordion>
+
   <Accordion title="Tools render as raw text">
     If a Qwen model prints JSON/XML tool syntax instead of executing a skill:
 

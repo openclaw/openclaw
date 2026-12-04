@@ -45,6 +45,10 @@ const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS = 200;
 const SELF_HOSTED_RUNTIME_CONTEXT_CONCURRENCY = 8;
 
+export function isSelfHostedReasoningModelId(modelId: string): boolean {
+  return /r1|reason|think|deepseek[-_]?v4|nemotron-3[-_](?:nano|super|ultra)\b/i.test(modelId);
+}
+
 type OpenAICompatibleModelDiscoveryRow = {
   model: Record<string, unknown>;
   props?: Record<string, unknown>;
@@ -502,9 +506,7 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: /r1|reason|think|deepseek[-_]?v4|nemotron-3[-_](?:nano|super|ultra)\b/i.test(
-        modelId,
-      ),
+      reasoning: isSelfHostedReasoningModelId(modelId),
       input: ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
