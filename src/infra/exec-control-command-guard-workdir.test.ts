@@ -14,10 +14,12 @@ import {
 // branch- and scope-semantics of the module are visible without going through the guard:
 //
 // - the scope's entry reading is always retained;
-// - a chain of literal `cd`s is resolved link by link, so the last one decides it;
+// - a chain of literal `cd`s is resolved link by link, so the last one decides it — inside a
+//   branch or body just as on the top level;
 // - a reachable branch (an `or` successor, or a later `cd` in a conditional line) is added,
 //   never overwritten;
-// - a `cd` moves its own scope only, and `eval` shares the caller's scope;
+// - a `cd` moves its own scope only, and `eval` shares the caller's scope — a payload whose
+//   change cannot be handed back reads unknown instead of allowed;
 // - anything unprovable reads as `unknown`.
 
 const tempRoot = fs.mkdtempSync(
@@ -26,14 +28,14 @@ const tempRoot = fs.mkdtempSync(
 const workdir = path.join(tempRoot, "t");
 const stateDir = path.join(workdir, "state");
 fs.mkdirSync(stateDir, { recursive: true });
-fs.mkdirSync(path.join(workdir, "elsewhere"), { recursive: true });
+fs.mkdirSync(path.join(workdir, "other"), { recursive: true });
 
 afterAll(() => {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 });
 
 /** The readings of the guarded step (the last one in source order), as readable labels. */
-async function readingsOf(command: string): Promise<string> {
+async function readingsOf(command: string): Promise<Set<string>> {
   const explanation = await explainShellCommand(command);
   const steps = [...(explanation?.topLevelCommands ?? []), ...(explanation?.nestedCommands ?? [])]
     .map((step, index) => ({ step, index }))
@@ -47,109 +49,167 @@ async function readingsOf(command: string): Promise<string> {
     command,
   );
   const last = steps.at(-1);
-  const index = last ? steps.lastIndexOf(last) : -1;
-  const readings = index >= 0 ? (byStep[index] ?? []) : [];
-  return readings
-    .map((reading) => (reading.kind === "known" ? reading.dir.replace(workdir, "<WORKDIR>") : "?"))
-    .join(",");
+  const readings = last ? (byStep[steps.lastIndexOf(last)] ?? []) : [];
+  return new Set(
+    readings.map((reading) =>
+      reading.kind === "known"
+        ? reading.dir.replace(workdir, "<WORKDIR>").replace(tempRoot, "<PARENT>")
+        : "?",
+    ),
+  );
 }
 
 describe("exec control command guard workdir readings", () => {
   it("keeps the declared workdir while no cd runs", async () => {
-    await expect(readingsOf("sqlite3 state/openclaw.sqlite .tables")).resolves.toBe("<WORKDIR>");
-    await expect(readingsOf("echo hi")).resolves.toBe("<WORKDIR>");
+    expect(await readingsOf("sqlite3 state/openclaw.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>"]),
+    );
+    expect(await readingsOf("echo hi")).toEqual(new Set(["<WORKDIR>"]));
   });
 
   it("resolves a literal cd chain link by link, so the last cd decides it", async () => {
-    await expect(readingsOf("cd state && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/state",
+    expect(await readingsOf("cd state && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state"]),
     );
-    await expect(readingsOf("cd state && cd /tmp && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,/tmp",
+    expect(await readingsOf("cd state && cd /tmp && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "/tmp"]),
     );
-    await expect(readingsOf("cd state; cd /tmp; sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,/tmp",
+    expect(await readingsOf("cd state; cd /tmp; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "/tmp"]),
     );
-    await expect(readingsOf("cd /tmp && sqlite3 x.sqlite .tables")).resolves.toBe("<WORKDIR>,/tmp");
+    expect(await readingsOf("cd /tmp && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "/tmp"]),
+    );
   });
 
   it("adds a reachable branch instead of overwriting it", async () => {
-    // The then-branch reaches the state tree, the else-branch does not have to be reachable for
+    // The then-branch reaches the state tree; the else-branch does not have to be reachable for
     // the tree to be part of the answer.
-    await expect(
-      readingsOf("if true; then cd state; else cd /tmp; fi; sqlite3 x.sqlite .tables"),
-    ).resolves.toBe("<WORKDIR>,<WORKDIR>/state,/tmp");
-    await expect(
-      readingsOf("if foo; then cd /tmp; elif bar; then cd state; fi; sqlite3 x.sqlite .tables"),
-    ).resolves.toBe("<WORKDIR>,/tmp,<WORKDIR>/state");
-    await expect(readingsOf("cd state || cd /tmp; sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/state,/tmp",
+    expect(
+      await readingsOf("if true; then cd state; else cd /tmp; fi; sqlite3 x.sqlite .tables"),
+    ).toEqual(new Set(["<WORKDIR>", "<WORKDIR>/state", "/tmp"]));
+    expect(
+      await readingsOf(
+        "if foo; then cd /tmp; elif bar; then cd state; fi; sqlite3 x.sqlite .tables",
+      ),
+    ).toEqual(new Set(["<WORKDIR>", "<WORKDIR>/state", "/tmp", "/tmp/state"]));
+    expect(await readingsOf("cd state || cd /tmp; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state", "/tmp"]),
     );
     // A single cd in a branch keeps the plain chain behaviour.
-    await expect(readingsOf("if foo; then cd /tmp; fi; sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,/tmp",
+    expect(await readingsOf("if foo; then cd /tmp; fi; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "/tmp"]),
     );
-    await expect(readingsOf("if true; then cd state; fi; sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/state",
+    expect(await readingsOf("if true; then cd state; fi; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state"]),
     );
   });
 
-  it("moves the caller's scope only for eval, not for sh -c", async () => {
-    await expect(readingsOf("eval 'cd state'; sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/state",
-    );
-    await expect(readingsOf("sh -c 'cd state'; sqlite3 x.sqlite .tables")).resolves.toBe(
+  it("resolves a follow-up cd inside a branch link by link", async () => {
+    const branchChain = new Set([
       "<WORKDIR>",
+      "<WORKDIR>/other",
+      "<WORKDIR>/state",
+      "<PARENT>/state",
+    ]);
+    expect(
+      await readingsOf("if true; then cd other; cd ../state; fi; sqlite3 openclaw.sqlite .tables"),
+    ).toEqual(branchChain);
+    expect(
+      await readingsOf(
+        "for i in 1; do cd other; cd ../state; done; sqlite3 openclaw.sqlite .tables",
+      ),
+    ).toEqual(branchChain);
+    expect(
+      await readingsOf(
+        "if true; then cd other && cd ../state; fi; sqlite3 openclaw.sqlite .tables",
+      ),
+    ).toEqual(branchChain);
+  });
+
+  it("moves the caller's scope only for eval, not for sh -c", async () => {
+    expect(await readingsOf("eval 'cd state'; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state"]),
+    );
+    expect(await readingsOf("sh -c 'cd state'; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>"]),
+    );
+  });
+
+  it("keeps an eval payload that changes the caller unknown", async () => {
+    // The payload walk reads a composed payload as its own line, so the change cannot be handed
+    // back here — it must not read as allowed.
+    expect(await readingsOf("eval 'cd state && true'; sqlite3 openclaw.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "?"]),
+    );
+    expect(
+      await readingsOf("eval 'cd other; cd ../state'; sqlite3 openclaw.sqlite .tables"),
+    ).toEqual(new Set(["<WORKDIR>", "?"]));
+    // A `cd` inside a subshell of the payload stays in that child scope.
+    expect(await readingsOf("eval '(cd state)'; sqlite3 openclaw.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>"]),
     );
   });
 
   it("moves one shell scope, not the surrounding line", async () => {
     // A subshell's cd never shifts the outer line, while a started scope inherits its reading.
-    await expect(readingsOf("(cd state); sqlite3 x.sqlite .tables")).resolves.toBe("<WORKDIR>");
-    await expect(readingsOf("( cd state && sqlite3 x.sqlite .tables )")).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/state",
+    expect(await readingsOf("(cd state); sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>"]),
     );
-    await expect(readingsOf("sh -c 'cd /tmp'; sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>",
+    expect(await readingsOf("( cd state && sqlite3 x.sqlite .tables )")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state"]),
     );
-    await expect(readingsOf("cd state; (sqlite3 x.sqlite .tables)")).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/state",
+    expect(await readingsOf("sh -c 'cd /tmp'; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>"]),
+    );
+    expect(await readingsOf("cd state; (sqlite3 x.sqlite .tables)")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state"]),
     );
   });
 
   it("reads a ) inside a comment as text, not as a scope end", async () => {
-    await expect(
-      readingsOf("cd state; (echo hi # )\ncd /tmp); sqlite3 x.sqlite .tables"),
-    ).resolves.toBe("<WORKDIR>,<WORKDIR>/state");
+    expect(await readingsOf("cd state; (echo hi # )\ncd /tmp); sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state"]),
+    );
+  });
+
+  it("closes a $'…' run at its unescaped quote", async () => {
+    // `$'a\''` is the two-character name `a'`; the escaped quote does not end the run, so the
+    // subshell ends where it looks like it does and its cd stays inside it.
+    expect(await readingsOf("(echo $'a\\''; cd state); sqlite3 openclaw.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>"]),
+    );
   });
 
   it("keeps a cd that is not guaranteed to run unknown", async () => {
-    await expect(readingsOf("foo && cd state && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,?",
+    expect(await readingsOf("foo && cd state && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "?"]),
     );
-    await expect(readingsOf("foo || cd state && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,?",
+    expect(await readingsOf("foo || cd state && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "?"]),
     );
-    await expect(readingsOf("time cd state && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,?",
+    expect(await readingsOf("time cd state && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "?"]),
     );
-    await expect(readingsOf("cd $DIR && sqlite3 x.sqlite .tables")).resolves.toBe("<WORKDIR>,?");
+    expect(await readingsOf("cd $DIR && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "?"]),
+    );
   });
 
   it("reads quoting as the shell does", async () => {
     // A quoted target is literal: `$'…'` is bash's ANSI-C quoting, `"state "` names the
     // directory with the trailing space, and an unquoted glob is not a name.
-    await expect(readingsOf("cd $'/tmp' && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,/tmp",
+    expect(await readingsOf("cd $'/tmp' && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "/tmp"]),
     );
-    await expect(readingsOf('cd "state " && sqlite3 x.sqlite .tables')).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/state ",
+    expect(await readingsOf('cd "state " && sqlite3 x.sqlite .tables')).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/state "]),
     );
-    await expect(readingsOf("cd 'offline[1]' && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,<WORKDIR>/offline[1]",
+    expect(await readingsOf("cd 'offline[1]' && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "<WORKDIR>/offline[1]"]),
     );
-    await expect(readingsOf("cd offline[1] && sqlite3 x.sqlite .tables")).resolves.toBe(
-      "<WORKDIR>,?",
+    expect(await readingsOf("cd offline[1] && sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "?"]),
     );
   });
 

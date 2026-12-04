@@ -233,22 +233,42 @@ function resolveCdWorkdirReadings(argv: string[], rawTarget?: string): WorkdirRe
     : [{ kind: "unknown" }];
 }
 
-// An `eval` payload that is a plain `cd <target>` moves the calling shell, so the guard reads
-// it as a `cd` step in the current scope. A payload with shell syntax is analyzed as a line of
-// its own by the payload walk instead.
+// An `eval` payload runs in the calling shell. A payload that is a plain `cd <target>` is read
+// as a `cd` step in the current scope; a payload with shell syntax is analyzed as a line of its
+// own by the payload walk, whose readings do not come back to this scope — so a directory
+// change at the payload's top level reads as unknown instead of being lost (fail-closed).
 function resolveEvalCdWorkdirReadings(argv: string[]): WorkdirReading[] | null {
   if (normalizeCommandBaseName(argv[0]) !== "eval") {
     return null;
   }
   const payload = argv.slice(1).join(" ").trim();
-  if (!payload || /[;&|<>()`\n]/u.test(payload)) {
+  if (!payload) {
     return null;
   }
-  const payloadArgv = splitShellArgs(payload);
-  if (!payloadArgv || normalizeCommandBaseName(payloadArgv[0]) !== "cd") {
+  if (!/[;&|<>()`\n]/u.test(payload)) {
+    const payloadArgv = splitShellArgs(payload);
+    if (payloadArgv && normalizeCommandBaseName(payloadArgv[0]) === "cd") {
+      return resolveCdWorkdirReadings(payloadArgv);
+    }
     return null;
   }
-  return resolveCdWorkdirReadings(payloadArgv);
+  // A change the payload walk cannot hand back must not read as allowed. A `cd` inside a
+  // subshell of the payload stays in that child scope, so it does not count.
+  return payloadChangesCallerDirectory(payload) ? [{ kind: "unknown" }] : null;
+}
+
+// Whether a shell string changes the caller's directory: a `cd` command word at the payload's
+// own subshell level, outside quoting.
+function payloadChangesCallerDirectory(payload: string): boolean {
+  const scanner = createScopeScanner(payload);
+  const commandPattern = /(?:^|[\s;&|()])cd(?=[\s;&|)]|$)/gu;
+  for (const match of payload.matchAll(commandPattern)) {
+    const at = match.index + match[0].length - 2;
+    if (scanner.stackAt(at).length === 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Operators that make a step conditional: the step runs only when the shell keeps going past
@@ -314,8 +334,22 @@ function createScopeScanner(source: string): ScopeScanner {
       }
       if (ch === "'" || (ch === "$" && source.charAt(cursor + 1) === "'")) {
         const open = ch === "$" ? cursor + 1 : cursor;
-        const end = source.indexOf("'", open + 1);
-        cursor = end < 0 ? source.length : end + 1;
+        // Inside `$'…'` a backslash escape keeps a quote from closing the run.
+        const ansi = ch === "$";
+        let scan = open + 1;
+        while (scan < source.length) {
+          const inner = source.charAt(scan);
+          if (inner === "\\" && ansi) {
+            scan += 2;
+            continue;
+          }
+          if (inner === "'") {
+            scan += 1;
+            break;
+          }
+          scan += 1;
+        }
+        cursor = scan;
         atCommandStart = false;
         continue;
       }
@@ -480,16 +514,21 @@ export function guardStepWorkdirReadings(
         scope.base = withUnknownReading(scopeReadings(scope));
         scope.chain = null;
         scope.branches = null;
-      } else if (branching) {
-        // A reachable branch is never overwritten: it resolves against the scope's entry and is
-        // added beside the chain.
-        scope.branches = mergeWorkdirReadings([
-          scope.branches ?? [],
-          applyWorkdirShift(scope.base, cd),
-        ]);
       } else {
         // The chain is resolved link by link, so the last `cd` decides it.
-        scope.chain = applyWorkdirShift(scope.chain ?? scope.base, cd);
+        const chained = applyWorkdirShift(scope.chain ?? scope.base, cd);
+        if (branching) {
+          // A reachable branch is never overwritten. The chain so far was its own branch, and
+          // the new `cd` is reachable against the scope's entry as well; the chain keeps going
+          // because a following `cd` in the same branch or body is another link of it
+          // (`cd other; cd ../state`).
+          scope.branches = mergeWorkdirReadings([
+            scope.branches ?? [],
+            scope.chain ?? [],
+            applyWorkdirShift(scope.base, cd),
+          ]);
+        }
+        scope.chain = chained;
       }
     }
     byIndex[index] = scopeReadings(scope);
@@ -517,9 +556,19 @@ const RAW_DB_LOOKING_OPERAND_PATTERN = /^[^/]*\/|\.(?:sqlite3?|db)$/iu;
 // Words that hand a quoted run to a shell, which then executes what the quotes hold.
 const RAW_SHELL_CARRIER_PATTERN =
   /(?:^|[\s;&|()])(?:sh|bash|dash|zsh|ksh|eval|flock)(?=[\s;&|)]|$)/iu;
+// The same words, scanned once over the whole text by the quote masker.
+const RAW_SHELL_CARRIER_SCAN_PATTERN = new RegExp(RAW_SHELL_CARRIER_PATTERN.source, "giu");
 
-// Replace every quoted run that no shell carrier holds with spaces, keeping the offsets.
+// Replace every quoted run that no shell carrier holds with spaces, keeping the offsets. One
+// pass: the quote runs and the carrier words are walked once, so the cost is linear in the
+// text length.
 function maskDataQuotes(text: string): string {
+  const carrierEnds: number[] = [];
+  for (const match of text.matchAll(RAW_SHELL_CARRIER_SCAN_PATTERN)) {
+    carrierEnds.push((match.index ?? 0) + match[0].length);
+  }
+  let nextCarrier = 0;
+  let commandStart = 0;
   let masked = "";
   let index = 0;
   while (index < text.length) {
@@ -532,13 +581,22 @@ function maskDataQuotes(text: string): string {
     if (ch !== "'" && ch !== '"') {
       masked += ch;
       index += 1;
+      if (ch === ";" || ch === "&" || ch === "|" || ch === "(" || ch === "\n") {
+        commandStart = index;
+      }
       continue;
     }
-    const end = text.indexOf(ch, index + 1);
-    const stop = end < 0 ? text.length : end + 1;
-    const run = text.slice(index, stop);
-    masked += RAW_SHELL_CARRIER_PATTERN.test(text.slice(0, index)) ? run : " ".repeat(run.length);
-    index = stop;
+    let stop = index + 1;
+    while (stop < text.length && text.charAt(stop) !== ch) {
+      stop += 1;
+    }
+    const runEnd = stop < text.length ? stop + 1 : text.length;
+    while (nextCarrier < carrierEnds.length && (carrierEnds[nextCarrier] ?? 0) < commandStart) {
+      nextCarrier += 1;
+    }
+    const carried = nextCarrier < carrierEnds.length && (carrierEnds[nextCarrier] ?? 0) <= index;
+    masked += carried ? text.slice(index, runEnd) : " ".repeat(runEnd - index);
+    index = runEnd;
   }
   return masked;
 }

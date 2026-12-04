@@ -550,12 +550,46 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       expected: null,
     },
     {
-      name: "eval: a chain payload keeps its own scope (known residual)",
-      // Known residual: a payload with shell syntax is analyzed as a line of its own, so its
-      // `cd` does not leak to later outer commands, although the real `eval` runs in the
-      // caller. A single-command payload is read in the caller's scope instead.
-      command: `eval 'cd state && true'; sqlite3 x.sqlite .tables`,
+      name: "eval: a chain payload keeps the caller's change unsure",
+      // The payload walk reads a composed payload as its own line, so the change cannot be
+      // handed back; the reading is unknown instead of allowed (fail-closed).
+      command: `eval 'cd state && true'; sqlite3 openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "eval: a subshell payload does not change the caller",
+      command: `eval '(cd state)'; sqlite3 openclaw.sqlite .tables`,
       expected: null,
+    },
+    // Review round 4: a follow-up `cd` inside a branch or body is another link of the chain,
+    // resolved against the directory the previous link produced.
+    {
+      name: "branch: a follow-up cd in an if body resolves link by link",
+      command: "if true; then cd other; cd ../state; fi; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "branch: a follow-up cd in a for body resolves link by link",
+      command: "for i in 1; do cd other; cd ../state; done; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "branch: a follow-up cd behind && in an if body resolves link by link",
+      command: "if true; then cd other && cd ../state; fi; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    // The escaped quote inside `$'…'` does not end the run, so the subshell ends where it looks
+    // like it does and its `cd` stays inside it — no new pass-through: the entry reading still
+    // catches a relative state target.
+    {
+      name: "quoting: an escaped quote in $'…' does not end the run",
+      command: `(echo $'a\\''; cd state); sqlite3 openclaw.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "quoting: the entry reading still catches a state target beside it",
+      command: `(echo $'a\\''; cd state); sqlite3 state/openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
     },
   ];
 
