@@ -2,7 +2,10 @@ import {
   resolveResponsesOutputIdentityRetry,
   WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE,
 } from "@openclaw/ai/diagnostics";
-import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
+import {
+  isProviderRefusalAssistantError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
 import { classifyFailoverSignal } from "../../agents/failover/classify.js";
 import {
@@ -21,6 +24,7 @@ import {
 } from "../types.js";
 
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
+  REASONING_DISABLED_ERROR_CODE,
   TOOL_REPEAT_LIMIT_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
   // Blank tool-call output is a model fault, not a transport one. Only the embedded
