@@ -43,7 +43,6 @@ import { formatTomlConfigOverride } from "./toml-inline.js";
 
 const CLI_IMAGE_SWEEP_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 const CLI_IMAGE_SWEEP_RECURRENCE_MS = 24 * 60 * 60 * 1_000;
-const MAX_CLI_FORK_INPUT_CHARS = 6 * 1024 * 1024;
 const lastCliImageRootSweepMs = new Map<string, number>();
 
 export function isClaudeCliBackendId(providerId: string): boolean {
@@ -360,43 +359,39 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
   return imageResult?.images ?? params.images ?? [];
 }
 
+/** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
+export function selectCliForkImages(
+  prompt: string,
+  current: ImageContent[],
+  requester: ImageContent[],
+) {
+  let remaining = 6 * 1024 * 1024 - JSON.stringify(prompt).length;
+  for (const image of current) {
+    remaining -= image.data.length + 128;
+  }
+  return requester.filter(({ data }) => {
+    const chars = data.length + 128;
+    if (chars > remaining) {
+      return false;
+    }
+    remaining -= chars;
+    return true;
+  });
+}
+
 export async function prepareCliPromptImagePayload(
   params: CliPromptImageInput & {
     backend: CliBackendConfig;
     imageTurnKey?: string;
     /** Run-owned snapshot already inspected by the input gate; never reload its source paths. */
     preparedImages?: ImageContent[];
-    forkImages?: ImageContent[];
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
-  images?: ImageContent[];
-  forkImagesOmitted?: true;
 }> {
   let prompt = params.prompt;
   const resolvedImages = params.preparedImages ?? (await loadCliPromptImages(params));
-  let forkImagesOmitted: true | undefined;
-  if (params.forkImages?.length) {
-    // Leave room in Claude's replay receipt for its envelope. The current turn wins;
-    // if it needs the ordinary file transport, do not displace any of its images.
-    let remaining = MAX_CLI_FORK_INPUT_CHARS - JSON.stringify(prompt).length;
-    for (const image of resolvedImages) {
-      remaining -= image.data.length + 128;
-    }
-    const inherited = params.forkImages.filter(({ data }) => {
-      const chars = data.length + 128;
-      if (chars > remaining) {
-        forkImagesOmitted = true;
-        return false;
-      }
-      remaining -= chars;
-      return true;
-    });
-    if (inherited.length) {
-      return { prompt, images: [...inherited, ...resolvedImages], forkImagesOmitted };
-    }
-  }
   const inlinePaths =
     !params.backend.imageArg || params.backend.input === "stdin" || params.backend.imageArg === "@";
   // Documents expand into model-facing text without an @image path. Correlate
@@ -408,7 +403,7 @@ export async function prepareCliPromptImagePayload(
     prompt = `${prompt.trimEnd()}\n\n${formatCliImageTurnContext(params.imageTurnKey)}`;
   }
   if (resolvedImages.length === 0) {
-    return forkImagesOmitted ? { prompt, forkImagesOmitted } : { prompt };
+    return { prompt };
   }
   const imagePaths = await writeCliImages({
     backend: params.backend,
@@ -425,7 +420,6 @@ export async function prepareCliPromptImagePayload(
   return {
     prompt,
     imagePaths,
-    ...(forkImagesOmitted ? { forkImagesOmitted } : {}),
   };
 }
 

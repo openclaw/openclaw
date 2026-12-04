@@ -479,6 +479,13 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // A replay receipt acknowledges consumption within the current query. Keep its
   // queue slot until that query's result so it cannot acknowledge the next task twice.
   const replayedTaskId = tasks.readReplayedTaskId(message, turn.submittedInputUuids);
+  // Keep native receipts, not copies of submitted pixels in the host's diagnostic output.
+  const replay = message.type === "user" && message.isReplay === true ? message.message : undefined;
+  if (isRecord(replay) && Array.isArray(replay.content)) {
+    replay.content = replay.content.filter(
+      (block: unknown) => !isRecord(block) || block.type !== "image",
+    );
+  }
   if (replayedTaskId) {
     turn.pendingBackgroundTaskIds.delete(replayedTaskId);
     turn.foregroundTaskIds.delete(replayedTaskId);
@@ -741,8 +748,9 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
+      const images = context.promptContext?.forkInputImages;
       await transport.send(
-        createUserInput(context, context.prompt, turn.inputUuid, hostGenerated, context.images),
+        createUserInput(context, context.prompt, turn.inputUuid, hostGenerated, images),
       );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),

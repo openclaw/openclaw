@@ -247,6 +247,8 @@ export type CliBackendTurnInterrupt = {
 export type CliBackendPromptContext = {
   prependContext?: string;
   appendContext?: string;
+  /** Native image blocks for the opening fork input; never render them as hook text. */
+  forkInputImages?: readonly CliBackendInputImage[];
 };
 
 /** Exact prepared local process facts consumed by a plugin-owned execution transport. */
@@ -258,8 +260,6 @@ export type CliBackendExecuteContext = {
   cwd: string;
   env: Record<string, string>;
   prompt: string;
-  /** Prepared images for native input, in order, rather than file mentions in the prompt. */
-  images?: readonly CliBackendInputImage[];
   promptContext?: CliBackendPromptContext;
   /**
    * `host`: OpenClaw generated or forwarded this input, rather than a person

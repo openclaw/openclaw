@@ -10,7 +10,6 @@ import {
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecute,
-  CliBackendExecuteContext,
   CliBackendMessageInjection,
   CliBackendToolPermissionRequest,
   CliBackendToolPermissionResult,
@@ -297,7 +296,6 @@ export async function executePluginOwnedProcess(params: {
   executionArgs: readonly string[];
   env: Record<string, string>;
   prompt: string;
-  images?: CliBackendExecuteContext["images"];
   promptContext?: PreparedCliRunContext["promptContext"];
   useResume: boolean;
   forceNewSession?: boolean;
@@ -491,14 +489,12 @@ export async function executePluginOwnedProcess(params: {
       cwd,
       env: params.env,
       prompt: params.prompt,
-      ...(params.images ? { images: params.images } : {}),
       ...(params.promptContext ? { promptContext: params.promptContext } : {}),
       // The recorded fork task owns its chat row, including when the native image receipt
       // is too large for history import to recover the task text.
       ...(run.promptOrigin === "host" ||
       isHostGeneratedInputProvenance(run.inputProvenance) ||
-      (params.images?.length &&
-        run.forkCliSessionOnResume &&
+      (params.promptContext?.forkInputImages?.length &&
         run.userTurnTranscriptRecorder?.getAdmissionReceipt())
         ? { promptOrigin: "host" as const }
         : {}),

@@ -1402,10 +1402,7 @@ async function prepareCliRunContextWithinReadFence(
             liveForkRequester: cliHistoryAdmission?.liveForkRequester,
             forkImageInput:
               params.forkCliSessionOnResume && executionTarget.kind === "plugin"
-                ? {
-                    workspaceDir,
-                    ...resolveImageSanitizationLimits(runConfig),
-                  }
+                ? { workspaceDir, ...resolveImageSanitizationLimits(runConfig) }
                 : undefined,
             tools: promptTools,
           });

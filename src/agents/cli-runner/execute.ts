@@ -52,6 +52,7 @@ import {
   resolvePromptInput,
   resolveSessionIdToSend,
   resolveSystemPromptUsage,
+  selectCliForkImages,
   writeCliSystemPromptFile,
 } from "./helpers.js";
 import { cliBackendLog, CLI_BACKEND_LOG_OUTPUT_ENV } from "./log.js";
@@ -83,6 +84,7 @@ function exactToolAvailabilityError(params: {
 type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
+  forkImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   /** Receives the exact composed prompt sent to the CLI, once per attempt. */
   onPromptPrepared?: (prompt: string) => void;
@@ -202,8 +204,23 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCliBackendId(context.backendResolved.id)
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  const imagePayload = nodePlacement
-    ? { prompt, imagePaths: [] as string[], images: undefined, forkImagesOmitted: undefined }
+  if (sentForkHandoff && options?.forkImages) {
+    const current = options.promptImages ?? [];
+    const inherited = selectCliForkImages(prompt, current, options.forkImages);
+    promptContext ??= {};
+    if (inherited.length < (context.forkImages?.length ?? 0)) {
+      const notice = "[Some requester images exceeded the fork image budget.]";
+      promptContext.appendContext = [promptContext.appendContext, notice]
+        .filter(Boolean)
+        .join("\n\n");
+    }
+    if (inherited.length) {
+      promptContext.forkInputImages = [...inherited, ...current];
+    }
+  }
+  const skipFileImages = nodePlacement || promptContext?.forkInputImages;
+  const imagePayload = skipFileImages
+    ? { prompt, imagePaths: [] as string[] }
     : await prepareCliPromptImagePayload({
         backend,
         prompt,
@@ -216,21 +233,9 @@ export async function executePreparedCliRun(
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
         preparedImages: options?.promptImages,
-        forkImages: sentForkHandoff && usePluginOwnedExecution ? context.forkImages : undefined,
         ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
   prompt = imagePayload.prompt;
-  if (imagePayload.forkImagesOmitted) {
-    promptContext = {
-      ...promptContext,
-      appendContext: [
-        promptContext?.appendContext,
-        "[Some requester images exceeded the fork image budget.]",
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-    };
-  }
   const manualCompaction =
     params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
   const invocationBackend = manualCompaction
@@ -546,7 +551,8 @@ export async function executePreparedCliRun(
         recordCliTrajectoryEvent(context.trajectoryRecorder, "prompt.submitted", {
           prompt: sentPrompt,
           ...(systemPromptArg ? { systemPrompt: systemPromptArg } : {}),
-          imagesCount: imagePayload.images?.length ?? imagePayload.imagePaths?.length ?? 0,
+          imagesCount:
+            promptContext?.forkInputImages?.length ?? imagePayload.imagePaths?.length ?? 0,
         });
       }
       runOutput = await executeCliProcess({
@@ -570,7 +576,6 @@ export async function executePreparedCliRun(
         resolveExecutionArgs,
         env,
         prompt,
-        images: imagePayload.images,
         ...(promptContext ? { promptContext } : {}),
         argsPrompt,
         stdin,
