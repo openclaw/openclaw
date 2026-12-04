@@ -429,6 +429,14 @@ describe("buildAgentSystemPrompt", () => {
     expect(renderPrompt({ toolNames: ["read"] })).not.toContain("3rd request");
   });
 
+  it("repeats the exec wait rule only when the exec description is deferred", () => {
+    const waitRule = "Waiting on a command: end the turn if its exit wakes you";
+    expect(renderPrompt({ toolNames: ["exec", "process"] })).not.toContain(waitRule);
+    expect(
+      renderPrompt({ toolNames: ["tool_search"], capabilityToolNames: ["exec", "process"] }),
+    ).toContain(`${waitRule}, else use exec awaitResults=true or process(poll, timeout=<ms>).`);
+  });
+
   it("routes browser sidebar requests through the exposed screen tool", () => {
     const withoutScreen = renderPrompt({
       toolNames: ["sessions", "browser", "dashboard", "show_widget"],

@@ -487,7 +487,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,
     tool_workflow: () => [
       renderOpenClawToolWorkflowHints && [
-        waitHints.length > 0 &&
+        // A visible `exec` already carries this in its description; deferred schemas do not.
+        !visibleTools.has("exec") &&
+          waitHints.length > 0 &&
           `Waiting on a command: end the turn if its exit wakes you, else use ${waitHints.join(" or ")}.`,
         sessionsSpawnHint,
         presentationTools.has("screen") &&
