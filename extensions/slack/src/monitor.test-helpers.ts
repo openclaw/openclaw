@@ -294,7 +294,7 @@ export function startSlackMonitor(
     appToken: opts?.appToken ?? "app-token",
     abortSignal: controller.signal,
     config: slackTestState.config,
-    channelRuntime: opts?.channelRuntime,
+    channelRuntime: opts?.channelRuntime ?? createPluginRuntimeMock().channel,
     runtime: opts?.runtime,
     setStatus: opts?.setStatus,
   });

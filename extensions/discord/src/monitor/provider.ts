@@ -1,5 +1,4 @@
 import { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } from "openclaw/plugin-sdk/approval-handler-adapter-runtime";
-import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import type { OpenClawConfig, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
@@ -101,7 +100,7 @@ export type MonitorDiscordOpts = {
   config?: OpenClawConfig;
   readConfig?: () => OpenClawConfig;
   runtime?: RuntimeEnv;
-  channelRuntime?: ChannelRuntimeSurface;
+  channelRuntime: PluginRuntime["channel"];
   abortSignal?: AbortSignal;
   mediaMaxMb?: number;
   historyLimit?: number;
@@ -413,8 +412,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     if (opts.abortSignal?.aborted) {
       return;
     }
-    // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
-    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"] | undefined;
+    const pluginChannelRuntime = opts.channelRuntime;
     const accountContext = {
       readPolicy,
       cfg,
@@ -425,7 +423,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       ...accountContext,
       sessionPrefix,
       threadBindings,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
+      buildContext: pluginChannelRuntime.inbound.buildContext,
       dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
     };
     const commands: DiscordCommand[] = commandSpecs.map((spec) => {
@@ -580,7 +578,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     const messageHandler = discordProviderSessionRuntime.createDiscordMessageHandler({
       ...monitorOptions,
       token,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
+      buildContext: pluginChannelRuntime.inbound.buildContext,
       setStatus: opts.setStatus,
       abortSignal: opts.abortSignal,
       guildHistories,

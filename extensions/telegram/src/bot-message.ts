@@ -1,5 +1,5 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   recordInboundSession,
@@ -55,6 +55,7 @@ function abortedProcessingResult(
 
 type TelegramMessageProcessorDeps = Omit<
   BuildTelegramMessageContextParams,
+  | "sessionRuntime"
   | "primaryCtx"
   | "allMedia"
   | "storeAllowFrom"
@@ -68,7 +69,7 @@ type TelegramMessageProcessorDeps = Omit<
   | "ackReactionScope"
 > & {
   runtime: RuntimeEnv;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   telegramTransport?: TelegramTransport;
   opts: Pick<
     TelegramBotOptions,
@@ -130,7 +131,7 @@ export const createTelegramMessageProcessor = (
   const { runtime, buildContext, opts, ...contextOptions } = deps;
   const { bot, account } = contextOptions;
   const sessionRuntime = {
-    buildChannelInboundEventContext: buildContext ?? buildChannelInboundEventContext,
+    buildChannelInboundEventContext: buildContext,
     readSessionUpdatedAtAsync,
     readAmbientTranscriptWatermarkAsync,
     recordInboundSession,

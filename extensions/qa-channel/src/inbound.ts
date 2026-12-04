@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   formatAgentEnvelope,
   formatInboundMediaUnavailableText,
   resolveEnvelopeFormatOptions,
@@ -131,7 +131,7 @@ export async function handleQaInbound(params: {
   account: ResolvedQaChannelAccount;
   config: CoreConfig;
   message: QaBusMessage;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   channelRuntime?: PluginRuntime["channel"];
   turnAdoptionLifecycle?: ChannelInboundTurnPlan["turnAdoptionLifecycle"];
   onFollowupQueued?: () => void;
@@ -377,7 +377,7 @@ export async function handleQaInbound(params: {
     envelope: resolveEnvelopeFormatOptions(config),
     body: bodyForAgent,
   });
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = params.buildContext({
     channel: params.channelId,
     accountId: route.accountId ?? params.account.accountId,
     messageId: inbound.id,

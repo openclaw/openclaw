@@ -164,7 +164,7 @@ export async function startTelegramWebhook(opts: {
   legacyWebhook?: false | { port: number; host?: string };
   secret?: string;
   runtime?: RuntimeEnv;
-  buildContext?: Parameters<typeof createTelegramBot>[0]["buildContext"];
+  buildContext: Parameters<typeof createTelegramBot>[0]["buildContext"];
   dispatchReplyFromConfig?: Parameters<typeof createTelegramBot>[0]["dispatchReplyFromConfig"];
   fetch?: typeof fetch;
   abortSignal?: AbortSignal;

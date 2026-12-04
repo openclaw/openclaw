@@ -3,6 +3,7 @@ import path from "node:path";
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
 import {
   addTestHook,
+  createPluginRuntimeMock,
   createTestInboundDebounceFlush,
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -259,6 +260,7 @@ describe("iMessage plugin payload attachments", () => {
       try {
         await withPluginRuntimeRegistryScope(registry, () =>
           monitorIMessageProvider({
+            channelRuntime: createPluginRuntimeMock().channel,
             scheduler: createTestPluginServiceScheduler(),
             config: {
               plugins: { slots: { memory: "none" } },

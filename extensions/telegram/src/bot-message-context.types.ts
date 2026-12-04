@@ -1,12 +1,22 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type { OpenClawConfig, DmPolicy } from "openclaw/plugin-sdk/config-contracts";
+import type { recordInboundSession } from "openclaw/plugin-sdk/conversation-runtime";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
+import type { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import type {
+  readAmbientTranscriptWatermarkAsync,
+  readSessionUpdatedAtAsync,
+  resolveAmbientTranscriptWatermarkKey,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import type { TelegramMediaKind } from "./bot/body-helpers.js";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import type { StickerMetadata, TelegramContext } from "./bot/types.js";
@@ -70,8 +80,16 @@ type TelegramMessageContextRuntimeOverrides = Partial<
   typeof import("./bot-message-context.runtime.js")
 >;
 
-export type TelegramMessageContextSessionRuntime =
-  typeof import("./bot-message-context.session.runtime.js");
+export type TelegramMessageContextSessionRuntime = {
+  buildChannelInboundEventContext: typeof buildChannelInboundEventContext;
+  readAmbientTranscriptWatermarkAsync: typeof readAmbientTranscriptWatermarkAsync;
+  readSessionUpdatedAtAsync: typeof readSessionUpdatedAtAsync;
+  resolveAmbientTranscriptWatermarkKey: typeof resolveAmbientTranscriptWatermarkKey;
+  resolveStorePath: typeof resolveStorePath;
+  recordInboundSession: typeof recordInboundSession;
+  resolveInboundLastRouteSessionKey: typeof resolveInboundLastRouteSessionKey;
+  resolvePinnedMainDmOwnerFromAllowlist: typeof resolvePinnedMainDmOwnerFromAllowlist;
+};
 
 export type BuildTelegramMessageContextParams = {
   nativeCommandNames?: ReadonlyMap<string, string>;
@@ -106,7 +124,7 @@ export type BuildTelegramMessageContextParams = {
   resolveGroupRequireMention: (chatId: string | number, cfg: OpenClawConfig) => boolean;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
   runtime?: TelegramMessageContextRuntimeOverrides;
-  sessionRuntime?: TelegramMessageContextSessionRuntime;
+  sessionRuntime: TelegramMessageContextSessionRuntime;
   upsertPairingRequest?: typeof import("openclaw/plugin-sdk/conversation-runtime").upsertChannelPairingRequest;
   /** Global (per-account) handler for sendChatAction 401 backoff. */
   sendChatActionHandler: TelegramSendChatActionHandler;
