@@ -188,6 +188,15 @@ function normalizeContextKey(key?: string | null): string | null {
   return normalizeOptionalLowercaseString(key) ?? null;
 }
 
+function capacitySource(contextKey?: string | null): string {
+  // Context keys can contain message, user, and channel IDs. Only report known namespaces.
+  return (
+    contextKey?.match(
+      /^(slack:(?:channel|interaction|member|message|pin|presence-active|reaction)|cron|exec|session-notify|session-state):/,
+    )?.[1] ?? "unknown"
+  );
+}
+
 function getSessionQueue(sessionKey: string): SessionQueue | undefined {
   const key = requireSessionKey(sessionKey);
   const entry = queues.get(key);
@@ -300,10 +309,20 @@ function enqueueOwnedSystemEventEntry(
   // separately: a refused wake would leave the session waiting with nothing to resume it.
   // Accepted edge: a session may hold up to 2 * MAX_EVENTS entries.
   const wake = receiptOptions?.wake === true;
-  const pooled = entry.queue.filter((event) => wakeEvents.has(event) === wake).length;
-  if (pooled >= MAX_EVENTS && !(options.replace && entry.queue.some(matches))) {
+  const pooled = entry.queue.filter((event) => wakeEvents.has(event) === wake);
+  if (pooled.length >= MAX_EVENTS && !(options.replace && entry.queue.some(matches))) {
     const error = new SystemEventQueueFullError();
-    log.warn(error.message, { sessionKey: key });
+    const queuedSources: Record<string, number> = {};
+    for (const event of pooled) {
+      const source = capacitySource(event.contextKey);
+      queuedSources[source] = (queuedSources[source] ?? 0) + 1;
+    }
+    log.warn(error.message, {
+      sessionKey: key,
+      pool: wake ? "wake" : "passive",
+      refusedSource: capacitySource(normalizedContextKey),
+      queuedSources,
+    });
     if (receiptOptions?.throwOnFull) {
       throw error;
     }
