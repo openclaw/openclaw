@@ -6,7 +6,12 @@ import type { GatewayClient } from "../gateway/client.js";
 
 /** Gateway transcript message shape accepted by ACP replay extraction. */
 type GatewayTranscriptMessage = {
-  __openclaw?: { id?: string; truncated?: boolean; truncatedField?: "activity" | "details" };
+  __openclaw?: {
+    id?: string;
+    kind?: string;
+    truncated?: boolean;
+    truncatedField?: "activity" | "details";
+  };
   role?: unknown;
   content?: unknown;
 };
@@ -86,8 +91,15 @@ type ReplayPage = {
 };
 
 function replayPageContents(page: ReplayPage) {
+  const messages = page.messages?.map((message) => {
+    const kind = message["__openclaw"]?.kind;
+    // The Gateway timestamps undated archive markers at read time. Their position and content are stable.
+    return message.role === "system" && (kind === "compaction" || kind === "reset")
+      ? { ...message, timestamp: undefined }
+      : message;
+  });
   return [
-    page.messages,
+    messages,
     page.hasMore ?? false,
     page.nextOffset,
     page.olderCursor,

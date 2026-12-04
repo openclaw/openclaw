@@ -30,14 +30,27 @@ it.each([false, true])(
       nextOffset,
       olderCursor,
     });
-    const pages = [page("Newest", 1), page("Middle", 2, "older"), page("Oldest")];
+    let oldest = "Oldest";
+    let markerTime = 0;
     const request = vi.fn().mockImplementation((_method, { offset = 0, cursor }) => {
       if (cursor) {
         return { messages: [] };
       }
-      const result = pages[offset];
-      if (changed && offset === 2) {
-        pages[offset] = page("Replacement");
+      if (offset === 0) {
+        const newest = page("Newest", 1);
+        const marker = {
+          role: "system",
+          __openclaw: { kind: "compaction" },
+          timestamp: ++markerTime,
+        };
+        return { ...newest, messages: [...newest.messages, marker] };
+      }
+      if (offset === 1) {
+        return page("Middle", 2, "older");
+      }
+      const result = page(oldest);
+      if (changed) {
+        oldest = "Replacement";
       }
       return result;
     });
