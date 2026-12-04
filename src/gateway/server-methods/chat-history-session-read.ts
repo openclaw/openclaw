@@ -122,6 +122,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey,
   agentIdOverride,
   requestedSessionId,
+  controlUiMessageAnchor,
   retainedSessionId,
 }: Pick<
   GatewayRequestHandlerOptions,
@@ -131,6 +132,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey: string;
   agentIdOverride?: string;
   requestedSessionId?: string;
+  controlUiMessageAnchor?: boolean;
   retainedSessionId?: string;
 }) {
   const unavailable = (message: string) => respondChatHistoryUnavailable(method, respond, message);
@@ -238,6 +240,11 @@ export async function prepareChatHistorySessionRead({
         kind: "transcript-binding",
         params: {
           target: { agentId: sessionAgentId, sessionId: requestedSessionId, storePath },
+          // Search links select an original in this chat's history, even across idle resets.
+          ancestorOfSessionId:
+            controlUiMessageAnchor && requestedSessionId !== entry?.sessionId
+              ? entry?.sessionId
+              : undefined,
         },
       },
       signal,
