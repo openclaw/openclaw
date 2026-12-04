@@ -1054,8 +1054,14 @@ into model rows.
 
 Doctor reports model rows under `models.providers.*.models` that still pin
 `maxTokens` to 4096 or 8192 as information (`core/doctor/legacy-output-cap`), grouped
-per provider, when the context-sized default is higher than the saved value. This
-is not a prediction that removing the value will increase the cap: a provider
+per provider, when the context-sized default is higher than the saved value and
+the saved cap is less than half the served context. The served context uses
+`contextTokens` when set, bounded by `contextWindow`. Caps at least half that
+context, such as 4096 on an 8192-token window, are treated as plausibly intentional
+and skipped. The former 4096 and 8192 onboarding caps on 128000-token windows are
+still reported.
+
+This is not a prediction that removing the value will increase the cap: a provider
 catalog limit may keep it unchanged or lower it. Doctor skips providers with a
 provider-level `maxTokens` and Mistral, whose 8192 cap is intentional. A saved cap may
 be deliberate, so Doctor proposes no repair and never rewrites it. Remove
