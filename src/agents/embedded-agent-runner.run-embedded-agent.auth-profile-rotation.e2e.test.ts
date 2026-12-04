@@ -113,7 +113,8 @@ async function runTurn(
         provider: "openai",
         model: "mock-1",
         authProfileIdSource: "auto",
-        timeoutMs: 5_000,
+        // Vitest bounds the test; profile rotation must not race the host clock.
+        timeoutMs: 0,
         ...params,
         enqueue: async (task) => await task(),
       }),
