@@ -34,6 +34,7 @@ const {
   enqueueSystemEventMock,
 } = signalToolResultMocks;
 
+// Signal monitor tests reach the daemon through this loopback base URL.
 const SIGNAL_BASE_URL = "http://127.0.0.1:8080";
 type MonitorOptions = NonNullable<Parameters<typeof monitor>[0]>;
 
