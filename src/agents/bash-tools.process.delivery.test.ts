@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, assert, expect, test, vi } from "vitest";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { typeCheckSources } from "../../test/helpers/typescript.js";
@@ -110,6 +110,13 @@ function processCodeMode(lazy = false) {
 
 const runProcessInCodeMode = (args: Record<string, unknown>) =>
   processCodeMode()(`return await process(${JSON.stringify(args)});`);
+
+test("chat can interrupt a process poll but not a process mutation", () => {
+  const { interruptible } = createLazyProcessTool();
+  assert.isFunction(interruptible);
+  expect(interruptible({ action: "poll" })).toBe(true);
+  expect(interruptible({ action: "kill" })).toBe(false);
+});
 
 test("retains a waiting poll completion through failed persistence and acknowledges late receipts", async () => {
   vi.useFakeTimers();
