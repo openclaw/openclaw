@@ -1,4 +1,5 @@
 import { prefixSystemMessage } from "../../infra/system-message.js";
+import { chatReply } from "../../shared/chat-reply-guidance.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 
 export function resolveAcpTurnText(params: {
@@ -10,9 +11,14 @@ export function resolveAcpTurnText(params: {
   }
   const guidance = prefixSystemMessage(
     [
-      "Source channel delivery is private by default for this turn.",
-      "Normal ACP final output will not be automatically posted to the source channel.",
-      "To send visible output, use message(action=send). The target defaults to the current source channel.",
+      chatReply.toolOnly,
+      chatReply.send,
+      "Follow the tool's target requirements.",
+      `If the tool is unavailable: ${chatReply.returnAnswerWithoutPosting}`,
+      chatReply.update,
+      chatReply.finish,
+      "Set `final=true` to complete a reply sent here.",
+      chatReply.dedup,
     ].join(" "),
   );
   return params.promptText ? `${guidance}\n\n${params.promptText}` : guidance;

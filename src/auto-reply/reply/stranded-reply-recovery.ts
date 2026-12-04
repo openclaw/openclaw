@@ -12,6 +12,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
+import { SILENT_REPLY_INSTRUCTION } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -37,16 +38,14 @@ export function resolveStrandedReplyRecovery(params: {
   successfulSourceReplyDelivery: boolean;
   isRoomEvent: boolean;
 }): StrandedReplyRecovery {
+  const replyExpectation = resolveReplyExpectation({
+    ...params.base.run,
+    replyOperation: params.replyOperation,
+    scheduledAutomation: params.base.run.scheduledAutomation !== undefined,
+  });
   // Host-owned payloads can still be awaiting transport when completion bookkeeping runs.
   if (
-    !isStrandedPrivateMessageToolFinal({
-      ...params,
-      replyExpectation: resolveReplyExpectation({
-        ...params.base.run,
-        replyOperation: params.replyOperation,
-        scheduledAutomation: params.base.run.scheduledAutomation !== undefined,
-      }),
-    }) ||
+    !isStrandedPrivateMessageToolFinal({ ...params, replyExpectation }) ||
     params.payloads.some(
       (payload) =>
         (isReplyPayloadTerminalContent(payload) || payload.isError === true) &&
@@ -67,7 +66,10 @@ export function resolveStrandedReplyRecovery(params: {
     kind: "retry",
     run: {
       ...params.base,
-      prompt: buildStrandedReplyRetryPrompt(params.finalText),
+      prompt: buildStrandedReplyRetryPrompt(
+        params.finalText,
+        replyExpectation !== "result-required",
+      ),
       summaryLine: STRANDED_REPLY_RETRY_MARKER,
       strandedReplyRetry: true,
       disableCollectBatching: true,
@@ -103,11 +105,11 @@ export function resolveStrandedReplyRecovery(params: {
   };
 }
 
-function buildStrandedReplyRetryPrompt(finalText: string): string {
+function buildStrandedReplyRetryPrompt(finalText: string, allowSilentReply: boolean): string {
   return formatSystemTurnPrompt(
-    `Your previous reply was not delivered because you did not call message(action=send). ` +
+    `OpenClaw did not post your previous final response to this chat automatically. ` +
       `Your reply text was: "${finalText}". ` +
-      `If the user should see a reply, send it now with message(action=send). ` +
-      `If no reply is needed, answer exactly NO_REPLY.`,
+      `Post that reply here with message(action=send, final=true). If you can't post it, say why; don't claim it was posted.` +
+      (allowSilentReply ? ` If no reply is needed, ${SILENT_REPLY_INSTRUCTION}` : ""),
   );
 }

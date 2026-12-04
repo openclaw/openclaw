@@ -178,7 +178,7 @@ describe("CLI durable session context", () => {
         expect(logicalPrompt).toContain("trusted hook context\n\nlatest ask\n\ntrusted hook tail");
       } else {
         expect(logicalPrompt).toMatch(
-          /^Sender: ⟦openclaw:ctx⟧\nsender_id=U123 trusted hook context\n\nlatest ask\n\ntrusted hook tail\n\nThis turn has no current conversation\./,
+          /^Sender: ⟦openclaw:ctx⟧\nsender_id=U123 trusted hook context\n\nlatest ask\n\ntrusted hook tail\n\nReturn your answer to OpenClaw in your final response\. Include all pending answers\./,
         );
       }
       expect(logicalPrompt.endsWith(`\n\n${activeNodeText}`)).toBe(true);
@@ -197,7 +197,7 @@ describe("CLI durable session context", () => {
           ? {
               prependContext: expect.stringMatching(/\n\ntrusted hook context$/),
               appendContext: expect.stringMatching(
-                /^trusted hook tail\n\nThis turn has no current conversation\./,
+                /^trusted hook tail\n\nReturn your answer to OpenClaw in your final response\. Include all pending answers\./,
               ),
             }
           : undefined,
@@ -359,7 +359,7 @@ describe("CLI durable session context", () => {
     cleanups.push(() => context.preparedBackend.cleanup?.());
 
     expect(context.params.prompt).toMatch(
-      /^hook context\n\ncurrent ask\n\nThis turn has no current conversation\./,
+      /^hook context\n\ncurrent ask\n\nReturn your answer to OpenClaw in your final response\. Include all pending answers\./,
     );
     expect(context.params.prompt).toMatch(
       /\n\nCurrent active computer .*active_node=unknown active_node_identity=unknown$/,

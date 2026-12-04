@@ -1254,7 +1254,9 @@ describe("runCopilotAttempt", () => {
         (tool) => tool.name,
       ),
     ).toEqual(["message"]);
-    expect(requireSystemMessage(sdk)).toContain("This turn has no current conversation.");
+    expect(requireSystemMessage(sdk)).toContain(
+      "Return your answer to OpenClaw in your final response. Include all pending answers.",
+    );
   });
 
   it("F7: preserves an accepted session spawn when the tool bridge yields the attempt", async () => {

@@ -41,7 +41,7 @@ describe("runMessageAction core send routing", () => {
         params: { message: "progress" },
       }),
     ).rejects.toThrow(
-      "This turn has no current conversation; pass an explicit target, or reply in normal text.",
+      "If you need to send a separate message, specify its `target`. If you only need to answer, use your final response.",
     );
     expect(sendText).not.toHaveBeenCalled();
   });

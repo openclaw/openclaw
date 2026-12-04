@@ -1,6 +1,7 @@
-/** Visible-reply ownership and presentation guidance shared with agent harnesses. */
 import { hasMessageToolSourceConversation } from "../agents/tools/message-tool-discovery.js";
 import { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
+/** Visible-reply ownership and presentation guidance shared with agent harnesses. */
+import { chatReply } from "../shared/chat-reply-guidance.js";
 
 /**
  * True when the visible source reply must flow through the message tool, either
@@ -18,16 +19,16 @@ export function messageToolOwnsVisibleReply(params: {
 
 export function buildMessageToolTargetGuidance(requireExplicitMessageTarget: boolean): string {
   return requireExplicitMessageTarget
-    ? "`send`: `target` + `message`; target required this turn."
-    : "`send`: `message`; current source is default target. Set `target` only elsewhere.";
+    ? chatReply.explicitTarget
+    : "Omit `target` to send here; set it to send somewhere else.";
 }
 
-/** States when a message send ends this turn, if the run changes the default. */
+/** States the current turn's nonstandard default without changing the cached tool schema. */
 export function buildMessageToolFinalityGuidance(
   messageToolFinalByDefault: boolean | undefined,
 ): string | undefined {
   return messageToolFinalByDefault === false
-    ? "A send ends this turn only with `final=true`. With `final` omitted, the turn continues after the send, so finish every remaining step."
+    ? "For sends this turn, omitting `final` means `final=false`. After a nonfinal send, finish any remaining work."
     : undefined;
 }
 
@@ -39,41 +40,41 @@ export function buildHarnessVisibleReplyGuidance(params: {
   messageToolFinalByDefault?: boolean;
   uiPresentation?: Parameters<typeof buildUiPresentationPrompt>[0];
 }): string {
+  const finalityGuidance = params.messageToolAvailable
+    ? buildMessageToolFinalityGuidance(params.messageToolFinalByDefault)
+    : undefined;
+  const uiGuidance = params.uiPresentation
+    ? buildUiPresentationPrompt(params.uiPresentation)
+    : undefined;
   if (!hasMessageToolSourceConversation(params.currentConversation)) {
     return [
-      "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
-      params.messageToolAvailable ? buildMessageToolTargetGuidance(true) : undefined,
-      "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.",
-      params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
+      chatReply.returnAnswer,
+      params.messageToolAvailable ? chatReply.separate : undefined,
+      finalityGuidance,
+      uiGuidance,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  const toolOnly = messageToolOwnsVisibleReply(params);
+  if (!params.messageToolAvailable) {
+    return [
+      toolOnly ? chatReply.unavailable : `${chatReply.returnAnswer}\n\n${chatReply.automatic}`,
+      uiGuidance,
     ]
       .filter(Boolean)
       .join("\n\n");
   }
   const omittedFinalCompletes = params.messageToolFinalByDefault !== false;
-  const deliveryGuidance = messageToolOwnsVisibleReply(params)
-    ? params.messageToolAvailable
-      ? `Visible source replies are not automatically delivered for this run. Use \`message(action=send)\`. For progress, set \`final=false\`. ${omittedFinalCompletes ? "Set `final=true`, or omit it, to finish a solo send; `final=true` also finishes a send in a batch." : "Set `final=true` when complete."} An added reaction with \`final=true\` can finish the reply. Do not repeat it.`
-      : "No source-conversation reply can be sent from this turn. Final assistant text remains private and returns to the invoking workflow; it is not automatically delivered to the source conversation."
-    : params.messageToolAvailable
-      ? `Use \`message\` with \`final=false\` for progress. A send to this conversation (\`final=true\`${omittedFinalCompletes ? ", or omitted on a solo send" : ""}) or an added reaction with \`final=true\` is your complete reply. Do not repeat it. Otherwise OpenClaw delivers your final response automatically.`
-      : "For the current source conversation, reply normally in your final assistant message; OpenClaw will deliver it through the active source conversation.";
-  const targetGuidance =
-    params.messageToolAvailable && params.requireExplicitMessageTarget !== undefined
-      ? buildMessageToolTargetGuidance(params.requireExplicitMessageTarget)
-      : undefined;
-  const pendingReplyGuidance = params.messageToolAvailable
-    ? "Commentary is optional progress and may be hidden. Answer user questions or status requests received during ongoing work with `message(action=send, final=false)`, then continue the task. Before finishing, deliver every still-pending answer through this turn's visible-reply route. Do not repeat answers already delivered."
-    : !messageToolOwnsVisibleReply(params)
-      ? "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
-      : undefined;
   return [
-    deliveryGuidance,
-    targetGuidance,
-    params.messageToolAvailable
-      ? buildMessageToolFinalityGuidance(params.messageToolFinalByDefault)
+    toolOnly ? `${chatReply.toolOnly} ${chatReply.send}` : chatReply.automatic,
+    `${chatReply.update} Do not rely on intermediate narration being delivered.`,
+    `${chatReply.finish} Set \`final=true\`${omittedFinalCompletes ? ", or omit it on a solo send," : ""} to complete a reply sent here. ${chatReply.reaction} ${chatReply.after} ${chatReply.dedup} ${chatReply.other}`,
+    params.requireExplicitMessageTarget !== undefined
+      ? buildMessageToolTargetGuidance(params.requireExplicitMessageTarget)
       : undefined,
-    pendingReplyGuidance,
-    params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
+    finalityGuidance,
+    uiGuidance,
   ]
     .filter(Boolean)
     .join("\n\n");

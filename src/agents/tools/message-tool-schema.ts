@@ -2,6 +2,7 @@ import { Type, type TSchema } from "typebox";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { POLL_CREATION_PARAM_DEFS, SHARED_POLL_CREATION_PARAM_NAMES } from "../../poll-params.js";
+import { chatReply } from "../../shared/chat-reply-guidance.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   channelTargetSchema,
@@ -540,8 +541,14 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     ...schemaOptions.extraProperties,
     final: Type.Optional(
       Type.Boolean({
-        description:
-          "Source sends: false for progress, true when complete. A solo send is normally final; a direct embedded send with a non-message tool is progress if omitted. For react, use true when it is the whole reply, false or omit otherwise. A confirmed final reply ends the turn.",
+        description: [
+          chatReply.omission,
+          "In the embedded runner, a direct send batched with a non-message tool defaults to `final=false`.",
+          chatReply.update,
+          chatReply.finish,
+          chatReply.reaction,
+          chatReply.after,
+        ].join(" "),
       }),
     ),
   });

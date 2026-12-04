@@ -353,7 +353,7 @@ function renderTtsSystemPromptHint(
         ? "If workspace context (especially MEMORY.md) tells you not to use [[tts:...]] or to use a local/non-tagged voice workflow, follow that workspace instruction instead."
         : undefined,
     structured
-      ? "Use message(action=send) with voiceText and optional voiceProvider/voiceId."
+      ? "When the message tool is available, use voiceText and optional voiceProvider/voiceId on message(action=send)."
       : overrides
         ? "Use [[tts:...]] and optional [[tts:text]]...[[/tts:text]] to control voice/expressiveness."
         : undefined,

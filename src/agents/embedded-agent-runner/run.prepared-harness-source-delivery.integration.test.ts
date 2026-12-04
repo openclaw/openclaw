@@ -555,18 +555,24 @@ describe("prepared harness source delivery", () => {
         sourceReplyDeliveryMode: "automatic",
       });
     } else if (testCase.preparedVisibleReplies === "automatic") {
-      expect(modelVisiblePrompt).toContain("Current-session final text normally routes to source");
       expect(modelVisiblePrompt).toContain(
-        "Your replies are automatically sent to this conversation",
+        "OpenClaw posts your final response to this chat automatically",
       );
-      expect(modelVisiblePrompt).not.toContain("Normal final replies are private");
+      expect(modelVisiblePrompt).toContain(
+        "Chat default: OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here.",
+      );
+      expect(modelVisiblePrompt).not.toContain(
+        "Posting a text reply here requires the `message` tool.",
+      );
     } else {
       expect(modelVisiblePrompt).toContain(
-        "Current-source visible replies MUST use `message(action=send)`",
+        "To post a text reply here, you MUST use `message(action=send)`.",
       );
-      expect(modelVisiblePrompt).toContain("Normal final replies are private");
+      expect(modelVisiblePrompt).toContain(
+        "Posting a text reply here requires the `message` tool.",
+      );
       expect(modelVisiblePrompt).not.toContain(
-        "Your replies are automatically sent to this conversation",
+        "Chat default: OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here.",
       );
     }
   });

@@ -18,8 +18,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
-import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
-import { normalizeChatType } from "../channels/chat-type.js";
+import { SILENT_REPLY_INSTRUCTION, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
@@ -325,7 +324,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   const reasoningLevel = params.reasoningLevel ?? "off";
   const skillsPrompt = params.skillsPrompt?.trim();
   const runtimeChannel = normalizeOptionalLowercaseString(runtimeInfo?.channel);
-  const runtimeChatType = normalizeChatType(runtimeInfo?.chatType);
   const runtimeCapabilities = runtimeInfo?.capabilities ?? [];
   const runtimeCapabilitiesLower = new Set(normalizeStringEntriesLower(runtimeCapabilities));
   const inlineButtonsEnabled = runtimeCapabilitiesLower.has("inlinebuttons");
@@ -618,7 +616,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       !isMinimal &&
       silentReplyPromptMode !== "none" && [
         "## Silent Replies",
-        `Nothing to say: entire reply exactly uppercase ${SILENT_REPLY_TOKEN}, without Markdown, punctuation, quotes, or other text.`,
+        `If no reply is needed and no work remains, ${SILENT_REPLY_INSTRUCTION}`,
         `Only that whole reply is silent. A literal leading ${SILENT_REPLY_TOKEN} followed by a newline removes just that line; all remaining text is visible. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
       ],
     // Approval UI and owner identity vary by turn, so keep both below the stable prefix.
@@ -669,7 +667,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         inlineButtonsEnabled,
         customInlineButtonHint: params.runtimeInfo?.customInlineButtonHint,
         runtimeChannel,
-        runtimeChatType,
         messageChannelOptions,
         messageToolHints: params.messageToolHints,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,

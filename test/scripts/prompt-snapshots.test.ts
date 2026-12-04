@@ -302,6 +302,24 @@ describe("happy path prompt snapshots", () => {
     expect(stats.additionalContext.chars).toBe(contextTexts.join("\n\n").length);
   });
 
+  it.each(["telegram-direct", "discord-group"])(
+    "gives the %s chat a usable reply route",
+    async (scenario) => {
+      const snapshot = await materializeCodexPromptSnapshot(scenario);
+      const section = renderedPromptSection(
+        snapshot,
+        "## Turn Start Params",
+        "## Reconstructed Model-Bound Prompt Layers",
+      );
+      const turn = JSON.parse(section.match(/```json\n([\s\S]*?)\n```/u)![1]!) as {
+        additionalContext: { openclaw_source_delivery: { value: string } };
+      };
+      const guidance = turn.additionalContext.openclaw_source_delivery.value;
+      expect(guidance).toContain("You MUST use `message(action=send)`");
+      expect(guidance).toContain("Omit `target` to send here");
+    },
+  );
+
   it("keeps workspace persona on the thread, outside collaboration and user-input history", async () => {
     for (const scenario of ["telegram-direct", "discord-group"]) {
       const snapshot = await materializeCodexPromptSnapshot(scenario);

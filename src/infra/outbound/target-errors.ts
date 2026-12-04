@@ -1,3 +1,4 @@
+import { chatReply } from "../../shared/chat-reply-guidance.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 
 function requiredTargetError(message: string): Error {
@@ -14,8 +15,8 @@ export function missingMessageActionTargetError(
 ): Error {
   return requiredTargetError(
     `Action ${action} requires a target.${
-      options?.hasCurrentSourceConversation === false
-        ? " This turn has no current conversation; pass an explicit target, or reply in normal text."
+      action === "send" && options?.hasCurrentSourceConversation === false
+        ? ` ${chatReply.separate} If you only need to answer, use your final response.`
         : ""
     }`,
   );

@@ -489,7 +489,7 @@ export async function runAgentsApiAttempt(
     lifecycle.emitLifecycleStart({ provider: "openai", model: params.model.id });
     const turnInput = await buildAgentsApiTurnInput(
       params,
-      declarations,
+      surface,
       !creatingSession && historyContext
         ? [historyContext, "Current user request:", promptBuild.prompt].join("\n\n")
         : promptBuild.prompt,

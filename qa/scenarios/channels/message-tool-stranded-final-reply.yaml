@@ -35,7 +35,7 @@ scenario:
       expectedMarker: QA-STRANDED-85714
       expectedPrivateFinal: "QA-STRANDED-85714：近 7 日營收較前期增加 5.09%，已連續兩週回升。最大風險是集中：前五大站台占正營收 86.5%，已超過 85% 觀察門檻。近 30 日最大單一產品占 44.2%，亦超過 40% 門檻。建議先維持成長節奏並優先降低集中風險，不建議只看總額就全面加碼。成長主因仍待業務確認，我尚未取得該線的回覆。"
       privateFinalLogNeedle: "source-reply/private-final"
-      retryPromptNeedle: "you did not call message(action=send)"
+      retryPromptNeedle: "OpenClaw did not post your previous final response to this chat automatically."
 
 flow:
   steps:
@@ -101,9 +101,9 @@ flow:
             expr: "!env.mock || retryDeliveryRequests.every((request) => String(request.allInputText ?? '').includes(config.expectedPrivateFinal))"
             message: expected the recovery prompt to preserve the complete original CJK private final
         - assert:
-            expr: "!env.mock || retryDeliveryRequests.every((request) => request.plannedToolArgs?.action === 'send' && request.plannedToolArgs?.message === config.expectedPrivateFinal)"
+            expr: "!env.mock || retryDeliveryRequests.every((request) => request.plannedToolArgs?.action === 'send' && request.plannedToolArgs?.final === true && request.plannedToolArgs?.message === config.expectedPrivateFinal)"
             message:
-              expr: "`expected message(action=send) with the marker, saw ${JSON.stringify(retryDeliveryRequests.map((request) => ({ plannedToolName: request.plannedToolName ?? null, plannedToolArgs: request.plannedToolArgs ?? null })))} `"
+              expr: "`expected message(action=send, final=true) with the complete reply, saw ${JSON.stringify(retryDeliveryRequests.map((request) => ({ plannedToolName: request.plannedToolName ?? null, plannedToolArgs: request.plannedToolArgs ?? null })))} `"
         - set: matchingOutbound
           value:
             expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.conversation.id === config.conversationId && String(message.text ?? '').includes(config.expectedMarker))"

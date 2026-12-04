@@ -28,6 +28,7 @@ import { annotateInterSessionPromptText } from "../../sessions/input-provenance.
 import { updateSessionControllerSourcePolicy } from "../../sessions/session-controller.mailbox.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
+import { chatReply } from "../../shared/chat-reply-guidance.js";
 import { hasControlCommand } from "../command-detection.js";
 import {
   isExplicitFollowupCommandTurn,
@@ -527,7 +528,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       promptSessionCtx.SenderIsBot === true &&
       terminalReplyExpectation === "optional")
       ? sourceReplyDeliveryMode === "message_tool_only"
-        ? `${ROOM_EVENT_PARTICIPATION_RULE} To respond visibly, use message(action=send); your final text here stays private either way.`
+        ? `${ROOM_EVENT_PARTICIPATION_RULE} ${chatReply.toolOnly} ${chatReply.requiresTool}`
         : ROOM_EVENT_PARTICIPATION_RULE
       : inboundEventKind === "user_request" && sourceReplyDeliveryMode === "message_tool_only"
         ? MESSAGE_TOOL_ONLY_DELIVERY_HINT

@@ -112,14 +112,15 @@ it(
           const policyIndex = input.findLastIndex(
             contains("developer", "<openclaw_source_delivery>"),
           );
+          expect(policyIndex).toBeGreaterThanOrEqual(0);
           expect(currentUser).toBeGreaterThan(policyIndex);
           const policy = JSON.stringify(input[policyIndex]?.content);
-          expect(policy).toContain("replaces earlier source-delivery guidance");
-          expect(policy).toContain("current source is default target");
+          expect(policy).toContain("replaces earlier delivery instructions");
+          expect(policy).toContain("Omit `target` to send here");
           expect(policy).toContain(
             mode === "message_tool_only"
-              ? "not automatically delivered"
-              : "delivers your final response automatically",
+              ? "does not post your final response to this chat automatically"
+              : "posts your final response to this chat automatically",
           );
           expect(Buffer.byteLength(policy)).toBeLessThan(1_000);
           if (index > 0) {

@@ -268,6 +268,7 @@ describe("direct CLI command continuity", () => {
         requireExplicitMessageTarget: true,
         extraSystemPrompt: `volatile msg-1\n\n${staticPrompt}`,
         sourceReplyDeliveryMode: "message_tool_only",
+        messageToolFinalByDefault: false,
         currentMessageId: "msg-1",
         cliSessionBindingFacts,
       });
@@ -312,26 +313,45 @@ describe("direct CLI command continuity", () => {
       expect(second.messageToolPolicyHash).toBe(first.messageToolPolicyHash);
       expect(second.promptToolNamesHash).toBe(first.promptToolNamesHash);
 
-      expect(first.systemPrompt).toContain("Current-session final text normally routes to source");
       expect(first.systemPrompt).toContain(
-        "If turn says final private, visible output uses `message(action=send)`",
+        "OpenClaw posts your final response to this chat automatically",
+      );
+      expect(first.systemPrompt).toContain(
+        "Follow this turn's delivery instructions if they differ.",
       );
       expect(first.params.prompt).toContain(
-        "Visible source replies are not automatically delivered for this run.",
+        "OpenClaw does not post your final response to this chat automatically.",
       );
-      expect(first.params.prompt).toContain(
-        "`send`: `target` + `message`; target required this turn.",
-      );
+      expect(first.params.prompt).toContain("Specify `target` on every send this turn.");
       expect(first.params.transcriptPrompt).toBe("first ask");
+      expect(first.params.prompt).toContain("omitting `final` means `final=false`");
+      expect(second.params.prompt).not.toContain("omitting `final` means `final=false`");
       expect(second.params.prompt).toContain(
-        "OpenClaw delivers your final response automatically.",
+        "OpenClaw posts your final response to this chat automatically unless",
       );
       expect(second.params.prompt).not.toContain(
-        "Visible source replies are not automatically delivered for this run.",
+        "OpenClaw does not post your final response to this chat automatically.",
       );
       expect(second.params.transcriptPrompt).toBe("second ask");
 
       expect(second.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
+      // Configured cron destinations are not current source conversations.
+      const scheduled = await cli.prepare({
+        config,
+        trigger: "cron",
+        messageChannel: "telegram",
+        messageToolFinalByDefault: false,
+        requireExplicitMessageTarget: true,
+      });
+      prepared.push(scheduled);
+      expect(scheduled.params.prompt).toContain(
+        "Return your answer to OpenClaw in your final response. Include all pending answers.",
+      );
+      expect(scheduled.params.prompt).toContain(
+        "If you need to send a separate message, specify its `target`.",
+      );
+      expect(scheduled.params.prompt).not.toContain("Omit `target` to send here");
+      expect(scheduled.params.prompt).toContain("omitting `final` means `final=false`");
     } finally {
       for (const context of prepared) {
         await context.preparedBackend.cleanup?.();

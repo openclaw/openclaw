@@ -4,9 +4,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import * as gitCoauthorPrompt from "../../agents/git-coauthor-prompt.js";
+import { buildMessagingSection } from "../../agents/system-prompt-messaging.js";
 import { MESSAGE_TOOL_ONLY_DELIVERY_HINT } from "../../plugin-sdk/message-tool-delivery-hints.js";
 import * as userPreferences from "../../state/user-preferences.js";
 import { bindRequesterProfile } from "../requester-profile.js";
+import { buildHarnessVisibleReplyGuidance } from "../source-reply-delivery-mode.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
 import type { prepareReplyRunContext, PreparedReplyRunContext } from "./get-reply-run-context.js";
 import { prepareReadyReply } from "./get-reply-run-context.test-support.js";
@@ -281,6 +283,84 @@ it("keeps an existing inline current-message header after history without a comp
   expect(envelope.transcriptCommandBody).toBe("Current request");
 });
 
+it.each([
+  { ChatType: "direct", sessionMode: "automatic", turnMode: "message_tool_only" },
+  { ChatType: "group", sessionMode: "message_tool_only", turnMode: "automatic" },
+  { ChatType: "channel", sessionMode: "automatic", turnMode: "automatic" },
+] as const)(
+  "keeps $ChatType/$sessionMode defaults compatible with $turnMode reply delivery",
+  async ({ ChatType, sessionMode, turnMode }) => {
+    const sessionCtx = context("Please report progress, then finish the task.", {
+      Provider: "discord",
+      Surface: "discord",
+      ChatType,
+      InboundEventKind: "user_request",
+    });
+    const prepared = await prepareReadyReply({
+      ctx: sessionCtx,
+      sessionCtx,
+      opts: {
+        sourceReplyDeliveryMode: turnMode,
+        sessionPromptSourceReplyDeliveryMode: sessionMode,
+      },
+    });
+    const conversation = prepared.extraSystemPromptStatic;
+    const messaging = buildMessagingSection({
+      isMinimal: false,
+      availableTools: new Set(["message"]),
+      inlineButtonsEnabled: false,
+      sourceReplyDeliveryMode: sessionMode,
+      silentReplyPromptMode: prepared.silentReplyPromptMode,
+    }).join("\n");
+    const inbound = currentPrompt(
+      prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase }),
+    );
+    expect(prepared.sourceReplyDeliveryMode).toBe(turnMode);
+    const turn = buildHarnessVisibleReplyGuidance({
+      sourceReplyDeliveryMode: prepared.sourceReplyDeliveryMode,
+      messageToolAvailable: true,
+      currentConversation: { currentChannelProvider: "discord", currentChannelId: "123" },
+      requireExplicitMessageTarget: true,
+      messageToolFinalByDefault: false,
+    });
+    expect(conversation).toContain(
+      sessionMode === "automatic"
+        ? "Chat default: OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here."
+        : "Chat default: OpenClaw does not post your final response to this chat automatically.",
+    );
+    for (const prompt of [conversation, messaging]) {
+      expect(prompt).toContain("Follow this turn's delivery instructions if they differ.");
+    }
+    expect(inbound.includes(MESSAGE_TOOL_ONLY_DELIVERY_HINT)).toBe(
+      turnMode === "message_tool_only",
+    );
+    expect(turn).toContain(
+      turnMode === "message_tool_only"
+        ? "OpenClaw does not post your final response to this chat automatically."
+        : "OpenClaw posts your final response to this chat automatically unless",
+    );
+    expect(turn).toContain("Specify `target` on every send this turn.");
+    expect(messaging).toContain(
+      "omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`",
+    );
+    expect(turn).toContain("omitting `final` means `final=false`");
+    for (const prompt of [messaging, turn]) {
+      expect(prompt).toContain(
+        "`message(action=send, final=false)` for chat updates and mid-task answers",
+      );
+    }
+    const composed = [messaging, conversation, inbound, turn].join("\n\n");
+    for (const stale of [
+      "do not call message(action=send)",
+      "For ordinary text, do not use the message tool",
+      "status updates between tool calls are still shown",
+      "Omit `target` to send here",
+    ]) {
+      expect(composed).not.toContain(stale);
+    }
+  },
+);
+
 it("keeps Telegram reply text beside its marker", async () => {
   const threadNote = "[Thread starter - for context]\nPlanning the picnic next month.";
   const sessionCtx = context("Tldr", {
@@ -349,7 +429,10 @@ it.each(["message_tool_only", "automatic"] as const)(
     expect(text).toContain(
       "Treat this message as observed room activity, not a request. You were not explicitly tagged or mentioned in this room event. Default: stay silent. Only respond if you have something useful, substantial, or important to add. A previous mention or reply is not an invitation to keep talking.",
     );
-    for (const directive of ["message(action=send)", "your final text here stays private"]) {
+    for (const directive of [
+      "Posting a text reply here requires the `message` tool.",
+      "OpenClaw does not post your final response to this chat automatically.",
+    ]) {
       expect(text.includes(directive)).toBe(sourceReplyDeliveryMode === "message_tool_only");
     }
     for (const prompt of [text, resumableText]) {

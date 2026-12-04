@@ -6,8 +6,43 @@ import {
   subagentFanoutTaskForProvider,
 } from "./mock-openai-contracts.js";
 import { buildAssistantEvents } from "./mock-openai-events.js";
-import { extractAllRequestTexts, isMockSubagentSettledWake } from "./mock-openai-input.js";
+import {
+  extractAllRequestTexts,
+  extractCurrentRuntimeContextCarriers,
+  extractInputText,
+  isMockSubagentSettledWake,
+} from "./mock-openai-input.js";
 import { buildScenarioToolCallEvents, canCallScenarioTool } from "./mock-openai-tool-routing.js";
+
+const PRIVATE_REPLY_POLICY_RE =
+  /^(?:- Chat default: )?(?:OpenClaw does not post your final response to this chat automatically\.|You can't post to this chat on this turn because the `message` tool is unavailable\.)/mu;
+
+function fanoutUsesPrivateReply(input: ResponsesInputItem[], body: Record<string, unknown>) {
+  // Codex appends a carrier only when it changes. The latest one, not a
+  // previous private turn or the base instructions, owns the route.
+  const nativePolicy = input
+    .filter((item) => item.role === "developer")
+    .map((item) => extractInputText(item.content))
+    .findLast((text) => text.startsWith("<openclaw_source_delivery>"));
+  if (nativePolicy !== undefined) {
+    return PRIVATE_REPLY_POLICY_RE.test(nativePolicy.slice("<openclaw_source_delivery>".length));
+  }
+  const currentContext = extractCurrentRuntimeContextCarriers(input).join("\n");
+  if (
+    /^OpenClaw posts your final response to this chat automatically unless /mu.test(currentContext)
+  ) {
+    return false;
+  }
+  return (
+    PRIVATE_REPLY_POLICY_RE.test(currentContext) ||
+    PRIVATE_REPLY_POLICY_RE.test(
+      extractAllRequestTexts(
+        input.filter((item) => item.role === "system" || item.role === "developer"),
+        body,
+      ),
+    )
+  );
+}
 
 export function planSubagentFanoutTurn(params: {
   input: ResponsesInputItem[];
@@ -35,22 +70,7 @@ export function planSubagentFanoutTurn(params: {
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
   const isSubagentFanoutPrompt = /subagent fanout synthesis check/i.test(allInputText);
-  const currentFanoutInstructions = extractAllRequestTexts(
-    input.filter((item) => item.role === "system" || item.role === "developer"),
-    body,
-  );
-  const fanoutRequiresFinalMessage =
-    /visible source replies are not automatically delivered for this run\.\s*use `?message\(action=send\)`?[\s\S]*set `?final=true`?/i.test(
-      currentFanoutInstructions,
-    );
-  // Delivery mode belongs to this turn's instructions, not earlier transcript
-  // turns whose private-reply policy may no longer apply.
-  const fanoutHasPrivateSourceReply =
-    isSubagentFanoutPrompt &&
-    (fanoutRequiresFinalMessage ||
-      /visible reply must use `?message\(action=send\)`?;\s*final text is private/i.test(
-        currentFanoutInstructions,
-      ));
+  const fanoutHasPrivateSourceReply = isSubagentFanoutPrompt && fanoutUsesPrivateReply(input, body);
   const fanoutRequiresMessageTool = fanoutHasPrivateSourceReply && canCallMessage;
   if (
     scenarioState.subagentFanoutPhase === 3 &&
@@ -66,7 +86,7 @@ export function planSubagentFanoutTurn(params: {
       ? buildToolCallEventsWithArgs("message", {
           action: "send",
           message,
-          ...(fanoutRequiresFinalMessage ? { final: true } : {}),
+          final: true,
         })
       : buildAssistantEvents(message);
   };

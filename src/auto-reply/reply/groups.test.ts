@@ -95,39 +95,42 @@ it("keeps untrusted group labels and members out of trusted guidance", () => {
 });
 
 it.each([
-  ["telegram", "direct", "conversation"],
-  ["discord", "group", "group chat"],
-  ["mattermost", "channel", "channel"],
-])(
-  "keeps automatic and private delivery guidance distinct for %s %s",
-  (provider, kind, destination) => {
-    const automatic = sourceContext(provider, kind);
-    const privateReply = sourceContext(provider, kind, true);
-    expect(automatic).toMatch(/^### Conversation Behavior\nYou are in a /);
-    expect(privateReply).toMatch(/^### Conversation Behavior\nYou are in a /);
-    expect(automatic).toContain(`automatically sent to this ${destination}`);
-    expect(privateReply).toContain(`not automatically sent to this ${destination}`);
-    expect(privateReply).toContain("Normal final replies are private");
-    expect(privateReply).toContain("message tool with action=send");
-    expect(privateReply).toContain("do not call message(action=send)");
-    expect(privateReply).not.toContain("Your replies are automatically sent");
-    if (kind === "direct") {
-      expect(automatic).toContain('reply with exactly "NO_REPLY"');
-      expect(privateReply).toContain('reply with exactly "NO_REPLY"');
-    } else {
-      expect(privateReply).toContain("send confirmations before ending silently");
-    }
-    if (kind === "channel") {
-      expect(automatic).not.toContain("group chat");
-      expect(privateReply).toContain("visible channel response");
-      expect(privateReply).not.toContain("visible group response");
-      expect(privateReply).not.toContain("posted to the group");
-    }
-    expect(privateReply.includes("wrap bare URLs like <https://example.com>")).toBe(
-      provider === "discord",
+  ["telegram", "direct", "Telegram direct conversation"],
+  ["discord", "group", "Discord group chat"],
+  ["mattermost", "channel", "Mattermost channel"],
+])("keeps conversation defaults and exact silence scoped for %s %s", (provider, kind, label) => {
+  const automatic = sourceContext(provider, kind);
+  const toolOnly = sourceContext(provider, kind, true);
+  expect(automatic).toContain(
+    "Chat default: OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here.",
+  );
+  expect(toolOnly).toContain(
+    "Chat default: OpenClaw does not post your final response to this chat automatically.",
+  );
+  expect(toolOnly).toContain("Posting a text reply here requires the `message` tool.");
+  for (const prompt of [automatic, toolOnly]) {
+    expect(prompt.startsWith(`### Conversation Behavior\nYou are in a ${label}.`)).toBe(true);
+    expect(prompt).toContain("Follow this turn's delivery instructions if they differ.");
+    expect(prompt).toContain("If no reply is needed and no work remains, answer exactly NO_REPLY");
+    expect(prompt).toContain(
+      "Do not use silence to abandon an outstanding request or hide a failure.",
     );
-  },
-);
+    expect(prompt).not.toContain("action=send");
+    expect(prompt).not.toContain("default target");
+  }
+  expect(toolOnly.includes("wrap bare URLs like <https://example.com>")).toBe(
+    provider === "discord",
+  );
+});
+
+it("keeps independent participation guidance in WebChat conversations", () => {
+  const prompt = sourceContext("webchat", "direct");
+  expect(prompt).toContain("Other people may participate here.");
+  expect(prompt).toContain("A mention of another person is not a request for you to reply.");
+  expect(prompt).toContain(
+    "If addressed to someone else, stay silent unless invited or correcting key facts.",
+  );
+});
 
 it("reads markdown table guidance from channel metadata", () => {
   expect(sourceContext("discord", "unknown")).toBe("");

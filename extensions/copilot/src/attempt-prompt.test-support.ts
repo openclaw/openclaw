@@ -54,15 +54,17 @@ export function registerCopilotPromptTests({
           disableTools: false,
           sessionKey: "agent:main:main",
           sourceReplyDeliveryMode: "automatic",
+          messageToolFinalByDefault: false,
           delegationCapability: "report_only",
           ...(routed ? { messageChannel: "telegram", currentChannelId: "123" } : {}),
         });
         const content = requireSystemMessage(sdk);
         expect(content).not.toContain("## Delegation");
+        expect(content).toContain("omitting `final` means `final=false`");
         expect(content).toContain(
           routed
-            ? "is your complete reply."
-            : "OpenClaw delivers your final response automatically to the caller",
+            ? "OpenClaw posts your final response to this chat automatically unless"
+            : "Return your answer to OpenClaw in your final response. Include all pending answers.",
         );
       },
     );
@@ -117,7 +119,10 @@ export function registerCopilotPromptTests({
       expect(content).not.toContain("sessions_yield");
       expect(content).not.toContain("subagents(action=list)");
       expect(content).toContain("spawn `sessions_spawn` with `visible=true`");
-      expect(content).toContain("automatically to the caller.");
+      expect(content).toContain(
+        "Return your answer to OpenClaw in your final response. Include all pending answers.",
+      );
+      expect(content).toContain("If you need to send a separate message, specify its `target`.");
       expect(llmInput).toHaveBeenCalledWith(
         expect.objectContaining({ systemPrompt: content }),
         expect.any(Object),

@@ -123,6 +123,7 @@ it("carries a steered person's reply obligation into the retry's own operation",
   if (recovery.kind !== "retry") {
     throw new Error(`expected retry recovery, received ${recovery.kind}`);
   }
+  expect(recovery.run.prompt).not.toContain("NO_REPLY");
   // The retry is admitted as a new operation, which must still owe the person an answer.
   const { replyOperation: retryOperation } = createMockReplyOperation();
   recovery.run.run.onOperationAdmitted?.(retryOperation);

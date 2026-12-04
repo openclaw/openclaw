@@ -11,6 +11,26 @@ const options = {
 };
 
 describe("message schema variants", () => {
+  it("explains the send default and the explicit nonfinal override", () => {
+    const schema = buildMessageToolSchemaFromActions(["send", "react"], options);
+    expect(schema).toHaveProperty(
+      "properties.final.description",
+      expect.stringContaining(
+        "For solo sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`",
+      ),
+    );
+  });
+
+  it("explains the embedded batch exception to the solo send default", () => {
+    const schema = buildMessageToolSchemaFromActions(["send"], options);
+    expect(schema).toHaveProperty(
+      "properties.final.description",
+      expect.stringContaining(
+        "a direct send batched with a non-message tool defaults to `final=false`",
+      ),
+    );
+  });
+
   it("projects presentation table cells to a scalar Gemini type without changing the source schema", () => {
     const source = buildMessageToolSchemaFromActions(["send"], {
       ...options,

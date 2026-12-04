@@ -33,8 +33,8 @@ scenario:
       promptSnippet: qa stranded final retry failure check
       prompt: "qa stranded final retry failure check. Include `QA-STRANDED-RETRY-FAIL-RAW` in a thorough multi-sentence answer, but do not call any tool."
       rawMarker: QA-STRANDED-RETRY-FAIL-RAW
-      expectedDiagnostic: "I generated a reply but could not deliver it to this chat. Please try again."
-      retryPromptNeedle: "you did not call message(action=send)"
+      expectedDiagnostic: "No answer was returned. Ask again if you still need one."
+      retryPromptNeedle: "OpenClaw did not post your previous final response to this chat automatically."
 
 flow:
   steps:

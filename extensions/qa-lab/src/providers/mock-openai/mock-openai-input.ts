@@ -201,7 +201,7 @@ function extractRuntimeConversationData(text: string): string[] {
   return fragments;
 }
 
-function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
+export function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
   const turn = extractLastMatchingUserTurn(input);
   if (!turn) {
     return [];
@@ -382,7 +382,7 @@ export function classifyScenarioContinuation(instruction: string) {
     [
       "Your previous turn was interrupted. Continue the user's request from the transcript ",
       "Your previous turn was interrupted by a gateway restart while ",
-      "Your previous reply was not delivered because you did not call message(action=send).",
+      "OpenClaw did not post your previous final response to this chat automatically.",
       "Advance the active goal; keep it active until fully achieved.",
       "Your previous turn was cut off at the output token limit before it finished, so the task may be incomplete.",
       "Your turn ended before completing the task.",
@@ -526,7 +526,7 @@ export function extractFollowthroughEvidenceText(input: ResponsesInputItem[]): s
     .join("\n");
 }
 
-function extractInputText(
+export function extractInputText(
   content: unknown,
   textType: "input_text" | "output_text" = "input_text",
 ): string {

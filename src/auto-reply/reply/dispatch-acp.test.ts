@@ -692,6 +692,16 @@ describe("tryDispatchAcpReplyCore", () => {
 
     expect(result?.queuedFinal).toBe(false);
     expect(onReplyStart).toHaveBeenCalledTimes(1);
+    const text = runTurnCall().text;
+    expect(text).toContain(
+      "OpenClaw does not post your final response to this chat automatically.",
+    );
+    expect(text).toContain("If the tool is unavailable: Return your answer to OpenClaw");
+    expect(text).toContain(
+      "Use `message(action=send, final=false)` for chat updates and mid-task answers",
+    );
+    expect(text).toContain("Finish the work and include all pending answers");
+    expect(text).not.toMatch(/default target|Specify `target` on every send this turn/);
     expect(routeMocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();

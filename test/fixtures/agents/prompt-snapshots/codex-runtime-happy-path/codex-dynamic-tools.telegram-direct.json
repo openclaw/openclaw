@@ -126,7 +126,7 @@
           "type": "string"
         },
         "final": {
-          "description": "Source sends: false for progress, true when complete. A solo send is normally final; a direct embedded send with a non-message tool is progress if omitted. For react, use true when it is the whole reply, false or omit otherwise. A confirmed final reply ends the turn.",
+          "description": "For solo sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`. In the embedded runner, a direct send batched with a non-message tool defaults to `final=false`. Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Finish the work and include all pending answers before a final send. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery.",
           "type": "boolean"
         },
         "forceDocument": {

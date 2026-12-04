@@ -4,9 +4,11 @@ import { createQaBusState } from "./bus-state.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
 import { waitForOutboundMessage } from "./suite-runtime-transport.js";
 
-const diagnostic = "I generated a reply but could not deliver it to this chat. Please try again.";
+const diagnostic = "No answer was returned. Ask again if you still need one.";
 const rawMarker = "QA-STRANDED-RETRY-FAIL-RAW";
-const retryRequest = { allInputText: `${rawMarker}: you did not call message(action=send)` };
+const retryRequest = {
+  allInputText: `${rawMarker}: OpenClaw did not post your previous final response to this chat automatically.`,
+};
 
 async function runStrandedRetryFailureFlow(
   options: {
