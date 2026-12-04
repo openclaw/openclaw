@@ -162,22 +162,26 @@ async function persistRunningSessions(
               );
               continue;
             }
-            const yieldedRequesterRunId = resolveSessionYieldedRequesterRunId(entry);
+            // Preparing a child completion can clear endedAt before its own lifecycle starts.
+            // The retained lifecycle still belongs to the earlier requester in that interval.
+            const retainedRequesterRunId = session.completionInput
+              ? entry.lifecycleRunId
+              : resolveSessionYieldedRequesterRunId(entry);
             const ownsCurrentRequester =
               session.interruptedOperation &&
               (!session.completionInput ||
-                (yieldedRequesterRunId &&
-                  findSessionControllerOperationByRunId(yieldedRequesterRunId) ===
+                (retainedRequesterRunId &&
+                  findSessionControllerOperationByRunId(retainedRequesterRunId) ===
                     session.interruptedOperation));
-            const recoverYield = yieldedRequesterRunId && !ownsCurrentRequester;
+            const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
             // A watched steer can yield while the child retains its original completion
             // requester. Only the root's exact saved marker may recover that later yield.
             const marker = createLiveRestartResumeMarker(entry, {
-              sourceRunId: recoverYield
+              sourceRunId: recoverRetainedRequester
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
-              operatorSource: recoverYield
+              operatorSource: recoverRetainedRequester
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
             });
