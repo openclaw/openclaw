@@ -27,7 +27,10 @@ import {
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
-import { withDeferredPluginDoctorMigrations } from "../plugins/doctor-contract-registry.js";
+import {
+  readPluginDoctorContracts,
+  withDeferredPluginDoctorMigrations,
+} from "../plugins/doctor-contract-registry.js";
 import {
   createPluginCache,
   getPluginCache,
@@ -162,7 +165,7 @@ async function readConfigPreflightSnapshot(
             const [
               { normalizeHeartbeatRepairSource },
               { tryProjectRetiredHeartbeatConfig },
-              { planLegacyConfigForUpdateChannel },
+              { planLegacyConfigWithPluginContracts },
             ] = await Promise.all([
               import("./doctor-automatic-heartbeat-repair.js"),
               import("./doctor-heartbeat-legacy.js"),
@@ -199,7 +202,17 @@ async function readConfigPreflightSnapshot(
             );
             const includeRepair =
               !repair && !heartbeatMigration && captured.snapshot.includedPaths?.length
-                ? planLegacyConfigForUpdateChannel(captured.snapshot, captured.writeOptions)
+                ? planLegacyConfigWithPluginContracts(
+                    await readPluginDoctorContracts({
+                      config: captured.snapshot.sourceConfig,
+                      env,
+                      surface: "configRepair",
+                      manifestRegistry: result.pluginMetadataSnapshot?.manifestRegistry,
+                      deferredPluginMigrations: deferred,
+                    }),
+                    captured.snapshot,
+                    captured.writeOptions,
+                  )
                 : undefined;
             const projected =
               repair?.snapshot ??
