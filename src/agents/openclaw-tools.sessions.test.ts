@@ -127,7 +127,15 @@ function gatewayCalls(method: string) {
 }
 
 async function readHistory(callId: string, messages: unknown[], includeTools?: true) {
-  mockGatewayResponses({ "chat.history": { messages } });
+  callGatewayMock.mockImplementation(async (request: GatewayCall) => {
+    if (request.method !== "chat.history") {
+      return {};
+    }
+    const { limit = 200, offset = 0 } =
+      (request.params as { limit?: number; offset?: number } | undefined) ?? {};
+    const end = Math.max(0, messages.length - offset);
+    return { messages: messages.slice(Math.max(0, end - limit), end) };
+  });
   const result = await getSessionTool("sessions_history").execute(callId, {
     sessionKey: "main",
     ...(includeTools ? { includeTools } : {}),
@@ -762,7 +770,7 @@ describe("sessions tools", () => {
     expect(details).toMatchObject({
       truncated: true,
       droppedMessages: true,
-      contentTruncated: false,
+      contentTruncated: true,
       contentRedacted: false,
       bytes: expect.any(Number),
     });
