@@ -2,13 +2,30 @@
 import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { isLoopbackIpAddress, isRfc1918Ipv4Address } from "@openclaw/net-policy/ip";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { ModelProviderConfig } from "../config/types.models.js";
 
 const SELF_HOSTED_PROVIDER_ID_PREFIXES = ["ollama", "lmstudio", "vllm", "sglang", "llama-cpp"];
-export const EXPLICIT_LOCAL_HOSTNAMES = new Set([
+const LOCAL_PROVIDER_AUTH_MARKERS = new Set(["custom-local", "ollama-local"]);
+const EXPLICIT_LOCAL_HOSTNAMES = new Set([
   "docker.orb.internal",
   "host.docker.internal",
   "host.orb.internal",
 ]);
+
+export function isExplicitLocalProviderHostname(
+  hostname: string,
+  provider?: Pick<ModelProviderConfig, "apiKey" | "localService">,
+): boolean {
+  if (EXPLICIT_LOCAL_HOSTNAMES.has(hostname)) {
+    return true;
+  }
+  const apiKey = provider?.apiKey;
+  return (
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(hostname) &&
+    (Boolean(provider?.localService) ||
+      (typeof apiKey === "string" && LOCAL_PROVIDER_AUTH_MARKERS.has(apiKey.trim().toLowerCase())))
+  );
+}
 
 /**
  * Local endpoints can stay silent during prompt evaluation. Classify the URL
@@ -84,7 +101,7 @@ export function isLocalGenerationModel(
 
 export function isLocalProviderBaseUrl(
   baseUrl: string,
-  additionalHostnames?: ReadonlySet<string>,
+  additionalHostname?: (hostname: string) => boolean,
 ): boolean {
   try {
     let host = normalizeLowercaseStringOrEmpty(new URL(baseUrl).hostname);
@@ -95,7 +112,7 @@ export function isLocalProviderBaseUrl(
       host === "localhost" ||
       host === "0.0.0.0" ||
       host.endsWith(".local") ||
-      additionalHostnames?.has(host) === true ||
+      additionalHostname?.(host) === true ||
       isLoopbackIpAddress(host) ||
       isRfc1918Ipv4Address(host)
     );
