@@ -1169,7 +1169,7 @@ private fun NotificationDestinationPanel(
           expanded = expanded,
           onDismissRequest = { expanded = false },
           items =
-            sessions.take(NOTIFICATION_PICKER_RESULT_LIMIT).map { session ->
+            sessions.map { session ->
               FoldAwareMenuItem(session.key, sessionPresentationTitle(session) { mainThread }, {
                 expanded = false
                 onSelectedKeyChange(session.key)
