@@ -22,6 +22,7 @@ suite.define(() => {
         });
         const gateway = await ui.installSessionRows(page, [main, target], {
           sessionKey: main.key,
+          methodDelays: { "users.list": "forever" },
           methodResponses: {
             "sessions.delete": { ok: true, deleted: true },
             "cron.list": cronListResponseFixture({
@@ -65,6 +66,7 @@ suite.define(() => {
             await ui.button(row, "Open session menu", false).click();
           }
           await ui.menuItem(page, "Advanced").click();
+          await gateway.setMethodDelay("users.list", null);
           await support.activateSelfRemovingControl(
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );

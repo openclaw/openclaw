@@ -160,7 +160,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
     The active reply model, when its provider supports the capability.
   </Step>
   <Step title="Provider auth (audio only, before local CLIs)">
-    Configured `models.providers.*` entries that support audio are tried before local CLIs. Bundled provider priority order (ties break alphabetically by provider id): Groq/OpenAI &rarr; xAI &rarr; Deepgram &rarr; OpenRouter &rarr; Google/SenseAudio &rarr; Deepinfra/ElevenLabs &rarr; Mistral.
+    Audio providers with auth available are tried before local CLIs. Providers listed under `models.providers` come first, in config order. Other providers whose plugin declares an audio auto-detection priority follow, lowest priority first; ties break alphabetically by provider id. Bundled and installed plugins both count. `openclaw capability audio providers` lists the audio providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled ones.
   </Step>
   <Step title="Local CLIs (audio only)">
     Ready local binaries become an ordered fallback list:
@@ -174,11 +174,7 @@ When `tools.media.<capability>.enabled` is not `false` and no models are configu
 
   </Step>
   <Step title="Provider auth (image/video)">
-    Configured `models.providers.*` entries that support the capability are tried before the bundled fallback order. Image-only config providers with an image-capable model auto-register for media understanding even when they are not a bundled vendor plugin.
-
-    Bundled provider priority order (ties break alphabetically by provider id):
-    - Image: Anthropic/OpenAI &rarr; Google &rarr; MiniMax &rarr; Deepinfra &rarr; MiniMax Portal &rarr; Z.AI
-    - Video: Google &rarr; Qwen &rarr; Moonshot
+    Providers listed under `models.providers` that support the capability come first, in config order. Other providers whose plugin declares an auto-detection priority for that capability follow, lowest priority first; ties break alphabetically by provider id. Image-only config providers with an image-capable model auto-register for media understanding even when they are not a bundled vendor plugin. `openclaw capability video providers` lists the video description providers on this host; the [provider support matrix](#provider-support-matrix) lists the bundled image and video providers.
 
   </Step>
 </Steps>
@@ -207,31 +203,99 @@ Provider-based **audio** and **video** understanding honors standard outbound pr
 
 ## Capabilities
 
-Set `capabilities` on a `models[]` entry to restrict it to specific media types. For shared lists, OpenClaw infers defaults per bundled provider:
-
-| Provider                                                                 | Capabilities          |
-| ------------------------------------------------------------------------ | --------------------- |
-| `openai`, `anthropic`, `minimax`                                         | image                 |
-| `minimax-portal`                                                         | image                 |
-| `moonshot`                                                               | image + video         |
-| `openrouter`                                                             | image + audio         |
-| `google` (Gemini API)                                                    | image + audio + video |
-| `qwen`                                                                   | image + video         |
-| `deepinfra`                                                              | image + audio         |
-| `mistral`                                                                | audio                 |
-| `zai`                                                                    | image                 |
-| `groq`, `xai`, `deepgram`, `senseaudio`                                  | audio                 |
-| Any `models.providers.<id>.models[]` catalog with an image-capable model | image                 |
+Set `capabilities` on a `models[]` entry to restrict it to specific media types.
+Image-capable models in `models.providers.<id>.models[]` can also register image understanding without a dedicated vendor plugin.
 
 CLI entries require explicit `capabilities`; entries without valid capability tags are skipped. Provider entries without valid explicit tags use their registered capability metadata.
 
 ## Provider support matrix
 
-| Capability | Providers                                                                                                                                               | Notes                                                                                                                                                                                   |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Image      | Anthropic, Codex app-server, Deepinfra, Google, MiniMax, MiniMax Portal, Moonshot, OpenAI, OpenAI Codex OAuth, OpenRouter, Qwen, Z.AI, config providers | Vendor plugins register image support; `openai/*` can use API-key or Codex OAuth routing; `codex/*` uses a bounded Codex app-server turn; image-capable config providers auto-register. |
-| Audio      | Deepgram, Deepinfra, ElevenLabs, Google, Groq, Mistral, OpenAI, OpenRouter, SenseAudio, xAI                                                             | Provider transcription (Whisper/Groq/xAI/Deepgram/OpenRouter STT/Gemini/SenseAudio/Scribe/Voxtral).                                                                                     |
-| Video      | Google, Moonshot, Qwen                                                                                                                                  | Provider video understanding via vendor plugins; Qwen video understanding uses the standard DashScope endpoints.                                                                        |
+Membership and media types below come from plugin manifests, not automatic selection order.
+Plugins whose manifests don't declare media types appear separately.
+
+### Audio
+
+<!-- openclaw-plugin-inventory:audio-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve audio transcription, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer audio providers` to see providers on this host.
+
+| Provider id  | Plugin                                      | Availability                                                    | Manifest default model          |
+| ------------ | ------------------------------------------- | --------------------------------------------------------------- | ------------------------------- |
+| `clawrouter` | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                            | `gpt-4o-transcribe`             |
+| `deepgram`   | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                            | `nova-3`                        |
+| `deepinfra`  | [deepinfra](/plugins/reference/deepinfra)   | [Install separately](/plugins/reference/deepinfra#distribution) | `openai/whisper-large-v3-turbo` |
+| `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
+| `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
+| `groq`       | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
+| `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
+| `openrouter` | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
+| `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                            | Not declared                    |
+
+<!-- openclaw-plugin-inventory:audio-end -->
+
+### Image
+
+<!-- openclaw-plugin-inventory:image-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve image understanding, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id      | Plugin                                        | Availability                                                    | Manifest default model   |
+| ---------------- | --------------------------------------------- | --------------------------------------------------------------- | ------------------------ |
+| `anthropic`      | [anthropic](/plugins/reference/anthropic)     | Included in OpenClaw                                            | `claude-opus-5-5`        |
+| `codex`          | [codex](/plugins/reference/codex)             | [Install separately](/plugins/reference/codex#distribution)     | `gpt-6-astra`            |
+| `deepinfra`      | [deepinfra](/plugins/reference/deepinfra)     | [Install separately](/plugins/reference/deepinfra#distribution) | `moonshotai/Kimi-K2.6`   |
+| `google`         | [google](/plugins/reference/google)           | Included in OpenClaw                                            | `gemini-3-flash-preview` |
+| `minimax`        | [minimax](/plugins/reference/minimax)         | Included in OpenClaw                                            | `MiniMax-VL-01`          |
+| `minimax-portal` | [minimax](/plugins/reference/minimax)         | Included in OpenClaw                                            | `MiniMax-VL-01`          |
+| `moonshot`       | [moonshot](/plugins/reference/moonshot)       | [Install separately](/plugins/reference/moonshot#distribution)  | `kimi-k2.6`              |
+| `openai`         | [openai](/plugins/reference/openai)           | Included in OpenClaw                                            | `gpt-6-astra`            |
+| `opencode`       | [opencode](/plugins/reference/opencode)       | [Install separately](/plugins/reference/opencode#distribution)  | `minimax-m3`             |
+| `opencode-go`    | [opencode-go](/plugins/reference/opencode-go) | Included in OpenClaw                                            | `kimi-k2.7-code`         |
+| `openrouter`     | [openrouter](/plugins/reference/openrouter)   | Included in OpenClaw                                            | `auto`                   |
+| `qwen`           | [qwen](/plugins/reference/qwen)               | [Install separately](/plugins/reference/qwen#distribution)      | `qwen3.6-plus`           |
+| `zai`            | [zai](/plugins/reference/zai)                 | [Install separately](/plugins/reference/zai#distribution)       | `glm-4.6v`               |
+
+<!-- openclaw-plugin-inventory:image-understanding-end -->
+
+`openclaw infer image providers` lists image-generation providers, not image-understanding providers.
+
+### Video
+
+<!-- openclaw-plugin-inventory:video-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve video understanding, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer video providers` to see providers on this host.
+
+| Provider id | Plugin                                  | Availability                                                   | Manifest default model   |
+| ----------- | --------------------------------------- | -------------------------------------------------------------- | ------------------------ |
+| `google`    | [google](/plugins/reference/google)     | Included in OpenClaw                                           | `gemini-3-flash-preview` |
+| `moonshot`  | [moonshot](/plugins/reference/moonshot) | [Install separately](/plugins/reference/moonshot#distribution) | `kimi-k2.6`              |
+| `qwen`      | [qwen](/plugins/reference/qwen)         | [Install separately](/plugins/reference/qwen#distribution)     | `qwen3.6-plus`           |
+
+<!-- openclaw-plugin-inventory:video-understanding-end -->
+
+### Media types not declared
+
+<!-- openclaw-plugin-inventory:unspecified-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve media understanding without manifest-declared media types, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id  | Plugin                                      | Availability         |
+| ------------ | ------------------------------------------- | -------------------- |
+| `llama-cpp`  | [llama-cpp](/plugins/reference/llama-cpp)   | Included in OpenClaw |
+| `senseaudio` | [senseaudio](/plugins/reference/senseaudio) | Included in OpenClaw |
+
+<!-- openclaw-plugin-inventory:unspecified-understanding-end -->
 
 <Note>
 **MiniMax note**: `minimax`, `minimax-cn`, `minimax-portal`, and `minimax-portal-cn` image understanding always comes from the plugin-owned `MiniMax-VL-01` media provider, even if legacy MiniMax M2.x chat metadata claims image input.
@@ -242,7 +306,7 @@ CLI entries require explicit `capabilities`; entries without valid capability ta
 - Prefer the strongest current-generation model for each media capability when quality and safety matter.
 - For tool-enabled agents handling untrusted inputs, avoid older/weaker media models.
 - Keep at least one fallback per capability for availability (quality model + faster/cheaper model).
-- CLI fallbacks (`whisper-cli`, `whisper`, `gemini`) help when provider APIs are unavailable.
+- Local audio CLI fallbacks help when provider APIs are unavailable. Gemini CLI and Antigravity are not auto-detected.
 - Known file-output modes are authoritative: an empty or missing inferred transcript file produces no transcript instead of falling back to CLI progress output.
 - `parakeet-mlx`: use `--output-format txt` (or `all`) with `--output-dir` and the default `{filename}` output template. The upstream `PARAKEET_OUTPUT_FORMAT` and `PARAKEET_OUTPUT_TEMPLATE` environment variables are also honored. OpenClaw reads `<output-dir>/<media-basename>.txt`; the default `srt` format, other formats, and custom output templates continue to use stdout.
 
@@ -267,9 +331,8 @@ Local attachments stay within the session's allowed media roots. Directory alias
 ### File-attachment extraction
 
 - Every inbound document attachment ends in a model-visible file block. Attachments routed to image, audio, or video understanding are outside this contract; those stages own their outcomes.
-- Extracted file text is wrapped as untrusted external content before it's appended to the media prompt, using boundary markers like `<<<EXTERNAL_UNTRUSTED_CONTENT id="...">>>` / `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="...">>>` plus a `Source: External` metadata line.
-- This path intentionally omits the one-line data-boundary note to keep the media prompt short; the boundary markers and metadata still apply.
-- Unsupported files saved on local disk get self-serve guidance only when the reply runtime proves it can read host-local paths (currently non-sandboxed embedded sessions). The path is fenced as untrusted external metadata; the trusted guidance tells the agent to extract the file with its own tools, and modern Office files get an unzip hint. Generic ACP backends, URL-only attachments, and sandboxed sessions keep the plain `[Unsupported document format: <mime>. PDF and plain-text attachments can be read.]` marker.
+- Extracted file text goes inside the `<file>` block with `<file>` tags escaped. It carries no trust label: it is the sender's own attachment, the same as the message text.
+- Unsupported files saved on local disk get self-serve guidance only when the reply runtime proves it can read host-local paths (currently non-sandboxed embedded sessions). The approved path follows the guidance on its own line; the guidance tells the agent to extract the file with its own tools, and modern Office files get an unzip hint. Generic ACP backends, URL-only attachments, and sandboxed sessions keep the plain `[Unsupported document format: <mime>. PDF and plain-text attachments can be read.]` marker.
 - Files rejected by an operator-configured allowlist never include the self-serve path; a policy rejection must not coach the agent around the operator's decision.
 - Files rejected by an operator-configured `allowedMimes` list get `[Attachment type not allowed: <mime>]` instead, so the prompt never claims support the active configuration disables.
 - Read failures get `[Attachment could not be read]`.

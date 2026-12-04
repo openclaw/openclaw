@@ -658,7 +658,9 @@ export async function handleSendChat(
     }
 
     queued = chatOutboxOwner(host).keep(host, admission.scope, queued);
-    scheduleChatScroll(host, true, true, { source: "manual" });
+    if (!resumedEdit) {
+      scheduleChatScroll(host, true, true, { source: "manual" });
+    }
     const admissionResult = chatOutboxOwner(host).admit(
       host,
       admission,

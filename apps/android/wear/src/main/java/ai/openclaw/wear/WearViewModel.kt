@@ -890,27 +890,25 @@ internal class WearViewModel(
     viewModelScope.launch {
       if (!routed && !ownsVisibleReply()) return@launch
       try {
-        val controlCompleted = repository.send(attempt)
+        val outcome = repository.send(attempt)
         settleDraft(target, attempt.idempotencyKey, accepted = true)
         if (session == null || target != state.value.draftTarget) noticeForDraft(WearDraftNotice.Sent)
         if (session == null || !ownsVisibleReply()) return@launch
-        if (controlCompleted) {
-          tracker.retire(session.key, session.phoneNodeId, attempt.idempotencyKey)
+        tracker.markSucceeded(attempt)
+        if (outcome != null) {
           mutableState.update { state ->
             state.copy(
               sending = false,
               pendingReply = state.pendingReply?.takeUnless { it.runId == attempt.idempotencyKey },
               replyAbort = state.replyAbort?.takeUnless { it.replyRunId == attempt.idempotencyKey },
               replyCompletion =
-                if (state.pendingReply?.runId == attempt.idempotencyKey) {
-                  WearReplyTerminal(session.key, session.phoneNodeId, attempt.idempotencyKey, WearReplyOutcome.Canceled)
-                } else {
-                  state.replyCompletion
+                state.replyCompletion ?: state.pendingReply?.takeIf { it.runId == attempt.idempotencyKey }?.let {
+                  WearReplyTerminal(session.key, session.phoneNodeId, it.runId, outcome)
                 },
             )
           }
         } else {
-          tracker.markSucceeded(attempt)
+          mutableState.update { it.copy(sending = false) }
         }
         val observedOriginal = originalsOfPendingCopies[attempt]?.terminalAwaitingHistory?.message
         reloadHistoryIfSelected(session, generation, observedOriginal)

@@ -9,6 +9,7 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
+import type { ExecRequestOwner } from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -66,6 +67,7 @@ type PendingPollDelivery = PollOutput & {
 export interface ProcessSession {
   id: string;
   command: string;
+  title?: string;
   scopeKey?: string;
   sessionKey?: string;
   /** Runtime selected by the sandbox owner, including detached command cleanup. */
@@ -148,12 +150,15 @@ export interface ProcessSession {
   backgrounded: boolean;
   /** Explicit `background: true` service. */
   independentService?: true;
+  /** An explicit service outlives ordinary Stop, but not its initiating person's access. */
+  accessLossOwners?: readonly ExecRequestOwner[];
   /** A process a completed command left running, tracked by identity instead of a run. */
   adopted?: {
     stop: () => Promise<{ status: "stopped" } | { status: "uncertain"; reason: string }>;
   };
   /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
   cursorKeyMode: "unknown" | "normal" | "application";
+  bracketedPasteEnabled?: boolean;
 }
 
 /** Creates one output owner; string views are materialized only by readers. */

@@ -455,7 +455,7 @@ describe("createCopilotToolBridge tool conversion", () => {
     const result = await invoke(await toSdk(sourceTool, {}), {});
     const field = (result as { textResultForLlm?: unknown }).textResultForLlm;
     const text = typeof field === "string" ? field : "";
-    const spillPath = /chars omitted\. Full output: (\S+)\]/u.exec(text)?.[1];
+    const spillPath = /Full output: (\S+)\]/u.exec(text)?.[1];
 
     expect(text.length).toBeLessThan(full.length);
     expect(text).toContain("row 0");

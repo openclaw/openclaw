@@ -2060,8 +2060,14 @@ describe("createImageGenerateTool", () => {
     const text = resultText(result);
 
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
-    expect(text).toContain("gemini-3.1-flash-image-preview");
-    expect(text).toContain("gemini-3-pro-image-preview");
+    // A hand-written provider list is a sample, never the provider's full catalog.
+    expect(text).toContain(
+      "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",
+    );
+    expect(text).toContain(
+      "  not a full list: any model id google serves is accepted as google/<model id>",
+    );
+    expect(text).not.toMatch(/^\s+models:/m);
     expect(text).toContain("auth: set GEMINI_API_KEY / GOOGLE_API_KEY to use google/*");
     expect(text).toContain(
       "auth: set OPENAI_API_KEY or configure an OpenClaw Codex login OAuth profile (not SIWC) for openai/gpt-image-2",

@@ -2,13 +2,13 @@ import type { AgentToolSurfacePresentation } from "../../packages/gateway-protoc
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
-import type { ModelProfileToolSearchDefaults } from "./model-profile.js";
+import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
 import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/built-in.js";
 import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
 
-/** In `tools` mode without selectors a session lists one set; an isolated cron run has none to share. */
-export function listsFixedToolSet(c: ToolSearchConfig, on: boolean, sessionKey?: string): boolean {
-  return on && c.mode === "tools" && !c.include && !c.exclude && !isCronRunSessionKey(sessionKey);
+/** A session lists one tool set; an isolated cron run or a sessionless call has none to share. */
+export function listsFixedToolSet(sessionKey?: string): boolean {
+  return Boolean(sessionKey) && !isCronRunSessionKey(sessionKey);
 }
 
 export type ToolSearchLimitAdjustment = {

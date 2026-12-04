@@ -949,17 +949,13 @@
   padding-top: 8px;
 }
 
-/* Capability and preference entries are ordinary rows: the shared row inset,
+/* Capability entries are ordinary rows: the shared row inset,
    no frame of their own; dividers between sections come from the menu. */
-.chat-talk-input-picker__capability,
-.chat-talk-input-picker__preference {
+.chat-talk-input-picker__capability {
   display: flex;
   align-items: center;
   justify-content: space-between;
   line-height: 1.35;
-}
-
-.chat-talk-input-picker__capability {
   gap: var(--space-3);
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
@@ -1011,12 +1007,6 @@
   cursor: var(--cursor-action);
 }
 
-.chat-talk-input-picker__preference {
-  gap: var(--space-4);
-  color: var(--text);
-}
-
-.chat-talk-input-picker__preference > .oc-menu-item__check,
 .chat-talk-input-picker__item > .oc-menu-item__check {
   display: none;
 }
