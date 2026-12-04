@@ -204,7 +204,7 @@ export function restoreFinalizedStartupRun(params: {
         endedAt,
         triggerEval: params.triggerEval,
       },
-      { scheduleOwnership, triggerOwnership },
+      { ownsOnceDisarm: scheduleOwnership === "current", triggerOwnership },
     );
   }
   if (params.scriptResult) {
