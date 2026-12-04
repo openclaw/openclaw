@@ -828,44 +828,167 @@ describe("MemoryImportPage", () => {
     expect(page.textContent).not.toContain("Added to short-term memory: 3");
   });
 
-  it.each([
-    ["apply", "INVALID_REQUEST", "Session memory import was rejected."],
-    ["rollback", "FORBIDDEN", "Session memory rollback was rejected."],
-    ["rollback", "UNAVAILABLE", "Couldn’t confirm the session memory rollback."],
-  ] as const)("shows one toast for backfill %s returning %s", async (operation, code, message) => {
+  it("guides a rejected file import back to the current plan without losing its selection", async () => {
     const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    const rejection = new GatewayProtocolRequestError({ code, message: "Synthetic write error" });
+    const rejection = new GatewayProtocolRequestError({
+      code: "INVALID_REQUEST",
+      message: "Synthetic write error",
+    });
     retainGatewayResponsePayload(rejection, undefined);
-    const method = "memory.sessionBackfill." + operation;
     const request = createRequest({
       "migrations.memory.plan": () => createPlan(),
-      [method]: () => {
+      "migrations.memory.apply": () => {
         throw rejection;
       },
     });
     const page = await mountPage(createContext(request));
-    const button = "backfill-" + operation;
-    await waitForButton(page, button);
-    findButton(page, button)?.click();
-    if (operation === "rollback") {
-      await waitForButton(page, "backfill-rollback-confirm");
-      expect(request).not.toHaveBeenCalledWith(method, expect.anything());
-      findButton(page, "backfill-rollback-confirm")?.click();
-    }
-
+    await openImportConfirmation(page);
+    findButton(page, "import-confirm")?.click();
     await waitForMemoryImport(() =>
       expect(notice).toHaveBeenCalledExactlyOnceWith({
         severity: "error",
-        message,
-        ...(code === "UNAVAILABLE" && {
-          description: "Check this agent’s short-term memory before making more changes.",
-        }),
+        message: "The Gateway rejected the memory import request.",
+        description: "Cancel, choose Refresh, and review the destination agent and selected files.",
       }),
     );
+    await waitForButton(page, "import-confirm", false);
+    page
+      .querySelector<HTMLButtonElement>(
+        ".memory-import__confirm .oc-dialog__footer button:first-of-type",
+      )
+      ?.click();
+    await waitForMemoryImport(() => expect(findButton(page, "import-confirm")).toBeNull());
+    expect(page.textContent).toContain("1 selected");
     expect(page.querySelector("[role='alert']")).toBeNull();
-    expect(request.mock.calls.at(-1)).toEqual([
-      method,
-      { agentId: "research", ...(operation === "apply" && { limitDays: 14 }) },
-    ]);
   });
+
+  it.each([
+    [
+      "apply",
+      "INVALID_REQUEST",
+      false,
+      "The Gateway rejected the session memory import request.",
+      "Review the destination agent and session date range.",
+    ],
+    [
+      "apply",
+      "INVALID_REQUEST",
+      true,
+      "Session memory import stopped.",
+      "Earlier batches were processed. Review the destination agent and session date range.",
+    ],
+    [
+      "apply",
+      "FORBIDDEN",
+      true,
+      "Session memory import stopped.",
+      "Earlier batches were processed. Ask a Gateway admin to check your access.",
+    ],
+    [
+      "rollback",
+      "FORBIDDEN",
+      false,
+      "You don’t have permission to roll back session memory.",
+      "Ask a Gateway admin to check your access.",
+    ],
+    [
+      "rollback",
+      "UNAVAILABLE",
+      false,
+      "Couldn’t confirm the session memory rollback.",
+      "Check this agent’s short-term memory before making more changes.",
+    ],
+  ] as const)(
+    "shows one toast for backfill %s returning %s (earlier batch: %s)",
+    async (operation, code, earlierBatch, message, description) => {
+      const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
+      const rejection = new GatewayProtocolRequestError({ code, message: "Synthetic write error" });
+      retainGatewayResponsePayload(rejection, undefined);
+      const method = "memory.sessionBackfill." + operation;
+      let calls = 0;
+      const request = createRequest({
+        "migrations.memory.plan": () => createPlan(),
+        [method]: () => {
+          if (++calls === 1 && earlierBatch) {
+            return {
+              days: 1,
+              candidates: 1,
+              staged: 1,
+              perDay: [{ day: "2026-07-01", candidateCount: 1, sample: [] }],
+              cursor: { advanced: true, exhausted: false, hasMore: true },
+            };
+          }
+          throw rejection;
+        },
+      });
+      const page = await mountPage(createContext(request));
+      const button = "backfill-" + operation;
+      await waitForButton(page, button);
+      findButton(page, button)?.click();
+      if (operation === "rollback") {
+        await waitForButton(page, "backfill-rollback-confirm");
+        expect(request).not.toHaveBeenCalledWith(method, expect.anything());
+        findButton(page, "backfill-rollback-confirm")?.click();
+      }
+
+      await waitForMemoryImport(() =>
+        expect(notice).toHaveBeenCalledExactlyOnceWith({
+          severity: "error",
+          message,
+          description,
+        }),
+      );
+      expect(page.querySelector("[role='alert']")).toBeNull();
+      expect(calls).toBe(earlierBatch ? 2 : 1);
+      if (earlierBatch) {
+        expect(page.textContent).toContain("1 added to short-term memory");
+      }
+      expect(request.mock.calls.at(-1)).toEqual([
+        method,
+        { agentId: "research", ...(operation === "apply" && { limitDays: 14 }) },
+      ]);
+    },
+  );
+
+  it.each([
+    [1, "Session memory import stopped making progress."],
+    [0, "Couldn’t verify that the session memory import finished."],
+  ] as const)(
+    "shows the cursor outcome for a batch reporting %s candidates",
+    async (candidates, message) => {
+      const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
+      const request = createRequest({
+        "migrations.memory.plan": () => createPlan(),
+        "memory.sessionBackfill.apply": () => ({
+          days: candidates,
+          candidates,
+          staged: candidates,
+          perDay: candidates ? [{ day: "2026-07-01", candidateCount: 1, sample: [] }] : [],
+          cursor: { advanced: false, exhausted: false, hasMore: true },
+        }),
+      });
+      const page = await mountPage(createContext(request));
+      await waitForButton(page, "backfill-apply");
+      findButton(page, "backfill-apply")?.click();
+
+      await waitForMemoryImport(() =>
+        expect(notice).toHaveBeenCalledExactlyOnceWith({
+          severity: "error",
+          message,
+          description: "Check this agent’s short-term memory before making more changes.",
+        }),
+      );
+      await waitForButton(page, "backfill-apply", false);
+      expect(
+        request.mock.calls.filter(([method]) => method === "memory.sessionBackfill.apply"),
+      ).toHaveLength(1);
+      expect(page.querySelector("[role='alert']")).toBeNull();
+      const progress = page.querySelector(".memory-import__backfill-progress");
+      if (candidates > 0) {
+        expect(progress?.textContent).toContain("1 added to short-term memory");
+      } else {
+        expect(progress).toBeNull();
+      }
+    },
+  );
 });

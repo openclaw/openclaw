@@ -35,27 +35,69 @@ registerRouteSubtitlesEnglish();
 const SESSION_BACKFILL_BATCH_DAYS = 14;
 const MEMORY_IMPORT_DOCS_URL = "https://docs.openclaw.ai/install/migrating";
 
-function isRejectedMemoryWrite(error: unknown) {
+function showMemoryWriteError(
+  operation: "import" | "apply" | "rollback",
+  error: unknown,
+  earlierBatch = false,
+) {
+  const code = isGatewayProtocolResponseError(error) ? error.gatewayCode : null;
+  if (code === ErrorCodes.FORBIDDEN) {
+    showToast({
+      severity: "error",
+      message: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillStopped"
+          : operation === "rollback"
+            ? "memoryImport.actionToast.rollbackForbidden"
+            : "memoryImport.actionToast.importForbidden",
+      ),
+      description: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillPartialAccess"
+          : "memoryImport.actionToast.checkAccess",
+      ),
+    });
+    return;
+  }
+  if (code === ErrorCodes.INVALID_REQUEST) {
+    showToast({
+      severity: "error",
+      message: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillStopped"
+          : operation === "import"
+            ? "memoryImport.actionToast.importRejected"
+            : operation === "apply"
+              ? "memoryImport.actionToast.backfillRejected"
+              : "memoryImport.actionToast.rollbackRejected",
+      ),
+      description: t(
+        earlierBatch
+          ? "memoryImport.actionToast.backfillPartialReview"
+          : operation === "import"
+            ? "memoryImport.actionToast.reviewImportPlan"
+            : operation === "apply"
+              ? "memoryImport.actionToast.reviewBackfillRange"
+              : "memoryImport.actionToast.reviewRollbackAgent",
+      ),
+    });
+    return;
+  }
   // UNAVAILABLE can also follow a write whose result the Gateway couldn't return.
-  return (
-    isGatewayProtocolResponseError(error) &&
-    (error.gatewayCode === ErrorCodes.INVALID_REQUEST || error.gatewayCode === ErrorCodes.FORBIDDEN)
-  );
-}
-
-function showBackfillWriteError(operation: "apply" | "rollback", rejected: boolean) {
   showToast({
     severity: "error",
     message: t(
-      operation === "apply"
-        ? rejected
-          ? "memoryImport.actionToast.backfillRejected"
-          : "memoryImport.actionToast.backfillUnconfirmed"
-        : rejected
-          ? "memoryImport.actionToast.rollbackRejected"
+      operation === "import"
+        ? "memoryImport.actionToast.importUnconfirmed"
+        : operation === "apply"
+          ? "memoryImport.actionToast.backfillUnconfirmed"
           : "memoryImport.actionToast.rollbackUnconfirmed",
     ),
-    ...(!rejected && { description: t("memoryImport.actionToast.checkShortTermMemory") }),
+    description: t(
+      operation === "import"
+        ? "memoryImport.actionToast.checkImportDestination"
+        : "memoryImport.actionToast.checkShortTermMemory",
+    ),
   });
 }
 
@@ -396,16 +438,7 @@ export function MemoryImportPage() {
         presentation === presentationLifetime &&
         state.pendingImport === attemptedImport
       ) {
-        const rejected = isRejectedMemoryWrite(error);
-        showToast({
-          severity: "error",
-          message: t(
-            rejected
-              ? "memoryImport.actionToast.importRejected"
-              : "memoryImport.actionToast.importUnconfirmed",
-          ),
-          ...(!rejected && { description: t("memoryImport.actionToast.checkImportDestination") }),
-        });
+        showMemoryWriteError("import", error);
       }
     } finally {
       if (epoch === applyEpoch) {
@@ -503,34 +536,44 @@ export function MemoryImportPage() {
           staged: 0,
           complete: false,
         };
-        state.backfillProgress = progress;
         const processedDays = new Set<string>();
         while (true) {
           const chunk = await requestBackfill("apply");
           if (!isCurrent()) {
             return;
           }
-          if (
+          const cursorUnverified =
             (chunk.candidates > 0 && chunk.cursor?.advanced !== true) ||
-            (chunk.candidates === 0 && chunk.cursor?.exhausted !== true)
-          ) {
+            (chunk.candidates === 0 && chunk.cursor?.exhausted !== true);
+          // Report acknowledged writes even if the cursor cannot prove it's safe to continue.
+          if (chunk.candidates > 0 || !cursorUnverified) {
+            for (const day of chunk.perDay) {
+              processedDays.add(day.day);
+            }
+            progress = {
+              days: processedDays.size,
+              candidates: progress.candidates + chunk.candidates,
+              staged: progress.staged + chunk.staged,
+              complete: chunk.candidates === 0,
+              hasLegacyMatches: progress.hasLegacyMatches || Boolean(chunk.legacyProgress?.length),
+            };
+            state.backfillProgress = progress;
+            publish();
+          }
+          if (cursorUnverified) {
             if (presentation === presentationLifetime) {
-              showBackfillWriteError("apply", false);
+              showToast({
+                severity: "error",
+                message: t(
+                  chunk.candidates > 0
+                    ? "memoryImport.actionToast.backfillStalled"
+                    : "memoryImport.actionToast.backfillCompletionUnverified",
+                ),
+                description: t("memoryImport.actionToast.checkShortTermMemory"),
+              });
             }
             return;
           }
-          for (const day of chunk.perDay) {
-            processedDays.add(day.day);
-          }
-          progress = {
-            days: processedDays.size,
-            candidates: progress.candidates + chunk.candidates,
-            staged: progress.staged + chunk.staged,
-            complete: chunk.candidates === 0,
-            hasLegacyMatches: progress.hasLegacyMatches || Boolean(chunk.legacyProgress?.length),
-          };
-          state.backfillProgress = progress;
-          publish();
           // A zero-candidate call is the idempotent completion sentinel; cursor metadata proves
           // that the server's persisted scan agrees before the client stops driving chunks.
           if (chunk.candidates === 0) {
@@ -546,7 +589,11 @@ export function MemoryImportPage() {
             t("memoryImport.errorDetailsUnavailable"),
           );
         } else if (presentation === presentationLifetime) {
-          showBackfillWriteError(operation, isRejectedMemoryWrite(error));
+          showMemoryWriteError(
+            operation,
+            error,
+            operation === "apply" && Boolean(state.backfillProgress?.candidates),
+          );
         }
       }
     } finally {
