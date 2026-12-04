@@ -10,6 +10,9 @@ on:
         required: false
         default: ""
         type: string
+      pull_request_merge_sha:
+        description: Exact GitHub test merge to check out for a qualified PR dispatch
+        type: string
       runner_backend:
         description: Qualify runners on an exact PR head or main revision.
         required: false
@@ -287,14 +290,60 @@ jobs:
             exit 1
           fi
 
+      - name: Validate CI qualification dispatch
+        id: qualification_dispatch
+        if: github.event_name == 'workflow_dispatch' && (inputs.runner_backend != 'default' || inputs.ci_shape == 'main' || inputs.pull_request_merge_sha != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_GATE: ${{ inputs.release_gate }}
+          PULL_REQUEST_NUMBER: *pr_number
+          TARGET_REF: *target_ref
+          MERGE_SHA: &pr_merge_sha ${{ inputs.pull_request_merge_sha }}
+          WORKFLOW_REVISION: &workflow_sha ${{ github.workflow_sha }}
+          RELEASE_SCOPE: ${{ inputs.release_scope }}
+          CI_SHAPE: ${{ inputs.ci_shape }}
+          VALIDATION_TIER: ${{ inputs.validation_tier }}
+          REQUESTED_RUNNER_PROFILE: ${{ inputs.runner_backend }}
+          HISTORICAL_TARGET_TAG: ${{ inputs.historical_target_tag }}
+          RELEASE_CANDIDATE_REF: ${{ inputs.release_candidate_ref }}
+          TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "openclaw/openclaw" && "$TARGET_REF" == "$WORKFLOW_REVISION" && "$TARGET_REF" == "$GITHUB_SHA" ]]
+          [[ "$TARGET_REF" =~ ^[0-9a-f]{40}$ && "$RELEASE_SCOPE" == "full" ]]
+          [[ -z "$HISTORICAL_TARGET_TAG$RELEASE_CANDIDATE_REF$TARGET_CONTEXT_REF" ]]
+          case "$CI_SHAPE" in default | main) ;; *) exit 1 ;; esac
+          case "$REQUESTED_RUNNER_PROFILE" in default | hybrid | runson | boat) ;; *) exit 1 ;; esac
+          if [[ -n "${MERGE_SHA:-}" ]]; then
+            [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ && "$RELEASE_GATE" == "true" ]] || exit 1
+            [[ "$REQUESTED_RUNNER_PROFILE" == "hybrid" && "$CI_SHAPE" == "default" && "$GITHUB_REF" == "refs/heads/$GITHUB_REF_NAME" ]] || exit 1
+          fi
+          permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)"
+          case "$permission" in admin | maintain | write) ;; *) echo "CI qualification requires a repository maintainer" >&2; exit 1 ;; esac
+          if [[ "$RELEASE_GATE" == "true" ]]; then
+            [[ "$PULL_REQUEST_NUMBER" =~ ^[1-9][0-9]*$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST_NUMBER" \
+              --jq '{state,head:.head.sha,merge:.merge_commit_sha,branch:.head.ref,repository:.head.repo.full_name,author:.user.login,base:.base.ref,baseRepository:.base.repo.full_name}' > "$RUNNER_TEMP/qualification-pr.json"
+            jq -e --arg sha "$TARGET_REF" --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" --arg merge "${MERGE_SHA:-}" \
+              '.state == "open" and .head == $sha and .branch == $branch and .repository == $repo and .baseRepository == $repo and .base == "main" and ($merge == "" or .merge == $merge)' "$RUNNER_TEMP/qualification-pr.json"
+            source_author="$(jq -r .author "$RUNNER_TEMP/qualification-pr.json")"
+          else
+            [[ "$RELEASE_GATE" == "false" && -z "$PULL_REQUEST_NUMBER" && "$CI_SHAPE" == "main" && "$VALIDATION_TIER" == "main" ]]
+            [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REF_NAME" == "main" ]]
+            source_author="$GITHUB_ACTOR"
+          fi
+          echo "source_author=$source_author" >> "$GITHUB_OUTPUT"
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         shell: bash
         env:
           CHECKOUT_KIND: preflight
-          WORKFLOW_SHA: &workflow_sha ${{ github.workflow_sha }}
+          WORKFLOW_SHA: *workflow_sha
           CHECKOUT_REPO: ${{ github.repository }}
           CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_REF: ${{ inputs.target_ref || github.sha }}
+          CHECKOUT_REF: ${{ inputs.pull_request_merge_sha || inputs.target_ref || github.sha }}
           CHECKOUT_EVENT_REF: ${{ github.ref }}
           CHECKOUT_FALLBACK_REF: ${{ github.sha }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -1106,47 +1155,6 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Validate CI qualification dispatch
-        id: qualification_dispatch
-        if: github.event_name == 'workflow_dispatch' && (inputs.runner_backend != 'default' || inputs.ci_shape == 'main')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_GATE: ${{ inputs.release_gate }}
-          PULL_REQUEST_NUMBER: *pr_number
-          TARGET_REF: *target_ref
-          WORKFLOW_REVISION: *workflow_sha
-          RELEASE_SCOPE: ${{ inputs.release_scope }}
-          CI_SHAPE: ${{ inputs.ci_shape }}
-          VALIDATION_TIER: ${{ inputs.validation_tier }}
-          REQUESTED_RUNNER_PROFILE: ${{ inputs.runner_backend }}
-          HISTORICAL_TARGET_TAG: ${{ inputs.historical_target_tag }}
-          RELEASE_CANDIDATE_REF: ${{ inputs.release_candidate_ref }}
-          TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REPOSITORY" == "openclaw/openclaw" && "$TARGET_REF" == "$WORKFLOW_REVISION" && "$TARGET_REF" == "$GITHUB_SHA" ]]
-          [[ "$TARGET_REF" =~ ^[0-9a-f]{40}$ && "$RELEASE_SCOPE" == "full" ]]
-          [[ -z "$HISTORICAL_TARGET_TAG$RELEASE_CANDIDATE_REF$TARGET_CONTEXT_REF" ]]
-          case "$CI_SHAPE" in default | main) ;; *) exit 1 ;; esac
-          case "$REQUESTED_RUNNER_PROFILE" in default | hybrid | runson | boat) ;; *) exit 1 ;; esac
-          permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)"
-          case "$permission" in admin | maintain | write) ;; *) echo "CI qualification requires a repository maintainer" >&2; exit 1 ;; esac
-          if [[ "$RELEASE_GATE" == "true" ]]; then
-            [[ "$PULL_REQUEST_NUMBER" =~ ^[1-9][0-9]*$ ]]
-            gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST_NUMBER" \
-              --jq '{state,head:.head.sha,branch:.head.ref,repository:.head.repo.full_name,author:.user.login,base:.base.ref,baseRepository:.base.repo.full_name}' > "$RUNNER_TEMP/qualification-pr.json"
-            jq -e --arg sha "$TARGET_REF" --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
-              '.state == "open" and .head == $sha and .branch == $branch and .repository == $repo and .baseRepository == $repo and .base == "main"' "$RUNNER_TEMP/qualification-pr.json"
-            source_author="$(jq -r .author "$RUNNER_TEMP/qualification-pr.json")"
-          else
-            [[ "$RELEASE_GATE" == "false" && -z "$PULL_REQUEST_NUMBER" && "$CI_SHAPE" == "main" && "$VALIDATION_TIER" == "main" ]]
-            [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REF_NAME" == "main" ]]
-            source_author="$GITHUB_ACTOR"
-          fi
-          echo "source_author=$source_author" >> "$GITHUB_OUTPUT"
-          echo "eligible=true" >> "$GITHUB_OUTPUT"
-
       - name: Resolve logical runner profile
         id: runner_profile
         env:
@@ -1171,6 +1179,7 @@ jobs:
           GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && !inputs.release_gate && github.token || '' }}
           PULL_REQUEST_NUMBER: *pr_number
           RELEASE_GATE: ${{ inputs.release_gate }}
+          MERGE_SHA: *pr_merge_sha
         run: |
           set -euo pipefail
           base_sha="$EVENT_BASE_SHA"
@@ -1214,7 +1223,13 @@ jobs:
               )"
             fi
           fi
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$RELEASE_GATE" = "true" ]; then
+          if [[ -n "${MERGE_SHA:-}" ]]; then
+            read -r base_sha pr_head extra <<<"$(git show -s --format=%P HEAD)"
+            if [[ "$head_sha" != "$MERGE_SHA" || "$pr_head" != "$GITHUB_SHA" || -n "$extra" ]]; then
+              echo "The checkout must be the requested two-parent merge of the approved PR head." >&2
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$RELEASE_GATE" = "true" ]; then
             merge_ref="refs/remotes/origin/release-gate-merge"
             python3 -I -S "$RUNNER_TEMP/ci-git-owner.py" --checkout-git 120 fetch \
               --no-tags --no-recurse-submodules --depth=2 origin \
@@ -1586,7 +1601,7 @@ jobs:
     permissions:
       contents: read
     needs: [preflight]
-    if: ${{ (github.event_name != 'schedule' || (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main')) && (!cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)) }}
+    if: ${{ (!inputs.pull_request_merge_sha || needs.preflight.result == 'success') && (github.event_name != 'schedule' || (github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main')) && (!cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)) }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && needs.preflight.outputs.hybrid_hosted_offload != 'true' && github.run_attempt == 1 && (github.event_name != 'workflow_dispatch' || ((needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1)) && github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04'))) || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && needs.preflight.outputs.hybrid_hosted_offload != 'true' && github.run_attempt == 1 && (github.event_name != 'workflow_dispatch' || ((needs.preflight.outputs.node_runner_backend == 'runson' || needs.preflight.outputs.ci_qualification == 'true') && github.run_attempt == 1)) && github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04') }}
     timeout-minutes: 20
     env:
@@ -1614,8 +1629,8 @@ jobs:
           CHECKOUT_KIND: manual
           CHECKOUT_REPO: ${{ github.repository }}
           CHECKOUT_TOKEN: ${{ github.token }}
-          CHECKOUT_REF: *target_ref
-          CHECKOUT_FALLBACK_REF: ${{ github.sha }}
+          CHECKOUT_REF: ${{ inputs.pull_request_merge_sha || inputs.target_ref }}
+          CHECKOUT_FALLBACK_REF: ${{ inputs.pull_request_merge_sha || github.sha }}
         run: *owned_checkout_run
 
       - name: Checkout trusted CI harness
@@ -3073,7 +3088,7 @@ jobs:
     steps:
       - *linux_node_checkout_step
       - name: Prepare release-gate ratchet merge tree
-        if: github.event_name == 'workflow_dispatch' && inputs.release_gate
+        if: github.event_name == 'workflow_dispatch' && inputs.release_gate && !inputs.pull_request_merge_sha
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: *pr_number
@@ -3213,7 +3228,7 @@ jobs:
           cmp "$OWNER_PATH" .ci-harness/.github/actions/git-owner/owner.py
           python3 -I -S "$OWNER_PATH" --git 0 --version
       - name: Prepare release-gate ratchet merge tree
-        if: (matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
+        if: (matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate && !inputs.pull_request_merge_sha
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: *pr_number
