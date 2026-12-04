@@ -17,6 +17,7 @@ import {
   readSessionUsageSourceMissingCostInDatabase,
   readSessionUsageSourceQuartersInDatabase,
   readSessionUsageSourcesInDatabase,
+  readSessionUsageSourceStatesInDatabase,
   type SessionUsageSourceSelection,
 } from "./session-cost-usage-partitions.worker.js";
 import {
@@ -38,6 +39,7 @@ import {
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
 import {
+  readUsageCostQuarterMonthsInDatabase,
   readUsageCostQuarterSnapshotInDatabase,
   readUsageCostRollupRowsInDatabase,
   type UsageCostQuarterSnapshotEntry,
@@ -102,27 +104,14 @@ export async function projectUsageCostQuartersInWorker(params: {
   readFreshness: (
     markers: readonly SqliteSessionFileMarker[],
   ) => Promise<Array<{ mtimeMs: number; generation: string | null } | undefined>>;
+  /** Whether a transcript lives in the cache database, so SQL can check it with its window. */
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
   /** Read the cache database; transient failures yield `empty()`. */
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
   /** Transcript replay inputs for sub-quarter `usage.cost` ranges. */
   scan: Parameters<typeof readUsageCostReportEntry>[0]["scan"];
   throwIfCancelled: () => void;
 }): Promise<UsageCostWorkerResult> {
-  const readSnapshot = (filePaths: string[], includeBodies: boolean) =>
-    params.readCache(
-      (db) =>
-        runSqliteReadSnapshotSync(db, () =>
-          readUsageCostQuarterSnapshotInDatabase(db, {
-            filePaths,
-            startMs: params.operation.startMs,
-            endMs: params.operation.endMs,
-            pricingFingerprint: params.operation.pricingFingerprint,
-            includeBodies,
-            throwIfCancelled: params.throwIfCancelled,
-          }),
-        ),
-      () => new Map<string, UsageCostQuarterSnapshotEntry>(),
-    );
   const { operation, access } = params;
   const range = createUsageQuarterRange({
     startMs: operation.startMs,
@@ -150,36 +139,46 @@ export async function projectUsageCostQuartersInWorker(params: {
     entry: UsageCostQuarterSnapshotEntry | undefined;
   }): InstanceState {
     const { path, file, entry } = instanceParams;
-    const facts = entry?.facts;
-    if (path === undefined || !entry || !facts || !file) {
+    if (path === undefined || !entry || !file) {
       return { state: "pending" };
     }
-    // Facts stored beside report rows stand in for an envelope the reader did not read.
-    if (entry.envelope && !entry.envelope.projection) {
-      return { state: "pending" };
-    }
-    if (entry.envelope && entry.row.bodyBytes !== entry.envelope.body.storedBytes) {
-      invalidRows.set(entry.row.key, entry.row);
-      return { state: "pending" };
-    }
-    const checkpoint = facts.checkpoint;
     let fresh: boolean;
-    if (file.kind === "sqlite-mutation") {
-      if (checkpoint.kind !== "sqlite" || (checkpoint.generation ?? null) !== file.generation) {
-        // Discovery and the cache crossed a rewrite; the refresh owner rebuilds it.
-        return { state: "pending" };
-      }
-      // Transcript writes advance the mutation time; a later append keeps the prefix usable.
-      fresh = checkpoint.mtimeMs >= file.mtimeMs;
+    let computedAt: number;
+    if (entry.checked) {
+      // SQL already compared the stored facts with the session window.
+      ({ fresh, scannedAt: computedAt } = entry.checked);
     } else {
-      // usage.cost rejects a checkpoint beyond the current transcript, such as a shorter rewrite.
-      if (!canUseUsageCostRollupForPartial({ checkpoint, file })) {
+      const facts = entry.facts;
+      if (!facts) {
         return { state: "pending" };
       }
-      fresh = isUsageCostRollupFresh({ checkpoint, file });
-    }
-    if (operation.kind === "overview" && !facts.includesTimedUsage) {
-      fresh = false;
+      // Facts stored beside report rows stand in for an envelope the reader did not read.
+      if (entry.envelope && !entry.envelope.projection) {
+        return { state: "pending" };
+      }
+      if (entry.envelope && entry.row.bodyBytes !== entry.envelope.body.storedBytes) {
+        invalidRows.set(entry.row.key, entry.row);
+        return { state: "pending" };
+      }
+      const checkpoint = facts.checkpoint;
+      if (file.kind === "sqlite-mutation") {
+        if (checkpoint.kind !== "sqlite" || (checkpoint.generation ?? null) !== file.generation) {
+          // Discovery and the cache crossed a rewrite; the refresh owner rebuilds it.
+          return { state: "pending" };
+        }
+        // Transcript writes advance the mutation time; a later append keeps the prefix usable.
+        fresh = checkpoint.mtimeMs >= file.mtimeMs;
+      } else {
+        // usage.cost rejects a checkpoint beyond the current transcript, such as a shorter rewrite.
+        if (!canUseUsageCostRollupForPartial({ checkpoint, file })) {
+          return { state: "pending" };
+        }
+        fresh = isUsageCostRollupFresh({ checkpoint, file });
+      }
+      if (operation.kind === "overview" && !facts.includesTimedUsage) {
+        fresh = false;
+      }
+      computedAt = facts.scannedAt;
     }
     if (entry.missingMonths > 0) {
       return { state: "pending" };
@@ -188,7 +187,11 @@ export async function projectUsageCostQuartersInWorker(params: {
     for (const month of entry.months) {
       const block = decodeUsageCostQuarters(month.date, month.valueJson, month.blob);
       if (!block) {
-        invalidRows.set(entry.row.key, entry.row);
+        if (entry.checked) {
+          corruptChecked.set(entry.row.key, entry.row.updatedAt);
+        } else {
+          invalidRows.set(entry.row.key, entry.row);
+        }
         return { state: "pending" };
       }
       if (usageQuartersNeedTranscript(block, range)) {
@@ -209,8 +212,10 @@ export async function projectUsageCostQuartersInWorker(params: {
       }
       untimestamped = decoded.rollup.untimestamped;
     }
-    return { state: "covered", blocks, untimestamped, computedAt: facts.scannedAt, fresh };
+    return { state: "covered", blocks, untimestamped, computedAt, fresh };
   }
+  /** SQL-checked rollups whose stored quarter rows failed to decode; refresh rebuilds them. */
+  const corruptChecked = new Map<string, number>();
 
   function cacheStatusOf(): UsageCacheStatus {
     return {
@@ -236,7 +241,10 @@ export async function projectUsageCostQuartersInWorker(params: {
   }
   const observe = (snapshot: Map<string, UsageCostQuarterSnapshotEntry>) => {
     for (const entry of snapshot.values()) {
-      counts.refreshedAt = Math.max(counts.refreshedAt, entry.facts?.scannedAt ?? 0);
+      counts.refreshedAt = Math.max(
+        counts.refreshedAt,
+        entry.checked?.scannedAt ?? entry.facts?.scannedAt ?? 0,
+      );
     }
   };
 
@@ -249,14 +257,79 @@ export async function projectUsageCostQuartersInWorker(params: {
     instances.map((instance) => instance.sessionFile),
     access,
   );
+  // SQLite transcripts stored in the cache database: SQL checks their stored facts against
+  // the session window in the overview's read snapshot, without reading rollup envelopes.
+  const local = new Set<string>();
+  if (operation.kind === "overview" && !operation.includeUntimestamped) {
+    for (const [index, instance] of instances.entries()) {
+      const marker = parseSqliteSessionFileMarker(instance.sessionFile);
+      if (paths[index] !== undefined && marker && params.isCacheStore(marker)) {
+        local.add(paths[index]);
+      }
+    }
+  }
   // The summary reads transcript freshness first so one snapshot can evaluate and sum.
-  const snapshot =
+  const overviewRead =
     operation.kind === "summary"
       ? undefined
-      : await readSnapshot(
-          [...new Set(paths.filter((path) => path !== undefined))],
-          operation.includeUntimestamped === true,
+      : await params.readCache(
+          (db) =>
+            runSqliteReadSnapshotSync(db, () => {
+              const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
+              /** Window mutation time of each SQL-checked rollup, pending ones included. */
+              const checked = new Map<string, number>();
+              const states =
+                local.size > 0 && !isPostgresSqlConnection(db)
+                  ? readSessionUsageSourceStatesInDatabase(db, operation.pricingFingerprint)
+                  : undefined;
+              if (states) {
+                const months = readUsageCostQuarterMonthsInDatabase(db, operation);
+                for (const state of states) {
+                  if (!local.has(state.rollupKey)) {
+                    continue;
+                  }
+                  checked.set(state.rollupKey, state.mutationMs);
+                  if (state.state === "pending") {
+                    continue;
+                  }
+                  const found = months.get(state.rollupKey);
+                  entries.set(state.rollupKey, {
+                    row: {
+                      key: state.rollupKey,
+                      valueJson: "",
+                      updatedAt: state.rollupUpdatedAt,
+                      bodyBytes: 0,
+                    },
+                    checked: { fresh: state.state === "fresh", scannedAt: state.scannedAt },
+                    months: found?.months ?? [],
+                    missingMonths: found?.missingMonths ?? 0,
+                  });
+                }
+              }
+              for (const [key, entry] of readUsageCostQuarterSnapshotInDatabase(db, {
+                filePaths: [
+                  ...new Set(
+                    paths.filter(
+                      (path): path is string => path !== undefined && !checked.has(path),
+                    ),
+                  ),
+                ],
+                startMs: operation.startMs,
+                endMs: operation.endMs,
+                pricingFingerprint: operation.pricingFingerprint,
+                includeBodies: operation.includeUntimestamped === true,
+                throwIfCancelled: params.throwIfCancelled,
+              })) {
+                entries.set(key, entry);
+              }
+              return { entries, checked };
+            }),
+          () => ({
+            entries: new Map<string, UsageCostQuarterSnapshotEntry>(),
+            checked: new Map<string, number>(),
+          }),
         );
+  const snapshot = overviewRead?.entries;
   if (snapshot) {
     observe(snapshot);
   }
@@ -265,7 +338,18 @@ export async function projectUsageCostQuartersInWorker(params: {
   const sqlite: Array<{ index: number; marker: SqliteSessionFileMarker }> = [];
   const jsonl: number[] = [];
   for (const [index, instance] of instances.entries()) {
-    if (paths[index] === undefined || (snapshot && !snapshot.has(paths[index]))) {
+    const path = paths[index];
+    const mutationMs = path === undefined ? undefined : overviewRead?.checked.get(path);
+    if (mutationMs !== undefined) {
+      files[index] = {
+        kind: "sqlite-mutation",
+        sourcePath: instance.sessionFile,
+        mtimeMs: mutationMs,
+        generation: null,
+      };
+      continue;
+    }
+    if (path === undefined || (snapshot && !snapshot.has(path))) {
       continue;
     }
     const marker = parseSqliteSessionFileMarker(instance.sessionFile);
@@ -537,6 +621,25 @@ export async function projectUsageCostQuartersInWorker(params: {
     computing.push(incomplete);
   }
   counts.stale = staleSessionFiles.size;
+  if (corruptChecked.size > 0) {
+    // The refresh rebuilds a rollup only while its row still matches what the reader saw.
+    const stored = await params.readCache(
+      (db) =>
+        readUsageCostRollupRowsInDatabase(
+          db,
+          [...corruptChecked].map(([key, updatedAt]) => ({ key, updatedAt })),
+        ),
+      () => new Map<string, { valueJson: string; blob: Uint8Array | null }>(),
+    );
+    for (const [key, row] of stored) {
+      invalidRows.set(key, {
+        key,
+        valueJson: row.valueJson,
+        updatedAt: corruptChecked.get(key)!,
+        bodyBytes: row.blob?.byteLength ?? 0,
+      });
+    }
+  }
   return {
     kind: "overview",
     batch: batch.finish(),
