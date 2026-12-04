@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { SessionLinkTarget } from "../../components/markdown-session-links.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import { sessionRowAttention } from "../../lib/session-attention.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import type { SessionProgressCardRuntime } from "../../lib/session-progress-runtime.ts";
@@ -330,11 +331,14 @@ export function projectProgressCardRuntime(
   connected?: boolean,
 ): SessionProgressCardRuntime {
   let childError: string | undefined;
+  const waitingNames: string[] = [];
   const children =
     session && roster.subagentSessionsHydrated && !roster.subagentSessionsPending
       ? { running: 0, queued: 0, waiting: 0, failed: 0, stopped: 0 }
       : undefined;
   if (session && children) {
+    const outcomeStart = Math.max(updatedAt, session.startedAt ?? 0);
+    const dayAgo = Date.now() - 24 * 60 * 60_000;
     for (const row of directChildren(session, roster)) {
       if (row.status === "queued") {
         children.queued++;
@@ -342,9 +346,8 @@ export function projectProgressCardRuntime(
         children.running++;
       } else if (row.hasActiveSubagentRun) {
         children.waiting++;
-      } else if (row.endedAt !== undefined && row.endedAt >= updatedAt) {
-        // A newer authored snapshot has already had a chance to reconcile this
-        // outcome. Never carry failures from an older task into a new card.
+        waitingNames.push(resolveSessionDisplayName(row.key, row));
+      } else if (row.endedAt !== undefined && row.endedAt >= outcomeStart && row.endedAt > dayAgo) {
         const outcome = endedWithoutFinishing(row);
         if (outcome === "failed") {
           children.failed++;
@@ -356,6 +359,10 @@ export function projectProgressCardRuntime(
         }
       }
     }
+    // Stop observing the clock once the last visible outcome ages out.
+    if (children.failed || children.stopped) {
+      readVisibleTime(60_000);
+    }
   }
   return {
     known: Boolean(session),
@@ -365,6 +372,7 @@ export function projectProgressCardRuntime(
       Boolean(children && children.running + children.queued + children.waiting > 0),
     lastRunError: session?.lastRunError,
     childError,
+    waitingOn: waitingNames.join(", ") || undefined,
     children,
   };
 }

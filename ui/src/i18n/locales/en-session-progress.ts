@@ -33,6 +33,7 @@ const enSessionProgress = {
       running: "{count} running",
       queued: "{count} queued",
       waiting: "{count} waiting",
+      waitingOn: "waiting on {names}",
       failed: "{count} failed",
       stopped: "{count} stopped",
       delegated: "Waiting for delegated work",

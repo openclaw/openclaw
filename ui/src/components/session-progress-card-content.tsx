@@ -164,9 +164,11 @@ export function ProgressRuntime(props: {
       ? (["running", "queued", "waiting", "failed", "stopped"] as const).flatMap((state) =>
           runtime.children?.[state]
             ? [
-                t(`sessionProgressCard.runtime.${state}`, {
-                  count: String(runtime.children[state]),
-                }),
+                state === "waiting" && runtime.waitingOn
+                  ? t("sessionProgressCard.runtime.waitingOn", { names: runtime.waitingOn })
+                  : t(`sessionProgressCard.runtime.${state}`, {
+                      count: String(runtime.children[state]),
+                    }),
               ]
             : [],
         )
