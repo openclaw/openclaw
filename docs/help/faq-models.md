@@ -372,8 +372,9 @@ troubleshooting, see the main [FAQ](/help/faq).
     `organization spending limit exceeded`) is treated as `rate_limit`, not a
     long billing disable.
 
-    OpenClaw first tries compaction and retry for context-overflow errors,
-    including `request_too_large`, `input exceeds the maximum number of tokens`,
+    OpenClaw can compact the conversation and retry the current model after
+    context-overflow errors such as `request_too_large`,
+    `input exceeds the maximum number of tokens`,
     `input token count exceeds the maximum number of input tokens`, `input is
     too long for the model`, and `ollama error: context length exceeded`.
     If recovery can't make the request fit, a replay-safe turn can continue
@@ -386,8 +387,10 @@ troubleshooting, see the main [FAQ](/help/faq).
     See [Model failover](/concepts/model-failover#which-errors-advance-fallback)
     for the full rules, including replay safety and provider request-size exceptions.
 
-    For local-only setups, set `agents.entries.<agentId>.model.fallbacks` to `[]`
-    to keep overflowing turns from switching to other models.
+    Set `agents.entries.<agentId>.model.fallbacks` to `[]` to disable the
+    agent's default fallback chain. A run can override that setting, for example
+    through a scheduled job or routing plugin. To avoid hosted fallback, keep
+    any fallback override empty or list only local models.
 
     Generic server-error text is narrower than "anything with unknown/error
     in it". Provider-scoped transient shapes that do count as failover
