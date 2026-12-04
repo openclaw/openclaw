@@ -52,8 +52,15 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
       controlUi: {
         basePath: config.gateway?.controlUi?.basePath,
         automaticallyFetchFavicons: config.gateway?.controlUi?.automaticallyFetchFavicons,
-        experimental: { templates: isTemplatesEnabled(config) },
+        experimental: {
+          templates: isTemplatesEnabled(config),
+          chatBubbles: config.gateway?.controlUi?.experimental?.chatBubbles,
+          composerPredictions: {
+            enabled: config.gateway?.controlUi?.experimental?.composerPredictions?.enabled,
+          },
+        },
       },
+      openclawId: { enabled: config.gateway?.openclawId?.enabled },
       roles: {
         definitions: Object.fromEntries(
           Object.entries(config.gateway?.roles?.definitions ?? {}).map(([name, role]) => [
@@ -64,10 +71,18 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
       },
     },
     messages: { queue: config.messages?.queue },
+    // Labs and Systems show these switches; booleans cannot carry credentials.
+    desktop: { host: { enabled: config.desktop?.host?.enabled } },
+    cloudWorkers: { desktop: config.cloudWorkers?.desktop },
     tts: config.tts ? { maxTextLength: config.tts.maxTextLength } : null,
     tools: {
       ...publicToolPolicy(config.tools),
-      web: { search: { enabled: config.tools?.web?.search?.enabled } },
+      web: {
+        search: {
+          enabled: config.tools?.web?.search?.enabled,
+          provider: config.tools?.web?.search?.provider,
+        },
+      },
     },
     agents: {
       ownership: config.agents?.ownership,
@@ -80,6 +95,10 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
             thinkingDefault: defaults.thinkingDefault,
             fastModeDefault: defaults.fastModeDefault,
             verboseDefault: defaults.verboseDefault,
+            experimental: {
+              decisionAssistance: defaults.experimental?.decisionAssistance,
+              usageRankedToolIndex: defaults.experimental?.usageRankedToolIndex,
+            },
             subagents: { model: defaults.subagents?.model },
             systemAgent: { agentId: defaults.systemAgent?.agentId },
             models: Object.fromEntries(

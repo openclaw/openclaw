@@ -3,6 +3,7 @@ import { Errored, Loading, Show, createMemo, isPending } from "solid-js";
 import { isKnownCoreToolId } from "../../../../src/agents/tool-catalog.js";
 import { createToolPolicyMatcher } from "../../../../src/agents/tool-policy-match.js";
 import { normalizeToolPolicyName } from "../../../../src/agents/tool-policy-shared.js";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
 import { flattenConfigLeafFields } from "../../components/config-form.leaf-fields.ts";
 import { resolveConfigObjectFields } from "../../components/config-form.node.collection.ts";
@@ -293,17 +294,29 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
       ) : props.tab === "configuration" ? (
         <SettingsPage wide={true} carapace={true}>
           <PluginNotices {...props} />
-          <PluginSettingsEditor
-            model={model()}
-            onConnectProvider={canConnectProvider() ? props.onConnectProvider : undefined}
-            resolveCredential={props.resolveCredential}
-            onAskSetting={props.onAskSetting}
-            permissions={permissionSettings(
-              props,
-              model(),
-              pluginHostControlsSchema(analysis().schema, props.pluginId),
+          {/* config.get sends plugin config only to operator.admin; a form here would show defaults. */}
+          <Show
+            when={hasOperatorAdminAccess(
+              props.settingsContext.gateway.snapshot.hello?.auth ?? null,
             )}
-          />
+            fallback={
+              <SettingsSection carapace={true}>
+                <SettingsUnavailable message={t("configView.readRestricted")} />
+              </SettingsSection>
+            }
+          >
+            <PluginSettingsEditor
+              model={model()}
+              onConnectProvider={canConnectProvider() ? props.onConnectProvider : undefined}
+              resolveCredential={props.resolveCredential}
+              onAskSetting={props.onAskSetting}
+              permissions={permissionSettings(
+                props,
+                model(),
+                pluginHostControlsSchema(analysis().schema, props.pluginId),
+              )}
+            />
+          </Show>
         </SettingsPage>
       ) : (
         <PluginOverview {...props} />

@@ -453,6 +453,14 @@ suite.define(() => {
           },
         );
         await page.goto(`${suite.server.baseUrl}settings/plugins/${manifest.id}#configuration`);
+        if (readOnly) {
+          // A read-scope config.get carries no plugin config, so no form of defaults is shown.
+          await page.getByText("These settings are managed by Gateway operators.").waitFor();
+          expect(await page.locator(".plugin-editor").count()).toBe(0);
+          expect(await gateway.getRequests("config.set")).toHaveLength(0);
+          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+          return;
+        }
         await page
           .locator(".plugin-editor")
           .getByRole("searchbox", { name: "Search settings", exact: true })
@@ -473,13 +481,7 @@ suite.define(() => {
         expect(await reference.inputValue()).toBe("");
         expect(await reference.getAttribute("readonly")).not.toBeNull();
         expect(await reference.getAttribute("placeholder")).not.toContain("Raw");
-        expect(await apiKey.isDisabled()).toBe(readOnly);
-        if (readOnly) {
-          expect(await reference.isDisabled()).toBe(true);
-          expect(await gateway.getRequests("config.set")).toHaveLength(0);
-          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
-          return;
-        }
+        expect(await apiKey.isDisabled()).toBe(false);
         await apiKey.pressSequentially("synthetic-credential", { delay: 30 });
         expect(await apiKey.inputValue()).toBe("synthetic-credential");
         expect(await apiKey.getAttribute("type")).toBe("password");
