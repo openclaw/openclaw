@@ -3116,6 +3116,23 @@ EOF
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep`);
   });
 
+  it("keeps an existing service argument port during a shell refresh", () => {
+    const result = runInstallShell(
+      `
+      set -euo pipefail
+      source "${SCRIPT_PATH}"
+      OPENCLAW_BIN=record_claw
+      bounded_probe_output() { echo '{"service":{"loaded":true},"gateway":{"portSource":"service args","port":19442}}'; }
+      record_claw() { echo "$*" >&2; }
+      run_quiet_step() { :; }
+      sed() { command tee /dev/stderr | command sed "$@"; }
+      refresh_gateway_service_if_loaded
+      `,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("gateway install --force --port 19442");
+  });
+
   it.each(["none", "unsupported", "missing"])(
     "reports a successful runtime replacement (%s) without restarting again",
     (replaced) => {

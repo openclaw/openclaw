@@ -3259,7 +3259,7 @@ resolve_openclaw_version() {
 }
 
 is_gateway_daemon_loaded() {
-    local claw="$1"
+    local claw="$1" report_port="${2:-}"
     if [[ -z "$claw" ]]; then
         return 1
     fi
@@ -3280,11 +3280,14 @@ const raw = fs.readFileSync(0, "utf8").trim();
 if (!raw) process.exit(1);
 try {
   const data = JSON.parse(raw);
-  process.exit(data?.service?.loaded ? 0 : 1);
+  if (!data?.service?.loaded) process.exit(1);
+  const port = data.gateway?.port;
+  if (process.argv[1] === "port" && data.gateway?.portSource === "service args" &&
+      Number.isInteger(port) && port > 0 && port <= 65535) console.log(port);
 } catch {
   process.exit(1);
 }
-' >/dev/null 2>&1
+' "$report_port" 2>/dev/null
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3296,12 +3299,13 @@ refresh_gateway_service_if_loaded() {
         return 0
     fi
 
-    if ! is_gateway_daemon_loaded "$claw"; then
+    local port
+    if ! port="$(is_gateway_daemon_loaded "$claw" port)"; then
         return 0
     fi
 
     ui_info "Refreshing loaded gateway service"
-    if ! refresh_output="$({ set +x; "$claw" gateway install --force; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
+    if ! refresh_output="$({ set +x; set -- gateway install --force; [[ -z "$port" ]] || set -- "$@" --port "$port"; "$claw" "$@"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
         refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
         if [[ -n "$refresh_output" ]]; then
             ui_warn "Code installed; gateway service definition left unchanged; ${refresh_output}"
