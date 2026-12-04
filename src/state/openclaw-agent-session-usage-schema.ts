@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS session_usage_quarters (
   timed_cost REAL NOT NULL,
   PRIMARY KEY (source_id, quarter_time),
   FOREIGN KEY (source_id) REFERENCES session_usage_sources(source_id) ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
+) STRICT;
 
 -- Empty strings stand for a missing provider or model.
 CREATE TABLE IF NOT EXISTS session_usage_models (
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS session_usage_models (
   PRIMARY KEY (source_id, quarter_time, provider, model),
   FOREIGN KEY (source_id, quarter_time)
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS session_usage_tools (
   source_id INTEGER NOT NULL,
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
   PRIMARY KEY (source_id, quarter_time, tool),
   FOREIGN KEY (source_id, quarter_time)
     REFERENCES session_usage_quarters(source_id, quarter_time) ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
+) STRICT;
 `;
 
 const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_USAGE_TABLES_SQL, {
