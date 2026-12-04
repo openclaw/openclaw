@@ -156,15 +156,17 @@ export async function resolveFirstDevSwitch(
   }
   const forward =
     (await isForwardDevSwitch(target, serving, remaining())) &&
-    (await gitTargetSupportsReleaseUpdates(checkoutDir, target.sha, remaining()).catch((cause) => {
-      throw new UpdatePreMutationError(
-        gitTargetLookupFailure.reason,
-        gitTargetLookupFailure.message,
-        {
-          cause,
-        },
-      );
-    }));
+    (await gitTargetSupportsReleaseUpdates(checkoutDir, target.sha, remaining()).catch(
+      (cause: unknown) => {
+        throw new UpdatePreMutationError(
+          gitTargetLookupFailure.reason,
+          gitTargetLookupFailure.message,
+          {
+            cause,
+          },
+        );
+      },
+    ));
   if (!forward) {
     await resources.disposeAsync();
   }
