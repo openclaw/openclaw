@@ -2,7 +2,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { escapeRegExp } from "../shared/regexp.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
@@ -13,6 +12,14 @@ import {
   explainShellCommand,
 } from "./command-explainer/extract.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
+import {
+  declaredWorkdirReadings,
+  guardStepWorkdirReadings,
+  normalizeCommandBaseName,
+  rawNamesRelativeSqlite3Target,
+  type WorkdirReading,
+  workdirReadingsKey,
+} from "./exec-control-command-guard-workdir.js";
 import { isPathInside } from "./path-guards.js";
 
 type UnsafeExecControlShellCommandKind =
@@ -91,14 +98,6 @@ function detectWorkLimitExecControlShellCommand(
     }
   }
   return null;
-}
-
-function normalizeCommandBaseName(token: string | undefined): string {
-  if (!token) {
-    return "";
-  }
-  const base = normalizeLowercaseStringOrEmpty(token.split(/[\\/]/u).at(-1));
-  return base.replace(/\.(?:cmd|exe)$/u, "");
 }
 
 function stripOpenClawPackageRunner(argv: string[]): string[] {
@@ -277,18 +276,28 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
   return expanded;
 }
 
+// One reference directory a shell could be in when it runs a candidate. The guard always
+// keeps the declared workdir and adds the shift a literal `cd` would produce, because the
+// command text alone cannot prove the `cd` succeeded; `unknown` stands for a `cd` whose
+// target only the shell can resolve (a variable, a substitution, `-`, or no operand).
 function targetsLiveStateSqliteDatabase(
   argv: string[],
   context: ExecControlShellCommandContext,
+  readings: readonly WorkdirReading[],
 ): boolean {
   return parseSqliteDatabaseTokens(argv).some((databaseToken) =>
-    resolvesInsideStateDir(databaseToken, context),
+    resolvesInsideStateDir(databaseToken, context, readings),
   );
 }
 
-// Whether one token names a path that lands inside the state directory. Shared by the argv
-// check and the partial-parse raw rule so both decide the same target.
-function resolvesInsideStateDir(token: string, context: ExecControlShellCommandContext): boolean {
+// Whether one token names a path that lands inside the state directory for any of the
+// workdir readings. A relative target under an unknown workdir may point into the state
+// directory, so it stays unsafe; an absolute target is judged on its own, exactly as before.
+function resolvesInsideStateDir(
+  token: string,
+  context: ExecControlShellCommandContext,
+  readings: readonly WorkdirReading[],
+): boolean {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
     return false;
@@ -297,12 +306,24 @@ function resolvesInsideStateDir(token: string, context: ExecControlShellCommandC
   if (!expandedTarget) {
     return false;
   }
-  const targetPath = path.isAbsolute(expandedTarget)
-    ? expandedTarget
-    : path.resolve(context.workdir ?? process.cwd(), expandedTarget);
   const canonicalStateDir = resolvePathViaExistingAncestorSync(stateDir);
-  const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
-  return canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget);
+  const landsInside = (dir: string): boolean => {
+    const targetPath = path.isAbsolute(expandedTarget)
+      ? expandedTarget
+      : path.resolve(dir, expandedTarget);
+    const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
+    return (
+      canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget)
+    );
+  };
+  if (path.isAbsolute(expandedTarget)) {
+    // An absolute target does not depend on where the shell stands.
+    return landsInside(context.workdir ?? process.cwd());
+  }
+  if (readings.some((reading) => reading.kind === "unknown")) {
+    return true;
+  }
+  return readings.some((reading) => reading.kind === "known" && landsInside(reading.dir));
 }
 
 const MAX_GUARD_SHELL_LINE_DEPTH = 32;
@@ -456,40 +477,51 @@ function detectUnparsedExecControlShellCommand(
   return null;
 }
 
+type GuardedCandidate = {
+  argv: string[];
+  readings: readonly WorkdirReading[];
+};
+
 type GuardCandidateSink = {
-  candidates: string[][];
+  candidates: GuardedCandidate[];
   keys: Set<string>;
   markIncomplete: () => void;
 };
 
-function pushGuardCandidate(sink: GuardCandidateSink, candidate: string[]): void {
+function pushGuardCandidate(
+  sink: GuardCandidateSink,
+  candidate: string[],
+  readings: readonly WorkdirReading[],
+): void {
   if (candidate.length === 0) {
     return;
   }
-  const key = candidate.join("\u0000");
+  const key = `${candidate.join("\u0000")}\u0001${workdirReadingsKey(readings)}`;
   if (sink.keys.has(key)) {
     return;
   }
   sink.keys.add(key);
-  sink.candidates.push(candidate);
+  sink.candidates.push({ argv: candidate, readings });
 }
 
 // Payload walk for one argv: collect the candidates it can name, and analyze each shell
-// string it carries (an `eval`/`flock -c` payload) as a line of its own.
+// string it carries (an `eval`/`flock -c` payload) as a line of its own. The workdir
+// readings travel with the candidates: a payload line starts where its carrier ran.
 async function collectGuardedCandidates(
   argv: string[],
   sink: GuardCandidateSink,
   shellDepth: number,
+  readings: readonly WorkdirReading[],
 ): Promise<void> {
   const result = buildGuardedPayloadCandidates(argv, new Set<string>(), 0, MAX_GUARD_PAYLOAD_DEPTH);
   for (const candidate of result.candidates) {
-    pushGuardCandidate(sink, candidate);
+    pushGuardCandidate(sink, candidate, readings);
   }
   if (result.incomplete) {
     sink.markIncomplete();
   }
   for (const line of result.shellLines) {
-    await collectGuardShellLine(line, sink, shellDepth + 1);
+    await collectGuardShellLine(line, sink, shellDepth + 1, readings);
   }
 }
 
@@ -497,6 +529,7 @@ async function collectGuardShellLine(
   line: string,
   sink: GuardCandidateSink,
   shellDepth: number,
+  readings: readonly WorkdirReading[],
 ): Promise<void> {
   if (shellDepth > MAX_GUARD_SHELL_LINE_DEPTH) {
     sink.markIncomplete();
@@ -509,13 +542,37 @@ async function collectGuardShellLine(
     explanation = null;
   }
   if (explanation?.ok) {
-    for (const step of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
-      await collectGuardedCandidates(step.argv, sink, shellDepth);
+    const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
+    const stepReadings = guardStepWorkdirReadings(
+      steps,
+      readings,
+      explanation.operators,
+      explanation.shapes,
+      line,
+      definedFunctionNames(explanation),
+      lineHasDynamicExecutable(explanation),
+    );
+    for (const [index, step] of steps.entries()) {
+      await collectGuardedCandidates(step.argv, sink, shellDepth, stepReadings[index] ?? readings);
     }
     return;
   }
   // A payload that will not parse still decides nothing on its own; the raw rule does.
   sink.markIncomplete();
+}
+
+// The names of the functions a line defines. A body runs in the caller's shell when the
+// function is called, which the guard cannot see per call site.
+function definedFunctionNames(explanation: CommandExplanation): string[] {
+  return (explanation.risks ?? [])
+    .filter((risk) => risk.kind === "function-definition")
+    .map((risk) => (risk as { name: string }).name);
+}
+
+// Whether the line names a command the parser cannot pin (a variable command word), which can
+// be any of the defined functions.
+function lineHasDynamicExecutable(explanation: CommandExplanation): boolean {
+  return (explanation.risks ?? []).some((risk) => risk.kind === "dynamic-executable");
 }
 
 export async function detectUnsafeExecControlShellCommand(
@@ -549,11 +606,28 @@ export async function detectUnsafeExecControlShellCommand(
     },
   };
   if (explanation?.ok) {
-    for (const step of [...explanation.topLevelCommands, ...explanation.nestedCommands]) {
-      await collectGuardedCandidates(step.argv, sink, 0);
+    const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
+    const stepReadings = guardStepWorkdirReadings(
+      steps,
+      declaredWorkdirReadings(context),
+      explanation.operators,
+      explanation.shapes,
+      rawCommand,
+      definedFunctionNames(explanation),
+      lineHasDynamicExecutable(explanation),
+    );
+    for (const [index, step] of steps.entries()) {
+      await collectGuardedCandidates(
+        step.argv,
+        sink,
+        0,
+        stepReadings[index] ?? declaredWorkdirReadings(context),
+      );
     }
   }
-  const controlCandidates = uniqueStrings(sink.candidates.map((argv) => argv.join(" ")));
+  const controlCandidates = uniqueStrings(
+    sink.candidates.map((candidate) => candidate.argv.join(" ")),
+  );
   for (const candidate of controlCandidates) {
     if (isExecApprovalShellCommand(candidate)) {
       return "approve";
@@ -562,13 +636,18 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
-  for (const candidateArgv of sink.candidates) {
-    if (targetsLiveStateSqliteDatabase(candidateArgv, context)) {
+  for (const { argv, readings } of sink.candidates) {
+    if (targetsLiveStateSqliteDatabase(argv, context, readings)) {
       return "live-state-sqlite";
     }
   }
   if (analysisIncomplete) {
-    return detectUnparsedExecControlShellCommand(rawCommand, context);
+    return (
+      detectUnparsedExecControlShellCommand(rawCommand, context) ??
+      (rawNamesRelativeSqlite3Target(normalizeRawCommandText(rawCommand, context))
+        ? "live-state-sqlite"
+        : null)
+    );
   }
   return null;
 }
