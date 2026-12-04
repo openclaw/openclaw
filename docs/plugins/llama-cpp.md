@@ -263,13 +263,15 @@ must also be removed before OpenClaw can manage embeddings.
 
 ### Use your own llama-server build
 
-Guided setup installs the verified build; it does not use a custom executable.
-To have OpenClaw start your build on demand, add the whole provider entry at
-once. Setting only `localService.command` on a fresh configuration is not enough.
+Guided setup checks the verified installation, not the path in `localService.command`.
+To have OpenClaw start your own build on demand, configure the whole provider
+entry at once, not just the executable path.
 
-Use a build that supports `--models-preset`. Replace the paths below with
-absolute paths on the Gateway host. Choose a free loopback port and a new,
-writable preset path; OpenClaw writes the model sections there.
+Use a build that supports router presets (`--models-preset`) and reloading them
+with `GET /models?reload=1`. Replace the paths with absolute paths on the Gateway
+host. Choose a free loopback port and a new, writable preset path. Set
+`contextTokens` to a context size your model and host can handle; OpenClaw uses
+it for both chat and the server preset.
 
 ```json5
 {
@@ -290,7 +292,15 @@ writable preset path; OpenClaw writes the model sections there.
           ],
           healthUrl: "http://127.0.0.1:19432/health",
         },
-        models: [{ id: "my-model", name: "My model", params: { modelPath: "/path/to/chat.gguf" } }],
+        models: [
+          {
+            id: "my-model",
+            name: "My model",
+            contextTokens: 32768,
+            maxTokens: 1024,
+            params: { modelPath: "/path/to/chat.gguf" },
+          },
+        ],
       },
     },
   },
