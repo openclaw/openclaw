@@ -8,7 +8,7 @@ import type {
 import type { OpenClawConfig, DmPolicy } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
-import type { TelegramSessionStoreRuntime } from "./bot-message.js";
+import type * as SessionStoreRuntime from "./bot-message-context.session.runtime.js";
 import type { TelegramMediaKind } from "./bot/body-helpers.js";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import type { StickerMetadata, TelegramContext } from "./bot/types.js";
@@ -72,7 +72,7 @@ type TelegramMessageContextRuntimeOverrides = Partial<
   typeof import("./bot-message-context.runtime.js")
 >;
 
-export type TelegramMessageContextSessionRuntime = TelegramSessionStoreRuntime & {
+export type TelegramMessageContextSessionRuntime = typeof SessionStoreRuntime & {
   buildChannelInboundEventContext: typeof buildChannelInboundEventContext;
 };
 

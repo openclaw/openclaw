@@ -1,23 +1,12 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  recordInboundSession,
-  upsertChannelPairingRequest,
-} from "openclaw/plugin-sdk/conversation-runtime";
+import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
-import {
-  readSessionUpdatedAtAsync,
-  readAmbientTranscriptWatermarkAsync,
-  resolveAmbientTranscriptWatermarkKey,
-  resolveStorePath,
-} from "openclaw/plugin-sdk/session-store-runtime";
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { createTelegramDirectAvatarResolver } from "./bot-message-avatar.js";
@@ -25,6 +14,7 @@ import {
   buildTelegramMessageContext,
   type BuildTelegramMessageContextParams,
 } from "./bot-message-context.js";
+import * as sessionStoreRuntime from "./bot-message-context.session.runtime.js";
 import { dispatchTelegramMessage } from "./bot-message-dispatch.js";
 import {
   createTelegramSpooledReplayParticipant,
@@ -124,17 +114,6 @@ export function resolveTelegramMessageTurnSettings(params: {
     ),
   };
 }
-const sessionStoreRuntime = {
-  readSessionUpdatedAtAsync,
-  readAmbientTranscriptWatermarkAsync,
-  recordInboundSession,
-  resolveAmbientTranscriptWatermarkKey,
-  resolveInboundLastRouteSessionKey,
-  resolvePinnedMainDmOwnerFromAllowlist,
-  resolveStorePath,
-};
-export type TelegramSessionStoreRuntime = typeof sessionStoreRuntime;
-
 export const createTelegramMessageProcessor = (
   deps: TelegramMessageProcessorDeps,
 ): RegisterTelegramHandlerParams["processMessage"] => {
