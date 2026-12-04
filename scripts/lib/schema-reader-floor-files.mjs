@@ -74,12 +74,14 @@ export const SCHEMA_READER_FLOOR_STEP_FILES = {
 
 /**
  * Agent files every additive bump edits, checked by content: the migration-schema history must
- * keep every earlier version byte for byte, and the port descriptor must use the guarded floor
- * functions in `agent-port-floor.ts`.
+ * keep every earlier version byte for byte, the port descriptor must use the guarded floor
+ * functions in `agent-port-floor.ts`, and the SQLite version steps run through the head
+ * simulation, which checks the floor every seed publishes.
  */
 const SCHEMA_READER_FLOOR_CONTENT_FILES = [
   "src/state/openclaw-agent-schema-history.ts",
   "src/infra/database-engine/agent-port-descriptor.ts",
+  "src/state/openclaw-agent-db-session-migrations.ts",
 ];
 
 export const SCHEMA_READER_FLOOR_PATHS = [

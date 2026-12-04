@@ -68,7 +68,8 @@ Schema changes are additive by default. The `schema-reader-floor` CI check
   `writeAgentSqliteMinReader` (`src/infra/database-engine/agent-port-floor.ts`).
 
 An additive agent bump edits only content-checked files: the SQL, the version constant, a step
-in `src/state/openclaw-agent-postgres-migrations.ts`, a new branch in
+in `src/state/openclaw-agent-postgres-migrations.ts`, a SQLite step in
+`src/state/openclaw-agent-db-session-migrations.ts`, a new branch in
 `src/state/openclaw-agent-schema-history.ts` and the port descriptor's version pin. It passes
 when those checks and the simulation pass.
 
