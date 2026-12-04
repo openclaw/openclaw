@@ -52,12 +52,20 @@ describe("buildUpdateRunDebugReport", () => {
         ].join("\n"),
       },
       { step: "staging-ok", status: "completed", stderrTail: "not a failed step: kept out" },
+      // The release updater saves its failed command's output as the outcome step's detail.
+      {
+        step: "outcome",
+        status: "failed",
+        detail: "npm error code ETARGET\nnpm error notarget No matching version for openclaw@9.9.9",
+      },
     ]);
     expect(report.split("\n").slice(0, 3)).toEqual([
       "## OpenClaw update debug report",
       "",
       `- Run ID: \`${runId}\``,
     ]);
+    expect(report).toContain("### stderr: outcome");
+    expect(report).toContain("No matching version for openclaw@9.9.9");
     expect(report).toContain("| prepare:install | failed | 38000 | 1 | exit | — |");
     expect(report).toContain("~/.npm/_logs/debug.log");
     expect(report).toContain("https://registry.npmjs.org/openclaw");

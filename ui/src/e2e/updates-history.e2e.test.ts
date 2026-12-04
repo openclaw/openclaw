@@ -114,7 +114,12 @@ function seededRuns(now: number): UpdateRunRecord[] {
             message: "npm could not download the package.",
           },
         ],
-        stderrTail: "npm error code ECONNRESET\nnpm error network aborted",
+      },
+      // The release updater saves the failed command's output as the outcome step's detail.
+      {
+        step: "outcome",
+        status: "failed",
+        detail: "npm error code ECONNRESET\nnpm error network aborted",
       },
     ],
   });
@@ -256,6 +261,9 @@ suite.define(() => {
           await expect.poll(() => failure.textContent()).toContain("Failed at prepare:install.");
           expect(await failure.textContent()).toContain("ECONNRESET");
           await failure.getByText("Error output", { exact: true }).click();
+          expect(await failure.locator(".updates-history__stderr pre").textContent()).toContain(
+            "npm error network aborted",
+          );
           // A failed read (for example during a restart) leaves a working retry.
           const match = { debugReport: true };
           const after = await gateway.deferNext("update.runs.get", match);

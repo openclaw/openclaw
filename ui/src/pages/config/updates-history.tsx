@@ -386,9 +386,14 @@ function FailurePanel(props: {
       failed.find((step) => !UPDATE_RUN_PHASES.some((phase) => phase === step.step)) ?? failed[0]
     );
   };
-  const stderr = () =>
-    failedStep()?.stderrTail ??
-    props.run.steps.find((step) => step.status === "failed" && step.stderrTail)?.stderrTail;
+  // Release-update failures persist their command output as the step's detail.
+  const stderr = () => {
+    const output = (step?: UpdateRunRecord["steps"][number]) => step?.stderrTail || step?.detail;
+    return (
+      output(failedStep()) ??
+      output(props.run.steps.find((step) => step.status === "failed" && output(step)))
+    );
+  };
   const facts = () => props.run.steps.flatMap((step) => step.failureFacts ?? []);
   const rolledBack = () =>
     props.run.status === "rolled-back" ||

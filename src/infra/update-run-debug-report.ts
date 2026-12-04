@@ -120,12 +120,18 @@ export function buildUpdateRunDebugReport(
     head.push("", "### Failure facts", "", ...facts);
   }
   const fixed = head.join("\n");
-  const tails = run.steps
-    .filter((step) => step.status === "failed" && step.stderrTail?.trim())
-    .map((step) => ({
-      step: text(step.step) ?? step.step,
-      tail: redact(sliceUtf16Safe(step.stderrTail!.trimEnd(), -STDERR_TAIL_MAX_CHARS), context),
-    }));
+  // Release-update failures persist their command output as the step's detail, not stderrTail.
+  const tails = run.steps.flatMap((step) => {
+    const output = (step.stderrTail?.trim() ? step.stderrTail : step.detail)?.trimEnd();
+    return step.status === "failed" && output
+      ? [
+          {
+            step: text(step.step) ?? step.step,
+            tail: redact(sliceUtf16Safe(output, -STDERR_TAIL_MAX_CHARS), context),
+          },
+        ]
+      : [];
+  });
   // Newest output explains the failure; the oldest tails give up their bytes first.
   let budget = UPDATE_RUN_DEBUG_REPORT_MAX_BYTES - Buffer.byteLength(fixed) - 1;
   const blocks: string[] = [];
