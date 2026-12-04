@@ -57,6 +57,9 @@ it.each([
     navigate,
     sidebarAttention: {
       hasFailedAutomation: false,
+      newAutomationResults: new Set<string>(),
+      isAutomationResultRead: () => true,
+      markAutomationResultRead: vi.fn(),
       get entries() {
         return entries;
       },
