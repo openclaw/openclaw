@@ -146,6 +146,116 @@ describe("SessionLinkTitler", () => {
     vi.restoreAllMocks();
   });
 
+  it("bounds preview requests across roster refreshes and skips retired or locally resolved links", async () => {
+    const gate = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const request = vi.fn(async (_method: string, { sessionKey }: { sessionKey: string }) => {
+      peak = Math.max(peak, ++active);
+      await gate.promise;
+      active--;
+      return previewResponse({ sessionKey, title: `Title for ${sessionKey}` });
+    });
+    const rows: GatewaySessionRow[] = [];
+    const { titler } = createTitler(rows, request);
+    const links = Array.from({ length: 101 }, (_, index) =>
+      sessionAnchor(`agent:main:run-${index}`),
+    );
+    const removed = sessionAnchor("agent:main:removed");
+    const local = sessionAnchor("agent:main:local");
+    for (const link of links) {
+      titler.register(link, document.createElement("span"));
+    }
+    const unregister = titler.register(removed, document.createElement("span"));
+    titler.register(local, document.createElement("span"));
+    await vi.runAllTimersAsync();
+    const firstBatch = request.mock.calls.length;
+    expect(firstBatch).toBeGreaterThan(0);
+    expect(firstBatch).toBeLessThanOrEqual(4);
+
+    const removedLookup = titler.decorate(removed);
+    unregister();
+    await removedLookup;
+    rows.push(
+      row("Roster title", local.dataset.sessionKey),
+      row("Updated roster title", links[0].dataset.sessionKey),
+    );
+    await refresh(titler);
+    expectTitle(local, "Roster title");
+    expect(request).toHaveBeenCalledTimes(firstBatch);
+
+    gate.resolve();
+    await vi.runAllTimersAsync();
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(request).toHaveBeenCalledTimes(links.length);
+    expect(request.mock.calls).toEqual(
+      expect.arrayContaining(
+        links.map((link) => ["controlUi.sessionPreview", { sessionKey: link.dataset.sessionKey }]),
+      ),
+    );
+    expectTitle(links[0], "Updated roster title");
+    for (const link of links.slice(1)) {
+      expectTitle(link, `Title for ${link.dataset.sessionKey}`);
+    }
+  });
+
+  it("uses a replacement Gateway while its predecessor still has pending previews", async () => {
+    const gate = Promise.withResolvers<ReturnType<typeof previewResponse>>();
+    const { titler } = createTitler(
+      [],
+      vi.fn(() => gate.promise),
+    );
+    const links = Array.from({ length: 6 }, (_, index) => sessionAnchor(`agent:main:old-${index}`));
+    for (const link of links) {
+      titler.register(link, document.createElement("span"));
+    }
+    await vi.runAllTimersAsync();
+    const retired = vi.fn();
+    const oldQueue = titler.decorate(links[5]).then(retired);
+    const replacement = vi.fn(async (_method: string, { sessionKey }: { sessionKey: string }) =>
+      previewResponse({ sessionKey, title: "Current Gateway" }),
+    );
+    titler.client = createTitler([], replacement).titler.client;
+    await refresh(titler);
+    expect(retired).toHaveBeenCalledOnce();
+    expect(replacement).toHaveBeenCalledTimes(links.length);
+    gate.resolve(previewResponse({ title: "Previous Gateway" }));
+    await oldQueue;
+    await vi.runAllTimersAsync();
+    for (const link of links) {
+      expectTitle(link, "Current Gateway");
+    }
+  });
+
+  it("shares a pending preview after the roster fills the title cache", async () => {
+    const gate = Promise.withResolvers<ReturnType<typeof previewResponse>>();
+    const rows: GatewaySessionRow[] = [];
+    const { titler, request } = createTitler(
+      rows,
+      vi.fn(() => gate.promise),
+    );
+    const first = sessionAnchor();
+    const second = sessionAnchor();
+    const firstTitle = decorate(titler, first);
+    await vi.runAllTimersAsync();
+    rows.push(
+      ...Array.from({ length: 101 }, (_, index) => row("Local title", `agent:main:local-${index}`)),
+    );
+    for (const { key } of rows) {
+      titler.register(sessionAnchor(key), document.createElement("span"));
+    }
+    await refresh(titler);
+    const secondTitle = decorate(titler, second);
+    await vi.runAllTimersAsync();
+    expect(request).toHaveBeenCalledExactlyOnceWith("controlUi.sessionPreview", {
+      sessionKey: SESSION_KEY,
+    });
+    gate.resolve(previewResponse());
+    await Promise.all([firstTitle, secondTitle]);
+    expectTitle(first, "Research plan");
+    expectTitle(second, "Research plan");
+  });
+
   it("caches titles and retains producer labels", async () => {
     const request = vi.fn().mockResolvedValue(previewResponse());
     const { titler } = createTitler([], request);
