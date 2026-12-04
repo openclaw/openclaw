@@ -14,6 +14,7 @@ import type {
 import type { PluginCommandScheduledTurns } from "../plugins/runtime/types-scheduled-turns.js";
 import { normalizeAcceptedSessionSpawnResult } from "./accepted-session-spawn.js";
 import type { AdmittedRunContext } from "./admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { runWithToolExecutionValidation } from "./agent-tools.execution-validation.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { NativeSubagentRequestSource } from "./plugin-native-subagent.types.js";
@@ -43,6 +44,10 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+
+function isCallableSpawnTool(tool: AnyAgentTool): boolean {
+  return tool.name === "sessions_spawn" && isAgentToolExecutionAvailable(tool);
+}
 
 /** Resolve only in the admitted request's registry; no global or cross-plugin fallback. */
 function captureNativeSubagentProfile(pluginId: string, id: string) {
@@ -236,7 +241,7 @@ export function createRequestNativeSubagentRuntime(
     async prepareCommand() {
       const surface = await tools();
       if (
-        !surface.some((tool) => tool.name === "sessions_spawn") ||
+        !surface.some(isCallableSpawnTool) ||
         !isCallableCollectorReader(surface.find((tool) => tool.name === "agents_wait"))
       ) {
         return false;
@@ -264,7 +269,7 @@ export function createRequestNativeSubagentRuntime(
       }
       const surface = await tools();
       assertSpawnCurrent();
-      const spawn = surface.find((tool) => tool.name === "sessions_spawn");
+      const spawn = surface.find(isCallableSpawnTool);
       if (!spawn) {
         throw new Error("sessions_spawn is not available to the current requester.");
       }
