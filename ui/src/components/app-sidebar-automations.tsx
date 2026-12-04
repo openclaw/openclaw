@@ -17,6 +17,7 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createDocumentVisibility } from "../lib/reactive/platform.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
 import { createSectionItemsSource, sectionLocation } from "../lib/section-navigation.ts";
 import { resolveSessionNavigationAgentId } from "../lib/sessions/route-navigation.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
@@ -31,8 +32,9 @@ const formatLastRun = createCompactMsFormatter();
 const formatTimeToday = createMsFormatter({ hour: "numeric", minute: "2-digit" });
 const formatLaterDay = createMsFormatter({ month: "short", day: "numeric" });
 
-// Failed and automatically stopped automations leave Active and Paused for their own group on top.
-const sidebarGroups = ["attention", ...automationGroups] as const;
+// Failed and automatically stopped automations leave Active and Paused for their own group on top,
+// and automations with a result not yet opened in this browser follow under New results.
+const sidebarGroups = ["attention", "results", ...automationGroups] as const;
 type SidebarGroup = (typeof sidebarGroups)[number];
 
 function hasMissedDelivery(job: CronCompactJob): boolean {
@@ -47,6 +49,9 @@ function hasMissedDelivery(job: CronCompactJob): boolean {
 /** When it runs next, then how often: "Today 5:05 PM · Every 20 minutes", "Nov 21 · Weekly",
     or the last run for an ended one-shot. */
 function automationByline(job: CronCompactJob, group: SidebarGroup): string {
+  if (group === "results") {
+    return job.lastMeaningfulResult?.summary ?? "";
+  }
   const delivery =
     (job.enabled || group === "history") && job.runningAtMs === undefined && hasMissedDelivery(job)
       ? t("cron.runs.deliveryNotDelivered")
@@ -190,9 +195,15 @@ export function SidebarAutomations(props: {
     job.autoDisabled || job.lastRunStatus === "error";
   const failing = (job: CronCompactJob) =>
     failedOrStopped(job) || (job.enabled && hasMissedDelivery(job));
+  const newResults = projectOwner(
+    app.sidebarAttention,
+    (attention) => attention.newAutomationResults,
+    (previous, next) => previous.size === next.size && [...next].every((id) => previous.has(id)),
+  );
   const groups = createMemo(() => {
     const rows: Record<SidebarGroup, CronCompactJob[]> = {
       attention: [],
+      results: [],
       active: [],
       paused: [],
       history: [],
@@ -201,7 +212,13 @@ export function SidebarAutomations(props: {
     for (const job of shown()) {
       const group = job.enabled ? "active" : job.oneShotEnded ? "history" : "paused";
       if (status === "all" || status === group) {
-        rows[group !== "history" && failing(job) ? "attention" : group].push(job);
+        rows[
+          group !== "history" && failing(job)
+            ? "attention"
+            : newResults.read().has(job.id)
+              ? "results"
+              : group
+        ].push(job);
       }
     }
     return rows;
@@ -310,7 +327,7 @@ export function SidebarAutomations(props: {
       </a>
       <For each={sidebarGroups}>
         {(group) => {
-          const [open, setOpen] = createSignal(group === "attention" || group === "active");
+          const [open, setOpen] = createSignal(group !== "paused" && group !== "history");
           const filtered = () => automationsFilter().status === group;
           const [shownOpen, setShownOpen] = createSignal(() => filtered() || open());
           return (
@@ -319,14 +336,18 @@ export function SidebarAutomations(props: {
                 label={
                   group === "attention"
                     ? t("chat.sessionDetails.automationAttention")
-                    : t(`cron.tabs.${group}`)
+                    : group === "results"
+                      ? t("cron.list.newResults")
+                      : t(`cron.tabs.${group}`)
                 }
                 indicator={
-                  group === "attention"
-                    ? undefined
-                    : groupFailureIndicator(groups()[group], () =>
-                        (filtered() ? setShownOpen : setOpen)(true),
-                      )
+                  group === "attention" ? undefined : group === "results" ? (
+                    <span class="sidebar-session-group-count">{groups().results.length}</span>
+                  ) : (
+                    groupFailureIndicator(groups()[group], () =>
+                      (filtered() ? setShownOpen : setOpen)(true),
+                    )
+                  )
                 }
                 open={shownOpen()}
                 onToggle={() => (filtered() ? setShownOpen : setOpen)(!shownOpen())}

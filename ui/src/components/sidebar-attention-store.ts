@@ -19,11 +19,13 @@ import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
+  automationResultSignature,
   deferredCronFailurePrefix,
   dismissSidebarAttention,
   hasDeferredCronFailure,
   isSidebarAttentionDismissed,
   loadDismissals,
+  markAutomationResultRead,
   reconcileSidebarAttentionDismissals,
   resolveSidebarAttentionKey,
   type SidebarAttentionDismissals,
@@ -49,6 +51,16 @@ type SidebarCronJob = Pick<CronCompactJob, "id" | "enabled"> & {
     "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult"
   >;
 };
+
+/** When the automation's latest result arrived, unless its last run failed: failures need
+    attention instead. */
+function automationResultAtMs(
+  state: Pick<SidebarCronJob["state"], "lastRunStatus" | "autoDisabled" | "lastMeaningfulResult">,
+): number | undefined {
+  return state.autoDisabled || state.lastRunStatus === "error"
+    ? undefined
+    : state.lastMeaningfulResult?.atMs;
+}
 
 function isSidebarCronJob(job: unknown): job is SidebarCronJob {
   if (
@@ -90,6 +102,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
+  readonly #automationResults = new Map<string, number>();
   #modelAuthStatus: ModelAuthStatusResult | null = null;
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
@@ -183,6 +196,33 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return this.#failedCronJobIds.size > 0;
   }
 
+  get newAutomationResults(): ReadonlySet<string> {
+    return new Set(
+      [...this.#automationResults]
+        .filter(
+          ([id, atMs]) =>
+            !isSidebarAttentionDismissed(this.#dismissed, {
+              kind: "automationResult",
+              signature: automationResultSignature(id, atMs),
+            }),
+        )
+        .map(([id]) => id),
+    );
+  }
+
+  markAutomationResultRead(jobId: string, atMs: number): void {
+    if (
+      isSidebarAttentionDismissed(this.#dismissed, {
+        kind: "automationResult",
+        signature: automationResultSignature(jobId, atMs),
+      })
+    ) {
+      return;
+    }
+    this.#dismissed = markAutomationResultRead(this.#dismissalKey, jobId, atMs);
+    this.onChange();
+  }
+
   #owner(): SidebarAttentionOwner {
     return {
       connectionRevision: this.sources.gateway.connectionRevision,
@@ -200,6 +240,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearCronJobs(): void {
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
+    this.#automationResults.clear();
   }
 
   #clearHealth(): void {
@@ -334,8 +375,16 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (!this.#failedCronJobIds.delete(job.id) && !this.#healthyCronJobIds.delete(job.id)) {
       return;
     }
+    this.#automationResults.delete(job.id);
     if (payload.action !== "removed") {
       (resolveCronJobAttention(job) ? this.#failedCronJobIds : this.#healthyCronJobIds).add(job.id);
+      const resultAtMs = automationResultAtMs({
+        ...job.state,
+        lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus,
+      });
+      if (resultAtMs !== undefined) {
+        this.#automationResults.set(job.id, resultAtMs);
+      }
     }
     this.onChange();
   }
@@ -412,6 +461,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                     },
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
+                  const resultAtMs = automationResultAtMs({
+                    lastRunStatus: lastRunStatus ?? undefined,
+                    autoDisabled,
+                    lastMeaningfulResult,
+                  });
+                  if (resultAtMs !== undefined) {
+                    this.#automationResults.set(id, resultAtMs);
+                  }
                 }
               }
               this.#scheduleHealthRefresh();

@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createEffect, createMemo, Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -8,6 +8,7 @@ import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts
 import { isCronJobRunning, resolveCronJobAttention } from "../../lib/cron-status.ts";
 import { jobToForm } from "../../lib/cron/form.ts";
 import { formatCronCadence } from "../../lib/presenter.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { failedRunId } from "./route-model.ts";
@@ -45,6 +46,20 @@ export function DetailView(
   const selectedJob = createMemo(
     () => (props.mode === "job" ? (props.editingJob ?? undefined) : undefined),
     { equals: false },
+  );
+  // An open automation shows its latest result in its history, so that result is read.
+  const sidebarAttention = useApplication().sidebarAttention;
+  createEffect(
+    () => {
+      const job = selectedJob();
+      const atMs = job?.state.lastMeaningfulResult?.atMs;
+      return job && atMs !== undefined ? { id: job.id, atMs } : undefined;
+    },
+    (result) => {
+      if (result) {
+        sidebarAttention.markAutomationResultRead(result.id, result.atMs);
+      }
+    },
   );
   // A saved automation opens on its prompt and history; Edit (the settings tab) swaps in the form.
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
