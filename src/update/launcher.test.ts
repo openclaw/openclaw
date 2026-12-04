@@ -223,6 +223,24 @@ describe("resident update launcher", () => {
     );
   });
 
+  it("measures Gateway downtime from the old child's exit to the new child's ready", async () => {
+    // The candidate's real 200 ms boot is the interval under measurement.
+    const { prefix, launcher } = await fixture(
+      "setTimeout(ready, 200);",
+      "console.log('OLD'); ready(); process.stdin.once('data', () => process.exit(0));",
+    );
+    const run = start(launcher);
+    await output(run.child, "OLD", run.stdout);
+    // The update publishes its trial while the old Gateway still serves, then restarts it.
+    await pending(prefix);
+    run.child.stdin.write("restart\n");
+    await output(run.child, "READY", run.stdout);
+    const { outcome } = await readTrial(prefix);
+    expect(outcome).toMatchObject({ status: "succeeded", downtimeMs: expect.any(Number) });
+    expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(150);
+    expect(outcome?.downtimeMs).toBeLessThan(60_000);
+  });
+
   it("keeps no-manifest legacy image, addition, and orphan-companion recovery", async () => {
     const { state, prefix, launcher } = await fixture(
       "console.error('candidate exploded'); process.exit(1);",
