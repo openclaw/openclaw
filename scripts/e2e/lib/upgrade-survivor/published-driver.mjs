@@ -941,7 +941,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         const status = output("follow-up-status");
         writeJson("follow-up-releases", status.packageReleases ?? null);
         if (followUp !== "rollback") {
-          assert.equal(after.packageRoot.type, "link", "The candidate did not leave a release link");
+          assert.equal(
+            after.packageRoot.type,
+            "link",
+            "The candidate did not leave a release link",
+          );
         }
         assert(
           !JSON.stringify(status.lastRun ?? {}).includes("packageRelease"),
@@ -951,7 +955,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         // Keep the exact release selected after the first update, not the first version match.
         const firstRelease =
           followUp === "rollback"
-            ? selectedPackageRelease?.id ?? releaseOf(build.version)
+            ? (selectedPackageRelease?.id ?? releaseOf(build.version))
             : releaseOf(build.version);
         if (followUp !== "rollback") {
           assert(firstRelease, "The first candidate is not retained as a release");
@@ -1070,7 +1074,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
             limit: 20,
           });
           if (followUp === "rollback") {
-            assert.equal(history.sessionId, session.sessionId, "Rollback changed the durable session");
+            assert.equal(
+              history.sessionId,
+              session.sessionId,
+              "Rollback changed the durable session",
+            );
           }
           assert(JSON.stringify(history.messages).includes(session.marker), "Durable content lost");
         }
