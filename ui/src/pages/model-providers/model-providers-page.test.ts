@@ -486,11 +486,14 @@ describe("ModelProvidersPage agent scope", () => {
     const page = appendPage(context);
     await waitForProviders(page);
     const originalRequest = request.getMockImplementation()!;
-    request.mockImplementation(async (method) => {
+    request.mockImplementation(async (method, params?: { profileId?: string }) => {
       if (method === "models.authSetApiKey") {
         return { provider: "openai", profileId: "openai:key" };
       }
       if (method === "models.probe") {
+        if (params?.profileId !== "openai:key") {
+          return { provider: "openai", status: "ok", results: [] };
+        }
         return { provider: "openai", status, error: "Provider diagnostic.", results: [] };
       }
       return originalRequest(method);
