@@ -5,6 +5,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
@@ -324,19 +325,23 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
               (await readSessionEntryReadOnlyInWorker(scope))?.resumeAfterRestart,
             ).toBeUndefined();
             expect(warn).toHaveBeenCalledTimes(legacyScope ? 4 : 3);
+            const refusal = operatorRefusalText(
+              "requester-source-unavailable",
+              "run your saved work",
+            );
             if (legacyScope) {
               expect(
                 (await readSessionEntryReadOnlyInWorker(legacyScope))?.mainRestartRecovery,
               ).toBeUndefined();
               expect(warn).toHaveBeenCalledWith(
                 expect.stringContaining(
-                  `Skipped restart resume for ${legacyScope.sessionKey}: Error: Session principal has no current run authority.`,
+                  `Skipped restart resume for ${legacyScope.sessionKey}: OperatorRefusalError: ${refusal}`,
                 ),
               );
             }
             expect(warn).toHaveBeenCalledWith(
               expect.stringContaining(
-                `Skipped restart resume for ${scope.sessionKey}: Error: Session principal has no current run authority.`,
+                `Skipped restart resume for ${scope.sessionKey}: OperatorRefusalError: ${refusal}`,
               ),
             );
           }
