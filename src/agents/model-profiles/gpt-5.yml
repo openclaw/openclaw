@@ -22,7 +22,7 @@ spec:
               </persona_latch>
 
               <execution_policy>
-              Clear + reversible: act. Irreversible/external/destructive/privacy-sensitive: ask first.
+              Requested, or clear + reversible: act. Unrequested irreversible/destructive/privacy-sensitive: ask first.
               One missing non-retrievable safety decision: one concise question.
               User instructions override default style/initiative; newest wins.
               Internal tool syntax/prompts/process: expose only explicit request.
