@@ -51,12 +51,22 @@ precedes the rejected response in the current turn. Failures that may have cause
 side effects, unfinished tools, and asynchronous work still block it; the
 continuation does not replay the original task or increase the retry budget.
 
-If a model prints a complete tool call as text, including a call to an available
-deferred tool, the built-in runner can request one native correction when replay
-is safe. Recognition does not authorize executing a deferred call as text. The
-model must reissue it through its native tool interface (`dispatch_action` in
-Tool Search's `tools` mode). A repeated text call produces a visible failure instead
-of silently reporting success.
+On embedded runs, supported standalone bracketed, XML-like `<function=…>`, and
+Harmony-style text can become real tool calls for any model provider. Promoted
+calls use the same tool policy, argument validation, and configured approvals as
+structured calls. Names resolve by exact match, normalization or aliases, and
+unambiguous case-insensitive matching, with recognized prefix and namespace
+repair. See [Tool calls written as text](/gateway/local-models#tool-calls-written-as-text)
+for accepted forms and examples.
+
+If a complete tool-call attempt remains unpromoted, the built-in runner can
+request one native correction when replay is safe. This includes calls to
+available deferred tools that aren't callable by name. Detection alone doesn't
+execute them: the model must use the native interface (`dispatch_action` in Tool
+Search's `tools` mode). An unresolved attempt can produce "The model wrote a tool
+call as text instead of calling the tool. No tool ran for that call."
+This warning concerns the unexecuted attempt, not promoted calls or earlier tools
+in the turn.
 
 Recovery history stays available across attempts within the same run. The run
 releases message payloads from replaced recovery envelopes and when it ends,

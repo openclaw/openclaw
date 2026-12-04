@@ -126,12 +126,22 @@ sidebarTitle: "Troubleshooting"
     If a small local model still fails on tool schemas, set
     `compat.supportsTools: false` on that model entry and retest.
 
-    When a reply consists of a structured tool-call attempt naming an available
-    tool, including wrapped XML, ReAct `Action`/`Action Input`, and legacy
-    `[TOOL_CALL]` blocks, OpenClaw asks the model once to call the tool natively
-    when recovery is safe. Earlier side effects can prevent that retry. A repeated text call
-    fails visibly instead of reporting success. Text calls are never executed
-    by this guard; examples in substantive answers remain text.
+    On embedded runs, OpenClaw promotes supported standalone bracketed,
+    `<function=…><parameter=…>`, and Harmony-style text into real tool calls.
+    This applies to all providers, including native Ollama. Promoted calls run
+    with the same tool policy and configured approvals as structured calls.
+    Names can match exactly, through normalization or aliases such as `bash` to
+    `exec`, or case-insensitively. See [Tool calls written as text](/gateway/local-models#tool-calls-written-as-text)
+    for the accepted forms and name rules.
+
+    A separate guard handles standalone tool-call attempts that weren't promoted,
+    such as bare tool-call JSON, `<tool_call>`-wrapped XML, ReAct
+    `Action`/`Action Input`, and legacy `[TOOL_CALL]` blocks. When the attempt
+    names an available tool, OpenClaw asks the model once to call it natively
+    if recovery is safe. Earlier side effects or unfinished work can prevent
+    that retry. An unresolved attempt can fail visibly with "No tool ran for
+    that call" instead of reporting success. This guard doesn't execute the
+    text itself. Examples in substantive answers remain text.
     The original reply and corrective continuation remain in session history.
 
     If tool calls still arrive as text, try [llmman](/providers/llmman#advanced-configuration)
