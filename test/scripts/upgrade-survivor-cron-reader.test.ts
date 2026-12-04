@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   assertLegacyOperatorGatewayState,
@@ -78,6 +79,19 @@ it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
     writeJson(baselinePath, {});
     const config = path.join(root, "openclaw.json");
     writeJson(config, { agents: { ownership: "explicit", entries: { main: {}, ops: {} } } });
+    if (version === "2026.12.1") {
+      fs.mkdirSync(path.join(root, "state"));
+      const db = new DatabaseSync(path.join(root, "state/openclaw.sqlite"));
+      db.exec(
+        "CREATE TABLE cron_jobs (job_id TEXT, agent_id TEXT, job_json TEXT, grant_definition_revision TEXT)",
+      );
+      db.prepare("INSERT INTO cron_jobs VALUES (?, NULL, ?, ?)").run(
+        jobs[0].id,
+        JSON.stringify({ id: jobs[0].id, name: jobs[0].name }),
+        "baseline-definition",
+      );
+      db.close();
+    }
     const ran = new Set<string>();
     mockOpenClaw((args) => {
       if (args[1] === "add") {
@@ -123,6 +137,7 @@ it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
         OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
         OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION: version,
         OPENCLAW_CONFIG_PATH: config,
+        OPENCLAW_STATE_DIR: root,
       },
       async () => {
         seedLegacyOperatorDefaultCron();
