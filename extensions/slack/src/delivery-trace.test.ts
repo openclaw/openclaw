@@ -619,9 +619,10 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 }
 
 describe("slack delivery trace goldens", () => {
-  const store = createSlackSessionStoreFixture("slack-compact-clarification-");
+  const store = createSlackSessionStoreFixture("slack-progress-clarification-");
+  const styles = [{ style: "compact" }, { style: "card", toolProgress: true }] as const;
 
-  it("keeps a human reply to active top-level compact progress in the originating session", async () => {
+  it.each(styles)("routes replies under $style progress to the original task", async (progress) => {
     const { client, requests } = createSlackHttpRecorder();
     traceState.client = client as unknown as Record<string, unknown>;
     const ingress = createSlackSystemEventTestHarness();
@@ -633,7 +634,7 @@ describe("slack delivery trace goldens", () => {
         channels: {
           slack: {
             replyToMode: "off",
-            streaming: { mode: "progress", progress: { style: "compact" } },
+            streaming: { mode: "progress", progress },
           },
         },
       },

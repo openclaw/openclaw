@@ -88,7 +88,6 @@ export function createSlackProgressRuntime(runtimeParams: {
         eventScope: prepared.eventScope,
         replyRootSessionKey:
           isProgressMode &&
-          slackProgressStyle === "compact" &&
           prepared.ctxPayload.ChatType === "channel" &&
           prepared.replyToMode === "off" &&
           !setup.streamThreadHint
