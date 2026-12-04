@@ -19,16 +19,22 @@ const mocks = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("../../../infra/agent-run-capacity-wait.js", () => ({
+vi.mock("../../../infra/agent-run-capacity-wait.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/agent-run-capacity-wait.js")>()),
   isAgentRunWaitingForCapacity: (runId: string) => mocks.waitingForCapacity.has(runId),
 }));
-vi.mock("./subagent-run-liveness.js", () => ({ isSubagentRunLive: () => true }));
-vi.mock("./subagent-session-reconciliation.js", () => ({
+vi.mock("./subagent-run-liveness.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagent-run-liveness.js")>()),
+  isSubagentRunLive: () => true,
+}));
+vi.mock("./subagent-session-reconciliation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagent-session-reconciliation.js")>()),
   loadSubagentSessionEntry: async (entry: { childSessionKey: string }) => ({
     updatedAt: mocks.updatedAt.get(entry.childSessionKey),
   }),
 }));
-vi.mock("./subagent-registry-deps.js", () => ({
+vi.mock("./subagent-registry-deps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagent-registry-deps.js")>()),
   loadSubagentAnnounceModule: async () => ({ deliverSubagentStallNotice: mocks.deliver }),
 }));
 
@@ -37,7 +43,10 @@ const gatewayContext: GatewayContextResolver = () => undefined;
 const MINUTE = 60_000;
 const now = 100 * MINUTE;
 
-function run(runId: string, overrides: Partial<SubagentRunRecord> = {}): SubagentRunRecord {
+function run(
+  runId: string,
+  overrides: Omit<Parameters<typeof createSubagentRunRecord>[0], "runId"> = {},
+): SubagentRunRecord {
   const entry = createSubagentRunRecord({
     runId,
     label: runId,
