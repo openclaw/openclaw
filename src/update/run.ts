@@ -16,7 +16,7 @@ import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { resolveNpmCommand } from "../infra/npm-command.js";
+import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -529,10 +529,6 @@ export async function prepareUpdate(params: {
   }
 }
 
-function npmBesideNode(node: string): string {
-  return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
-}
-
 /** The candidate checks its serving path within the time left in the overall update budget. */
 export async function runCheckRelease(
   root: string,
@@ -576,30 +572,25 @@ export async function runPluginMaintenance(params: {
   channel: UpdateChannel;
   timeoutMs: number;
   acceptCapabilities?: boolean;
+  windowsBoot?: boolean;
 }): Promise<{
   plugins: PostCorePluginUpdateResult | undefined;
   step: UpdateRunStep;
   nextAction?: string;
 }> {
+  const { root, node, env, timeoutMs } = params;
   const startedAtMs = Date.now();
   const args = [
-    "plugins",
+    params.windowsBoot ? "plugins-on-boot" : "plugins",
     "--json",
     "--channel",
     params.channel,
     "--timeout",
-    String(Math.max(1, Math.ceil(params.timeoutMs / 1000))),
+    String(Math.max(1, Math.ceil(timeoutMs / 1000))),
     ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
   ];
-  const result = await runReleaseCommand(
-    params.root,
-    params.node,
-    params.env,
-    args,
-    params.timeoutMs,
-    // The maintenance CLI must unwind package work and release its lease before the next boot.
-    5_000,
-  );
+  // The maintenance CLI must unwind package work and release its lease before the next boot.
+  const result = await runReleaseCommand(root, node, env, args, timeoutMs, 5_000);
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
   if (plugins) {
@@ -659,8 +650,11 @@ async function runReleaseCommand(
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
   delete childEnv.OPENCLAW_LAUNCHER_IPC;
-  // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
-  const result = await runCommandWithTimeout(
+  const runReleaseChildCommand =
+    args[0] === "plugins-on-boot"
+      ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
+      : runCommandWithTimeout;
+  const result = await runReleaseChildCommand(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
     { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );

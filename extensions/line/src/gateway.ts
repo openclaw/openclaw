@@ -59,8 +59,7 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
       accountId: account.accountId,
       config: ctx.cfg,
       runtime: ctx.runtime,
-      buildContext: (ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.inbound
-        .buildContext,
+      buildContext: (ctx.channelRuntime as PluginRuntime["channel"]).inbound.buildContext,
       abortSignal: ctx.abortSignal,
       webhookPath: account.config.webhookPath,
       statusSink,

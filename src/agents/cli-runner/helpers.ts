@@ -31,10 +31,11 @@ import {
   formatPromptImageHydrationError,
 } from "../embedded-agent-runner/run/images.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
-import { detectRuntimeShell } from "../shell-utils.js";
+import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
@@ -82,7 +83,7 @@ export function resolveCliRunQueueKey(params: {
   return params.backendId;
 }
 
-export function buildCliAgentSystemPrompt(params: {
+export async function buildCliAgentSystemPrompt(params: {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
   prepareSessionProjectGuidance?: () => Promise<string | undefined>;
@@ -142,7 +143,14 @@ export function buildCliAgentSystemPrompt(params: {
       node: process.version,
       model: params.modelDisplay,
       defaultModel: defaultModelLabel,
-      shell: detectRuntimeShell(),
+      shell: await resolveRuntimeShell({
+        execHost: resolveExecConfigState({
+          cfg: params.config,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.preparedSessionEntry,
+        }).host,
+      }),
       channel: params.runtimeChannel,
       chatType: params.runtimeChatType,
       capabilities: params.runtimeCapabilities,
@@ -357,6 +365,26 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
     throw new Error(formatPromptImageHydrationError(imageResult, "CLI"));
   }
   return imageResult?.images ?? params.images ?? [];
+}
+
+/** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
+export function selectCliForkImages(
+  prompt: string,
+  current: ImageContent[],
+  requester: ImageContent[],
+) {
+  let remaining = 6 * 1024 * 1024 - JSON.stringify(prompt).length;
+  for (const image of current) {
+    remaining -= image.data.length + 128;
+  }
+  return requester.filter(({ data }) => {
+    const chars = data.length + 128;
+    if (chars > remaining) {
+      return false;
+    }
+    remaining -= chars;
+    return true;
+  });
 }
 
 export async function prepareCliPromptImagePayload(

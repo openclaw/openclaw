@@ -19,7 +19,7 @@ import {
   type DoctorStartupMigration,
 } from "../commands/doctor-startup-migrations.js";
 import {
-  planLegacyConfigForUpdateChannel,
+  planLegacyConfigWithPluginContracts,
   repairLegacyConfigForUpdateChannel,
   type LegacyConfigUpdatePlan,
 } from "../commands/doctor/legacy-config-repair.js";
@@ -49,6 +49,7 @@ import {
   recordDoctorMigrationFullBackup,
   runWithDoctorMigrationBackup,
 } from "../infra/update-doctor-migration-attribution.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { prepareLegacySessionSurfaces } from "../plugins/legacy-session-surfaces.js";
 import { preflightPostgresUpgrade } from "../snapshot/database-backup.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
@@ -161,8 +162,16 @@ export async function upgradeStateDirectory(params: {
     snapshot.includedPaths?.length
   ) {
     try {
-      const plan = withArtifactPreservingStateReads(() =>
-        planLegacyConfigForUpdateChannel(snapshot, writeOptions),
+      const plan = await withArtifactPreservingStateReads(async () =>
+        planLegacyConfigWithPluginContracts(
+          await readPluginDoctorContracts({
+            config: snapshot.sourceConfig,
+            env,
+            surface: "configRepair",
+          }),
+          snapshot,
+          writeOptions,
+        ),
       );
       includeRepair = plan?.changes.length ? plan : undefined;
     } catch (error) {

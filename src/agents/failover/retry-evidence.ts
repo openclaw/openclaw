@@ -12,7 +12,7 @@ import {
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
-import { classifyFailoverReasonFromCode } from "./classification-rules.js";
+import { classifyFailoverReasonFromCode, isRefusedProviderRoute } from "./classification-rules.js";
 import {
   INCOMPLETE_ASSISTANT_STREAM_RE,
   MALFORMED_SSE_MESSAGE_RE,
@@ -126,6 +126,11 @@ export function resolveRetryAfterMs(
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
 }
 
+/** A thrown error can wrap provider text in its own retry or failover message. */
+export function readErrorRetrySignal(message: string, error: unknown, rawMessage = message) {
+  return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
+}
+
 /** Usage-window evidence is distinct from a temporary throttle's retry floor. */
 export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(
@@ -135,12 +140,22 @@ export function hasLongWindowRateLimitEvidence(message: string | undefined): boo
   );
 }
 
+const ORGANIZATION_MINUTE_LIMIT =
+  /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i;
+
 /** Explicit shared token-bucket exhaustion, distinct from per-request throttling. */
 export function hasOrganizationTpmRateLimitEvidence(message: string | undefined): boolean {
-  const unit = message?.match(
-    /\brate limit reached\b[^\r\n]*?\bin organization\b[^:\r\n]*?\bon (tokens|requests) per min(?:ute)?\b/i,
-  )?.[1];
-  return unit?.toLowerCase() === "tokens";
+  return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
+}
+
+export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
+  return Boolean(
+    message &&
+    (ORGANIZATION_MINUTE_LIMIT.test(message) ||
+      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
+        message,
+      )),
+  );
 }
 
 /** Classify provider rate-limit text without deciding a caller's retry policy. */
@@ -175,17 +190,16 @@ export function classifyRateLimitWindow(
 /** Apply the intra-attempt replay policy to one already-classified failover signal. */
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status">;
+  signal: FailoverSignal;
 }): boolean {
+  const reason =
+    params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (
-    (params.classification?.kind === "reason" &&
-      params.classification.reason === "route_unavailable") ||
+    (reason === "route_unavailable" && !isRefusedProviderRoute(reason, params.signal)) ||
     !hasTransientRetryEvidence(params.signal)
   ) {
     return false;
   }
-  const reason =
-    params.classification?.kind === "reason" ? params.classification.reason : undefined;
   const status = resolveRetrySignalStatus(params.signal);
   // Preserve 4xx server-error retries unless a validation code proves rejection.
   if (

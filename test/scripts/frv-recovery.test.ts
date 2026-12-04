@@ -291,38 +291,64 @@ describe("retained receipt recovery operator", () => {
       }
     },
   );
-  it("rejects an unmatchable new grant before preparing its admission request", async () => {
-    const f = fixture();
-    const original = candidatePublicationFixture({ candidateSha: Q, runId: "10" });
-    const policySha = "e".repeat(40);
-    const ledger = "scripts/lib/release-validation-waivers.json";
-    const grant = {
-      targetVersion: original.admission.receipt.baselinePolicy.candidateVersion,
-      targetSha: Q,
-      childRole: "normalCi",
-      jobName: "new job",
-      aggregates: [{ jobName: "gate", stepName: "Verify", causes: ["new job"] }],
-      reason: "Synthetic approval",
-    };
-    const client = {
-      ...f.client,
-      verifyQualificationAdmission: async () => original.admission.receipt,
-      getCommit: async () => ({
-        sha: policySha,
-        parents: [{ sha: Q }],
-        commit: { verification: { verified: true } },
-        files: [{ filename: ledger, status: "modified" }],
-      }),
-      getWorkflowSource: (sha: string) =>
-        JSON.stringify({
-          schema: "openclaw.release-validation-waivers/v1",
-          waivers: sha === Q ? [] : [grant],
+  it.each([
+    { name: "version scope", fields: { step: "Run workload" } },
+    { name: "candidate scope", fields: { targetSha: Q } },
+    { name: "different candidate", fields: { targetSha: P }, error: "scoped to original" },
+    {
+      name: "different version",
+      fields: { targetVersion: "2099.1.1" },
+      error: "scoped to original",
+    },
+    { name: "unknown child", fields: { childRole: "unknown" }, error: "scoped to original" },
+    {
+      name: "unmatchable legacy selector",
+      fields: { aggregates: [{ jobName: "gate", stepName: "Verify", causes: ["new job"] }] },
+      error: "uses historical selectors that cannot match",
+    },
+  ])(
+    "prepares policy admission with $name only when it applies to the original release",
+    async ({ fields, error }) => {
+      const f = fixture();
+      const original = candidatePublicationFixture({ candidateSha: Q, runId: "10" });
+      const policySha = "e".repeat(40);
+      const ledger = "scripts/lib/release-validation-waivers.json";
+      const grant = {
+        targetVersion: original.admission.receipt.baselinePolicy.candidateVersion,
+        childRole: "normalCi",
+        jobName: "new job",
+        reason: "Synthetic approval",
+        ...fields,
+      };
+      const client = {
+        ...f.client,
+        verifyQualificationAdmission: async () => original.admission.receipt,
+        getCommit: async () => ({
+          sha: policySha,
+          parents: [{ sha: Q }],
+          commit: { verification: { verified: true } },
+          files: [{ filename: ledger, status: "modified" }],
         }),
-    };
-    await expect(
-      dispatchReceiptRecovery({ ...f.options, preparePolicyAdmission: true, policySha }, client),
-    ).rejects.toThrow("new job");
-  });
+        getWorkflowSource: (sha: string) =>
+          JSON.stringify({
+            schema: "openclaw.release-validation-waivers/v1",
+            waivers: sha === Q ? [] : [grant],
+          }),
+      };
+      const prepare = dispatchReceiptRecovery(
+        { ...f.options, preparePolicyAdmission: true, policySha },
+        client,
+      );
+      if (error) {
+        await expect(prepare).rejects.toThrow(error);
+      } else {
+        await expect(prepare).resolves.toMatchObject({
+          qualificationRequest: { candidateSha: Q, qualificationSha: policySha },
+        });
+      }
+      expect(client.postRecovery).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not read the witness or receipt for an undispatched waived role", async () => {
     const f = fixture();
@@ -527,7 +553,13 @@ describe("retained receipt recovery operator", () => {
   it("does not send after P moves and rejects changed retained identity", async () => {
     const f = fixture();
     f.client.getRef.mockResolvedValue({ object: { type: "commit", sha: Q } });
-    await expect(dispatchReceiptRecovery(f.options, f.client)).rejects.toThrow("main moved");
+    await expect(dispatchReceiptRecovery(f.options, f.client)).rejects.toThrow(
+      "retry from trusted main with --workflow-sha " + Q + " and a new --request-file",
+    );
+    await expect(reconcileReceiptRecovery(f.path, f.client)).resolves.toMatchObject({
+      action: "recovery-prepared",
+      workflowSha: P,
+    });
     expect(f.client.postRecovery).not.toHaveBeenCalled();
     await expect(
       dispatchReceiptRecovery({ ...f.options, workflowSha: Q }, f.client),

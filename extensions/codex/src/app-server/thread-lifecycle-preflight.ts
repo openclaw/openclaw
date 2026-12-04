@@ -8,7 +8,6 @@ import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
-import { deniesCodexNativeDelegation } from "../../native-tool-policy.js";
 import { normalizeCodexAppServerBindingModelProvider } from "./auth-profile.js";
 import { readCodexThreadToolResultMaxBytes } from "./client-fork-settings.js";
 import {
@@ -584,14 +583,11 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     params.params.scheduledRuntimeAuthority === undefined;
   const imageGenerationDenied =
     params.params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate") === true;
-  // A session-tool deny is enforced by disabling native delegation, so managed
-  // requirements must not pin either delegation feature back on.
-  const nativeDelegationDenied = deniesCodexNativeDelegation(
-    params.params.pluginHarnessToolPolicySafeDeniedTools,
-  );
+  // A hidden child at its current depth cap cannot delegate through Codex either.
+  const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
   const additionalDeniedFeatures = [
     ...(imageGenerationDenied ? ["image_generation"] : []),
-    ...(nativeDelegationDenied ? ["multi_agent", "multi_agent_v2"] : []),
+    ...(leafSubagent ? ["multi_agent", "multi_agent_v2"] : []),
   ];
   if (restrictedToolSurface && params.nativeCodeModeEnabled !== false) {
     throw new Error("Codex restricted tool surfaces require native code mode to be disabled");
@@ -658,7 +654,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   }
   // Legacy managed layers can also pin delegation on outside requirements, as a
   // boolean, an alias such as collab, or a table such as [features.multi_agent_v2].
-  if (nativeDelegationDenied && isJsonObject(features)) {
+  if (leafSubagent && isJsonObject(features)) {
     assertCodexManagedConfigDoesNotPinNativeDelegation(features, effectiveConfig?.origins);
   }
   const ringZeroConfigFingerprint = ringZeroActive
