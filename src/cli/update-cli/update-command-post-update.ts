@@ -1,5 +1,4 @@
 import { isUpdateDoctorInspectionReportMode } from "../../commands/doctor/shared/update-phase.js";
-import { readConfigFileSnapshot } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { buildControlPlaneUpdateRestartHealthPendingResult } from "../../infra/update-control-plane-sentinel.js";
 import { unsafeUpdateRecovery } from "../../infra/update-recovery.js";
@@ -25,6 +24,11 @@ import {
   settlePostUpdateWindowsAutoStartFailure,
   resumePostUpdateWindowsAutoStart,
 } from "./update-command-post-update-maintenance.js";
+import {
+  canLeaveStopped,
+  readRestartConfig,
+  readRestartContext,
+} from "./update-command-post-update-restart.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import { assertUpdateCommandPackageFinalization } from "./update-command-recovery.js";
 import { prepareUpdateRestart } from "./update-command-restart-context.js";
@@ -34,7 +38,6 @@ import {
   UpdateCommandPendingRecoveryFailure,
   recordUpdateResultNextAction,
   writeControlPlaneUpdateRestartSentinelBestEffort,
-  withUpdateStateRead,
 } from "./update-command-result.js";
 import { rollbackFailedUpdate } from "./update-command-rollback.js";
 import { GatewayRestartHealthError } from "./update-command-service-command.js";
@@ -484,7 +487,7 @@ async function finishSettledUpdate(
         }
         return convergence;
       };
-      let postUpdateConfigSnapshot: Awaited<ReturnType<typeof readConfigFileSnapshot>> | undefined;
+      let postUpdateConfigSnapshot: Awaited<ReturnType<typeof readRestartConfig>> | undefined;
       if (!deferPluginConvergence) {
         ({ resultWithPostUpdate, postUpdateConfigSnapshot } = await convergePlugins());
         if (params.coreAlreadyCurrent) {
@@ -493,28 +496,12 @@ async function finishSettledUpdate(
           return resultWithPostUpdate;
         }
       }
-      const restartConfigSnapshot =
-        postUpdateConfigSnapshot ??
-        (await withOwnedManagedUpdateEnv(params.ownedManagedUpdateEnv, async () =>
-          withUpdateStateRead(
-            () =>
-              readConfigFileSnapshot({
-                observe: false,
-                skipPluginValidation: true,
-                suppressFutureVersionWarning: true,
-              }),
-            params.opts.run?.deadline?.remainingMs() ?? params.updateStepTimeoutMs,
-          ),
-        ));
+      const restartConfigSnapshot = postUpdateConfigSnapshot ?? (await readRestartConfig(params));
       let restartContext: Awaited<ReturnType<typeof prepareUpdateRestart>>;
       try {
-        restartContext = await withUpdateStateRead(
-          () =>
-            prepareUpdateRestart(
-              { ...params, shouldRestart, result: resultWithPostUpdate, assertCurrent },
-              restartConfigSnapshot,
-            ),
-          params.opts.run?.deadline?.remainingMs() ?? params.updateStepTimeoutMs,
+        restartContext = await readRestartContext(
+          { ...params, shouldRestart, result: resultWithPostUpdate, assertCurrent },
+          restartConfigSnapshot,
         );
       } catch (error) {
         const message =
@@ -528,6 +515,13 @@ async function finishSettledUpdate(
           reason: "service-revalidation-failed",
         });
         throw createFailure(reported, message, { cause: error });
+      }
+      const startup = deferPluginConvergence ? undefined : restartContext.stoppedStartupCommand;
+      if (startup && (await canLeaveStopped(startup, params, postUpdateRoot, currentServiceStop))) {
+        resultWithPostUpdate.reason = "manual-gateway-start";
+        resultWithPostUpdate.verification = { serviceRunning: false };
+        await completeMaintenance();
+        return resultWithPostUpdate;
       }
       const notifyRestart = () =>
         writeRestartSentinel(
