@@ -45,6 +45,7 @@ describe("Gateway operation policy reload", () => {
     "gateway.nodes.commands.allow",
     "gateway.nodes.pluginTools.enabled",
     "gateway.nodes.allowSkills",
+    "gateway.nodes.notifications.agentId",
     "gateway.nodes.browser.mode",
     "gateway.push.apns.relay.baseUrl",
     "mcp.apps.sandboxOrigin",

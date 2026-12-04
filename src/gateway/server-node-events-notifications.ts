@@ -60,7 +60,10 @@ export async function handleNodeNotificationEvent(
   try {
     target = requestedSessionKey
       ? { sessionKey: requestedSessionKey }
-      : resolveSystemMainSessionTarget(config.cfg);
+      : resolveSystemMainSessionTarget(
+          config.cfg,
+          config.cfg.gateway?.nodes?.notifications?.agentId,
+        );
   } catch (error) {
     ctx.logGateway.warn(
       `notification event not delivered node=${nodeId}: ${formatErrorMessage(error)}`,

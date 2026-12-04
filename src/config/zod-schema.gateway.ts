@@ -651,6 +651,13 @@ export const GatewayConfigSchema = z
           .optional(),
         /** Accept node-published skill descriptors (default: true). */
         allowSkills: z.boolean().optional(),
+        /** Routing for forwarded device notifications (`notifications.changed` node events). */
+        notifications: z
+          .strictObject({
+            /** Agent whose main session receives notifications that carry no sessionKey. */
+            agentId: z.string().optional(),
+          })
+          .optional(),
         commands: z
           .strictObject({
             /** Additional node.invoke commands to allow on the gateway. */
