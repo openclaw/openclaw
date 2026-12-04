@@ -1312,7 +1312,8 @@ const isLegacyAuthWarning = (finding) =>
 const otherFindings = findings.filter((finding) => !isLegacyAuthWarning(finding));
 let exactLegacyWarnings = findings.length === 1 && otherFindings.length === 0;
 const [dreaming] = otherFindings;
-if (process.argv[7] === "2026.12.1" && findings.length === 2 && otherFindings.length === 1 &&
+if (["2026.12.1", "2026.12.2"].includes(process.argv[7]) &&
+    findings.length === 2 && otherFindings.length === 1 &&
     dreaming?.checkId === "core/doctor/cron-inference-accounts" && dreaming?.severity === "warning" &&
     dreaming?.requirement === "cron-inference-account") {
   // Only accept the same ownerless Dreaming job already present in the released baseline.
