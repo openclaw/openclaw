@@ -35,6 +35,7 @@ import {
   DEVICE_WORKER_PROVIDER_ID,
 } from "./worker-environments/device-provider.js";
 import type { WorkerLiveEventReceiver } from "./worker-environments/live-events.js";
+import type { NodeBootstrapTarget } from "./worker-environments/node-bootstrap-artifact-contract.js";
 import type { createNodeBootstrapArtifactProvider } from "./worker-environments/node-bootstrap-artifact.js";
 import { createWorkerNodeEnrollmentManager } from "./worker-environments/node-enrollment.js";
 import { nodeWorkerGatewayNamespace as resolveNodeWorkerGatewayNamespace } from "./worker-environments/node-worker-gateway-namespace.js";
@@ -52,7 +53,11 @@ import {
   writePreparedPoolPresenceDemand,
 } from "./worker-environments/prepared-pool-presence-worker.js";
 import type { WorkerPlacementDispatchContract } from "./worker-environments/service-contract.js";
-import { requireInstall } from "./worker-environments/service-validation.js";
+import {
+  readWorkerProfileSelection,
+  requireInstall,
+  requireWorkerProfile,
+} from "./worker-environments/service-validation.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 import type { WorkerEnvironmentServiceOptions } from "./worker-environments/service.types.js";
 import { listRetainedWorkerBundleHashes } from "./worker-environments/worker-bundle-retention.js";
@@ -319,7 +324,11 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     }
     return artifact;
   };
-  const prepareNodeArtifact = async (profileSnapshot: WorkerProfile, signal?: AbortSignal) => {
+  const prepareNodeArtifact = async (
+    profileSnapshot: WorkerProfile,
+    signal?: AbortSignal,
+    target?: NodeBootstrapTarget,
+  ) => {
     const mode = profileSnapshot.executionMode === "remote-exec" ? "remote-exec" : "worker-turn";
     const install = requireInstall({ profileSnapshot });
     const artifactKey = `${mode}:${install}` as const;
@@ -366,7 +375,22 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
         bootstrapProducers.set(artifactKey, generation);
       }
     }
-    return generation.producer.prepare(signal);
+    const artifact = await generation.producer.prepare(signal);
+    signal?.throwIfAborted();
+    if (
+      install === "bundle" &&
+      target &&
+      !artifact.platforms?.some(
+        ({ platform, arch }) =>
+          platform === target.platform && (target.arch === undefined || arch === target.arch),
+      )
+    ) {
+      const label = target.arch ? `${target.platform}/${target.arch}` : target.platform;
+      throw new Error(
+        `Cloud worker runtime has no prepared dependencies for ${label}; prepare the matching runtime on the Gateway before provisioning`,
+      );
+    }
+    return artifact;
   };
   const nodeWorkerBundleRetention: NodeWorkerBundleRetention = {
     isEnvironmentOwnedNode,
@@ -389,7 +413,16 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     getLocalTlsFingerprint: () => params.resolveGatewayContext()?.gatewayTlsFingerprint,
     resolveAvailability: deviceRuntime.resolveAvailability,
     transfer: nodeBootstrapTransfer,
-    prepareArtifact: async (record, signal) => prepareNodeArtifact(record.profileSnapshot, signal),
+    prepareArtifact: async (record, signal) => {
+      const provider = resolveWorkerProvider(params.getPluginRegistry(), record.providerId);
+      const { machineClass, os } = readWorkerProfileSelection(record.profileSnapshot);
+      const target = provider?.resolveNodeRuntimeTarget?.(
+        requireWorkerProfile(record.profileSnapshot.settings),
+        machineClass,
+        os,
+      );
+      return prepareNodeArtifact(record.profileSnapshot, signal, target);
+    },
   });
   let createGatewayTools: NonNullable<
     WorkerEnvironmentServiceOptions["createGatewayTools"]
@@ -479,11 +512,11 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     prepareInstallation,
     ensureNodeWorkerBundle: nodeWorkerBundleInstaller,
     prepareNodeBootstrap: nodeEnrollment.prepare,
-    prepareNodeArtifacts: async (profileSnapshot, signal) => {
+    prepareNodeArtifacts: async (profileSnapshot, signal, target) => {
       // Cancellation releases the caller; the producers retain their shared work.
       const [bootstrapResult, bundleResult] = await racePromiseWithAbortSignal(
         Promise.allSettled([
-          prepareNodeArtifact(profileSnapshot, signal),
+          prepareNodeArtifact(profileSnapshot, signal, target),
           prepareInstallation("bundle", signal),
         ]),
         signal,
