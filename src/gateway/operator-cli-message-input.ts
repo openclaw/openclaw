@@ -25,10 +25,6 @@ export function assertGatewayCliMessageContext(method: string, params?: unknown)
   if (createsInitialTurn || sessionMessage || method === "agent") {
     // This inherited marker only refuses accidental operator re-entry. It is not
     // authentication, and must never mint provenance or grant a missing tool.
-    throw new Error(
-      `Gateway ${method} from agent exec would lose inter-session attribution. ` +
-        "Use the attributed session-messaging tool available to this run, or return the result " +
-        "through normal subagent completion. Do not retry through another CLI route or remove the exec marker.",
-    );
+    throw new Error(`Gateway ${method} from agent exec would lose inter-session attribution.`);
   }
 }

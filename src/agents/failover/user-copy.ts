@@ -7,6 +7,7 @@ import {
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
   formatRawAssistantErrorForUi,
+  formatRoleOrderingError,
   formatTransportErrorCopy,
   isCloudflareOrHtmlErrorPage,
   isGenericProviderInternalError,
@@ -323,8 +324,9 @@ export function renderSanitizedUserFacingText(
       return copy;
     }
   }
-  if (/incorrect role information|roles must alternate/i.test(trimmed)) {
-    return "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.";
+  const roleOrderingError = formatRoleOrderingError(trimmed);
+  if (roleOrderingError) {
+    return roleOrderingError;
   }
   const reason = classifyFailoverReasonCore(trimmed);
   const status = extractLeadingHttpStatus(trimmed);

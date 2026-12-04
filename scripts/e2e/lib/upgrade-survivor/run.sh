@@ -1722,9 +1722,13 @@ NODE
     cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
   fi
   last_update_restart_route=resident
-  # Core readiness does not join the plugin install checked by the base fixture.
-  if [ "$SCENARIO" = base ] && [ -n "${OPENCLAW_CLAWHUB_URL:-}" ]; then
-    await_resident_plugin_maintenance first-hop "$receipt" "${cli[@]}" || return "$?"
+  # Core readiness does not join the post-ready plugin install that later
+  # prepublish assertions check, so wait for it in every scenario. Only the base
+  # fixture requires success; other scenarios assert their own plugin outcome.
+  if [ -n "${OPENCLAW_CLAWHUB_URL:-}" ]; then
+    local maintenance_status=0
+    await_resident_plugin_maintenance first-hop "$receipt" "${cli[@]}" || maintenance_status=$?
+    [ "$SCENARIO" != base ] || [ "$maintenance_status" -eq 0 ] || return "$maintenance_status"
   fi
   # Retain offline checks before the lane's normal serving probes.
   stop_gateway

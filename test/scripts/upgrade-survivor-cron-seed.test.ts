@@ -331,14 +331,57 @@ it.each<[string, ReturnType<typeof migratedJobs>]>([
 });
 const ownerError = "cron owner unresolved or changed: survivor-default-owner";
 
-it("preserves an unresolved owner only when witnessed on the canonical baseline", () => {
-  const baseline = { jobs: baselineJobs, defaultCronOwner: null };
+type StoredCronJob = {
+  agent_id: string | null;
+  job_json: string;
+  grant_definition_revision: string;
+};
+const defaultCronJob: StoredCronJob = {
+  agent_id: null,
+  job_json: JSON.stringify(baselineJobs[0]),
+  grant_definition_revision: "baseline-definition",
+};
+const unresolvedBaseline = { jobs: baselineJobs, defaultCronOwner: null, defaultCronJob };
+it.each([null, "ops"])("preserves the stored owner with system agent %s", (systemAgentId) => {
+  const config = {
+    agents: {
+      defaults: systemAgentId === null ? {} : { systemAgent: { agentId: systemAgentId } },
+    },
+  };
   expect(() =>
-    assertLegacyOperatorCronOwners({ jobs: migratedJobs({ effectiveAgentId: null }) }, baseline),
+    assertLegacyOperatorCronOwners(
+      { jobs: migratedJobs({ effectiveAgentId: systemAgentId }) },
+      unresolvedBaseline,
+      { config, defaultCronJob },
+    ),
   ).not.toThrow();
-  expect(() => assertLegacyOperatorCronOwners({ jobs: migratedJobs() }, baseline)).toThrow(
-    ownerError,
-  );
+  expect(() =>
+    assertLegacyOperatorCronOwners({ jobs: migratedJobs() }, unresolvedBaseline, {
+      config,
+      defaultCronJob,
+    }),
+  ).toThrow(ownerError);
+});
+it.each<[string, StoredCronJob, string]>([
+  ["owner", { ...defaultCronJob, agent_id: "main" }, "stored cron owner changed"],
+  [
+    "definition",
+    { ...defaultCronJob, job_json: JSON.stringify({ ...baselineJobs[0], agentId: "main" }) },
+    "stored cron definition or revision changed",
+  ],
+  [
+    "revision",
+    { ...defaultCronJob, grant_definition_revision: "changed" },
+    "stored cron definition or revision changed",
+  ],
+])("rejects a changed stored cron %s", (_, observed, error) => {
+  expect(() =>
+    assertLegacyOperatorCronOwners(
+      { jobs: migratedJobs({ effectiveAgentId: null }) },
+      unresolvedBaseline,
+      { defaultCronJob: observed },
+    ),
+  ).toThrow(error);
 });
 it.each<[string, ReturnType<typeof migratedJobs>, string]>([
   [
