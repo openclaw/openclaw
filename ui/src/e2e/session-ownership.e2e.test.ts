@@ -992,9 +992,15 @@ suite.define(() => {
     await message.press("Enter");
     expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
 
-    await currentPage.locator(".new-session-page__composer .agent-chat__composer-footer").hover();
-    await draftToggle.uncheck();
+    const menu = await openNewSessionPlusMenu(currentPage);
+    const draftMenuItem = menu.getByRole("menuitemcheckbox", { name: "Draft", exact: true });
+    await expectBrowser(draftMenuItem).toHaveAttribute("aria-checked", "true");
+    await draftMenuItem.click();
+    await expectBrowser(draftToggle).toHaveCount(0);
     await expectBrowser(blocked).toHaveCount(0);
+    const attachmentMenu = currentPage.getByRole("button", { name: "Add attachment", exact: true });
+    await attachmentMenu.click();
+    await expectBrowser(attachmentMenu).toHaveAttribute("aria-expanded", "false");
     await start.click();
     const create = await gateway.waitForRequest("sessions.create");
     expect(create.params).toMatchObject({ message: "Keep this draft private" });
