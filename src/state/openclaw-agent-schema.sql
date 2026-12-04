@@ -506,6 +506,17 @@ CREATE TABLE IF NOT EXISTS transcript_events (
   )
 ) STRICT;
 
+-- Metadata-only transcript reads (stats aggregation and MAX(created_at) reclaim
+-- probes) must not traverse the event_json/event_zstd overflow chains. Index the
+-- coalesced read-byte expression so the stats aggregate stays index-only.
+CREATE INDEX IF NOT EXISTS idx_agent_transcript_events_session_metadata
+  ON transcript_events(
+    session_id,
+    created_at,
+    COALESCE(event_utf8_bytes, octet_length(event_json)),
+    seq
+  );
+
 -- Canonical cold-tier owner for reclaimed transcript generations. The derived
 -- .deleted/.reset file may be recreated from this row after a crash.
 CREATE TABLE IF NOT EXISTS session_transcript_archives (

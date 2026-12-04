@@ -23,7 +23,7 @@
 | state    | internalTable |     1 |          0 |        1 |
 | agent    | table         |    49 |         49 |        0 |
 | agent    | column        |   449 |        413 |       36 |
-| agent    | index         |   109 |        105 |        4 |
+| agent    | index         |   110 |        105 |        5 |
 | agent    | foreignKey    |    30 |         30 |        0 |
 | agent    | check         |    76 |         76 |        0 |
 | agent    | trigger       |     8 |          4 |        4 |
@@ -126,6 +126,7 @@
 - column `standing_intents_fts_idx.pgno`: Parent table omitted; pendingCapability: search. Source: ``
 - primaryKey `standing_intents_fts_idx.pk`: Parent table omitted; pendingCapability: search. Source: `segid, term`
 - index `standing_intents_fts_idx.sqlite_autoindex_standing_intents_fts_idx_1`: Parent table omitted; pendingCapability: search. Source: `segid, term`
+- index `transcript_events.idx_agent_transcript_events_session_metadata`: Same-version additive SQLite index; PostgreSQL adoption waits for the next agent migration so existing v45 catalog seals remain compatible.; same-version SQLite index. Source: `CREATE INDEX idx_agent_transcript_events_session_metadata   ON transcript_events(     session_id,     created_at,     COALESCE(event_utf8_bytes, octet_length(event_json)),     seq   )`
 - trigger `session_transcript_fts_rows.session_transcript_fts_rows_after_delete`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER session_transcript_fts_rows_after_delete AFTER DELETE ON session_transcript_fts_rows BEGIN   DELETE FROM session_transcript_fts WHERE rowid = OLD.id; END`
 - trigger `standing_intents.standing_intents_fts_after_delete`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER standing_intents_fts_after_delete AFTER DELETE ON standing_intents BEGIN   INSERT INTO standing_intents_fts(standing_intents_fts, rowid, trigger_keywords)   VALUES ('delete', old.intent_key, old.trigger_keywords); END`
 - trigger `standing_intents.standing_intents_fts_after_insert`: trigger is not translated; pendingCapability: search; FTS sync; plpgsql trigger; preserve atomicity and write authority. Source: `CREATE TRIGGER standing_intents_fts_after_insert AFTER INSERT ON standing_intents BEGIN   INSERT INTO standing_intents_fts(rowid, trigger_keywords)   VALUES (new.intent_key, new.trigger_keywords); END`

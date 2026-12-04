@@ -30,6 +30,10 @@ import {
 import { withLegacyPostgresIndexOrdering } from "../src/infra/database-engine/postgres-index-ordering.ts";
 import { extractSqliteTableSchema } from "../src/infra/sqlite-schema-sql.ts";
 import { AGENT_TRANSCRIPT_SEARCH_POSTGRES_SQL } from "../src/state/openclaw-agent-search-schema.ts";
+import {
+  AGENT_TRANSCRIPT_METADATA_INDEX_SCHEMA_VERSION,
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+} from "../src/state/openclaw-schema-versions.ts";
 import { DOCTOR_OWNED_STATE_TABLES } from "../src/state/openclaw-state-db-contract.ts";
 import {
   TASK_RUN_INDEX_RETIREMENT_V24_SQL,
@@ -266,6 +270,22 @@ export async function generatePostgresSchemas(
     }
     const data = catalogs[name]!;
     if (name === "agent") {
+      // SQLite permits extra indexes on downgrade; PostgreSQL v45 seals exact catalogs.
+      // Adopt this index with the next natural agent migration, preserving v45 DDL.
+      if (OPENCLAW_AGENT_SCHEMA_VERSION === AGENT_TRANSCRIPT_METADATA_INDEX_SCHEMA_VERSION) {
+        for (const item of data.objects) {
+          if (
+            item.kind === "index" &&
+            item.name === "idx_agent_transcript_events_session_metadata"
+          ) {
+            item.sql = null;
+            item.category = "same-version SQLite index";
+            item.reason =
+              "Same-version additive SQLite index; PostgreSQL adoption waits for the next agent migration so existing v45 catalog seals remain compatible.";
+            data.tables.find((table) => table.name === item.table)!.indexes--;
+          }
+        }
+      }
       translatePostgresTriggers(data);
       const sources = data.tables.find((table) => table.name === "memory_index_sources");
       if (sources) {
@@ -294,6 +314,7 @@ export async function generatePostgresSchemas(
         } else if (
           item.table !== "sqlite_sequence" &&
           !item.pendingCapability &&
+          item.category !== "same-version SQLite index" &&
           [
             "table",
             "column",

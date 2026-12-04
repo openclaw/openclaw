@@ -144,7 +144,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
       "idx_agent_transcript_message_idempotency",
     ],
   ],
-  ["transcript_events", []],
+  ["transcript_events", ["idx_agent_transcript_events_session_metadata"]],
   ["transcript_rewrite_watermarks", []],
   ["context_engine_turn_outbox", ["idx_agent_context_engine_turn_outbox_engine"]],
   [
@@ -297,13 +297,14 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
       "idx_agent_session_nodes_updated_at",
     ],
   ],
+  ["transcript_events", []],
   ["state_leases", []],
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
   // agent, agent-version-45
-  "65c1c5835f052dc3b3373ed6ed87208f621976af44b26eda7edcf656f3ca4d55": [
+  "0176382caa30c34529bbf51029289b28ce88692c9fc3caeab58f1f9ea1a3e407": [
     "agent",
-    "57b5370fb5d03d95b1bdfb80e33fab0ae9deb514f6a1fd84c6e6d10c1bac1a46",
+    "84d01b965a0593db337667c370653b34cdb61269cd8168394e49a2c0080985d6",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
@@ -472,7 +473,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [
       0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27,
       28, 67, 88, 31, 70, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-      52, 53, 54, 55, 56, 57, 58, 59,
+      52, 53, 54, 55, 56, 57, 89, 59,
     ],
     [],
   ],
@@ -483,7 +484,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [
       0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
       27, 28, 67, 88, 31, 70, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
-      51, 52, 53, 54, 55, 56, 57, 58, 59,
+      51, 52, 53, 54, 55, 56, 57, 89, 59,
     ],
     [],
   ],
@@ -494,7 +495,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [
       0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
       27, 28, 67, 88, 31, 70, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-      50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+      50, 51, 52, 53, 54, 55, 56, 57, 89, 59,
     ],
     [],
   ],
@@ -505,7 +506,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 67, 88, 31, 70, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 89, 59,
     ],
     [],
   ],
@@ -516,7 +517,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 67, 88, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 89, 59,
     ],
     [],
   ],
@@ -527,7 +528,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 88, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 89, 59,
     ],
     [],
   ],
@@ -573,7 +574,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   fdc21b6dc361c491311c11d91fbda296535a9c34dd20f0ab03b949b8a698ded0: [
     "agent-retired-state-leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
-    [89],
+    [90],
     [],
   ],
   // agent-legacy-participants
