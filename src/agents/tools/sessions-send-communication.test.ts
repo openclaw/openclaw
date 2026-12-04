@@ -530,7 +530,10 @@ describe("sessions_send communication boundary", () => {
       vi.spyOn(registryRead, "getLatestLiveSubagentRunByChildSessionKey")
         .mockReturnValueOnce(task)
         .mockReturnValue(current);
-      const error = await prepareSessionsSendCommunication(input).catch((cause) => cause);
+      const error = await prepareSessionsSendCommunication(input).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
       expect(error).toBeInstanceOf(CollectorContinuationError);
       expect(error.message).toBe(COLLECTOR_CONTINUATION_REFUSAL);
       expectNoApprovalOrDelivery(input);
@@ -549,7 +552,10 @@ describe("sessions_send communication boundary", () => {
         collect: !collect,
         cleanupCompletedAt: 1,
       };
-      const error = await gate.callGateway(agentRequest(input)).catch((cause) => cause);
+      const error = await gate.callGateway(agentRequest(input)).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
       expect(error.message).toBe(
         collect
           ? COLLECTOR_CONTINUATION_REFUSAL
@@ -581,7 +587,10 @@ describe("sessions_send communication boundary", () => {
       } else {
         changed(input, { factsInvalidated: true });
       }
-      const error = await gate.callGateway(agentRequest(input)).catch((cause) => cause);
+      const error = await gate.callGateway(agentRequest(input)).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
       expect(error).not.toBeInstanceOf(CollectorContinuationError);
       if (boundary === "source") {
         expect(error).toBe(sourceError);
@@ -598,8 +607,11 @@ describe("sessions_send communication boundary", () => {
     const { input } = ownedCollectorInput();
     state.task = undefined;
     const error = await prepareSessionsSendCommunication({ ...input, expectTask: true }).catch(
-      (cause) => cause,
+      (cause: unknown) => cause,
     );
+    if (!(error instanceof Error)) {
+      throw error;
+    }
     expect(error).not.toBeInstanceOf(CollectorContinuationError);
     expect(error.message).toBe("The target task ended or was cancelled; no message was sent.");
     expectNoApprovalOrDelivery(input);
