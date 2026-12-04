@@ -66,10 +66,13 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
       block.result = pane.matcher.matchBlock(element, block.result);
       for (const entry of block.result.nodes) {
         // The reader's own Expand control also resumes deferred syntax highlighting.
-        entry.clip
-          ?.closest(".code-block-wrapper:not(.is-expanded)")
-          ?.querySelector<HTMLElement>(".code-block-expand")
-          ?.click();
+        const expand = entry.clip?.nextElementSibling;
+        if (
+          expand instanceof HTMLElement &&
+          expand.matches(".code-block-expand[aria-expanded='false']")
+        ) {
+          expand.click();
+        }
       }
     }
     for (const entry of block.result.nodes) {
