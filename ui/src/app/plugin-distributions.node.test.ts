@@ -22,7 +22,7 @@ afterEach(async () => {
 
 const readText = (...parts: string[]) => fs.readFile(path.join(...parts), "utf8");
 const at = (...parts: string[]) => path.join(root, ...parts);
-const revision = "090b805b36a98a3aaaba33328b9e0219d830d2e7f40a70a034994ecb26392bd1";
+const revision = "500b931e5b4a4ad3082568f00efb7a0e90cf7f93fbf3b196464ca1de9fb057d8";
 const viteOptions = {
   configFile: false as const,
   publicDir: false as const,
@@ -55,7 +55,9 @@ async function fixture() {
     ["chunk-1.js", "export const message = 'Deferred Workboard';"],
     ["index.css", ".workboard { color: green; }"],
     ["index.js", "export default { id: 'workboard', load: () => import('./chunk-1.js') };"],
-    ["large.js", `export const message = "${"Large workboard asset ".repeat(800)}";`],
+    // Keep two compressible scripts on opposite sides of the 24 KiB deferred floor.
+    ["large.js", `export const message = "${"Large workboard asset ".repeat(1200)}";`],
+    ["medium.js", `export const message = "${"Medium workboard asset ".repeat(800)}";`],
     ["small.css", ".workboard { color: green; }\n".repeat(8)],
   ] as const;
   const hash = createHash("sha256");
