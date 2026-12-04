@@ -493,6 +493,8 @@ describe("dreaming sweep diary publication", () => {
     expect(progressDetails).toContain("dreaming:rem:ingest");
     expect(progressDetails).toContain("dreaming:light:prepare");
     expect(progressDetails).toContain("dreaming:rem:prepare");
+    expect(progressDetails).toContain("dreaming:deep:rank");
+    expect(progressDetails).toContain("dreaming:deep:promote");
     expect(progressDetails).toContain("dreaming:workspace_done");
   });
 });

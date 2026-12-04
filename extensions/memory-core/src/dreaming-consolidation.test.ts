@@ -92,12 +92,16 @@ async function prepareRecall(
   if (!promoted) {
     throw new Error("expected ranked candidate");
   }
-  const apply = (subagent: ReturnType<typeof createSubagent>) =>
+  const apply = (
+    subagent: ReturnType<typeof createSubagent>,
+    reportProgress?: (detail?: string) => void,
+  ) =>
     applyShortTermPromotions({
       workspaceDir,
       candidates,
       ...promotionDefaults,
       consolidation: { subagent, logger },
+      ...(reportProgress ? { reportProgress } : {}),
     });
   return { workspaceDir, memoryPath, promoted, apply };
 }
@@ -542,5 +546,16 @@ describe("memory consolidation", () => {
       "2026-07-02T10:00:00.000Z",
     );
     expect(recallStore.updatedAt).toBe("2026-07-03T10:00:00.000Z");
+  });
+
+  it("reports semantic progress after candidate rehydration and consolidation", async () => {
+    const { promoted, apply } = await prepareRecall("memory-consolidation-progress-");
+    const subagent = createSubagent(decisionOutput(promoted));
+    const progressDetails: Array<string | undefined> = [];
+
+    const applied = await apply(subagent, (detail) => progressDetails.push(detail));
+
+    expect(applied.applied).toBe(1);
+    expect(progressDetails).toEqual(["dreaming:deep:rehydrate", "dreaming:deep:consolidate"]);
   });
 });
