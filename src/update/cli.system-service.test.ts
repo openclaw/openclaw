@@ -31,6 +31,7 @@ const native = vi.hoisted(() => ({
   probe: vi.fn(),
   restart: vi.fn(),
   active: vi.fn(),
+  started: vi.fn(),
   install: vi.fn(),
   lookup: vi.fn(),
   target: vi.fn<typeof targetModule.resolveTarget>(),
@@ -83,7 +84,11 @@ vi.mock("../process/exec.js", async (original) => {
 vi.mock("../daemon/systemd-exec.js", async (original) => ({
   ...(await original<typeof import("../daemon/systemd-exec.js")>()),
   execSystemctl: async (args: string[]) =>
-    args.includes("restart") ? native.restart() : native.active(),
+    args.includes("restart")
+      ? native.restart()
+      : args.includes("show")
+        ? native.started()
+        : native.active(),
 }));
 vi.mock("../infra/package-update-steps.js", async (original) => ({
   ...(await original<typeof import("../infra/package-update-steps.js")>()),
@@ -179,6 +184,11 @@ beforeEach(async () => {
   });
   native.restart.mockResolvedValue({ code: 0, stdout: "", stderr: "" });
   native.active.mockResolvedValue({ code: 0, stdout: "active", stderr: "" });
+  native.started.mockReset().mockResolvedValue({
+    code: 0,
+    stdout: new Date(Date.now() + 10_000).toISOString(),
+    stderr: "",
+  });
   process.exitCode = undefined;
 });
 afterEach(async () => {
@@ -224,7 +234,12 @@ it.each([
   },
 );
 
-it("does not restart the system unit when the package is already current", async () => {
+it.each([
+  { name: "active after package publication", active: true, offsetMs: 10_000, restart: false },
+  { name: "inactive", active: false, offsetMs: 10_000, restart: true },
+  { name: "active before package publication", active: true, offsetMs: -10_000, restart: true },
+  { name: "unreadable start time", active: true, offsetMs: null, restart: true },
+])("recovers an already-current package with a unit that is $name", async (row) => {
   native.install.mockResolvedValueOnce({
     reason: "already-current",
     steps: [],
@@ -232,13 +247,25 @@ it("does not restart the system unit when the package is already current", async
     afterVersion: "2026.11.28",
     recovery: { serviceRestartSafe: true },
   });
+  native.active.mockResolvedValueOnce({
+    code: row.active ? 0 : 3,
+    stdout: row.active ? "active" : "inactive",
+    stderr: "",
+  });
+  const installedAt = (await fs.lstat(native.root)).ctimeMs;
+  native.started.mockResolvedValueOnce({
+    code: 0,
+    stdout: row.offsetMs === null ? "n/a" : new Date(installedAt + row.offsetMs).toISOString(),
+    stderr: "",
+  });
 
   await updateCommand({ yes: true, json: true });
 
-  expect(native.restart).not.toHaveBeenCalled();
-  expect(native.active).not.toHaveBeenCalled();
+  expect(native.restart).toHaveBeenCalledTimes(row.restart ? 1 : 0);
   expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-    expect.objectContaining({ message: expect.stringContaining("already current") }),
+    expect.objectContaining({
+      message: expect.stringContaining(row.restart ? "Unit active" : "Unit not restarted"),
+    }),
   );
   expect(await fs.stat(callerState).catch(() => null)).toBeNull();
 });

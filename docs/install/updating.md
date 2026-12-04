@@ -229,7 +229,10 @@ Before replacing the package, the CLI runs only the unit's recorded runtime's
 An incompatible runtime or failed probe refuses before replacement, with the
 cause and the runtime change needed. `runuser` from util-linux must be installed.
 
-An already-current package does not restart the unit. After a package change,
+For an already-current package, the CLI skips a restart only when the unit is
+active and its main process started after the package root last changed. If the
+unit is inactive, its process predates the package, or the comparison is
+unavailable, the CLI restarts it unless you set `--no-restart`. After a restart,
 the CLI checks that systemd reports the unit active and prints the commands to
 inspect the service. It does not assume HTTP when TLS is configured only in the
 service's state: active does not prove that startup migration has completed.

@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
@@ -216,9 +217,40 @@ export async function updateSystemServicePackage(
     );
   }
   const checks = `systemctl status ${unit.unitName}; journalctl -u ${unit.unitName}`;
-  const unchanged = installed.reason === "already-current";
-  let message = unchanged
-    ? `Package ${installed.afterVersion ?? target.version} is already current. Unit not restarted.`
+  const alreadyCurrent = installed.reason === "already-current";
+  let unchanged = alreadyCurrent;
+  if (unchanged && opts.restart !== false) {
+    try {
+      const active = await execSystemctl(
+        ["--system", "is-active", "--quiet", unit.unitName],
+        process.env,
+        remaining(),
+      );
+      unchanged = active.code === 0;
+      if (unchanged) {
+        const started = await execSystemctl(
+          [
+            "--system",
+            "show",
+            unit.unitName,
+            "--property=ExecMainStartTimestamp",
+            "--value",
+            "--timestamp=us",
+          ],
+          process.env,
+          remaining(),
+        );
+        // Linux rename refreshes ctime but preserves mtime.
+        const changedAt = (await fs.lstat(installed.activePackageRoot ?? root)).ctimeMs;
+        unchanged =
+          started.code === 0 && changedAt > 0 && Date.parse(started.stdout.trim()) > changedAt;
+      }
+    } catch {
+      unchanged = false;
+    }
+  }
+  let message = alreadyCurrent
+    ? `Package ${installed.afterVersion ?? target.version} is already current.`
     : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
   if (!unchanged && opts.restart !== false) {
     try {
@@ -249,7 +281,9 @@ export async function updateSystemServicePackage(
     }
     // Port alone cannot identify HTTP versus configured TLS without opening service state.
     message += " Unit active; readiness not verified.";
-  } else if (!unchanged) {
+  } else if (unchanged) {
+    message += " Unit not restarted.";
+  } else {
     message += ` Restart with: systemctl restart ${unit.unitName}.`;
   }
   message += ` Check: ${checks}`;
