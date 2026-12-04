@@ -250,6 +250,66 @@ describe("worktree default-base preparation", () => {
     expect(network.slice(-4)).toEqual(["ls-remote", "fetch", "ls-remote", "fetch"]);
   });
 
+  it("removes only its own temporary packs when a default fetch fails", async () => {
+    const remote = await createRemote();
+    await git(repo, "fetch", "-q", "origin");
+    const head = await git(repo, "rev-parse", "HEAD");
+    const tree = await git(repo, "rev-parse", "HEAD^{tree}");
+    // index-pack writes its temporary pack, then rejects this commit (no committer) and stops.
+    const malformed = execFileSync(
+      "git",
+      ["-C", remote, "hash-object", "-t", "commit", "--literally", "-w", "--stdin"],
+      { input: `tree ${tree}\nparent ${head}\nauthor A <a@b> 0 +0000\n\nbad\n`, encoding: "utf8" },
+    ).trim();
+    await git(remote, "update-ref", "refs/heads/main", malformed);
+    await git(repo, "config", "transfer.fsckObjects", "true");
+    await git(repo, "config", "fetch.unpackLimit", "1");
+    const objects = path.join(repo, ".git/objects");
+    // Another writer's temporary pack in the shared store must survive.
+    await fs.writeFile(path.join(objects, "pack/tmp_pack_foreign"), "in progress");
+
+    await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
+      commit: head,
+      fetchSucceeded: false,
+    });
+    // Neither this fetch's tmp_pack_* nor its private object directory remains.
+    expect(
+      [...(await fs.readdir(objects)), ...(await fs.readdir(path.join(objects, "pack")))].filter(
+        (name) => name.startsWith("tmp_"),
+      ),
+    ).toEqual(["tmp_pack_foreign"]);
+
+    const blob = execFileSync("git", ["-C", remote, "hash-object", "-w", "--stdin"], {
+      input: "fetched after a failure\n",
+      encoding: "utf8",
+    }).trim();
+    const fetchedTree = execFileSync("git", ["-C", remote, "mktree"], {
+      input: `100644 blob ${blob}\tfetched.txt\n`,
+      encoding: "utf8",
+    }).trim();
+    const advanced = await git(
+      remote,
+      ...gitIdentity,
+      "commit-tree",
+      fetchedTree,
+      "-p",
+      head,
+      "-m",
+      "advanced",
+    );
+    await git(remote, "update-ref", "refs/heads/main", advanced);
+    await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
+      commit: advanced,
+      fetchSucceeded: true,
+    });
+    expect(await git(repo, "cat-file", "-t", blob)).toBe("blob");
+    expect(
+      [...(await fs.readdir(objects)), ...(await fs.readdir(path.join(objects, "pack")))].filter(
+        (name) => name.startsWith("tmp_"),
+      ),
+    ).toEqual(["tmp_pack_foreign"]);
+  });
+
   it.for([
     { format: "sha1", mapping: "single" },
     { format: "sha1", mapping: "mixed" },
