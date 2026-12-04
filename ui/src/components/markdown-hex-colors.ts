@@ -6,8 +6,6 @@ import {
   replaceMarkdownTextMatches,
 } from "./markdown-text-replacements.ts";
 
-export type MarkdownColorContext = { hasColor: boolean; proseTail: string };
-
 // Shorter hex forms collide with ordinary issue numbers.
 const HEX_COLOR_RE = /#[\da-f]{6}(?![\da-f])/gi;
 const COLOR_WORD_RADIUS = 80;
