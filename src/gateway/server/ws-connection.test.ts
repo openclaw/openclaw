@@ -345,7 +345,7 @@ it("keeps public worker sockets off the legacy challenge and plugin surface", as
   expect(socket.terminate).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
   expect(socket.terminate).toHaveBeenCalledOnce();
-  socket.emit("close", 1000, Buffer.alloc(0));
+  socket.emit("close", 1006, Buffer.alloc(0));
   expect(buildRequestContext).not.toHaveBeenCalled();
   expect(gatewayBudget.release).toHaveBeenCalledWith("203.0.113.10");
 });
@@ -502,6 +502,35 @@ it.each([
   vi.advanceTimersByTime(1);
   expect(socket.terminate).toHaveBeenCalledOnce();
 });
+
+it.each(["silent", "pong", "close"] as const)(
+  "uses the flushed Control UI deadline off cadence (%s)",
+  async (ending) => {
+    vi.useFakeTimers();
+    socket = makeSocket({ ping: true });
+    let flush: (() => void) | undefined;
+    socket.ping?.mockImplementation((_data, _mask, callback) => {
+      flush = callback;
+    });
+    const handler = await connectWs({ socket });
+    registerClient(handler, socket, { connect: readableOperator });
+    vi.advanceTimersByTime(32_000);
+    expect(socket.ping).toHaveBeenCalledOnce();
+    expect(flush).toBeTypeOf("function");
+    flush?.();
+    vi.advanceTimersByTime(47_000);
+    expect(socket.ping).toHaveBeenCalledOnce();
+    if (ending === "pong") {
+      socket.emit("pong");
+    } else if (ending === "close") {
+      socket.emit("close", 1000, Buffer.alloc(0));
+    }
+    vi.advanceTimersByTime(2_999);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(socket.terminate).toHaveBeenCalledTimes(ending === "silent" ? 1 : 0);
+  },
+);
 
 it.each(["direct", "preauth"])("bounds %s shutdown", async (delivery) => {
   vi.useFakeTimers();
