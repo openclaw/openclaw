@@ -5,6 +5,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/push.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { t } from "../lib/local-error-catalog.ts";
+import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { openClawIdDocumentConfig } from "./openclaw-id-document.ts";
@@ -44,7 +45,6 @@ export type WebPushCapabilityPatch = Partial<WebPushAccess> & {
   agentSelections?: Partial<Record<PreferenceScope, WebPushAgentSelection>>;
   error?: string | null;
   read?: Promise<unknown>;
-  command?: Promise<void>;
   permission?: NotificationPermission | "unsupported";
   supported?: boolean;
   subscription?: WebPushSubscriptionState;
@@ -262,7 +262,6 @@ export function createWebPushCapabilityRuntime(params: {
       preferences: null,
       error: null,
       read: undefined,
-      command: undefined,
     });
     if (client) {
       reconcile(client, clientChanged);
@@ -326,7 +325,6 @@ export function createWebPushCapabilityRuntime(params: {
           if (!isCurrent()) {
             return;
           }
-          params.publish({ command: undefined });
           const patch = await runWebPushCapabilityAction(
             webPushClient(params.gateway, client),
             action,
@@ -348,13 +346,25 @@ export function createWebPushCapabilityRuntime(params: {
           }
         });
       operation = next;
-      params.publish({ command: undefined, read: undefined, error: null, agentSelections });
+      params.publish({ read: undefined, error: null, agentSelections });
       const completion = Promise.race([next, admitted.promise]);
       void completion.catch(() => {
-        if (isCurrent()) {
-          settleSelection("failed");
-          params.publish({ command: completion, agentSelections });
+        if (!isCurrent()) {
+          return;
         }
+        if (selection) {
+          settleSelection("failed");
+          params.publish({ agentSelections });
+        }
+        showToast({
+          severity: "error",
+          message: t(
+            action.kind === "test"
+              ? "notificationErrors.testFailed"
+              : "notificationErrors.changeUnconfirmed",
+          ),
+          durationMs: 7_000,
+        });
       });
       return completion;
     },

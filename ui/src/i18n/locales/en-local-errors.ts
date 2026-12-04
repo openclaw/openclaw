@@ -14,6 +14,9 @@ const enLocalErrors = {
     nativeClosed: "Native dashboard document closed",
   },
   notificationErrors: {
+    testFailed: "Couldn’t send the test notification. Try again.",
+    changeUnconfirmed:
+      "Couldn’t confirm the notification change. Check your settings before trying again.",
     gatewayChanged: "Gateway changed before the notification change could be saved.",
     manageDenied: "Your Gateway access does not allow managing browser notifications.",
     readDenied: "Your Gateway access does not allow reading notification preferences.",

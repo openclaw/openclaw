@@ -380,7 +380,6 @@ describe("web push Gateway reconciliation", () => {
       permission.resolve("granted");
       await enable;
       expect(request).not.toHaveBeenCalled();
-      expect(capability.snapshot.command).toBeUndefined();
     } finally {
       permission.resolve("granted");
       capability.dispose();
