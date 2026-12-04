@@ -230,7 +230,7 @@ suite.define(() => {
         await exactButton(page, "Save").click();
         await expect
           .poll(() => page.getByRole("alert").textContent())
-          .toBe("Enter a machine class of 1 to 128 characters.");
+          .toBe("Enter 1 to 128 characters for Device class.");
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
       }
       await fillForm(page, [[machineClass, "standard"]]);
@@ -740,7 +740,7 @@ suite.define(() => {
           }
           await expect
             .poll(() => page.getByRole("alert").textContent())
-            .toBe("Couldn’t delete the profile. Reload the config and try again.");
+            .toBe("Couldn’t delete the profile. Reload the page and try again.");
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
           await row.waitFor();
         }

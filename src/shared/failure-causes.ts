@@ -13,8 +13,4 @@ export const FAILURE_CAUSES = {
 } as const;
 
 export type ProviderFailureReason = keyof typeof FAILURE_CAUSES;
-
-export function isProviderFailureReason(value: unknown): value is ProviderFailureReason {
-  return typeof value === "string" && Object.hasOwn(FAILURE_CAUSES, value);
-}
 export type ProviderFailureRecovery = (typeof FAILURE_CAUSES)[ProviderFailureReason]["recovery"];

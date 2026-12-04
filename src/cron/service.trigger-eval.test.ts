@@ -492,6 +492,15 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
+  it("disarms after success when only the polling interval changed during the payload", async () => {
+    const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 30_000 } });
+    await pending.h.cron.update(pending.jobId, { schedule: { kind: "every", everyMs: 45_000 } });
+    await finishWatcherRun({ ...pending, recover: false });
+    const job = pending.h.cron.getJob(pending.jobId);
+    expect(job?.enabled).toBe(false);
+    expect(job?.state.nextRunAtMs).toBeUndefined();
+  });
+
   it("keeps a once watcher and its cursor until required delivery succeeds", async () => {
     const sendCronWebhook = vi
       .fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>()

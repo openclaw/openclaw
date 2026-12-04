@@ -565,6 +565,7 @@ struct MacGatewayChatTransport: OpenClawChatGatewayTransport {
                 thinking: thinking,
                 idempotencyKey: idempotencyKey,
                 attachments: attachments,
+                replyToId: sendTarget.replyToId,
                 ifCurrentRoute: route,
                 distinguishPreDispatchRouteChange: true)
         }

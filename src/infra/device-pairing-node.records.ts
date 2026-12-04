@@ -91,7 +91,8 @@ export function toPublicPendingRequest(
     nodeId: device.deviceId,
     clientId: pending.clientId ?? device.clientId,
     clientMode: pending.clientMode ?? device.clientMode,
-    displayName: pending.displayName ?? device.displayName,
+    // Reapproval uses the approved name, including any operator rename.
+    displayName: device.nodeSurface?.displayName ?? pending.displayName ?? device.displayName,
     platform: pending.platform ?? device.platform,
     version: pending.version,
     coreVersion: pending.coreVersion,
