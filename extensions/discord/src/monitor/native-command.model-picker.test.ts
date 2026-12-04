@@ -11,7 +11,6 @@ import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-run
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import * as commandTextModule from "openclaw/plugin-sdk/text-utility-runtime";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { extractModelDirective } from "../../../../src/auto-reply/model.js";
 import { parseCustomId } from "../internal/components.base.js";
 import { serializePayload, type MessagePayload } from "../internal/discord.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
@@ -581,13 +580,13 @@ it("keeps full long model identity through pick selection and rendered Submit", 
 });
 
 it.each([
-  ["qwen", undefined],
-  ["qwen -g", undefined],
-  ["qwen --agent", undefined],
-  ["qwen --runtime codex", "auto"],
-  ["qwen@work", undefined],
-  ['qwen "quoted"\\name\n-g', undefined],
-] as const)("keeps catalog model %j literal through /model", async (model, runtime) => {
+  ["qwen", "/model vllm/qwen", undefined],
+  ["qwen -g", '/model "vllm/qwen -g"', undefined],
+  ["qwen --agent", '/model "vllm/qwen --agent"', undefined],
+  ["qwen --runtime codex", '/model "vllm/qwen --runtime codex" --runtime auto', "auto"],
+  ["qwen@work", '/model "vllm/qwen@work"', undefined],
+  ['qwen "quoted"\\name\n-g', String.raw`/model "vllm/qwen \"quoted\"\\name\n-g"`, undefined],
+] as const)("keeps catalog model %j literal through /model", async (model, prompt, runtime) => {
   const { dispatchSpy, submit } = prepareModelPicker(createModelsProviderData({ vllm: [model] }));
   await submit(
     pickerComponentData({
@@ -600,15 +599,7 @@ it.each([
   );
 
   expect(dispatchSpy).toHaveBeenCalledOnce();
-  expect(extractModelDirective(dispatchSpy.mock.calls[0]?.[0].prompt)).toMatchObject({
-    hasDirective: true,
-    rawModel: `vllm/${model}`,
-    rawProfile: undefined,
-    rawRuntime: runtime,
-    scope: undefined,
-    scopeConflict: false,
-    cleaned: "",
-  });
+  expect(dispatchSpy.mock.calls[0]?.[0].prompt).toBe(prompt);
 });
 
 it("rejects a token-valued model missing from the current catalog", async () => {
