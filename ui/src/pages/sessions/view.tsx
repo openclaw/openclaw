@@ -1,6 +1,17 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { createDeferred, createMemo, Errored, isPending, Loading, Repeat, Show } from "solid-js";
+import {
+  createDeferred,
+  createMemo,
+  createSignal,
+  Errored,
+  isPending,
+  Loading,
+  Repeat,
+  Show,
+} from "solid-js";
+import type { GatewaySessionRow } from "../../api/types.ts";
+import { personalSessionPinKeys } from "../../app-navigation.ts";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ContextNewSessionAction } from "../../components/solid/new-session-link.tsx";
@@ -16,9 +27,13 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
-import { groupSessionRows } from "../../lib/sessions/grouping.ts";
+import { createSessionSnoozeWake } from "../../lib/reactive/session-snooze-wake.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
+import { isPinnableUiSessionRow } from "../../lib/sessions/session-key.ts";
+import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
+import { groupSessionRows } from "../../lib/sessions/table-grouping.ts";
 import { sessionsTableColumnCount } from "./session-row.tsx";
-import { SessionWindow, type SessionEntry } from "./session-window.tsx";
+import { labelAgentGroups, SessionWindow, type SessionEntry } from "./session-window.tsx";
 import { SessionsAdvancedFilters } from "./sessions-filters.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
@@ -68,7 +83,6 @@ export function SessionsView(props: SessionsProps) {
   );
   const rows = createMemo(() => props.result?.sessions ?? []);
   const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
-  const transcriptSearch = createMemo(() => props.transcriptSearch);
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
@@ -172,7 +186,7 @@ export function SessionsView(props: SessionsProps) {
         }
       >
         <Show when={props.transcriptSearch !== null}>
-          <TranscriptSearchResults {...props} readSearch={transcriptSearch} />
+          <TranscriptSearchResults {...props} />
         </Show>
         <SessionsTable {...props} readRoster={roster} phoneLayout={phoneLayout()} />
       </SettingsSection>
@@ -213,26 +227,62 @@ function SortHeader(
       <button class="data-table-sort-button" type="button">
         {props.label}
         <span class="data-table-sort-icon" aria-hidden="true">
-          <Icon name="arrowUpDown" />
+          <Icon name={active() ? "arrowUp" : "arrowUpDown"} />
         </span>
       </button>
     </th>
   );
 }
 
+function withTablePin(
+  row: GatewaySessionRow,
+  ranks: ReadonlyMap<string, number>,
+  now: number,
+): GatewaySessionRow {
+  // Only project on already visible, eligible rows. A stale saved key cannot create a row.
+  const pinned =
+    ranks.has(row.key) &&
+    !row.archived &&
+    !isSessionSnoozed(row, now) &&
+    isPinnableUiSessionRow(row);
+  return (row.pinned === true) === pinned ? row : { ...row, pinned };
+}
+
 function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome }) {
   const rawRows = createMemo(() => props.result?.sessions ?? []);
   const pageSize = createMemo(() => props.pageSize);
   const groupBy = createMemo(() => props.groupBy);
-  const knownCategories = createMemo(() => props.knownCategories);
+  const categoryCatalog = createMemo(() => props.categoryCatalog);
   const pageSizeValue = createMemo(() => String(props.pageSize));
   const sortColumn = createMemo(() => props.sortColumn);
   const direction = createMemo(() => (props.sortDir === "asc" ? 1 : -1));
+  const sidebarEntries = createMemo(() => props.personalSidebarEntries);
+  const pinRanks = createMemo(
+    () => new Map([...personalSessionPinKeys(sidebarEntries())].map((key, i) => [key, i])),
+  );
+  const gatewayTimestamp = createMemo(() =>
+    props.gatewayTimedPins ? props.result?.ts : undefined,
+  );
+  const [wakeRevision, setWakeRevision] = createSignal(0);
+  const wake = createSessionSnoozeWake(() => setWakeRevision((revision) => revision + 1));
   const sorted = createMemo(() => {
+    wakeRevision();
     const column = sortColumn();
     const sortDirection = direction();
-    return rawRows().toSorted((a, b) => {
-      const pinnedDiff = (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0);
+    const ranks = pinRanks();
+    const roster = rawRows();
+    // The roster refreshes at the Gateway's snooze deadline. Use its clock, but keep
+    // membership and order live from navigation, even before a pin edit's list reply.
+    const gatewayTime = gatewayTimestamp();
+    const now = gatewayTime ?? Date.now();
+    wake(
+      gatewayTime === undefined ? roster.filter((row) => ranks.has(row.key) && !row.archived) : [],
+      now,
+    );
+    const rows = roster.map((row) => withTablePin(row, ranks, now));
+    return rows.toSorted((a, b) => {
+      const pinnedDiff =
+        (a.pinned ? ranks.get(a.key)! : ranks.size) - (b.pinned ? ranks.get(b.key)! : ranks.size);
       if (pinnedDiff !== 0) {
         return pinnedDiff;
       }
@@ -244,20 +294,64 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
   const totalRows = () => sorted().length;
   const totalPages = createMemo(() => Math.max(1, Math.ceil(totalRows() / props.pageSize)));
   const page = createMemo(() => Math.min(props.page, totalPages() - 1));
+  // Date buckets depend on the local calendar day, not the page number or every clock tick.
+  const groupDay = createMemo(() =>
+    props.groupBy === "date" ? new Date(readVisibleTime(60_000)).toDateString() : null,
+  );
+  const agents = createMemo(() => props.agents);
+  const agentIdentityById = createMemo(() => props.agentIdentityById);
   const groups = createMemo(() => {
     const mode = groupBy();
-    return mode !== "none"
-      ? groupSessionRows({ rows: sorted(), mode, knownCategories: knownCategories() })
-      : null;
+    groupDay();
+    if (mode === "none") {
+      return null;
+    }
+    const grouped = groupSessionRows({
+      rows: sorted(),
+      mode,
+      knownCategories: mode === "category" ? categoryCatalog() : undefined,
+    });
+    return mode === "agent"
+      ? labelAgentGroups(grouped, { agents: agents(), agentIdentityById: agentIdentityById() })
+      : grouped;
   });
-  const displayRows = createMemo(() => groups()?.flatMap((group) => group.rows) ?? sorted());
-  const paginated = createMemo(() =>
-    displayRows().slice(page() * pageSize(), (page() + 1) * pageSize()),
+  const categoryOptions = createMemo(() =>
+    groupBy() === "category"
+      ? groups()!
+          .map((group) => group.id)
+          .filter(Boolean)
+      : [],
   );
+  const entries = createMemo<SessionEntry[]>(() => {
+    const start = page() * pageSize();
+    const end = start + pageSize();
+    const grouped = groups();
+    if (!grouped) {
+      return sorted()
+        .slice(start, end)
+        .map((row) => ({ key: row.key, row }));
+    }
+    // Each group owns its ordered rows. Empty groups stay drop targets on every page.
+    const pageEntries: SessionEntry[] = [];
+    let offset = 0;
+    for (const group of grouped) {
+      const length = group.rows.length;
+      if (!length || (offset < end && offset + length > start)) {
+        pageEntries.push({ key: `group:${group.id}`, group });
+        for (let i = Math.max(0, start - offset); i < Math.min(length, end - offset); i++) {
+          const row = group.rows[i]!;
+          pageEntries.push({ key: row.key, row });
+        }
+      }
+      offset += length;
+    }
+    return pageEntries;
+  });
+  const pageKeys = createMemo(() => entries().flatMap((entry) => (entry.row ? entry.key : [])));
   const selectedOnPage = createMemo(
-    () => paginated().filter((row) => props.selectedKeys.has(row.key)).length,
+    () => pageKeys().filter((key) => props.selectedKeys.has(key)).length,
   );
-  const allSelected = () => selectedOnPage() === paginated().length;
+  const allSelected = () => selectedOnPage() === pageKeys().length;
   const emptyBecauseFiltered = () =>
     rawRows().length === 0 &&
     (normalizeLowercaseStringOrEmpty(props.searchQuery).length > 0 ||
@@ -274,24 +368,6 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
             : "sessionsView.noSessions",
     );
 
-  const entries = createMemo<SessionEntry[]>(() => {
-    const grouped = groups();
-    if (!grouped) {
-      return paginated().map((row) => ({ key: row.key, row }));
-    }
-    const keys = new Set(paginated().map((row) => row.key));
-    return grouped.flatMap((group) => {
-      const rows = group.rows.filter((row) => keys.has(row.key));
-      if (!rows.length && group.rows.length) {
-        return [];
-      }
-      const groupEntries: SessionEntry[] = [{ key: `group:${group.id}`, group }];
-      for (const row of rows) {
-        groupEntries.push({ key: row.key, row });
-      }
-      return groupEntries;
-    });
-  });
   function StatusRows() {
     // Only cold loads consult pending; accepted empty rows use the deferred outcome.
     return (
@@ -301,7 +377,7 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
         ) : !props.readRoster().ok ||
           props.error ||
           !props.result ||
-          paginated().length > 0 ? undefined : (
+          pageKeys().length > 0 ? undefined : (
           <tr>
             <td colspan={sessionsTableColumnCount(props)} class="data-table-empty-cell">
               <div class="data-table-empty-state" role="status" aria-live="polite">
@@ -328,7 +404,7 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
         indeterminate={selectedOnPage() > 0 && !allSelected()}
         onChange={() => {
           const update = allSelected() ? props.onDeselectPage : props.onSelectPage;
-          update(paginated().map((r) => r.key));
+          update(pageKeys());
         }}
         aria-label={t("sessionsView.selectAllOnPage")}
       />
@@ -363,13 +439,13 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
           aria-rowcount={
             entries().length +
             1 +
-            Number(paginated().some((row) => row.key === props.expandedSessionKey))
+            Number(pageKeys().some((key) => key === props.expandedSessionKey))
           }
         >
           <thead>
             <tr>
               <th class="data-table-checkbox-col">
-                {paginated().length > 0 && !props.phoneLayout ? <SelectAllOnPage /> : undefined}
+                {pageKeys().length > 0 && !props.phoneLayout ? <SelectAllOnPage /> : undefined}
               </th>
               <SortHeader
                 {...props}
@@ -398,7 +474,7 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
               <StatusRows />
             </Loading>
           </tbody>
-          <SessionWindow {...props} entries={entries()} />
+          <SessionWindow {...props} entries={entries()} categoryOptions={categoryOptions()} />
         </table>
       </div>
 

@@ -19,6 +19,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import type { SessionMember } from "./session-membership-facts.types.js";
+import { revokeSessionParticipationQueueInTransaction } from "./session-participation-queue.kernel.js";
 import type { SessionSharingExpectedEntry } from "./session-sharing-authority.types.js";
 import { getSessionMemberKysely } from "./session-sharing-store.kernel.js";
 import type {
@@ -221,6 +222,15 @@ export function setSessionMemberAccess(
             .where("identity_id", "=", identityId),
         ),
       );
+      if (params.access !== "send") {
+        for (const profileId of new Set([identityId, params.revokedProfileId ?? identityId])) {
+          revokeSessionParticipationQueueInTransaction(database, {
+            sessionKey,
+            sessionId,
+            profileId,
+          });
+        }
+      }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {
         const member = actor.hot.members.find((row) => row.identityId === toUSVString(identityId));
@@ -250,6 +260,7 @@ export function removeSessionMember(
   expected?: Pick<SessionMember, "addedBy" | "addedAt">,
   expectedSessionId?: string,
   expectedEntry?: SessionSharingExpectedEntry,
+  revokedProfileId?: string,
 ): SessionMember | null {
   const normalizedIdentityId = identityId.trim();
   if (!normalizedIdentityId) {
@@ -287,6 +298,16 @@ export function removeSessionMember(
       );
       if (!row) {
         return null;
+      }
+      for (const profileId of new Set([
+        normalizedIdentityId,
+        revokedProfileId ?? normalizedIdentityId,
+      ])) {
+        revokeSessionParticipationQueueInTransaction(database, {
+          sessionKey,
+          sessionId,
+          profileId,
+        });
       }
       const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
       if (actor) {

@@ -3,9 +3,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 export const AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION = 41;
 export const AGENT_TOOL_USAGE_SCHEMA_VERSION = 42;
 export const AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION = 43;
-
 export const AGENT_MEMBER_ACCESS_SCHEMA_VERSION = 44;
+export const AGENT_ARCHIVE_UNDO_SCHEMA_VERSION = 45;
 
+// v45 reserves a private archive occurrence marker without inferring authority for existing rows.
 // v44 stores optional per-session invitation levels.
 // v43 records pending-input endings and reserves their original-source envelope.
 // v42 adds opt-in, decayed tool usage without backfilling transcripts.
@@ -19,8 +20,34 @@ export const AGENT_MEMBER_ACCESS_SCHEMA_VERSION = 44;
 // v34 aligns non-null PostgreSQL index keys with default query ordering.
 // v33 adds a stored PostgreSQL binary vector candidate projection.
 // v32 replaces the PostgreSQL vector decoder without rewriting canonical rows.
-export const OPENCLAW_AGENT_SCHEMA_VERSION = 44;
+export const OPENCLAW_AGENT_SCHEMA_VERSION = 45;
 
+// Agent reader floor (`schema_meta.min_reader`): the oldest agent schema whose builds may open a
+// store. Every agent floor publisher calls `agentReaderFloor`; `check:schema-reader-floor` fails
+// when either constant below changes, because raising a floor locks older builds out.
+/** The highest agent schema whose migration step older readers cannot read; additive steps keep it. */
+export const AGENT_STRICT_READER_FLOOR = 43;
+/** Floor of an agent store with no floor-aware history: a fresh store, or one upgraded from below v43. */
+const AGENT_SCHEMA_READER_FLOOR = 45;
+
+/**
+ * The floor an agent store publishes when it reaches `targetVersion`. A store from v43 on keeps
+ * its recorded floor (or its version when none is recorded); readers before v43 ignore floors,
+ * so older and fresh stores start from `AGENT_SCHEMA_READER_FLOOR`. Never above the target, and
+ * never below `AGENT_STRICT_READER_FLOOR`.
+ */
+export function agentReaderFloor(
+  previous: { version: number; minReader?: number } | undefined,
+  targetVersion: number,
+): number {
+  const existing =
+    previous && previous.version >= AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION
+      ? (previous.minReader ?? previous.version)
+      : AGENT_SCHEMA_READER_FLOOR;
+  return Math.min(targetVersion, Math.max(existing, AGENT_STRICT_READER_FLOOR));
+}
+
+// v42 reserves confirmed worker-loss predecessor metadata on placements.
 // v41 retains the trusted approval requester profile without inferring historical identity.
 // v40 retains the original provisioning source before worker allocation and recovery.
 // v39 retains worker policy and uncertain pause/resume operations across restart.
@@ -58,7 +85,7 @@ export const OPENCLAW_AGENT_SCHEMA_VERSION = 44;
 // v7 retires the inert shared commitments table.
 // v6 makes every committed shared-state table part of the canonical runtime schema.
 // v5 records durable cloud-worker result refs on pending workspace fences.
-export const OPENCLAW_STATE_SCHEMA_VERSION = 41;
+export const OPENCLAW_STATE_SCHEMA_VERSION = 42;
 
 export type OpenClawSchemaVersions = {
   state: number;

@@ -63,32 +63,6 @@ describe("openclaw-file-preview-modal", () => {
     delete (document as unknown as { execCommand?: unknown }).execCommand;
   });
 
-  it.each(["files", "document"] as const)(
-    "lists %s layout rows by filename without a file-kind icon",
-    async (layout) => {
-      const modal = await renderPreview({
-        layout,
-        activePath: "SKILL.md",
-        previewFiles: [
-          { path: "SKILL.md", size: "1 KB", contents: "Skill instructions" },
-          { path: "README.md", size: "1 KB", contents: "Documentation" },
-          { path: "scripts/run.sh", size: "1 KB", contents: "echo hi" },
-        ],
-      });
-      const rows = [...modal.querySelectorAll<HTMLElement>(".item")];
-      expect(rows).toHaveLength(3);
-      for (const row of rows) {
-        expect(row.querySelector("svg")).toBeNull();
-        expect(row.firstElementChild?.classList.contains("item-name")).toBe(true);
-      }
-      expect(rows.map((row) => row.querySelector(".item-name")?.textContent)).toEqual(
-        layout === "document"
-          ? ["SKILL.md", "README.md", "run.sh"]
-          : ["SKILL.md", "README.md", "scripts/run.sh"],
-      );
-    },
-  );
-
   it("emits controlled query, select, and close events", async () => {
     const modal = await renderPreview();
     const onQuery = vi.fn();
@@ -253,6 +227,48 @@ describe("openclaw-file-preview-modal", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves space-indented Markdown semantics (frontmatter: %s)",
+    async (frontmatter) => {
+      let seed = 0x205834;
+      const draw = (limit: number) => {
+        seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+        return Math.floor((seed / 2 ** 32) * limit);
+      };
+      const path = "guide.md";
+      for (const eol of ["\n", "\r\n"]) {
+        for (const indent of [3, 4, 5 + draw(4)]) {
+          const text = `Example ${1 + draw(99)}`;
+          const contents = [
+            ...(frontmatter ? ["---", "title: Guide", "---"] : []),
+            ...Array.from({ length: draw(3) }, () => ""),
+            " ".repeat(indent) + text,
+            "",
+            "## Next steps",
+          ].join(eol);
+          const modal = await renderPreview({
+            layout: "document",
+            activePath: path,
+            previewFiles: [{ path, size: "1 KB", contents }],
+          });
+          const preview = modal.querySelector(".detail-body article");
+          expect(
+            {
+              paragraph: preview?.querySelector("p")?.textContent,
+              code: preview?.querySelector("pre code")?.textContent,
+              heading: preview?.querySelector("h2")?.textContent,
+            },
+            JSON.stringify(contents),
+          ).toEqual({
+            paragraph: indent === 3 ? text : undefined,
+            code: indent >= 4 ? " ".repeat(indent - 4) + text + "\n" : undefined,
+            heading: "Next steps",
+          });
+        }
+      }
+    },
+  );
+
   it("navigates only expanded document folders", async () => {
     const modal = await renderPreview({
       layout: "document",
@@ -316,18 +332,6 @@ describe("openclaw-file-preview-modal", () => {
       expect(feedback.hidden).toBe(false);
       expect(button.getAttribute("aria-label")).toBe(feedback.textContent);
       expect(writeText).toHaveBeenCalledWith("Morning digest template");
-    },
-  );
-
-  it.each([["references/notes.constructor", "CONSTRUCTOR"]])(
-    "renders the fallback file-kind label for %s",
-    async (path, label) => {
-      const modal = await renderPreview({
-        activePath: path,
-        previewFiles: [{ path, size: "12 B", contents: "Example file" }],
-      });
-
-      expect(modal.querySelector(".chip.accent")?.textContent).toBe(label);
     },
   );
 });

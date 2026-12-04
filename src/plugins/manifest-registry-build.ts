@@ -12,7 +12,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -198,6 +198,7 @@ function isSameGlobalPackageDuplicate(left: PluginCandidate, right: PluginCandid
 }
 
 export type PluginManifestRegistryBuildParams = {
+  inspectingPreviousArtifact?: boolean;
   registryPath?: string;
   config?: OpenClawConfig;
   workspaceDir?: string;
@@ -249,7 +250,12 @@ export function buildPluginManifestRegistry(
       .map((loadPath) => path.resolve(loadPath)),
   );
 
-  for (const candidate of candidates) {
+  for (const discoveredCandidate of candidates) {
+    const selectedId = configuredPackEntryId(discoveredCandidate, normalized);
+    const candidate =
+      selectedId && selectedId !== discoveredCandidate.effectivePluginId
+        ? { ...discoveredCandidate, idHint: selectedId, effectivePluginId: selectedId }
+        : discoveredCandidate;
     const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
       origin: candidate.origin,
       rootDir: candidate.rootDir,
@@ -332,7 +338,10 @@ export function buildPluginManifestRegistry(
         packageMetadata: candidate.packageManifest,
         allowLegacyBareSemver: allowLegacyBareMinHostVersion,
       });
-      if (!compatibility.ok) {
+      if (
+        !compatibility.ok &&
+        !(params.inspectingPreviousArtifact && compatibility.kind === "incompatible_plugin_api")
+      ) {
         diagnostics.push({
           level:
             compatibility.kind === "invalid" || compatibility.kind === "invalid_plugin_api"

@@ -58,6 +58,9 @@ Reasons to prefer it over a one-off provider wrapper:
     describe
     providers
 
+  music
+    providers
+
   web
     search
     fetch
@@ -136,7 +139,7 @@ openclaw infer model run --prompt "Reply with exactly: smoke-ok" --json
 openclaw infer model run --prompt-file ./prompts/judge.txt --json
 openclaw infer model run --prompt-stdin --json < ./prompts/judge.txt
 openclaw infer model run --prompt "Summarize this changelog entry" --model openai/gpt-5.4 --json
-openclaw infer model run --prompt "Describe this image in one sentence" --file ./photo.jpg --model google/gemini-2.5-flash --json
+openclaw infer model run --prompt "Describe this image in one sentence" --file ./photo.jpg --model google/gemini-3.5-flash-lite --json
 openclaw infer model run --prompt "Use more reasoning here" --thinking high --json
 openclaw infer model providers --agent <id> --json
 openclaw infer model inspect --model gpt-6-astra --json
@@ -147,7 +150,7 @@ Use full `<provider/model>` refs with `--local` to smoke-test one provider witho
 ```bash
 openclaw infer model run --local --model anthropic/claude-sonnet-4-6 --prompt "Reply with exactly: pong" --json
 openclaw infer model run --local --model cerebras/gpt-oss-120b --prompt "Reply with exactly: pong" --json
-openclaw infer model run --local --model google/gemini-2.5-flash --prompt "Reply with exactly: pong" --json
+openclaw infer model run --local --model google/gemini-3.5-flash-lite --prompt "Reply with exactly: pong" --json
 openclaw infer model run --local --model groq/openai/gpt-oss-120b --prompt "Reply with exactly: pong" --json
 openclaw infer model run --local --model llmman/qwen3.8 --prompt "Reply with exactly: pong" --json
 openclaw infer model run --local --model llmman/gemma4:e4b --prompt "Describe this image." --file ./photo.jpg --json
@@ -167,7 +170,7 @@ Notes:
 - The selected model must support image input; text-only models may reject the request at the provider layer.
 - Use exactly one of `model run --prompt <text>`, `--prompt-file <path>`, or `--prompt-stdin`. The file path must be relative to the current directory and remain inside it; symlinks and hardlinks are rejected. File and stdin input are read at invocation time as UTF-8 with a 1 MiB limit. Malformed UTF-8 files are rejected rather than silently replacing invalid bytes. Stdin is read only with `--prompt-stdin`; invalid UTF-8, read errors, and overflow fail before inference. Empty or whitespace-only prompts are rejected before any provider or Gateway call. File and stdin input keep prompt text out of process arguments and do not add it to command output or a chat transcript; the selected provider still receives the prompt.
 - Local `model run` exits non-zero for empty output or a failed/aborted response, even when partial text was received. These runs do not emit a successful JSON envelope.
-- `model run --gateway` also exits non-zero when the Gateway reports a failed, timed-out, or cancelled run, preserving its error detail instead of wrapping the reply in a successful JSON envelope.
+- When the Gateway runs `model run`, whether selected automatically or with `--gateway`, the CLI allows two minutes for startup. When the Gateway advertises model output progress and accepts the run, the CLI waits up to two minutes for the first output and another two minutes after each subsequent output. Only reported text or thinking output extends the wait, not heartbeats or tool activity. A model that does not stream output must finish within the idle window. Older Gateways keep the original two-minute limit. A CLI timeout does not cancel generation on the Gateway. A failed, timed-out, or cancelled run exits non-zero with the Gateway’s error detail.
 - When a completed response contains only reasoning and no final text, local `model run` reports that it returned reasoning but no text output, and notes when it stopped at the output token limit. Failed or aborted responses keep the generic no-text error with any provider error detail. Reasoning content is not printed as the answer.
 - Use `model run --gateway` to test Gateway routing or agent-runtime setup while keeping the model input raw. Use [`openclaw agent`](/cli/agent) or a chat surface for full agent context, tools, memory, and session transcript.
 - `--thinking adaptive` maps to the completion-runtime level `medium`; `--thinking max` maps to `max` for OpenAI models that support the native max effort, otherwise `xhigh`.
@@ -202,7 +205,7 @@ Notes:
 - `image generate` and `image edit` accept positive numeric `W:H` aspect ratios, including `7:5` and `1.5:1`. Malformed values such as `16x9`, `16/9`, or `0:5` fail before a provider request or output file is created.
 - `--output-format png --background transparent` with `--model openai/gpt-image-1.5` gives transparent-background OpenAI PNG output; `--openai-background` is an OpenAI-specific alias for the same hint. Providers that do not declare background support report it as an ignored override (see `ignoredOverrides` in the [JSON envelope](#json-output)).
 - `--quality low|medium|high|auto` works for providers that support image-quality hints, including OpenAI. OpenAI also accepts `--openai-moderation low|auto`.
-- `image providers --json` lists which bundled image providers are discoverable, configured, selected, and which generation/edit capabilities each exposes.
+- `image providers --json` (and `video providers`, `music providers`) lists the providers in the order generation tries them: `selected` is the first one tried, `available` means generation would use it (configured as a media model, or ready with credentials), and each row shows its generation/edit capabilities.
 - `image generate --model <provider/model> --json` is the narrowest live smoke for image-generation changes:
 
   ```bash
@@ -234,6 +237,9 @@ openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --jso
 ```
 
 `--model` must be `<provider/model>`.
+
+If transcription skips a file, the error reports the reason when available,
+such as a missing file or the minimum or maximum size limit.
 
 An accepted interrupt cancels the pending transcription request and suppresses
 late transcript output.
@@ -296,6 +302,7 @@ Notes:
 - Provider-hosted video downloads reject empty, text, and JSON responses instead of reporting an unusable file as successful output.
 - With `--output`, URL-backed video streams to a sibling temporary file and replaces the destination only after the complete non-empty download succeeds; a failed stream leaves an existing destination unchanged.
 - `--model` must be `<provider/model>` for `video describe`.
+- If `video describe` skips a file, it reports the reason when available, such as a missing file or a file over `tools.media.video.maxBytes`.
 
 ## Web
 
@@ -326,6 +333,10 @@ openclaw infer embedding providers --agent <id> --json
 `--model` takes `<provider/model>`. When you also pass `--provider`, it must match
 that prefix; model ids that contain a slash keep the provider prefix, for example
 `--model deepinfra/Qwen/Qwen3-Embedding-8B`.
+
+Without either flag, `embedding create` uses the selected agent's memory
+embedding provider and model. If memory search is disabled or keyword-only,
+`embedding create` uses the standalone default provider.
 
 Without `--json`, `embedding create` shows the provider and model, followed by
 each input, its dimension count, and a preview of the first eight vector values.

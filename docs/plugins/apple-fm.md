@@ -101,8 +101,9 @@ model on complex requests.
 Native generation supports closed objects, arrays, primitive types, enums,
 nullable values, and supported schema unions. String length and regex constraints
 remain enforced by OpenClaw after generation because Apple does not provide usable
-native guides for them. Structured responses are checked against the caller's
-original schema before publication. Unsupported structural schemas fail explicitly.
+native guides for them. OpenClaw leaves metadata such as `$id` and `examples` out
+of the native generation schema and validates the reply against the caller’s original
+schema before returning it. Unsupported structural schemas fail explicitly.
 
 ## Troubleshooting
 
@@ -112,10 +113,12 @@ the model download to finish. Retry setup after changing its availability.
 If the reported context window is below 8,192 tokens, choose another local or
 cloud model. OpenClaw does not inflate the model's advertised limit.
 
-If the native helper is missing after an update, use **Recheck & repair** on the
-configured utility card in Models, or rerun onboarding and select the
-detected Apple model. This compiles the helper matching the installed plugin and
-verifies the utility route again. Ordinary inference never compiles code or
-installs dependencies.
+After an update, OpenClaw reuses the installed helper when the bundled Swift source
+and macOS major version match. If only an older helper is installed, the configured
+Gateway schedules a rebuild at startup using the same routine as **Recheck & repair**.
+An Apple request during the rebuild returns an out-of-date error immediately. Retry
+once the matching helper is ready. If repair fails or all helpers have been removed,
+use **Recheck & repair** on the configured utility card in Models, or select the
+detected Apple model again in onboarding.
 
 See [Model providers](/concepts/model-providers) for other inference options.

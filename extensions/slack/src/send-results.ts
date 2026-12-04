@@ -1,5 +1,116 @@
-import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
-import type { SlackSendResult } from "./send.js";
+import type { Block, KnownBlock } from "@slack/web-api";
+import {
+  createMessageReceiptFromOutboundResults,
+  type MessageReceipt,
+} from "openclaw/plugin-sdk/channel-outbound";
+import { jsonResult } from "openclaw/plugin-sdk/tool-results";
+import {
+  resolveSlackQuestionActionIds,
+  SLACK_QUESTION_FINALIZATION_BLOCKS,
+} from "./reply-action-ids.js";
+
+export type SlackSendResult = {
+  messageId: string;
+  channelId: string;
+  receipt: MessageReceipt;
+  threadTs?: string;
+  meta?: {
+    slackQuestionActionIds: string[];
+    slackQuestionMessageId?: string;
+    [SLACK_QUESTION_FINALIZATION_BLOCKS]?: (Block | KnownBlock)[];
+  };
+};
+
+const teamKey = Symbol.for("openclaw.messageAction.teamId");
+const acceptedTextKey = Symbol("slack.acceptedPostText");
+type SlackPostPart = SlackSendResult["receipt"]["parts"][number] & {
+  [teamKey]?: string;
+  [acceptedTextKey]?: string;
+};
+
+/** Retain the physical post's scope and controls before reporting or merging its delivery. */
+export function annotateSlackPostResult(
+  result: SlackSendResult,
+  teamId?: string,
+  blocks?: (Block | KnownBlock)[],
+  acceptedText?: string,
+): SlackSendResult {
+  const parts: SlackPostPart[] = result.receipt.parts;
+  for (const part of parts) {
+    if (teamId) {
+      part[teamKey] = teamId;
+    }
+    if (acceptedText !== undefined) {
+      part[acceptedTextKey] = acceptedText;
+    }
+  }
+  const slackQuestionActionIds = resolveSlackQuestionActionIds(blocks);
+  return slackQuestionActionIds.length
+    ? {
+        ...result,
+        meta: {
+          ...result.meta,
+          slackQuestionActionIds,
+          [SLACK_QUESTION_FINALIZATION_BLOCKS]: blocks,
+        },
+      }
+    : result;
+}
+
+export function slackActionSendResult(results: readonly SlackSendResult[]) {
+  const result = mergeSlackSendResults(results);
+  const parts: readonly SlackPostPart[] = result.receipt?.parts ?? [];
+  const first = parts[0];
+  const channelId = first?.raw?.channelId;
+  const teamId = first?.[teamKey]?.toUpperCase();
+  const sameRoute =
+    channelId &&
+    results.every((r) => r.receipt?.parts.length) &&
+    parts.every(
+      (part) =>
+        part.raw?.channelId === channelId &&
+        part[teamKey]?.toUpperCase() === teamId &&
+        part[acceptedTextKey] !== undefined,
+    );
+  // Split, structured, and unproven sends must not fall back to the requested text.
+  return Object.assign(jsonResult({ ok: true, result }), {
+    [Symbol.for("openclaw.messageAction.sentPost")]: {
+      channelId: sameRoute ? channelId : "",
+      ...(sameRoute && teamId ? { teamId } : {}),
+      messageIds: sameRoute ? result.receipt.platformMessageIds : [],
+      text: sameRoute && parts.length === 1 ? (first?.[acceptedTextKey] ?? "") : "",
+    },
+  });
+}
+
+export function slackPostMutationResult(
+  target: { channelId: string; teamId?: string },
+  accountId: string,
+  messageId: string,
+  text?: string,
+) {
+  return Object.assign(jsonResult({ ok: true }), {
+    [Symbol.for("openclaw.messageAction.appliedMutation")]: {
+      channelId: target.channelId,
+      teamId: target.teamId?.toUpperCase(),
+      accountId,
+      messageId,
+      ...(text === undefined ? {} : { text }),
+    },
+  });
+}
+
+export function createSlackSendReceiptFromResults(
+  results: readonly SlackSendResult[],
+  threadTs?: string,
+): MessageReceipt {
+  const receipt = createMessageReceiptFromOutboundResults({ results, threadId: threadTs });
+  const thread = threadTs ? { threadId: threadTs } : {};
+  for (const [index, part] of receipt.parts.entries()) {
+    Object.assign(part, { index, ...thread });
+  }
+  return Object.assign(receipt, thread);
+}
 
 export function mergeSlackSendResults(results: readonly SlackSendResult[]): SlackSendResult {
   const lastResult = results.at(-1);
@@ -11,10 +122,7 @@ export function mergeSlackSendResults(results: readonly SlackSendResult[]): Slac
   }
   // A logical send can span media, rendered segments, and nested text chunks.
   // Keep every accepted ID while retaining the legacy final-message scalar fields.
-  const receipt = createMessageReceiptFromOutboundResults({ results });
-  receipt.parts.forEach((part, index) => {
-    part.index = index;
-  });
+  const receipt = createSlackSendReceiptFromResults(results);
   const questionResult = results.find((result) => result.meta?.slackQuestionActionIds.length);
   return {
     ...lastResult,

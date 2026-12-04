@@ -50,16 +50,7 @@ recorders remain non-enumerable symbol properties, consumed before serialization
 
 ## Rules for code changes
 
-Shared-state read producers hand over commands that remain unchanged until completion.
-Fresh selectors and registry-owned immutable topology need no transport copy or
-immutability scan. A producer borrowing mutable arrays, records, or configuration
-captures them before handing the command to the reader; native worker messaging
-still serializes the command. Capture before lazy snapshot preparation can yield.
-
-- Kysely for ordinary SQLite; raw SQL only for schema, migrations, bootstrap, justified primitives. Write transactions synchronous: plan async work first, reread authoritative rows, then write; no Promise or `await` in transaction callbacks.
-- Database access: worker threads (read-only worker scope, SQLite writer broker), never Gateway main thread; main thread only awaits results and installs published facts. Exceptions: boot admission, migrations, Doctor/CLI one-shots, lock primitives. Existing main-thread access = legacy: never add more; migrate what you touch.
-- SQLite format/schema/integrity/index/table checks: once per physical DB per process load, shared across workers/handles; never add repeats, remove when touched. Clean-close seals skip startup validation; Doctor/explicit verification keep checks. [Lifecycle](/reference/database-schemas/integrity-and-recovery#integrity-checks).
-- Gateway owns every DB/state; writer receipts invalidate caches, uncovered reads stay direct. No foreign-commit probes; remove when touched. Outside writers use Gateway or exclusive offline custody. Keep live authority/snapshots; [contract](/reference/database-schemas/integrity-and-recovery#gateway-database-ownership).
+See [Database code change rules](/reference/database-schemas/code-change-rules).
 
 Agent schema admission promotes the existing publication owner when another
 worker checks the same physical database. Concurrent session creation and patch
@@ -108,7 +99,11 @@ projection and decodes its fingerprint bytes once for receipt and acknowledgemen
 Checkpoint bytes, rollback journals, and persistence timing are unchanged.
 
 Idle session reclamation workers retain their admitted connection, not completed
-deletion plans or the caller's async context. Retirement callbacks capture only
+deletion plans or the caller's async context. The process retains at most four
+ordinary reclamation workers, reusing recently visited databases. Before admitting
+another database, it joins the least recently used worker's native cleanup;
+failed cleanup retains ownership and its capacity slot for retry.
+Retirement callbacks capture only
 the worker's registry key. Request handlers release completed replies before
 waiting for the next message, including buffered admission replies. Lazy plugin
 capture imports reuse the shared detached maintenance context rather than
@@ -1200,6 +1195,12 @@ Durable append receipts remain proportional to appended events; they omit full
 transcript indexes, per-event byte tables, and retry history. The Gateway retains
 selected positive anchors from hydration and append receipts. A missing anchor
 is unknown, so requests for it use the canonical reader.
+
+For fresh SessionManager messages, the committed receipt carries the stored
+event envelope and references the immutable message body retained by that append
+on the host. The writer supplies the full body when it uses different bytes,
+including accepted-input custody and replay. Final admission and commit ordering
+still belong to the same writer and host closures.
 
 The actor retains exact context event and byte totals separately from its bounded
 transcript window. Cold admission counts once; ordinary appends and metadata-only
@@ -6317,8 +6318,12 @@ Planning retains the original physical reader, and the accepted patch settles
 through the writer after reader custody ends.
 
 Skill Workshop reflection prepares and completes its source context through the
-same anchor reader. Later appends remain valid; reset, rewrite, replacement,
-permission changes, and revocation refuse stale evidence. The review caches the
+same anchor reader. Later appends preserve the anchor. An exact-row or suffix
+rewrite can publish its preceding generation and first changed sequence. If all
+changed rows follow the finished turn, the fork validates its anchor against the
+new generation. Transcript cursors still rotate. Reset, replacement, permission
+changes, revocation, and rewrites without proof of an unchanged prefix refuse
+stale evidence. The review caches the
 worker's authority result against existing Gateway write receipts for the session
 key and transcript. Membership changes invalidate the session-key receipt too.
 Each asynchronous effect scope refreshes changed facts; `@openclaw/fs-safe`'s

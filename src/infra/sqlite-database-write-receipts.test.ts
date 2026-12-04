@@ -11,12 +11,13 @@ import {
   createSqliteDatabaseWriteReceipts,
   sqliteSessionIdWriteScope,
 } from "./sqlite-database-write-receipts.js";
+import { createSqliteAdmissionDescriptors } from "./sqlite-worker-identity.js";
 
 function createAdmission(): Admission {
   return {
     identity: "receipt-test",
     location: ":memory:",
-    descriptor: -1,
+    ...createSqliteAdmissionDescriptors(-1),
     descriptorOwner: 0,
     generationId: "receipt-test",
     physicalIdentity: { key: "file:1:1", birthtime: "0" },

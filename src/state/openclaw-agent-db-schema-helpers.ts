@@ -41,6 +41,7 @@ import {
   readExistingAgentSchemaMeta,
   assertExistingAgentSchemaOwner,
   assertCurrentAgentSchemaMetadata,
+  assertCanonicalAgentPersistenceVersion,
 } from "./openclaw-agent-db-schema-read.js";
 import {
   ensureSessionAdditiveColumns,
@@ -60,6 +61,7 @@ import {
   AGENT_V14_CORE_SCHEMA_SQL,
   AGENT_V14_SESSION_SHARING_SCHEMA_SQL,
 } from "./openclaw-agent-session-sharing-schema.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
 export {
@@ -266,6 +268,7 @@ export function assertOpenClawAgentCurrentRuntimeSchema(
   options: { agentId: string; pathname: string; requireCanonicalIndexes?: boolean },
   readTable?: SqliteTableContractReader,
 ): void {
+  assertCanonicalAgentPersistenceVersion(database, options.pathname);
   const agentId = normalizeAgentId(options.agentId);
   const metadata = readExistingAgentSchemaMeta(database);
   assertCurrentAgentSchemaMetadata(metadata, agentId, options.pathname);
@@ -311,11 +314,16 @@ function repairAndAssertAgentSchemaGroup(
 }
 
 /** Ensure the additive session-key contract table inside the caller's transaction. */
-export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
-  if (
+/** Read-only: whether `ensureSessionKeyContractSchemaInTransaction` would run its DDL. */
+export function hasPendingSessionKeyContractSchema(db: DatabaseSync): boolean {
+  return !(
     tableExists(db, "session_key_contract") &&
     db.prepare("SELECT 1 FROM session_key_contract WHERE id = 1").get()
-  ) {
+  );
+}
+
+export function ensureSessionKeyContractSchemaInTransaction(db: DatabaseSync): void {
+  if (!hasPendingSessionKeyContractSchema(db)) {
     return;
   }
   db.exec(
@@ -405,8 +413,8 @@ export function migrateRetiredAgentStateLeaseSchema(
   if (targetVersion < 17 || !hasRetiredAgentStateLeaseSchema(db)) {
     return;
   }
-  // The 2026-08-10 tenant audit found no agent-DB lease writers after #121113;
-  // #121615 removed the unreachable routing arm, so v17 retires this table.
+  // The 2026-08-10 tenant audit found no agent-DB lease writers;
+  // the unreachable routing arm was removed, so v17 retires this table.
   assertSqliteSchemaContains(db, pathname, RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL);
   // DROP TABLE also removes the retired indexes and sqlite_stat rows atomically.
   db.exec("DROP TABLE state_leases;");
@@ -443,8 +451,18 @@ export function finishAgentSchemaMigration(
   assertMigration: () => void,
   integrity?: { tables: readonly string[]; foreignKeyTables?: readonly string[] },
 ): void {
+  const previousVersion = readSqliteUserVersion(db);
+  const previousMetadata = readExistingAgentSchemaMeta(db);
   writeSqliteUserVersion(db, targetVersion);
-  persistAgentSchemaMetadata(db, agentId, targetVersion);
+  persistAgentSchemaMetadata(
+    db,
+    agentId,
+    targetVersion,
+    agentReaderFloor(
+      { version: previousVersion, minReader: previousMetadata?.minReader },
+      targetVersion,
+    ),
+  );
   assertAgentSchemaVersion(db, { agentId, pathname, version: targetVersion }, schemaSql);
   for (const table of integrity?.tables ?? []) {
     if (tableExists(db, table)) {

@@ -110,6 +110,10 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 };
 
 export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
+  /** The detached source prefix; unlike a side question this never replays a prepared transport. */
+  memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
+    needsDispatcher: boolean;
+  };
   /** Resume an admitted turn's history without re-admitting its original input after steering. */
   replayCurrentTranscript?: true;
   /** Set only by prompt admission after validating an already-delivered input. */
@@ -411,6 +415,7 @@ export type EmbeddedRunAttemptResult = {
   assistantTexts: string[];
   /** A registered tool was requested as structured text without a native call. */
   textToolCallAttempt?: boolean;
+  textToolCallName?: string;
   /** Immutable delivery facts prepared before a remote harness releases its file reader. */
   preparedReplyMedia?: import("../../../auto-reply/reply/reply-media-paths.js").PreparedReplyMedia;
   latestMcpAppChannelView?: McpAppChannelView;

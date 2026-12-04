@@ -65,15 +65,35 @@ function prepareSchemaDowngrade(repo, sourceTarball, directory, base, prebuilt) 
   }
   const packedBuild = readPackedJson(sourceTarball, "dist/build-info.json");
   assert.equal(packedBuild.commit, head, "candidate tarball is not the tested merge source");
-  receipt.candidateBuild = {
-    ...packedBuild,
-    readerFloorSupported: /export function readStateSchemaMinReader\(/u.test(
-      execFileSync("git", ["show", `${head}:src/state/openclaw-state-db-schema-version.ts`], {
-        cwd: repo,
-        encoding: "utf8",
-      }),
-    ),
-  };
+  receipt.candidateBuild = packedBuild;
+  const previous = JSON.parse(
+    execFileSync("git", ["show", `${base}:package.json`], { cwd: repo, encoding: "utf8" }),
+  );
+  const baselineSchema = path.join(directory, "previous-agent-schema.sql");
+  fs.writeFileSync(
+    baselineSchema,
+    execFileSync("git", ["show", `${base}:src/state/openclaw-agent-schema.sql`], { cwd: repo }),
+  );
+  execFileSync(
+    process.execPath,
+    [
+      "scripts/run-vitest.mjs",
+      "run",
+      "test/scripts/upgrade-survivor-migration-chain.test.ts",
+      "--maxWorkers=1",
+    ],
+    {
+      cwd: repo,
+      env: {
+        ...process.env,
+        GIT_COMMIT: head,
+        OPENCLAW_SCHEMA_DOWNGRADE_BASE_SHA: base,
+        OPENCLAW_UPGRADE_SURVIVOR_BULK_BASELINE_SCHEMA: baselineSchema,
+        OPENCLAW_UPGRADE_SURVIVOR_BULK_BASELINE: String(previous.openclaw.schemaVersions.agent),
+      },
+      stdio: "inherit",
+    },
+  );
   if (prebuilt) {
     fs.copyFileSync(path.join(prebuilt, "previous.tgz"), path.join(directory, "previous.tgz"));
   } else {

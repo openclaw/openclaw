@@ -33,8 +33,9 @@ Gateway stopped for maintenance. Doctor reports changed keys and backup paths;
 supported custom settings survive the rewrite. Automatic native-policy repair
 preserves unknown operator edits and uncertain definitions for operator review.
 Other command or credential changes still require interactive confirmation.
-After successful standalone `openclaw doctor --fix`, an already stopped managed
-Gateway starts and verifies readiness when its service targets the current
+When the profile uses a remote Gateway, `openclaw doctor --fix` leaves an already
+stopped local Gateway stopped. In local mode, standalone repair starts the managed
+Gateway and verifies readiness when its service targets the current
 installation and final inspection positively verifies its ownership and offline
 state. If that inspection fails, times out, or leaves ownership uncertain, Doctor
 records the reason and leaves the service stopped. Inspect it with

@@ -39,7 +39,6 @@ import {
 import { normalizeResponsesFailedEvent, ResponsesStreamFailure } from "./openai-responses-debug.js";
 import { encodeTextSignatureV1 } from "./openai-responses-replay-internal.js";
 import { normalizeOpenAIResponsesReasoningReplayItem } from "./openai-responses-replay.js";
-import { countToolCallTrailingWhitespace } from "./openai-responses-stream-errors.js";
 import { adaptResponsesStreamEvent } from "./openai-responses-stream-observer-internal.js";
 import {
   appendResponsesPendingTextDelta,
@@ -81,7 +80,6 @@ export async function processResponsesStream<TApi extends Api>(
     contentIndex: number;
     // Preview refresh schedule for streamed arguments; done/terminal parses stay authoritative.
     previewSchedule: ToolArgumentPreviewSchedule;
-    trailingWhitespaceChars: number;
   };
   type ResponsesOutputSlot = ResponsesStreamOutputSlot<
     ResponsesStreamOutputMessage,
@@ -91,10 +89,7 @@ export async function processResponsesStream<TApi extends Api>(
   type TextOutputSlot = Extract<ResponsesOutputSlot, { type: "text" }>;
   const streamingToolCalls = createResponsesToolCallTracker<StreamingToolCallState>();
   const outputSlots = createResponsesOutputSlotTracker<ResponsesOutputSlot>();
-  const outputs = createResponsesOutputTracker({
-    output,
-    canRetryIdentityConflict: options?.canRetryIdentityConflict,
-  });
+  const outputs = createResponsesOutputTracker(output, options);
   const stream = outputs.trackStream(sink);
   let terminalResponse: CompletedResponse | null | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
@@ -361,7 +356,6 @@ export async function processResponsesStream<TApi extends Api>(
             argumentStreamReliable: true,
             argumentsStreamed: false,
             previewSchedule: createToolArgumentPreviewSchedule(),
-            trailingWhitespaceChars: countToolCallTrailingWhitespace(toolCallBlock.partialJson),
             ...readResponsesToolCallItemIdentity(item),
           };
           streamingToolCalls.register(event, toolCallState);
@@ -468,10 +462,6 @@ export async function processResponsesStream<TApi extends Api>(
         }
         let delta: string | undefined;
         if (event.type === "response.function_call_arguments.delta") {
-          toolCall.trailingWhitespaceChars = countToolCallTrailingWhitespace(
-            event.delta,
-            toolCall.trailingWhitespaceChars,
-          );
           toolCall.block.partialJson += event.delta;
           toolCall.argumentsStreamed = true;
           // Preview refresh is geometric; the done event and terminal finalize
@@ -488,7 +478,6 @@ export async function processResponsesStream<TApi extends Api>(
             doneArguments !== undefined &&
             (doneArguments.length > 0 || previousPartialJson === "")
           ) {
-            toolCall.trailingWhitespaceChars = countToolCallTrailingWhitespace(doneArguments);
             toolCall.block.partialJson = doneArguments;
             toolCall.block.arguments = parseStreamingJson(toolCall.block.partialJson);
             toolCall.argumentStreamReliable = true;
@@ -568,7 +557,7 @@ export async function processResponsesStream<TApi extends Api>(
             // Cumulative snapshot of the prior message item: replace its text
             // instead of appending another copy. The deferred block was never
             // started publicly, and the newest item's signature is kept so
-            // replay carries the item that produced this content (#91959).
+            // replay carries the item that produced this content.
             const extended = extendResponsesMessageText(
               rendered,
               outputSlot.collapseCandidate.rendered,
@@ -710,7 +699,7 @@ export async function processResponsesStream<TApi extends Api>(
       } else if (event.type === "response.failed") {
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
-        throw new ResponsesStreamFailure(failure, event.response);
+        throw new ResponsesStreamFailure(failure, event.response, options?.getResponseHeaders?.());
       }
     }
     // openai-node turns an aborted SSE iterator into normal completion; preserve

@@ -201,6 +201,7 @@ export function maybeRecoverSuspiciousConfigReadSync(
 type ConfigRecoveryOperation<T> = Generator<ConfigRecoveryEffect<unknown>, T, unknown>;
 type SuspiciousConfigRecoveryPlan = {
   candidate: ConfigReadRecoveryResult;
+  assertBackupUnchanged: () => void;
   apply: (
     beforeCommit?: () => void,
   ) => ConfigRecoveryOperation<{ restored: boolean; error: unknown }>;
@@ -209,6 +210,7 @@ type SuspiciousConfigRecoveryPlan = {
 /** Prepare the existing recovery without observing or writing the selected config. */
 export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryParams): Promise<{
   candidate: ConfigReadRecoveryResult;
+  assertBackupUnchanged: () => void;
   apply: (beforeCommit?: () => void) => Promise<void>;
 } | null> {
   const health = captureConfigHealthStateStore(
@@ -225,6 +227,7 @@ export async function prepareSuspiciousConfigRead(params: ConfigReadRecoveryPara
   return (
     plan && {
       candidate: plan.candidate,
+      assertBackupUnchanged: plan.assertBackupUnchanged,
       apply: async (beforeCommit) => {
         const result = await runConfigRecoveryAsync(plan.apply(beforeCommit), health, appendAudit);
         if (!result.restored) {
@@ -368,9 +371,10 @@ function* planSuspiciousConfigRead(
     ) {
       continue;
     }
-    // Every entry starts from valid current config. A newer backup must not
-    // displace an intentional rollback's restored config pre-image.
+    // Preserve a configured rollback's restored config. If its gateway mode was
+    // lost, keep the candidate so startup can refuse an incompatible recovery.
     if (
+      current.gatewayMode &&
       prepared.candidate.config &&
       resolveFutureConfigActionBlock({
         action: "recover config",
@@ -410,8 +414,14 @@ function* planSuspiciousConfigRead(
     ],
     requireIdentity,
   );
+  const assertBackupUnchanged = createConfigRecoverySourceGuard(
+    deps,
+    [[backupPath, backupRaw, backupStat]],
+    requireIdentity,
+  );
   return {
     candidate: preparedCandidate,
+    assertBackupUnchanged,
     *apply(beforeCommit) {
       const snapshotParams = {
         deps,
@@ -517,7 +527,9 @@ export async function recoverConfigFromLastKnownGoodCore(params: {
   deps: ObserveRecoveryDeps;
   snapshot: ConfigFileSnapshot;
   reason: string;
-  prepareCandidate: PrepareConfigRecoveryCandidate;
+  prepareCandidate:
+    | PrepareConfigRecoveryCandidate
+    | NonNullable<ConfigReadRecoveryParams["prepareBackupAsync"]>;
 }): Promise<boolean> {
   const { deps, snapshot } = params;
   if (resolveIsConfigReadOnly(deps.env)) {
@@ -555,7 +567,7 @@ export async function recoverConfigFromLastKnownGoodCore(params: {
   // Historical bytes become live config only after their owner has migrated and validated them.
   // This prevents Doctor recovery from exposing a schema-invalid intermediate file.
   const originalCandidate = { raw: backupRaw, parsed: backupParse.parsed };
-  const prepared = params.prepareCandidate(originalCandidate);
+  const prepared = await params.prepareCandidate(originalCandidate);
   if (!prepared.ok) {
     deps.logger.warn(
       `Config last-known-good recovery skipped: ${prepared.reason} (${params.reason})`,

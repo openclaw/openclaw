@@ -172,8 +172,14 @@ suite.define(() => {
     await group.getByRole("button", { name: "Reply to message", exact: true }).click();
     await preview.waitFor({ state: "visible" });
     await settledDraft(unquotedDraft, "quoted-checklist");
+    await composer.press("Home");
+    await composer.press("ArrowUp");
+    await expect.poll(() => composer.inputValue()).toBe(draft);
     await preview.getByRole("button", { name: "Cancel reply", exact: true }).click();
     await preview.waitFor({ state: "hidden" });
+    await composer.focus();
+    await composer.press("ArrowDown");
+    await expect.poll(() => composer.inputValue()).toBe(unquotedDraft);
     await settledDraft(unquotedDraft, null);
     await page.reload();
     await expect.poll(() => composer.inputValue()).toBe(unquotedDraft);

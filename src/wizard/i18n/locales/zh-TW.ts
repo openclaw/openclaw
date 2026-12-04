@@ -387,6 +387,8 @@ export const zh_TW = {
       failureTimeout: "Completion 逾時。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失敗。",
+      savedSignInModel: "使用已儲存的 {provider} 登入驗證的模型 ID（不含供應商前綴）",
+      savedSignInModelNoProfile: "只輸入模型 ID。已儲存的登入資訊保持不變。",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",
@@ -435,6 +437,8 @@ export const zh_TW = {
       flowQuickstart: "QuickStart（建議）",
       flowQuickstartHint: "建議的本機設定。之後可用 {command} 修改細節。",
       intro: "OpenClaw 設定",
+      databaseUpgradeRequired:
+        "代理程式資料需要更新。請停止閘道和所有執行中的代理程式，執行 {command}，然後重新啟動設定。",
       invalidConfigTitle: "設定無效",
       keepCurrent: "保留目前值",
       localGateway: "本機 Gateway",
@@ -561,6 +565,8 @@ export const zh_TW = {
       commandOwnerUserId: "你的個人 {label} 使用者 ID（不是機器人、伺服器或頻道 ID）",
       commandOwnerInvalidId: "請輸入一個不含空格或萬用字元的使用者 ID。",
       commandOwnerConfirm: "這是我的帳號：允許 {owner} 管理此安裝？",
+      commandOwnerLinkProfile:
+        "同時將 {owner} 連結到你的個人檔案（{profile}），讓 OpenClaw 知道這個聊天帳號是你？",
       account: "{label} 帳號",
       configuredAction: "{label} 已設定。你想怎麼處理？",
       configuredDeleteUnsupported: "{label} 不支援刪除設定項。",

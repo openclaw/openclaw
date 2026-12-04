@@ -64,7 +64,7 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
   `fetchedAt`, `tookMs`, and `text`
 - Optional `cached: true` on a cache hit
 - Optional `spill: { path, chars, truncated? }` when truncated content was written
-  to a private temporary file; `truncated` is present only when that file contains
+  to a private file in the conversation's temp folder; `truncated` is present only when that file contains
   partial source content
 
 `length` is the wrapped `text` length. `rawLength` is the extracted content length
@@ -174,6 +174,8 @@ existing HTML limits; its late result is discarded.
 ```
 
 ## Firecrawl fallback
+
+For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. If no provider is available, it reports that it cannot read the document instead of returning the file as text.
 
 If Readability extraction fails, `web_fetch` can fall back to
 [Firecrawl](/tools/firecrawl) for bot-circumvention and better extraction:
