@@ -104,6 +104,8 @@ export async function resolveWorkerToolAuthority(params: {
           modelId: params.modelRef.model,
         }),
       });
+      // Node/sandbox execution remains outside the worker-local exec transport.
+      const execUnavailable = defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();
       const { strictInlineEval, backgroundMs, timeoutSec, cleanupMs, configuredPathPrepend } =
@@ -126,9 +128,24 @@ export async function resolveWorkerToolAuthority(params: {
         safeBins: [],
         ...(host === "node" ? { host, ...(node ? { node } : {}) } : { host }),
       };
-      if (turn.scheduledToolPolicy?.execTarget !== undefined && host === "sandbox") {
+      if (execUnavailable) {
+        const hostSource =
+          sandbox.sandboxRequired || turn.execSession?.sandbox === "required"
+            ? "required session sandbox"
+            : turn.execOverrides?.host
+              ? "turn override"
+              : turn.execSession?.execHost
+                ? "session override"
+                : turn.config?.agents?.entries?.[turn.agentId ?? params.placement.agentId]?.tools
+                      ?.exec?.host
+                  ? "agent tools.exec.host"
+                  : turn.config?.tools?.exec?.host
+                    ? "global tools.exec.host"
+                    : "default tools.exec.host=auto";
         logWarn(
-          "Worker exec/process withheld: captured exec policy requires another execution host. Run this turn locally.",
+          `Worker exec/process withheld: effective exec host "${host}" from ${hostSource} is unavailable in hosted sessions. ` +
+            'If this session doesn’t require sandboxing, set tools.exec.host="gateway" for this agent, use "auto" without sandboxing, or send /exec host=gateway in this hosted session. ' +
+            "Move sessions that require sandboxing back to the Gateway.",
         );
       }
       const presentation = prepareAgentToolSurfacePresentation({
@@ -157,6 +174,7 @@ export async function resolveWorkerToolAuthority(params: {
         capabilityProfile,
         policy: Object.keys(execDefaults).length ? { ...corePolicy, execDefaults } : corePolicy,
         exec,
+        execUnavailable,
         presentation,
         installedSkills,
       };

@@ -230,6 +230,7 @@ export async function executeWorkerTurn(
       capabilityProfile,
       policy: toolPolicy,
       exec,
+      execUnavailable,
       presentation,
       installedSkills,
     } = await resolveWorkerToolAuthority({
@@ -327,7 +328,7 @@ export async function executeWorkerTurn(
             policy: toolPolicy,
             cwd: placement.remoteWorkspaceDir,
             containmentRoot: placement.remoteWorkspaceDir,
-            execAuthority: exec,
+            execAuthority: execUnavailable ? undefined : exec,
             sessionId: turn.sessionId,
           });
           placementTools.push(...desktop.tools);
