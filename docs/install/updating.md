@@ -16,8 +16,9 @@ openclaw update status
 ```
 
 The next version is prepared beside the serving installation, not over it.
-Git installs build a detached worktree; package installs download and extract the
-package outside `node_modules`, then install its production dependencies.
+Git installs build a detached worktree. For package installs under Node, npm
+installs the downloaded package into a private staging directory, preserving
+the dependencies bundled in the release.
 For a Git release, local-change checks apply to the selected release worktree.
 Changes in its shared repository's original checkout stay untouched.
 An updater running from another worktree keeps the selected release as the
@@ -27,6 +28,12 @@ keeps Bun for release checks and plugin maintenance. Bun is admitted through its
 WAL-reset-safe `node:sqlite` requirement, not the package's Node engine range.
 The new release checks its own configuration and plugin surfaces with
 `update check-release` and maintains plugins with `update plugins`.
+Before those checks, the new release compares its bundled dependencies with
+the hashes in `dist/bundled-content-inventory.json`. Updaters through 2026.12.2
+let npm replace those packages with registry copies. The release then restores
+the changed files from its own package archive (`npm pack --prefer-offline`,
+usually served from npm's cache) within half of the check budget. If it cannot,
+the update is refused and the current version keeps running.
 Release checks share the remaining overall update budget set by `--timeout`.
 Standalone `update check-release` uses a three-minute budget unless the parent
 `update --timeout <seconds>` option is supplied before `check-release`.
@@ -607,7 +614,9 @@ Every attempt ends with one update run record. Its `cause` is one of `none`,
 `network`, `config-invalid`, `install-failed`, `state-migration-failed`,
 `plugin-failed`, `service-failed`, `interrupted`, `refused` or `unknown`.
 Reports print it as `Cause:`. It is a closed set, so redaction never hides it.
-`openclaw update status --json` shows it as `lastRun.origin.cause`.
+`openclaw update status --json` shows it as `lastRun.origin.cause`. If the updater
+could not find a release, the shared report also describes recognized Git or
+package registry errors without sharing repository addresses or private names.
 
 Starting with the release that adds [candidate-owned admission](/cli/update#candidate-owned-admission),
 package updates privately stage the target and let its code judge configuration,

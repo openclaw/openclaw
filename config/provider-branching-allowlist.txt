@@ -109,7 +109,7 @@ src/agents/embedded-agent-runner/compaction-session-replay.ts	1
 src/agents/embedded-agent-runner/embedded-cyber-failover.ts	2
 src/agents/embedded-agent-runner/exact-compaction-replay.ts	1
 src/agents/embedded-agent-runner/exact-replay-facts.ts	1
-src/agents/embedded-agent-runner/extra-params.ts	14
+src/agents/embedded-agent-runner/extra-params.ts	12
 src/agents/embedded-agent-runner/google-prompt-cache.ts	1
 src/agents/embedded-agent-runner/model-request-hook.ts	1
 src/agents/embedded-agent-runner/model.compat.ts	1
@@ -206,7 +206,6 @@ src/agents/subagents/registry/subagent-registry-lifecycle-delivery.ts	1
 src/agents/tool-surface-plan.ts	2
 src/agents/tools/image-tool.ts	2
 src/agents/tools/manifest-capability-availability.ts	1
-src/agents/tools/media-tool-shared.ts	1
 src/agents/tools/pdf-native-providers.ts	1
 src/agents/tools/pdf-tool.helpers.ts	1
 src/agents/tools/pdf-tool.ts	4

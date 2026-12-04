@@ -375,6 +375,16 @@ the original identity: short references can collide and must never be used
 for routing, authorization, deduplication, or lifecycle keys. Native harnesses
 should pass their actual worker/thread ID, not infer a session ID from a path.
 
+## Subagent depth policy
+
+`resolveSubagentCapabilities({ depth, maxSpawnDepth })` from
+`openclaw/plugin-sdk/agent-harness-runtime` returns the normalized depth, role
+(`main`, `orchestrator`, or `leaf`), and control scope (`children` or `none`).
+Native harnesses can pass a captured session's spawn depth and the current
+`agents.defaults.subagents.maxSpawnDepth` to enforce the same depth cap as
+OpenClaw subagent tools. Omit `maxSpawnDepth` to use the host default.
+Do not substitute a stored role or scope for the current configured depth policy.
+
 ## Tool failure diagnostics
 
 Agent harnesses can import `readToolOperatorHint(error)` from

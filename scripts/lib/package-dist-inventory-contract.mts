@@ -33,6 +33,11 @@ export function comparePackageDistInventory(params: {
 
 export const PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH =
   "dist/postinstall-content-inventory.json";
+
+/** `[{path, sha256}]` of the bundled dependencies' own files, excluding their nested node_modules. */
+export const PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH =
+  "dist/bundled-content-inventory.json";
+
 export type PackageDistContentInventoryEntry = {
   path: string;
   sha256: string;
