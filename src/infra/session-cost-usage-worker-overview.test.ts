@@ -273,9 +273,10 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
       reads.flatMap((read) => (read.kind === "cache-row" && read.valueBytes > 0 ? [read.key] : [])),
     );
     expect([...envelopeKeys]).toEqual([expect.stringMatching(/edge\.jsonl$/)]);
-    const { db } = openOpenClawAgentDatabase({ agentId });
     // Rows written by a build without stored facts fall back to the rollup envelope.
-    db.exec("UPDATE session_usage_sources SET rollup_facts = NULL");
+    openOpenClawAgentDatabase({ agentId }).db.exec(
+      "UPDATE session_usage_sources SET rollup_facts = NULL",
+    );
     await probe.clear();
     await probe.run(async () => {
       expect(await summaries()).toEqual(fromRows);
@@ -285,8 +286,9 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
         .length,
     ).toBeGreaterThanOrEqual(9);
     // The same store without report rows reads the stored quarter rows.
-    db.exec(`DROP TABLE session_usage_tools; DROP TABLE session_usage_models;
-      DROP TABLE session_usage_quarters; DROP TABLE session_usage_sources;`);
+    openOpenClawAgentDatabase({ agentId }).db.exec(`DROP TABLE session_usage_tools;
+      DROP TABLE session_usage_models; DROP TABLE session_usage_quarters;
+      DROP TABLE session_usage_sources;`);
     expect(await summaries()).toEqual(fromRows);
   });
 });
