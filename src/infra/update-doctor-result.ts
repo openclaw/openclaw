@@ -379,7 +379,7 @@ export function createUpdateDoctorDatabaseWriteCapture(
         cleanScans = historicalScans.settle(generations);
       }
       if (generations && expectedGenerations) {
-        // Like the native close receipt (#177831), this can absorb raw outside writes
+        // Like the native close receipt, this can absorb raw outside writes
         // during the update window only for databases this Doctor itself opened.
         for (const [pathname, generation] of Object.entries(generations)) {
           if (openedSqlitePaths.has(pathname)) {

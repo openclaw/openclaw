@@ -1350,6 +1350,17 @@ openclaw-chat-sidebar-region,
   grid-template-areas: "main-header divider side-header" "main divider side";
 }
 
+/* Paint the right-dock grab strip as part of the panel, with its hairline
+   against the transcript. Neither scrolling nor resizing consumes the other's target. */
+.sidebar-region--desktop.sidebar-region--right.sidebar-region--open:not(.sidebar-region--expanded)
+  .sidebar-column__divider {
+  background: var(--bg);
+
+  &::after {
+    inset-inline: 0 auto;
+  }
+}
+
 .sidebar-region--desktop.sidebar-region--left {
   --desktop-panel-start: calc(-1 * var(--desktop-panel-width));
   grid-template-columns: minmax(0, var(--desktop-side-reserve)) var(
@@ -1656,4 +1667,8 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     var(--sidebar-rail-surface) var(--desktop-header-height),
     transparent var(--desktop-header-height)
   );
+}
+
+.shell--chat .chat {
+  flex: 1;
 }

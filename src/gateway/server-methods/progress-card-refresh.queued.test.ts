@@ -138,7 +138,7 @@ function fixture(options: { parkSteer?: boolean; onQueuedFollowupSettled?: () =>
   });
   // This bounded admission adapter replays the real Gateway dedupe map. It does
   // not implement queued completion: only the real runner/lifecycle may do that.
-  mocks.send.mockImplementation(async (request) => {
+  mocks.send.mockImplementation(async (request, _onAdmissionOwned, inputOptions) => {
     const runId = request.params.idempotencyKey;
     if (typeof runId !== "string") {
       throw new Error("missing refresh idempotency key");
@@ -181,6 +181,7 @@ function fixture(options: { parkSteer?: boolean; onQueuedFollowupSettled?: () =>
       },
       hasCronCreatorAuthority: false,
       suppressReplies: true,
+      readCompletionError: inputOptions?.readCompletionError,
       releaseSourceWorkAdmission: release,
       retainWorkAdmission: () => release,
     });
@@ -355,7 +356,8 @@ describe("queued progress refresh settlement", () => {
     expect(onQueuedFollowupSettled).toHaveReturnedWith(false);
     expectTerminal(await f.refresh());
     expect(f.context.dedupe.get(`chat:` + source.runId)?.payload).toMatchObject({
-      status: "completed",
+      status: "error",
+      summary: expect.stringContaining("could not refresh this card"),
     });
     expect(f.card).toEqual(originalCard);
     expect(f.context.broadcast).not.toHaveBeenCalled();

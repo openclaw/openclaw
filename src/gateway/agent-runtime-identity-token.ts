@@ -52,6 +52,8 @@ export type AgentRuntimeIdentity = {
   operationalRunInstance: OperationalRunInstanceRef;
   delegatedAuthority: AgentRuntimeDelegatedAuthority;
   approvalOwnerPluginId?: string;
+  /** A single host-issued node invocation. This is attribution only. */
+  nodeInvokeToolCallId?: string;
   /** Signed host-admission provenance for approval visibility, never public request input. */
   approvalRequesterProfileId?: string;
   executionIdentity?: ExecutionIdentityAdmissionToken;
@@ -247,6 +249,7 @@ const agentRuntimeIdentityTokenPayloadSchema = z.object({
   operationalRunInstance: operationalRunInstanceSchema,
   delegatedAuthority: delegatedAuthoritySchema,
   approvalOwnerPluginId: z.string().optional().catch(undefined),
+  nodeInvokeToolCallId: normalizedRequiredStringSchema.optional().catch(undefined),
   executionIdentity: z.unknown().optional(),
   turnSourceChannel: z.string().optional().catch(undefined),
   turnSourceLocal: z.literal(true).optional(),
@@ -428,6 +431,7 @@ function parsePayload(value: unknown, nowMs: number): AgentRuntimeIdentityTokenP
       operationalRunInstance,
       delegatedAuthority,
       ...(approvalOwnerPluginId ? { approvalOwnerPluginId } : {}),
+      ...(raw.nodeInvokeToolCallId ? { nodeInvokeToolCallId: raw.nodeInvokeToolCallId } : {}),
       ...(turnSourceChannel ? { turnSourceChannel } : {}),
       ...(turnSourceLocal ? { turnSourceLocal } : {}),
       ...(turnSourceTo ? { turnSourceTo } : {}),
@@ -556,6 +560,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
         expiresAtMs: Date.now() + CRON_SELF_MANAGEMENT_TOKEN_TTL_MS,
       }
     : undefined;
+  const nodeInvokeToolCallId = normalizeOptionalString(params.nodeInvokeToolCallId);
   return {
     kind: AGENT_RUNTIME_IDENTITY_TOKEN_KIND,
     agentId: normalizeAgentId(params.agentId),
@@ -565,6 +570,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
       runId: operationalRunId,
     },
     delegatedAuthority,
+    ...(nodeInvokeToolCallId ? { nodeInvokeToolCallId } : {}),
     ...(normalizeOptionalString(params.approvalOwnerPluginId)
       ? { approvalOwnerPluginId: normalizeOptionalString(params.approvalOwnerPluginId) }
       : {}),

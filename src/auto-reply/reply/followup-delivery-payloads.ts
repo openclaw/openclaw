@@ -21,6 +21,7 @@ import {
 
 type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
+  currentMessageId?: string;
   implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
@@ -29,6 +30,7 @@ type FollowupDeliveryRoute = {
   originatingReplyToMode?: ReplyToMode;
   originatingReplyThreading?: ReplyThreadingPolicy;
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
 };
 
@@ -54,11 +56,13 @@ export function resolveFollowupImplicitReply(
 }
 
 export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
+  const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
   return {
     cfg: turn.config,
+    currentMessageId,
     // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
     implicitReplyToId:
-      !turn.queued.originatingReplyToId && resolveFollowupSourceMessageId(turn.queued)
+      !turn.queued.originatingReplyToId && currentMessageId
         ? resolveFollowupReplyAnchor(turn.queued)
         : undefined,
     messageProvider: turn.queued.run.messageProvider,
@@ -68,6 +72,7 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
     originatingReplyToMode: turn.queued.originatingReplyToMode,
     originatingReplyThreading: turn.queued.originatingReplyThreading,
     originatingTo: turn.queued.originatingTo,
+    originatingDeliveryTo: turn.queued.originatingDeliveryTo,
     originatingThreadId: turn.queued.originatingThreadId,
   };
 }
@@ -110,6 +115,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
             applyReplyTagsToPayload({
               payload,
               replyToMode,
+              currentMessageId: params.currentMessageId,
               implicitReplyToId: params.implicitReplyToId,
               // Slack threads the first eligible direct or group DM reply, even in batched mode.
               replyThreading:
@@ -129,6 +135,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         messageProvider: replyMessageProvider,
         messagingToolSentTargets: options.sentTargets,
         originatingTo: params.originatingTo,
+        originatingDeliveryTo: params.originatingDeliveryTo,
         originatingThreadId: params.originatingThreadId,
         accountId,
         sentMediaUrls: options.sentMediaUrls,

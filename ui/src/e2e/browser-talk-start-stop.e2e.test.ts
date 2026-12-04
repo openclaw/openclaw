@@ -216,7 +216,7 @@ suite.define(() => {
       expect(await talk.count()).toBe(0);
       expect(narrowBox).not.toBeNull();
       expect(await send.boundingBox()).toEqual(narrowBox);
-      expect(await primaryStyle(send)).toEqual(narrowStyle);
+      await expect.poll(() => primaryStyle(send)).toEqual(narrowStyle);
       expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
     });
   });
@@ -552,7 +552,7 @@ suite.define(() => {
         final: true,
       });
       // Assistant audio transcripts stream as verbatim fragments that can split
-      // words ("I","'m"," Chat","G","PT"); regression coverage for #102556 where
+      // words ("I","'m"," Chat","G","PT"); check the regression where
       // the merge injected spaces mid-word and the turn collapsed while streaming.
       const assistantText =
         "I'm ChatGPT, a conversational AI model designed to help answer questions, brainstorm ideas, and chat about pretty much anything you want to talk about today.";

@@ -572,6 +572,15 @@ applicable policy also requires fresh publication admission.
     dispatch through the supplied `invokeNode` callback, which revalidates the
     current connection and pairing before forwarding the command.
 
+    The policy context can include `runId` and `toolCallId`. The Gateway takes
+    these IDs from the admitted runtime. If it has only a turn credential,
+    `toolCallId` is absent. Never read the call ID from the idempotency key or
+    tool arguments. Neither ID grants permission to run the tool.
+
+    `ctx.approvals.request(...)` returns the approval ID and decision. The
+    result can also include `reviewerId` when an authenticated person decided.
+    A reused grant does not identify a new reviewer.
+
     A policy for `mcp.tools.call.v1` can provide
     `allowLocalMcpTool({ nodeId, server, tool, pluginConfig })`. Returning
     `true` admits that exact tool to same-node execution without calling the

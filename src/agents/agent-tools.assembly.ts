@@ -20,7 +20,7 @@ import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
-import type { SkillSnapshot } from "../skills/types.js";
+import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
 import {
@@ -83,7 +83,7 @@ import {
   expandToolGroups,
   normalizeToolPolicyName,
 } from "./tool-policy.js";
-import { listsFixedToolSet } from "./tool-search-config.js";
+import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
@@ -93,7 +93,7 @@ import { prepareSessionPortalToolAccess } from "./tools/session-portal-target.js
 // Yield preparation requests so sync and async entry points keep the same policy ordering.
 export function* assembleOpenClawCodingTools(
   options?: InternalCodingToolsOptions,
-  skillReadResources?: SkillSnapshot["resolvedSkills"],
+  skillReadResources?: SkillReadResources,
   onPolicyFilter?: (event: ToolPolicyFilterEvent) => void,
   preparedSurface?: { tools: AnyAgentTool[]; policy: ReturnType<typeof prepareCoreToolPolicy> },
   assertLoopbackConfigCurrent = captureLocalBrowserLoopbackConfig(options?.config),
@@ -134,7 +134,9 @@ export function* assembleOpenClawCodingTools(
   const executionSessionKey = options?.runSessionKey ?? options?.sessionKey;
   const attachmentReadRoot = subagentAttachmentRootForRun(executionAgentId, executionSessionKey);
 
-  const toolSearchConfig = resolveToolSearchConfig(options?.config);
+  const toolSearchConfig = options?.toolSearchConfig
+    ? boundPreparedToolSearchConfig(options.toolSearchConfig)
+    : resolveToolSearchConfig(options?.config);
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;
   const toolSearchControlAllowlist = toolSearchControlsEnabled
@@ -436,6 +438,7 @@ export function* assembleOpenClawCodingTools(
       ? createToolSearchTools({
           ...options,
           runtimeConfig: options?.config,
+          toolSearchConfig,
           agentId,
           catalogRef: options?.toolSearchCatalogRef,
           executeTool: options?.toolSearchCatalogExecutor,
@@ -718,6 +721,7 @@ export function* assembleOpenClawCodingTools(
   };
   const finalizedTools = finalizeAgentTools({
     ...options,
+    abortSignal: options?.deferToolAbortWrapping ? undefined : options?.abortSignal,
     // Route omission is presentation, not a durable child or scheduled deny.
     tools:
       messageToolAvailable || options?.retainUnavailableMessageTool

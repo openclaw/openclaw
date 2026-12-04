@@ -4,12 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import {
   getPluginStateCapacity,
   resetPluginStateStoreForTests,
 } from "../../plugin-state/plugin-state-store.js";
 import * as pluginStateWorker from "../../plugin-state/plugin-state-worker-client.js";
-import { buildSafeExternalPrompt } from "../../security/external-content.js";
 import { buildChannelJoinIntroPrompt } from "./join-intro-prompt.js";
 import { reportChannelRoomJoin } from "./report-channel-room-join.js";
 
@@ -148,9 +148,14 @@ describe("reportChannelRoomJoin", () => {
     });
     await expectJoin(params);
     const input = runCronIsolatedAgentTurn.mock.calls[0]?.[0];
-    const safePrompt = buildSafeExternalPrompt({
-      content: input.message,
-      source: input.job.payload.externalContentSource,
+    const { commandBody: safePrompt } = buildCronCommandBody({
+      job: input.job,
+      cfg: {},
+      message: input.message,
+      baseSessionKey: input.sessionKey,
+      hookExternalContentSource: input.job.payload.externalContentSource,
+      formattedTime: "2026-12-03T00:00:00Z",
+      timeLine: "Current time: 2026-12-03T00:00:00Z",
     });
     const startMarker = safePrompt.match(/<<<EXTERNAL_UNTRUSTED_CONTENT id="([^"]+)">>>/);
     assert(startMarker, "Expected the room snapshot to have an untrusted-content boundary");

@@ -277,7 +277,16 @@ export default defineSingleProviderPluginEntry({
     wrapStreamFn: wrapQwenProviderStream,
     wrapSimpleCompletionStreamFn: wrapQwenProviderStream,
     classifyFailoverReason: classifyQwenFailoverReason,
-    resolveThinkingProfile: ({ modelId }) => resolveQwenThinkingProfile(modelId),
+    resolveThinkingProfile: (ctx) => {
+      const profile = resolveQwenThinkingProfile(ctx.modelId);
+      const requestedDefaultLevel =
+        normalizeLowercaseStringOrEmpty(ctx.modelId) === "qwen3.8-flash"
+          ? ctx.modelProfileDefaultThinkingLevel
+          : undefined;
+      return profile && requestedDefaultLevel !== undefined
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
+    },
     normalizeConfig: ({ providerConfig }) => {
       if (!isQwenCodingPlanBaseUrl(providerConfig.baseUrl)) {
         return undefined;

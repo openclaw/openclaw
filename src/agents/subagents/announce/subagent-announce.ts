@@ -3,6 +3,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { defaultRuntime } from "../../../runtime.js";
+import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
   type SessionControllerInput,
@@ -360,6 +361,9 @@ async function runSubagentAnnounceFlowBound(
     // Descendant findings are wake input; only this child's own answer travels onward.
     const childResultText = reply;
     const findings = childResultText || "(no output)";
+    if (ownResult?.turnTainted && childResultText === ownResult.text && params.controllerInput) {
+      markNetworkChildResult(params.controllerInput);
+    }
 
     let requesterIsSubagent = requesterIsInternalSession();
     if (requesterIsSubagent) {

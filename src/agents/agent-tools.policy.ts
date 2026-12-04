@@ -272,7 +272,7 @@ function profileAllowsGatewayManagementActions(profile?: string, alsoAllow?: str
   return allow.length > 0 && createToolPolicyMatcher({ allow })("gateway");
 }
 
-/** Detect removed implicit grants for migration warnings only (#47487). */
+/** Detect removed implicit grants for migration warnings only. */
 function detectImplicitProfileGrants(params: {
   globalTools?: OpenClawConfig["tools"];
   agentTools?: AgentToolsConfig;

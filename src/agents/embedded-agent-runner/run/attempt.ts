@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createSideEffectBudgetState } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import {
   assertContextEngineHostSupport,
@@ -64,11 +65,11 @@ import {
 import { logEmbeddedRunStageSummary } from "./attempt-stage-timing.js";
 import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prepare.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
-import { createSideEffectBudgetState } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
 import { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle-prepare.js";
 import { resolveFinalMessageRawText } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { prepareMemoryFlushPrefix } from "./memory-flush-prefix.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
 import type {
   EmbeddedAttemptExecutionState,
@@ -278,15 +279,18 @@ async function runEmbeddedAttemptOwned(
       }
       return toolSearchCatalogExecutor(toolParams);
     };
+    const flush =
+      params.trigger === "memory" && !isRawModelRun
+        ? prepareMemoryFlushPrefix(params, sessionAgentId)
+        : undefined;
     // The run owns the completed-effect budget map: one instance shared by the
     // Agent session and catalog dispatch (#204076). Created at the attempt's
     // assembly point so direct and dispatched calls spend one shared budget.
-    const sideEffectBudgetState =
-      params.sideEffectBudgetState ?? createSideEffectBudgetState();
+    const sideEffectBudgetState = params.sideEffectBudgetState ?? createSideEffectBudgetState();
     const preparedToolBase = await prepare("attempt.tool-base", () =>
       prepareEmbeddedAttemptToolBase({
         agentDir,
-        attempt: params,
+        attempt: flush ? { ...params, ...flush } : params,
         setup,
         markCoreToolStage: (name) => corePluginToolStages.mark(name),
         onYield: (message, acknowledgment, messageWaitRegistered, options) => {
@@ -321,10 +325,20 @@ async function runEmbeddedAttemptOwned(
     const {
       codeModeControlsEnabledForRun,
       toolSearchControlsEnabledForRun,
+      toolSearchConfig,
       toolSearchRuntimeConfig,
       toolsEnabled,
       toolsRaw,
     } = preparedToolBase;
+    // A direct-only (or Code Mode) pin must list every surviving flush tool. Check
+    // the built tools: a write-only policy need not have a pinned read declaration.
+    if (
+      flush &&
+      (toolSearchControlsEnabledForRun ||
+        toolsRaw.every((tool) => flush.memoryFlushPin.tools.some((pin) => pin.name === tool.name)))
+    ) {
+      params = { ...params, ...flush };
+    }
     releasePreparedTools = preparedToolBase.releaseTools;
     prepStages.mark("core-plugin-tools");
     emitCorePluginToolStageSummary("core-plugin-tools", corePluginToolStages.snapshot());
@@ -411,6 +425,7 @@ async function runEmbeddedAttemptOwned(
           toolSearchDirectoryEnabled:
             toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
+          toolSearchConfig,
           toolSearchRuntimeConfig,
         }),
       );

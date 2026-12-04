@@ -34,6 +34,7 @@ import { TranscriptsStore } from "../transcripts/store.js";
 import { createChannelManager } from "./server-channels.js";
 import { startGatewayDiscovery } from "./server-discovery-runtime.js";
 import {
+  registerPluginReloadHealthTests,
   verifyIndependentPostCommitActivation,
   verifyLifecycleHookSettlement,
   verifyIndependentRollbackRestoration,
@@ -335,6 +336,8 @@ it.each([
 ] as const)("finishes independent post-commit activation after a %s failure", (boundary) =>
   verifyIndependentPostCommitActivation(createRecoveryFixture, boundary),
 );
+
+registerPluginReloadHealthTests(createRecoveryFixture);
 
 it.each(["start", "stop"] as const)(
   "joins lifecycle %s hook completion before dependent work",

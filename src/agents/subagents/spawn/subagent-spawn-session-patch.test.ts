@@ -22,7 +22,11 @@ import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope-config.js";
+import * as cliBackends from "../../cli-backends.js";
+import { readLiveCliForkRequester } from "../../cli-fork-requester.js";
+import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { createParticipationTestAuthority } from "../../participation-ceiling.test-support.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { prepareSubagentSessionContext } from "./subagent-spawn-context.js";
 import { createInitialSubagentSession } from "./subagent-spawn-session-patch.js";
 import * as spawnRuntime from "./subagent-spawn.runtime.js";
@@ -182,6 +186,13 @@ it.each(["creation", "fork"] as const)(
         });
       const original = openDatabase("original");
       const successor = openDatabase("successor");
+      // mock-isolation: This physical-store fixture supplies the native backend's fork capability.
+      using _ =
+        operation === "fork"
+          ? vi
+              .spyOn(cliBackends, "cliBackendSupportsSessionFork")
+              .mockImplementation((provider) => provider === "claude-cli")
+          : undefined;
       for (const [database, source] of [
         [original, "original"],
         [successor, "successor"],
@@ -190,6 +201,9 @@ it.each(["creation", "fork"] as const)(
         writeSessionEntry(database, sessionKey, {
           sessionId,
           updatedAt: 1,
+          cliSessionBindings: {
+            "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "reply" },
+          },
         });
         if (operation === "fork") {
           for (const message of [
@@ -202,7 +216,7 @@ it.each(["creation", "fork"] as const)(
           ]) {
             await appendTranscriptMessage(
               { agentId, sessionKey, sessionId, storePath: database.path },
-              { message },
+              { message, eventId: message.role === "user" ? "opener" : "reply" },
             );
           }
         }
@@ -249,14 +263,23 @@ it.each(["creation", "fork"] as const)(
         const result =
           operation === "creation"
             ? await spawn({ cfg })
-            : await prepareSubagentSessionContext({
-                cfg,
-                contextMode: "fork",
-                requesterAgentId: agentId,
-                targetAgentId: agentId,
-                requesterInternalKey: sessionKey,
-                childSessionKey,
-              });
+            : await withGatewayToolCallerIdentity(
+                {
+                  agentId,
+                  sessionKey,
+                  userTurnEntryId: "opener",
+                  operationalRunInstance: createOperationalRunInstanceRef("original-run"),
+                },
+                () =>
+                  prepareSubagentSessionContext({
+                    cfg,
+                    contextMode: "fork",
+                    requesterAgentId: agentId,
+                    targetAgentId: agentId,
+                    requesterInternalKey: sessionKey,
+                    childSessionKey,
+                  }),
+              );
         const originalChild = readEntry(original.path, childSessionKey);
         expect([
           result,
@@ -271,6 +294,22 @@ it.each(["creation", "fork"] as const)(
         ]);
         if (operation === "fork") {
           expect(result).toMatchObject({ mode: "fork" });
+          const child = {
+            agentId,
+            sessionId: originalChild!.sessionId,
+            sessionKey: childSessionKey,
+          };
+          expect(
+            readLiveCliForkRequester({ ...child, storePath: original.path }, "claude-cli", "opener")
+              ?.runId,
+          ).toBe("original-run");
+          expect(
+            readLiveCliForkRequester(
+              { ...child, storePath: successor.path },
+              "claude-cli",
+              "opener",
+            ),
+          ).toBeUndefined();
           expect(
             await loadTranscriptEvents({
               agentId,

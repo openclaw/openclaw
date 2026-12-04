@@ -424,12 +424,14 @@ export function normalizePluginToolMetadata(
   return normalizeNamedMetadataRecord(value, (rawMetadata) => {
     const providerMetadata = normalizeCapabilityProviderMetadataEntry(rawMetadata);
     const profiles = normalizeTrimmedStringList(rawMetadata.profiles).filter(isPluginToolProfile);
+    const readOnlyActions = normalizeOptionalTrimmedStringList(rawMetadata.readOnlyActions);
     const metadata = {
       ...providerMetadata,
       ...(rawMetadata.optional === true ? { optional: true } : {}),
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(readOnlyActions ? { readOnlyActions } : {}),
       // Keep the enrolled numeric domain identical to the worker wire contract
       // (Integer 1..64) so a value accepted at load time cannot fail only when
       // tool placement moves to a worker (#204076 review finding).

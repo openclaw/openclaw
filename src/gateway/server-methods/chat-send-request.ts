@@ -69,6 +69,19 @@ type ChatSendRequestParams = Omit<
   systemInputProvenance?: InputProvenance;
 };
 
+export function isChatSendTextCommand(
+  request: Pick<
+    NormalizedChatSendRequest,
+    "inboundMessage" | "suppressCommandInterpretation" | "participating"
+  >,
+) {
+  return (
+    !request.suppressCommandInterpretation &&
+    !request.participating &&
+    request.inboundMessage.trim().startsWith("/")
+  );
+}
+
 export type NormalizedChatSendRequest = {
   activeSteer?: { runId: string; profileId: string };
   participating?: true;

@@ -15,6 +15,7 @@ import { SIDE_EFFECT_BUDGET_CODE } from "./tool-repeat-guard.js";
 import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
+  type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
 import {
@@ -31,7 +32,6 @@ import type {
   AgentToolCall,
   AgentToolResult,
   ToolPreExecutionErrorKind,
-  ToolResultContentSource,
 } from "./types.js";
 
 type ToolOutcomeContext = {
@@ -73,7 +73,7 @@ export type FinalizedToolCallOutcome = {
   executionStarted: boolean;
   errorKind?: ToolPreExecutionErrorKind;
   hideFromChannelProgress?: boolean;
-  resultContentSource?: ToolResultContentSource;
+  resultContentSource?: ObservedToolResultContentSource;
 };
 
 function applyToolResultUpdate(

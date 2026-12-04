@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { assertTerminalUpdateReceipt } from "../../../lib/update-receipt.mjs";
 import { readDatabase } from "./observations.mjs";
@@ -88,6 +89,23 @@ export function assertPreparedFirstHop(before, run, expectedVersion, trial) {
   );
 }
 
+export async function waitForUpdateActivation(stateDir, runId) {
+  const database = path.join(stateDir, "state/openclaw.sqlite");
+  for (const deadline = Date.now() + 12 * 60_000; Date.now() < deadline;) {
+    const receipt = readDatabase(database, (db) =>
+      db
+        .prepare("SELECT run_id AS runId, phase, status FROM update_runs WHERE run_id = ?")
+        .get(runId),
+    );
+    if (receipt && receipt.status !== "running") {
+      assertTerminalUpdateReceipt(receipt, "succeeded");
+      return;
+    }
+    await delay(250);
+  }
+  assert.fail("release update did not finish");
+}
+
 export function assertActivatedFirstHop(prepared, settled, probe, expectedVersion) {
   const serving = probe.targets.find((entry) => entry.url === "ws://127.0.0.1:18789");
   assert.equal(serving?.connect.ok, true, "prepared Gateway must answer authenticated RPC");
@@ -106,10 +124,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const trial = path.join(args[3], "git-install/releases/.trial");
     fs.copyFileSync(trial, args[4]);
     assertPreparedFirstHop(read(args[0]), read(args[1]), args[2], read(args[4]));
+  } else if (command === "wait") {
+    await waitForUpdateActivation(args[1], read(args[0]).runId);
   } else if (command === "activated") {
     assertActivatedFirstHop(read(args[0]), read(args[1]), read(args[2]), args[3]);
     write(args[4], { status: "passed", runId: read(args[0]).runId, version: args[3] });
   } else {
-    throw new Error("Expected snapshot, prepared, or activated first-hop assertion mode");
+    throw new Error("Expected snapshot, prepared, wait, or activated first-hop assertion mode");
   }
 }

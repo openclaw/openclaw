@@ -535,8 +535,7 @@ export function createHumanMentionPolicy(params: {
         const users = directory.profiles.flatMap(({ id, logins }) => {
           const candidate = recipientProfile(id, target, cfg, canInvite);
           const policy = candidate && resolveOperatorRolePolicyForProfile(candidate.profileId, cfg);
-          const ceiling =
-            policy?.sessions.others === "invited" ? policy.sessions.maxInvitedAccess : undefined;
+          const ceiling = policy?.sessions.maxInvitedAccess;
           const levels = ["read", "suggest", "send"] as const;
           return candidate
             ? [

@@ -1049,7 +1049,7 @@ describe("resolvePluginTools optional tools", () => {
 
     // No ensureStandalonePluginToolRegistryLoaded pre-call and no pinned channel registry —
     // resolvePluginTools must trigger standalone load itself when the registry is cold.
-    // This is the regression path from PR #76004 where path-based plugin tools disappeared.
+    // Without a standalone load, path-based plugin tools disappear.
     const tools = resolvePluginTools(
       createResolveToolsParams({
         context,
@@ -2255,5 +2255,3 @@ describe("resolvePluginTools optional tools", () => {
     );
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

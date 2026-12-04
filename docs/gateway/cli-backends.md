@@ -362,7 +362,14 @@ The `openclaw agent` command uses the same turn deadline unless you pass `--time
 For channels that deliver one final reply per turn, a Claude Code Stop-hook
 rejection discards the rejected reply segment, including when Claude runs a tool
 before rewriting. A `NO_REPLY` rewrite stays silent. Ordinary tool-split replies
-still preserve substantive pre-tool text.
+still preserve substantive pre-tool text. For new turns, chat history keeps the
+accepted rewrite, not the rejected draft, even after the native CLI session rotates.
+If you stop the turn before Claude rewrites the answer, the rejected draft is not
+saved as an interrupted reply. A paused answer also stays in history unless a
+Stop hook rejects it. If the hook rejects prose after a tool call, the narration
+before the call and the tool activity stay in history. A warning alone keeps the
+answer intact, even if you stop before Claude returns the final result. This does
+not remove drafts that older versions already saved in OpenClaw history.
 
 Interrupted turns can retain ordinary partial prose. If an unfinished reply contains
 standalone tool-protocol markup outside a code example, OpenClaw discards that
@@ -583,6 +590,11 @@ opaque native logins. It never accompanies a fresh recovery attempt. A Claude CL
 conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
 is present in the copied chat history and the history account boundary permits replay,
 the fork also receives stopped replies after it and their matching chat prompts.
+If a Claude child forks again during its opening turn, the next child receives the
+spawning task and eligible input its parent received beyond that same checkpoint,
+within the usual replay budget. Unrelated queued messages stay out.
+After a manual compaction, OpenClaw uses the chat position saved with Claude's
+summary checkpoint. An older summary checkpoint without a saved position does not replay stopped turns.
 It does not receive the parent's later messages or the ordinary same-session handoff.
 The resumed session already holds this conversation; supplying its newly committed
 rows does not grant permission to seed another native session with older history.

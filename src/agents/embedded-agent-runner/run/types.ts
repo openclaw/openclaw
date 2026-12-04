@@ -110,6 +110,10 @@ export type EmbeddedRunAttemptTrajectoryRecorder = {
 };
 
 export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
+  /** The detached source prefix; unlike a side question this never replays a prepared transport. */
+  memoryFlushPin?: import("../session-fork-request.js").SessionForkPin & {
+    needsDispatcher: boolean;
+  };
   /**
    * Shared completed-effect budget map for this run. Created once by the run
    * owner and threaded to both the Agent session and the Tool Search catalog

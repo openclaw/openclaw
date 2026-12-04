@@ -1,12 +1,12 @@
 import { createMemo, Errored, For, Loading, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { MiddleTruncated } from "../../components/solid/middle-truncated.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { formatDateMs } from "../../lib/format.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { PluginReadmeWell } from "../plugins/detail-shell.tsx";
-import { MiddleTruncated } from "../plugins/middle-truncated.tsx";
 import { renderPluginOfficialBadge } from "../plugins/plugin-card.tsx";
 import { MarkdownContent } from "./skill-markdown.tsx";
 import {

@@ -13,6 +13,7 @@ import {
   nodeWorkspaceTransferInvalidReason,
   readNodeWorkspaceUpload,
 } from "./node-workspace-upload-reader.js";
+import { MAX_WORKSPACE_RESULT_CHANGED_PATHS } from "./workspace-inventory-limits.js";
 import * as manifestWorker from "./workspace-manifest-worker.js";
 import {
   serializeWorkerWorkspaceManifest,
@@ -206,7 +207,7 @@ describe("workspace upload byte stream", () => {
               "workspace computation unavailable",
               outcome === "decode outage" ? "overloaded" : "unavailable",
             );
-      vi.spyOn(manifestWorker, "decodeWorkspaceManifest").mockImplementationOnce(async () => {
+      vi.spyOn(manifestWorker, "parseWorkspaceManifestPair").mockImplementationOnce(async () => {
         // The failure is already settled when the reader observes the later abort.
         if (outcome !== "decode outage") {
           queueMicrotask(() => controller.abort(reason));
@@ -218,6 +219,34 @@ describe("workspace upload byte stream", () => {
       expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
     },
   );
+
+  it("reuses the authenticated inventory for an identical upload pair", async () => {
+    const f = fixture(undefined, []);
+    const upload = await f.upload(f.headers, null);
+    expect(upload.currentManifestRef).toBe(upload.baseManifestRef);
+    expect(upload.current).toBe(upload.base);
+    expect(await fs.readdir(upload.stagingRoot)).toEqual([]);
+  });
+
+  it("rejects a directory-only delta above the upload path limit before staging", async () => {
+    const f = fixture(undefined, []);
+    const current = serializeWorkerWorkspaceManifest({
+      version: 1,
+      baseCommit: null,
+      entries: [],
+      directories: Array.from(
+        { length: MAX_WORKSPACE_RESULT_CHANGED_PATHS + 1 },
+        (_, index) => `directory-${index}`,
+      ),
+    });
+    await expect(
+      f
+        .upload([...frame(Buffer.from(f.baseRaw)), ...frame(Buffer.from(current))], null)
+        .catch(nodeWorkspaceTransferInvalidReason),
+    ).resolves.toBe("manifest");
+    expect(await fs.readdir(f.temporaryRoot)).toEqual([]);
+  });
+
   it.each(["fragmented", "short writes"])(
     "stages consecutive manifest headers and file bodies in %s chunks",
     async (chunking) => {

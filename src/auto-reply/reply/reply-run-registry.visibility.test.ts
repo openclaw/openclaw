@@ -292,7 +292,11 @@ it.each(["source", "backend"] as const)(
         operation.attachBackend({ kind: "embedded", cancel: vi.fn() });
       }
       release.resolve();
-      await expect(attempt.outcome).resolves.toMatchObject({ status: "failed" });
+      await expect(attempt.outcome).resolves.toMatchObject(
+        revoked === "source"
+          ? { status: "failed" }
+          : { status: "rejected", reason: "injection_unavailable" },
+      );
       await expect(attempt.acceptance).resolves.toBe(false);
       expect(dispatch).not.toHaveBeenCalled();
       expect(queue).not.toHaveBeenCalled();

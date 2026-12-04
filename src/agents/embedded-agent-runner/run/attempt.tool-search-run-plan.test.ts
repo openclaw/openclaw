@@ -155,6 +155,7 @@ async function plan(
             : seed,
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
+      toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun: surface.toolSearchControlsEnabled,
       toolSearchRuntimeConfig: surface.plan.toolSearchRuntimeConfig,
       nestedToolActivityState: createAttemptNestedToolActivityState(),
