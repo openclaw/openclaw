@@ -9,6 +9,8 @@ import type { PluginInstallPolicyWarningDetails } from "./install-policy-warning
 export type PluginRowMessage = {
   kind: "error" | "warning" | "info";
   text: string;
+  title?: string;
+  activationFailure?: { cause: string; generation?: number };
   link?: { href: string; text: string };
   details?: JSX.Element;
   savedInstall?: string;
@@ -90,6 +92,7 @@ export function renderPluginRowMessage(
     </div>
   ) : (
     <InlineAlert
+      title={message.title}
       tone={message.kind === "error" ? "danger" : "warning"}
       role={message.kind === "error" || message.installPolicyWarning ? "alert" : "status"}
       class={["plugins-row-message", `plugins-row-message--${message.kind}`]}

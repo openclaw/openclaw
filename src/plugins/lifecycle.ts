@@ -30,7 +30,7 @@ Plugin "${pluginId}" installation is saved. Fix the reported issue, then run \`o
 export class PluginRuntimeApplicationError extends Error {
   readonly retryAfterDrain: boolean;
   constructor(
-    message: string,
+    readonly summary: string,
     readonly details: {
       operationId: string;
       generation: number;
@@ -43,7 +43,7 @@ export class PluginRuntimeApplicationError extends Error {
     options?: ErrorOptions & { retryAfterDrain?: boolean },
   ) {
     super(
-      `${message}\nGateway generation ${details.generation}: replacement ${details.committed ? "applied" : "not applied"}.`,
+      `${summary}\nGateway generation ${details.generation}: replacement ${details.committed ? "applied" : "not applied"}.`,
       options,
     );
     this.name = "PluginRuntimeApplicationError";
@@ -175,7 +175,11 @@ export function projectPluginRuntimeFailure(
       (previous
         ? `\nAn earlier runtime change from this operation was applied in Gateway generation ${previous.generation}.`
         : ""),
-    runtime: previous ? { ...previous, committed: true } : attempt,
+    runtime: previous
+      ? { ...previous, committed: true }
+      : persisted && cause instanceof PluginRuntimeApplicationError && !cause.details.committed
+        ? { ...cause.details, failureCause: formatErrorMessage(cause.cause ?? cause.summary) }
+        : attempt,
     // This authorizes retrying runtime activation, never repeating an install that persisted.
     ...(cause instanceof PluginRuntimeApplicationError && cause.retryAfterDrain && !previous
       ? { retryActivation: true }

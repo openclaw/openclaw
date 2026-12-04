@@ -479,8 +479,7 @@ const enPluginManagement = {
     chooseAnotherModel: "Choose another model",
     cancel: "Cancel",
     installSaved: "Installation of {name} was saved. {error}",
-    installSavedNotApplied:
-      "Installation of {name} was saved, but the Gateway has not applied it. {error} Fix the reported problem, then run openclaw plugins reload {name}.",
+    installSavedNotApplied: "{name} was saved but couldn’t start",
     runtimeFailurePhase: "Runtime phase: {phase}.",
     working: "Working…",
     optionalCapability: "Optional OpenClaw capability.",

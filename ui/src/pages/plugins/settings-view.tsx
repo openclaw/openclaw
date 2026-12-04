@@ -229,6 +229,7 @@ function PluginInspectionStatus(props: DetailProps) {
 }
 
 function PluginNotices(props: DetailProps) {
+  const message = () => props.messages[pluginRowKey(props.pluginId)];
   const plugin = createMemo(() =>
     props.result?.plugins.find((entry) => entry.id === props.pluginId),
   );
@@ -236,10 +237,11 @@ function PluginNotices(props: DetailProps) {
     <>
       {props.error ? <PluginRetryError error={props.error} onRetry={props.onRefresh} /> : null}
       <PluginInspectionStatus {...props} />
-      {plugin()?.error ? (
+      {plugin()?.error &&
+      formatUiExternalText(plugin()?.error) !== message()?.activationFailure?.cause ? (
         <InlineAlert tone="danger">{formatUiExternalText(plugin()!.error!)}</InlineAlert>
       ) : null}
-      {renderPluginRowMessage(props.messages[pluginRowKey(props.pluginId)])}
+      {renderPluginRowMessage(message())}
     </>
   );
 }

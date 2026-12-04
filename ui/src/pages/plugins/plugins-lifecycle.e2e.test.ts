@@ -531,10 +531,12 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     });
     await gateway.rejectDeferred("plugins.install", {
       code: "UNAVAILABLE",
-      message: "Calendar service failed to start",
+      message:
+        "Plugin operation failed during activate: Calendar service failed to start\nGateway generation 1: replacement not applied.",
       details: {
         persistence: { operation: "install", pluginId: "calendar-plus" },
         runtime: {
+          failureCause: "Calendar service failed to start",
           operationId: "calendar-install",
           generation: 1,
           pluginIds: ["calendar-plus"],
@@ -546,10 +548,12 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     await gateway.waitForRequest("config.get", { after: configReads });
     await gateway.waitForRequest("plugins.list", { after: listReads });
     const failure = page.locator('.plugins-row-message[role="alert"]');
-    await failure.getByText(/Installation of calendar-plus was saved/).waitFor();
-    expect(await failure.textContent()).toContain("Gateway has not applied it");
-    expect(await failure.textContent()).toContain("Calendar service failed to start");
-    expect(await failure.textContent()).toContain("Runtime phase: activate.");
+    await failure
+      .getByText("Calendar Plus was saved but couldn’t start", { exact: true })
+      .waitFor();
+    await failure.getByText("Calendar service failed to start", { exact: true }).waitFor();
+    expect(await page.getByRole("alert").count()).toBe(1);
+    expect(await failure.textContent()).not.toMatch(/activate|generation|openclaw plugins/i);
     expect(await page.getByRole("button", { name: "Install", exact: true }).count()).toBe(0);
     await captureScreenshot(page, "saved-install-runtime-failure.png");
     await gateway.deferNext("plugins.setEnabled");
@@ -560,6 +564,9 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       message: "Calendar enable failed",
     });
     await failure.getByText("Calendar enable failed", { exact: true }).waitFor();
+    expect(await page.getByRole("alert").count()).toBe(2);
+    await page.getByText("Calendar service failed to start", { exact: true }).waitFor();
+    expect(await page.getByText("Calendar Plus was saved but couldn’t start").count()).toBe(0);
     await gateway.deferNext("plugins.uninstall");
     await page.getByRole("button", { name: "Uninstall Calendar Plus", exact: true }).click();
     await page

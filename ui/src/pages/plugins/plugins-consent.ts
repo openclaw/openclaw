@@ -441,21 +441,40 @@ export function createPluginsConsent(host: {
           const pluginId = savedInstall;
           const key = pluginRowKey(pluginId);
           const runtime = asOptionalRecord(details?.runtime);
+          const catalog = host.getCatalogDetail?.()?.plugin;
+          const name =
+            host.getResult()?.plugins.find((entry) => entry.id === pluginId)?.name ??
+            (catalog && installIdentity === `install:${catalog.id}`
+              ? catalog.catalog.name
+              : undefined);
+          const cause =
+            typeof runtime?.failureCause === "string"
+              ? formatUiExternalText(runtime.failureCause)
+              : failure.detail;
           const message: PluginRowMessage = {
             kind: "error",
             savedInstall: pluginId,
-            text: pluginRuntimeFailureText(
-              details,
-              t(
-                runtime?.committed === false
-                  ? "pluginsPage.installSavedNotApplied"
-                  : "pluginsPage.installSaved",
-                {
-                  name: pluginId,
-                  error: formatUiError(error),
-                },
-              ),
-            ),
+            ...(runtime?.committed === false
+              ? {
+                  title: name
+                    ? t("pluginsPage.installSavedNotApplied", { name })
+                    : t("pluginsPage.installProgress.saved.title"),
+                  activationFailure: {
+                    cause,
+                    generation:
+                      typeof runtime.generation === "number" ? runtime.generation : undefined,
+                  },
+                  text: cause,
+                }
+              : {
+                  text: pluginRuntimeFailureText(
+                    details,
+                    t("pluginsPage.installSaved", {
+                      name: name ?? pluginId,
+                      error: failure.detail,
+                    }),
+                  ),
+                }),
           };
           // Persistence is independent of runtime publication. Do not offer an install retry
           // while the authoritative reads catch up or fail after this saved outcome.
@@ -618,7 +637,12 @@ export function createPluginsConsent(host: {
         if (!id) {
           continue;
         }
-        const installed = result?.plugins.some((plugin) => plugin.id === id && plugin.installed);
+        const installed = result?.plugins.find((plugin) => plugin.id === id && plugin.installed);
+        const recovered =
+          installed?.runtime?.state === "active" &&
+          message.activationFailure?.generation !== undefined &&
+          result?.generation !== undefined &&
+          result.generation > message.activationFailure.generation;
         // Inventory takes ownership of a saved install and its later removal. Retire only
         // finished attempts; an active install still owns progress until its final response.
         if (
@@ -630,6 +654,7 @@ export function createPluginsConsent(host: {
           // across inventory publication, but never across the plugin's known removal.
           if (
             installed &&
+            !recovered &&
             (progress?.retry?.kind === "reload" || progress?.operation === "reload")
           ) {
             continue;
@@ -639,6 +664,7 @@ export function createPluginsConsent(host: {
           }
           if (
             !installed ||
+            recovered ||
             (message.kind !== "warning" && (key !== pluginRowKey(id) || message.kind === "info"))
           ) {
             delete messages[key];

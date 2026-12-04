@@ -215,6 +215,34 @@ it.each(["transport", "saved"] as const)(
   },
 );
 
+it("retires the saved activation failure when a later generation is running", async () => {
+  let generation = 3;
+  const harness = createConsentHarness(async (method) => {
+    if (method === "plugins.install") {
+      throw serverFailure(
+        {
+          persistence: { operation: "install", pluginId: available.id },
+          runtime: {
+            committed: false,
+            generation,
+            failureCause: "Calendar service failed to start",
+          },
+        },
+        "Diagnostic context",
+      );
+    }
+    return { ...createResult({ ...installed, runtime: { state: "active" } }), generation };
+  });
+  await harness.consent.install(installRequest, rowKey);
+  expect(harness.message(rowKey)?.text).toBe("Calendar service failed to start");
+  generation++;
+  await harness.refresh();
+  expect(harness.message(rowKey)).toBeUndefined();
+  expect(
+    harness.request.mock.calls.filter(([method]) => method === "plugins.install"),
+  ).toHaveLength(1);
+});
+
 it("blocks repeat install when saved-state reads fail, then reconciles aliases", async () => {
   let inventoryFails = true;
   const otherInstall = deferred<never>();

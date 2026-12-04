@@ -509,9 +509,10 @@ export function createPluginsPage(options: {
       !result.plugins.some((plugin) => plugin.id === state.detail?.pluginId && plugin.installed)
     ) {
       // A late removal failure must survive the disappearance of its row.
-      setState({
-        pageNotice: state.messages[pluginRowKey(state.detail.pluginId)] ?? state.pageNotice,
-      });
+      const notice = state.messages[pluginRowKey(state.detail.pluginId)];
+      if (notice && !notice.activationFailure) {
+        setState({ pageNotice: notice });
+      }
     }
     // Route changes reuse artwork; a new Gateway plugin generation retires it.
     if (state.result?.generation === result?.generation) {

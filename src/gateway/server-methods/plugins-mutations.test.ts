@@ -419,6 +419,9 @@ describe("plugin management Gateway mutation handlers", () => {
           },
         });
         if (stage === "persisted") {
+          expect(result.error?.details).toMatchObject({
+            runtime: { failureCause: "plugin startup failure" },
+          });
           expect(result.error).toHaveProperty(
             "message",
             expect.stringContaining("plugin startup failure"),
