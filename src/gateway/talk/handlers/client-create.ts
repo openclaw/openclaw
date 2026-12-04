@@ -40,7 +40,6 @@ import {
   type InternalRealtimeVoiceBrowserSessionCreateRequest,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
-import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayRequestHandler } from "../../server-methods/types.js";
@@ -227,16 +226,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         context,
         hasCurrentClientAuthority,
       });
-      // The realtime model runs on the Gateway's provider credential under the caller's role.
-      if (runAuthority.operatorAuthority?.modelPolicy) {
-        const model =
-          normalizeOptionalString(resolution.providerConfig.model) ??
-          resolution.provider.defaultModel;
-        admitOperatorTurnModel(
-          runAuthority.operatorAuthority,
-          model ? { provider: resolution.provider.id, model } : undefined,
-        );
-      }
+      runAuthority.admitProviderModel(resolution, requested);
       assertTargetCurrent();
       let voiceSessionSource: ClientVoiceSessionSource | undefined;
       let voiceCreation: Promise<string> | undefined;
