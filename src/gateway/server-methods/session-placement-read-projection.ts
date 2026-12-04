@@ -54,6 +54,7 @@ export function readSessionRowFacts(params: {
     entry,
     preparedRuntimeOwnership,
     placementFactsReader,
+    physicalPaths,
     activitySummaryEnabled,
     context: sourceContext,
   } = params;
@@ -67,7 +68,7 @@ export function readSessionRowFacts(params: {
       return undefined;
     }
     const target = captureRuntimeSessionTarget(
-      { storePath: storeTarget.storePath, physicalPaths: params.physicalPaths },
+      { storePath: storeTarget.storePath, physicalPaths },
       { sessionKey: key, agentId },
     );
     const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, target);
@@ -161,7 +162,7 @@ export function readSessionRowFacts(params: {
         key === next.target.key &&
         agentId === next.target.agentId &&
         storeTarget.storePath === next.target.storeTarget.storePath &&
-        params.physicalPaths === next.physicalPaths &&
+        physicalPaths === next.physicalPaths &&
         sourceContext === next.context &&
         placementFactsReader === next.placementFactsReader &&
         activitySummaryEnabled === next.activitySummaryEnabled &&
