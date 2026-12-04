@@ -800,6 +800,10 @@ an ONNX model download.
   not selected as the default. Retry after reviewing its tool support or choose
   another model.
 - Platforms without a verified managed build should use an existing server.
+- Memory flush or compaction times out after 180 seconds near a full context:
+  prompt processing on local hardware can take longer than one compaction
+  window. Raise `agents.defaults.compaction.timeoutSeconds`; see
+  [Local models troubleshooting](/gateway/local-models#troubleshooting).
 - Managed embedding server keeps exiting or is OOM-killed: serve embeddings
   from an external [llmman](/providers/llmman#advanced-configuration) daemon
   instead. It relaunches a dead backend on the next request, and the Gateway
