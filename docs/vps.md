@@ -32,6 +32,8 @@ tuning that applies everywhere.
   <Card title="Upstash Box" href="/install/upstash">SSH-managed sandbox box</Card>
 </CardGroup>
 
+[Deploy on Weeny.Cloud](https://weeny.cloud/deploy/openclaw) for a VM with private HTTPS. The [Weeny.Cloud setup guide](https://weeny.cloud/recipes/openclaw#open-your-installation) explains how to connect to the gateway and approve your browser.
+
 **AWS (EC2 / Lightsail / free tier)** also works well.
 A community video walkthrough is available at
 [x.com/techfrenAJ/status/2014934471095812547](https://x.com/techfrenAJ/status/2014934471095812547)
