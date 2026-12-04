@@ -34,7 +34,6 @@ vi.mock("../../agents/runtime-capabilities.js", async (importOriginal) => ({
 
 // mock-isolation: Keep shell discovery independent of the host running the prompt fixture.
 vi.mock("../../agents/shell-utils.js", () => ({
-  detectRuntimeShell: vi.fn(() => "zsh"),
   resolveRuntimeShell: vi.fn(async () => "zsh"),
 }));
 
