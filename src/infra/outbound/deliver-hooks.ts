@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
 import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
@@ -44,7 +45,7 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
 ): ReplyDispatchBeforeDeliver {
   const finalized = finalizeInboundContext(ctx);
   const hookCtx = deriveInboundMessageHookContext(finalized);
-  return markReplyDispatchBeforeDeliverDeadlineOwned(async (payload, info) => {
+  const beforeDeliver: ReplyDispatchBeforeDeliver = async (payload, info) => {
     const group = getGroupThreadDispatchContext();
     const deliveryContext = group?.ctx ?? finalized;
     const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
@@ -67,7 +68,10 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
       return null;
     }
     return hookedPayload;
-  });
+  };
+  // Runtime callbacks can emit blocks from a different AsyncLocalStorage scope.
+  // Delivery belongs to the inbound scope that installed this stage.
+  return markReplyDispatchBeforeDeliverDeadlineOwned(AsyncLocalStorage.bind(beforeDeliver));
 }
 
 /** Legacy dispatcher-owned `message_sending` stage retained for low-level SDK compatibility. */
