@@ -801,6 +801,25 @@ For native Codex V1 agents, a completed `wait` result also records delivery to
 the foreground parent. OpenClaw does not start another continuation for that
 same child result after the parent replies.
 
+## Choosing subagent tools
+
+Both subagent surfaces are available by default. Choose the tools your agents need:
+
+- **Codex-only:** deny `sessions_spawn` and `subagents` in the OpenClaw tool policy.
+  Codex's native `spawn_agent` stays available.
+- **OpenClaw-only:** set `features.multi_agent=false` in your Codex config
+  (`[features]` with `multi_agent = false` in `config.toml`). Keep `sessions_spawn`
+  and `subagents` available in the OpenClaw tool policy.
+- **Both (default):** keep both surfaces enabled. OpenClaw's `sessions_spawn` is
+  needed to delegate to other providers, OpenClaw agents, or Agent Client Protocol
+  (ACP) harnesses. Native Codex children cannot run OpenClaw tools.
+
+Denying a session or conversation tool does not disable native delegation.
+If you used `tools.deny: ["sessions_spawn"]` to block all delegation, also set
+`features.multi_agent=false` in your Codex config.
+Hidden OpenClaw children at their configured depth cap still lose native
+delegation, regardless of these tool denies.
+
 ## Requirements
 
 - The official `@openclaw/codex` plugin installed. Include `codex` in

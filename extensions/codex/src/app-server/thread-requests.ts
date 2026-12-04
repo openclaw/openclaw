@@ -3,7 +3,6 @@ import { isHostScopedAgentToolActive } from "openclaw/plugin-sdk/agent-harness-r
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
-import { deniesCodexNativeDelegation } from "../../native-tool-policy.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
   buildCodexDefaultCollaborationPolicy,
@@ -418,6 +417,7 @@ function resolveDirectOnlyToolNamespaces(
 export function isCodexNativeDelegationDisabledForRun(
   params: CodexThreadConfigurationContext,
   hostSystemAgentActive = isHostScopedAgentToolActive("openclaw"),
+  nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"],
 ): boolean {
   // Disabling only multi_agent still permits Codex's model-selected or explicit V2 tools.
   return (
@@ -426,7 +426,7 @@ export function isCodexNativeDelegationDisabledForRun(
     params.delegationCapability === "host_only" ||
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
-    deniesCodexNativeDelegation(params.pluginHarnessToolPolicySafeDeniedTools) ||
+    nativeExecutionPolicy?.subagentControlScope === "none" ||
     isMessageOnlyCodexSourceReply(params) ||
     (hostSystemAgentActive && isSystemAgentOnlyCodexDynamicToolAllowlist(params.toolsAllow))
   );
@@ -437,6 +437,7 @@ export function buildCodexRuntimeThreadConfigForRun(
   config: JsonObject | undefined,
   options: {
     nativeCodeModeEnabled?: boolean;
+    nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"];
     nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
     nativeCodeModeOnlyEnabled?: boolean;
     directOnlyToolNamespaces?: readonly string[];
@@ -494,7 +495,11 @@ export function buildCodexRuntimeThreadConfigForRun(
       options.askUserAvailable && !hasNativeQuestionOptIn(baseConfig, options.nativeConfig)
         ? { "tools.experimental_request_user_input.enabled": false }
         : undefined,
-      isCodexNativeDelegationDisabledForRun(params, options.hostSystemAgentActive)
+      isCodexNativeDelegationDisabledForRun(
+        params,
+        options.hostSystemAgentActive,
+        options.nativeExecutionPolicy,
+      )
         ? CODEX_DELEGATION_DISABLED_THREAD_CONFIG
         : undefined,
       isCodexResponsesOAuthRun(params)
