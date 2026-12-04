@@ -169,7 +169,7 @@ type UsageCostPreparedRollup = {
   partitions?: import("./session-cost-usage-partitions.js").UsageCostPartition[];
   removedDates?: string[];
   replacePartitions?: boolean;
-  usage?: { pricingFingerprint: string; untimestamped: SessionUsageRows };
+  usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
 };
 
 type UsageCostPruneRow = {
