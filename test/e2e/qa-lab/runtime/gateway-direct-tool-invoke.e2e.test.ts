@@ -1,5 +1,9 @@
 import { afterEach, expect, it } from "vitest";
-import { createConfigIO, resetConfigRuntimeState } from "../../../../src/config/config.js";
+import {
+  createConfigIO,
+  resetConfigRuntimeState,
+  type GatewayAuthConfig,
+} from "../../../../src/config/config.js";
 import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "../../../../src/gateway/operator-scopes.js";
 import {
   connectGatewayClient,
@@ -328,6 +332,59 @@ it(
         await disconnect();
       }
       await gateway.close({ reason: "Gateway tool scope QA proof complete" });
+    }
+  },
+);
+
+it(
+  "keeps a tool's own Gateway calls within a role-scoped HTTP caller's scopes",
+  { timeout: 60_000 },
+  async () => {
+    const port = await getGatewayTestPort();
+    const auth: GatewayAuthConfig = {
+      mode: "trusted-proxy",
+      trustedProxy: {
+        userHeader: "x-forwarded-user",
+        requiredHeaders: ["x-forwarded-proto"],
+        allowLoopback: true,
+      },
+    };
+    writeJsonFile(createConfigIO().configPath, {
+      gateway: {
+        mode: "local",
+        port,
+        auth,
+        trustedProxies: ["127.0.0.1"],
+        roles: {
+          default: "writer",
+          definitions: {
+            writer: { agents: "*", scopes: [WRITE_SCOPE], sessions: { others: "write" } },
+          },
+        },
+      },
+    });
+    resetConfigRuntimeState();
+    testState.gatewayAuth = auth;
+    testState.agentsConfig = { entries: { main: { tools: { allow: ["secrets"] } } } };
+    const gateway = await startTestGatewayServer(port, { host: "127.0.0.1", auth });
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/tools/invoke`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "198.51.100.42",
+          "x-forwarded-proto": "https",
+          "x-forwarded-user": "writer@example.test",
+        },
+        body: JSON.stringify({ tool: "secrets", args: { action: "list" } }),
+      });
+      const body = (await response.json()) as JsonRecord;
+      expect(body, JSON.stringify(body)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("missing scope: operator.admin") },
+      });
+    } finally {
+      await gateway.close({ reason: "Gateway role-scoped tool QA proof complete" });
     }
   },
 );
