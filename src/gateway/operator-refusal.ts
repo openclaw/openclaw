@@ -25,6 +25,11 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
+  "channel-unverified": {
+    why: "This channel cannot confirm who you are.",
+    nextStep:
+      "Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
+  },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:

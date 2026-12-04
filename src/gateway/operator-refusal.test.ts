@@ -12,6 +12,8 @@ const SENTENCES = {
     "I did not start this request. Your access to this Gateway cannot be checked right now. Try again in a moment.",
   "role-denies":
     "I did not start this request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
+  "channel-unverified":
+    "I did not change Codex permissions. This channel cannot confirm who you are. Use Control UI, Discord or Telegram for this. If you are not the Gateway owner, ask an admin to link your channel account to your Gateway profile first.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-owner-catalog-unavailable":
@@ -26,4 +28,10 @@ it.each([
   "automation-owner-removed",
 ] as const)("explains automation owner refusal (%s)", (cause) => {
   expect(operatorRefusalText(cause)).toBe(SENTENCES[cause]);
+});
+
+it("explains why an unverified channel cannot change Codex permissions", () => {
+  expect(operatorRefusalText("channel-unverified", "change Codex permissions")).toBe(
+    SENTENCES["channel-unverified"],
+  );
 });
