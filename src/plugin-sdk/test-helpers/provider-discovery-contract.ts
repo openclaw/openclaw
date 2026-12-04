@@ -133,6 +133,9 @@ async function expectSelfHostedCatalog(
   expect(discoverLocalModelsMock).toHaveBeenCalledWith({
     apiKey: provider.id === "vllm" ? "env-vllm-key" : "env-sglang-key",
     baseUrl,
+    configuredProvider: config.models?.providers?.[provider.id]
+      ? { config, id: provider.id }
+      : undefined,
     label: provider.id === "vllm" ? "vLLM" : "SGLang",
     discoverRuntimeContext: false,
   });
