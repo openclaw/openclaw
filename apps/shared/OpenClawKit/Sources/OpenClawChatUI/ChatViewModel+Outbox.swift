@@ -581,6 +581,7 @@ extension OpenClawChatViewModel {
         draftComposerKey: String,
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         session: SessionSnapshot) async -> Bool
     {
         guard let outbox else { return false }
@@ -633,6 +634,7 @@ extension OpenClawChatViewModel {
             },
             thinking: thinking,
             queueMode: queueMode,
+            replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
             createdAt: Date().timeIntervalSince1970,
             status: .queued,
@@ -690,9 +692,10 @@ extension OpenClawChatViewModel {
     /// changes remain queued; ambiguous results fail closed until canonical
     /// history or explicit retry resolves them.
     /// Returns false when the queue refuses (caller keeps the failure path).
-    func preserveFailedLiveSend(
+    func preserveFailedLiveSend( // swiftlint:disable:this function_parameter_count
         runId: String,
         text: String,
+        replyToId: String?,
         thinking: String,
         messageID: UUID,
         session: SessionSnapshot,
@@ -713,6 +716,7 @@ extension OpenClawChatViewModel {
             agentID: agentID,
             text: text,
             thinking: thinking,
+            replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
             createdAt: Date().timeIntervalSince1970,
             status: deliveryIsAmbiguous ? .failed : .queued,
@@ -1227,13 +1231,15 @@ extension OpenClawChatViewModel {
         }
         self.setOutboxState(.sending, forCommandID: command.id)
         do {
+            var target = OpenClawChatSendTarget(
+                agentID: command.agentID,
+                expectedSessionRoutingContract: command.routingContract,
+                expectedSessionSettings: command.expectedSessionSettings,
+                queueMode: command.queueMode)
+            target.replyToId = command.replyToId
             let response = try await routeLease.sendMessage(
                 sessionKey: command.deliverySessionKey,
-                target: OpenClawChatSendTarget(
-                    agentID: command.agentID,
-                    expectedSessionRoutingContract: command.routingContract,
-                    expectedSessionSettings: command.expectedSessionSettings,
-                    queueMode: command.queueMode),
+                target: target,
                 message: command.text,
                 // Preserve the queued level when supported, but never send an
                 // explicit unsupported level after the gate changes.
