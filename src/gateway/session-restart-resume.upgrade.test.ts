@@ -8,6 +8,7 @@ import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { stateV22Schema } from "../state/openclaw-historical-imports.test-support.js";
@@ -17,21 +18,30 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
 import { upgradeStateDirectory } from "../state/state-upgrade.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { VERSION } from "../version.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
 
 it.for([
-  { source: "message", writer: "released", recovered: true },
-  { source: "interrupted", writer: "released", recovered: true },
-  { source: "shared-message", writer: "released", recovered: true },
-  { source: "message", writer: "current", recovered: false },
-  { source: "message", writer: "versionless", recovered: false },
-  { source: "message", writer: "current-agent", recovered: false },
+  { source: "message", writer: "released", requester: "none", recovered: true },
+  { source: "interrupted", writer: "released", requester: "none", recovered: true },
+  { source: "shared-message", writer: "released", requester: "none", recovered: true },
+  { source: "message", writer: "current", requester: "none", recovered: false },
+  { source: "message", writer: "versionless", requester: "none", recovered: false },
+  { source: "message", writer: "current-agent", requester: "none", recovered: false },
+  { source: "interrupted", writer: "released", requester: "current", recovered: true },
+  { source: "interrupted", writer: "released", requester: "revoked", recovered: false },
+  { source: "interrupted", writer: "released", requester: "required-no-source", recovered: false },
+  { source: "interrupted", writer: "released", requester: "wrong-run", recovered: false },
+  { source: "interrupted", writer: "released", requester: "invalid", recovered: false },
+  { source: "interrupted", writer: "released", requester: "conflicting-cohort", recovered: false },
+  { source: "interrupted", writer: "released", requester: "conflicting-root", recovered: false },
+  { source: "interrupted", writer: "current", requester: "current", recovered: false },
 ] as const)(
   "preserves only qualified released requester yields: %j",
-  ({ source, writer, recovered }) =>
+  ({ source, writer, requester, recovered }) =>
     withOpenClawTestState(
       {
         scenario: "minimal",
@@ -43,8 +53,30 @@ it.for([
           source === "shared-message" ? state.statePath("shared.sqlite") : undefined;
         const agentId = storePath ? "other" : "main";
         const waiting = source !== "interrupted";
-        const cfg = {
-          gateway: { mode: "local" as const },
+        const hasRecordedRequester = requester !== "none" && requester !== "required-no-source";
+        const cfg: OpenClawConfig = {
+          gateway: {
+            mode: "local" as const,
+            ...(hasRecordedRequester
+              ? {
+                  roles: {
+                    default: "writer",
+                    definitions: {
+                      writer: {
+                        scopes: ["operator.read", "operator.write"],
+                        agents: "*" as const,
+                        sessions: { others: "write" as const },
+                      },
+                      reader: {
+                        scopes: ["operator.read"],
+                        agents: "*" as const,
+                        sessions: { others: "view" as const },
+                      },
+                    },
+                  },
+                }
+              : {}),
+          },
           plugins: { enabled: false },
           agents: { entries: { main: {}, ...(storePath ? { other: {} } : {}) } },
           ...(storePath ? { session: { store: storePath } } : {}),
@@ -58,6 +90,37 @@ it.for([
         const target = { agentId, sessionKey: `agent:${agentId}:dashboard:stable-root`, storePath };
         const runId = "stable-root-run";
         const childRunId = "stable-child-run";
+        const childRunIds =
+          requester === "conflicting-cohort"
+            ? [childRunId, "stable-other-child-run"]
+            : [childRunId];
+        const recordedRequester = !hasRecordedRequester
+          ? undefined
+          : {
+              version: requester === "invalid" ? 2 : 1,
+              agentId,
+              sessionKey: target.sessionKey,
+              sessionId: "stable-root",
+              lifecycleRevision: "stable-revision",
+              sourceRunId: requester === "wrong-run" ? "another-root-run" : runId,
+              snapshot: {
+                profileId: "released-requester",
+                scopes: ["operator.read", "operator.write"],
+                assignedRole: "writer",
+                githubLogin: null,
+                grant: null,
+                aliasBindingIds: [],
+                controlUiAdmin: false,
+                localOperator: false,
+                sourceIngress: "internal",
+                authPolicy: {
+                  generation: "",
+                  grantGeneration: "{}",
+                  role: "operator",
+                  authMethod: "token",
+                },
+              },
+            };
         const session = {
           sessionId: "stable-root",
           lifecycleRevision: "stable-revision",
@@ -67,6 +130,15 @@ it.for([
           endedAt: 120,
           updatedAt: 120,
           abortedLastRun: false,
+          ...(recordedRequester
+            ? {
+                createdActor: { type: "human", source: "profile", id: "released-requester" },
+                restartRecoveryOperatorSource:
+                  requester === "conflicting-root"
+                    ? { ...recordedRequester, sourceRunId: "another-root-run" }
+                    : recordedRequester,
+              }
+            : {}),
         };
         // Literal stable writer shapes, not current fixture factories or serialization.
         // v2026.11.2 (b556fdf457b0) has neither resumeAfterRestart nor requesterRunId.
@@ -114,70 +186,110 @@ it.for([
               "INSERT INTO agent_databases (agent_id, path, schema_version, last_seen_at, size_bytes) VALUES ('main', ?, ?, 1, 0)",
             )
             .run(agentPath, agentVersion);
-          const record = {
-            run_id: childRunId,
-            child_session_key: "agent:main:dashboard:stable-child",
-            requester_session_key: target.sessionKey,
-            controller_session_key: null,
-            requester_store_path: storePath ?? null,
-            controller_store_path: null,
-            created_at: 105,
-            payload_json: JSON.stringify({
-              parentCompletion: {
-                runId: childRunId,
-                childSessionKey: "agent:main:dashboard:stable-child",
-                childAgentId: "main",
-                childSessionIdentity: { sessionId: "stable-child" },
-                requesterSessionKey: target.sessionKey,
-                requesterAgentId: agentId,
-                requesterDisplayKey: "stable-root",
-                completionRequesterSessionId: session.sessionId,
-                completionRequesterLifecycleRevision: session.lifecycleRevision,
-                completionTarget: "parent",
-                task: "Preserve the synthetic stable task",
-                cleanup: "keep",
-                createdAt: 105,
-                expectsCompletionMessage: true,
-                execution: waiting
-                  ? { status: "terminal", startedAt: 105, endedAt: 115 }
-                  : {
-                      status: "interrupted",
-                      startedAt: 105,
-                      interruptedAt: 130,
-                      interruptionReason: "gateway-restart",
-                    },
-                pauseReason: waiting ? "sessions_yield" : undefined,
-                waitForMessage: waiting ? true : undefined,
-                completion: { required: true },
-                delivery: {
-                  status: "pending",
+          if (recordedRequester) {
+            // The released user-profile feature was additive, outside the base v22 DDL.
+            database.exec(`CREATE TABLE IF NOT EXISTS user_profiles (
+              id TEXT NOT NULL PRIMARY KEY, display_name TEXT, primary_github_account_id INTEGER,
+              avatar BLOB, avatar_mime TEXT, avatar_sha256 TEXT, merged_into TEXT, role TEXT,
+              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS user_profile_emails (
+              email TEXT NOT NULL PRIMARY KEY, profile_id TEXT NOT NULL, binding_id TEXT,
+              created_at INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS idx_user_profile_emails_profile_id
+              ON user_profile_emails(profile_id);`);
+            database
+              .prepare(
+                "INSERT INTO user_profiles (id, display_name, role, created_at, updated_at) VALUES (?, 'Released requester', 'writer', 1, 1)",
+              )
+              .run(recordedRequester.snapshot.profileId);
+          }
+          for (const recordRunId of childRunIds) {
+            const childSessionKey =
+              recordRunId === childRunId
+                ? "agent:main:dashboard:stable-child"
+                : "agent:main:dashboard:stable-other-child";
+            const record = {
+              run_id: recordRunId,
+              child_session_key: childSessionKey,
+              requester_session_key: target.sessionKey,
+              controller_session_key: null,
+              requester_store_path: storePath ?? null,
+              controller_store_path: null,
+              created_at: 105,
+              payload_json: JSON.stringify({
+                parentCompletion: {
+                  runId: recordRunId,
+                  childSessionKey,
+                  childAgentId: "main",
+                  childSessionIdentity: { sessionId: "stable-child" },
+                  requesterSessionKey: target.sessionKey,
+                  requesterAgentId: agentId,
+                  requesterDisplayKey: "stable-root",
+                  completionRequesterSessionId: session.sessionId,
+                  completionRequesterLifecycleRevision: session.lifecycleRevision,
+                  ...(requester === "required-no-source"
+                    ? { completionAuthorityRequired: true }
+                    : {}),
+                  ...(recordedRequester
+                    ? {
+                        operatorRecoverySource:
+                          recordRunId !== childRunId
+                            ? {
+                                ...recordedRequester,
+                                snapshot: { ...recordedRequester.snapshot, profileId: "another" },
+                              }
+                            : recordedRequester,
+                        completionAuthorityRequired: true,
+                      }
+                    : {}),
+                  completionTarget: "parent",
+                  task: "Preserve the synthetic stable task",
+                  cleanup: "keep",
+                  createdAt: 105,
+                  expectsCompletionMessage: true,
+                  execution: waiting
+                    ? { status: "terminal", startedAt: 105, endedAt: 115 }
+                    : {
+                        status: "interrupted",
+                        startedAt: 105,
+                        interruptedAt: 130,
+                        interruptionReason: "gateway-restart",
+                      },
+                  pauseReason: waiting ? "sessions_yield" : undefined,
+                  waitForMessage: waiting ? true : undefined,
+                  completion: { required: true },
+                  delivery: {
+                    status: "pending",
+                  },
+                  requesterSettleWake: {
+                    status: "pending",
+                    attemptCount: 0,
+                    batchRunIds: childRunIds,
+                    requesterYieldBatch: true,
+                    ...(waiting ? { afterRequesterYield: true } : {}),
+                    yieldedFinalDeliverable: true,
+                    rearmGeneration: 1,
+                  },
                 },
-                requesterSettleWake: {
-                  status: "pending",
-                  attemptCount: 0,
-                  batchRunIds: [childRunId],
-                  requesterYieldBatch: true,
-                  ...(waiting ? { afterRequesterYield: true } : {}),
-                  yieldedFinalDeliverable: true,
-                  rearmGeneration: 1,
-                },
-              },
-            }),
-          };
-          database
-            .prepare(
-              "INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, controller_session_key, requester_store_path, controller_store_path, created_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .run(
-              record.run_id,
-              record.child_session_key,
-              record.requester_session_key,
-              record.controller_session_key,
-              record.requester_store_path,
-              record.controller_store_path,
-              record.created_at,
-              record.payload_json,
-            );
+              }),
+            };
+            database
+              .prepare(
+                "INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, controller_session_key, requester_store_path, controller_store_path, created_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                record.run_id,
+                record.child_session_key,
+                record.requester_session_key,
+                record.controller_session_key,
+                record.requester_store_path,
+                record.controller_store_path,
+                record.created_at,
+                record.payload_json,
+              );
+          }
         }
         const lock = await acquireGatewayLock({
           env: state.env,
@@ -204,16 +316,28 @@ it.for([
           cancel: () => false,
         });
         try {
-          expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(1);
+          expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(
+            childRunIds.length,
+          );
           expect(subagentRuns.get(childRunId)?.requesterSettleWake).not.toHaveProperty(
             "requesterRunId",
           );
           const marker = (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart;
-          if (recovered) {
+          if (recovered || requester === "revoked") {
             expect(marker).toMatchObject({ sourceRunId: runId });
-            expect(marker).not.toHaveProperty("operatorSource");
+            if (recordedRequester) {
+              expect(marker?.operatorSource).toEqual({
+                kind: "gateway",
+                snapshot: recordedRequester.snapshot,
+              });
+            } else {
+              expect(marker).not.toHaveProperty("operatorSource");
+            }
           } else {
             expect(marker).toBeUndefined();
+          }
+          if (requester === "revoked") {
+            setUserProfileRole("released-requester", "reader");
           }
           for (let boot = 0; boot < 2; boot++) {
             await resumeMarkedSessions({
@@ -227,7 +351,9 @@ it.for([
           );
         } finally {
           resume.mockRestore();
-          subagentRuns.delete(childRunId);
+          for (const child of childRunIds) {
+            subagentRuns.delete(child);
+          }
           clearSubagentRunsReadCacheForTest();
         }
       },

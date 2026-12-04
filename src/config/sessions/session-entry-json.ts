@@ -9,10 +9,10 @@ import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 const lifecycleRestartRequesterSchema = z
   .strictObject({
-    runId: z.string().min(1).max(4096),
-    sessionId: z.string().min(1).max(4096),
-    sourceInputId: z.string().min(1).max(4096).optional(),
-    sourceRunId: z.string().min(1).max(4096).optional(),
+    runId: z.string().min(1),
+    sessionId: z.string().min(1),
+    sourceInputId: z.string().min(1).optional(),
+    sourceRunId: z.string().min(1).optional(),
     operatorSource: z.unknown(),
   })
   .refine(

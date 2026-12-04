@@ -162,19 +162,33 @@ async function persistRunningSessions(
               );
               continue;
             }
+            const parkedSource =
+              !session.independentOperatorSource && session.parkedRequesterRuns
+                ? resolveSessionYieldRestartSource(
+                    sessionKey,
+                    entry,
+                    session.agentId,
+                    session.parkedRequesterRuns,
+                  )
+                : undefined;
+            const savedRequester = entry.lifecycleRestartRequester;
+            // A yielded turn keeps its own admitted requester after its live operation ends.
+            const parkedRequester =
+              parkedSource !== undefined &&
+              savedRequester &&
+              savedRequester.runId === entry.lifecycleRunId &&
+              savedRequester.sessionId === entry.sessionId
+                ? savedRequester
+                : undefined;
             const marker = createLiveRestartResumeMarker(entry, {
-              sourceInputId: session.sourceInputId,
-              sourceRunId: session.sourceRunId,
+              sourceInputId: parkedRequester
+                ? parkedRequester.sourceInputId
+                : session.sourceInputId,
+              sourceRunId: parkedRequester ? parkedRequester.sourceRunId : session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
-              operatorSource:
-                !session.independentOperatorSource && session.parkedRequesterRuns
-                  ? (resolveSessionYieldRestartSource(
-                      sessionKey,
-                      entry,
-                      session.agentId,
-                      session.parkedRequesterRuns,
-                    ) ?? session.operatorSource)
-                  : session.operatorSource,
+              operatorSource: parkedRequester
+                ? parkedRequester.operatorSource
+                : (parkedSource ?? session.operatorSource),
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             // The callback belongs to the uniquely selected live run, never to a stored route.

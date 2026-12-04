@@ -329,6 +329,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-restart-resume.scope.test.ts",
   "src/gateway/session-restart-resume.test.ts",
   "src/gateway/session-restart-resume.upgrade.test.ts",
+  "src/gateway/session-restart-resume.yield.test.ts",
   "src/gateway/session-restart-shell-admission.test.ts",
   "src/gateway/session-row-event-ancestor-placement.test.ts",
   "src/gateway/session-row-event-trees.test.ts",

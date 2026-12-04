@@ -27,6 +27,36 @@ describe("persisted lifecycle requester custody", () => {
       }),
     });
 
+  it("reads the full input and session IDs accepted by the canonical writer", () => {
+    const runId = "run-" + "x".repeat(4097);
+    const sessionId = "session-" + "x".repeat(4097);
+    const saved = {
+      runId,
+      sessionId,
+      sourceInputId: "input-" + "x".repeat(4097),
+      sourceRunId: runId,
+      operatorSource: null,
+    } satisfies SessionLifecycleRestartRequester;
+    const entry = {
+      sessionId,
+      updatedAt: 1,
+      lifecycleRunId: runId,
+      lifecycleRestartRequester: saved,
+    };
+    const written = applySessionEntryWritePolicy(
+      "main",
+      "agent:main:session",
+      entry,
+      { ...entry },
+      undefined,
+      {},
+    ).entry;
+    expect(
+      parseCanonicalSqliteSessionEntry({ entry_json: JSON.stringify(written) })
+        ?.lifecycleRestartRequester,
+    ).toEqual(saved);
+  });
+
   it.each([
     null,
     {},

@@ -124,8 +124,14 @@ requester source or turns an unknown crash into legacy recovery.
 A direct upgrade from 2026.11.2 preserves a settled requester yield when the
 shared and affected agent databases still identify that released writer and its
 schema versions, and the complete stored child cohort matches the same session
-and lifecycle. Startup materializes a run-bound legacy marker under the existing
-exclusive migration and backup owner. Missing source fields alone do not qualify.
+and lifecycle. A recorded signed-in requester must also match that exact run,
+agree across the cohort and with any retained root source, and decode under the
+current source contract. Its marker retains the original snapshot for current
+admission; removed access still refuses. A qualified released cohort that neither
+recorded a person nor required requester authority keeps the explicit legacy-marker
+policy. Startup materializes
+the run-bound marker under the existing exclusive migration and backup owner.
+Missing source fields alone do not qualify.
 If this compatibility migration fails or is interrupted after the database version
 advances, a later start may refuse automatic continuation. The session and
 transcript remain available; send a fresh message to continue.

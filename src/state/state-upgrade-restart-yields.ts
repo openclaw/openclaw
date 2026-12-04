@@ -15,11 +15,28 @@ import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/ses
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  decodeGatewayOperatorRecoverySource,
+  decodeQueuedOperatorRecoverySource,
+  type QueuedOperatorRecoverySource,
+} from "../gateway/operator-run-recovery-source.codec.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { StateUpgradeInventory } from "./state-upgrade-databases.js";
 
 const LEGACY_WRITER = "2026.11.2";
+
+function readReleasedOperatorSource(value: unknown) {
+  try {
+    const source = decodeGatewayOperatorRecoverySource(value);
+    // The released writer had only session-bound Gateway sources.
+    return source.kind === undefined && source.snapshot.sourceIngress !== "principal"
+      ? source
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 type YieldIdentity = Pick<
   InternalSessionEntry,
@@ -38,7 +55,6 @@ function yieldIdentity(entry: {
   pendingFinalDelivery?: unknown;
   resumeAfterRestart?: unknown;
   lifecycleRestartRequester?: unknown;
-  restartRecoveryOperatorSource?: unknown;
   delegatedOperatorSource?: unknown;
 }): YieldIdentity | undefined {
   if (
@@ -55,7 +71,6 @@ function yieldIdentity(entry: {
     entry.pendingFinalDelivery !== undefined ||
     entry.resumeAfterRestart !== undefined ||
     entry.lifecycleRestartRequester !== undefined ||
-    entry.restartRecoveryOperatorSource !== undefined ||
     entry.delegatedOperatorSource !== undefined
   ) {
     return undefined;
@@ -99,12 +114,23 @@ export function planLegacyYieldRestartUpgrade(params: {
   using state = openNodeSqliteDatabase(shared.path, { readOnly: true });
   // This is stopped-state migration inspection of the released storage format.
   const runs = new Map<string, SubagentRunRecord>();
+  const sources = new Map<string, ReturnType<typeof readReleasedOperatorSource>>();
   for (const value of state.prepare("SELECT * FROM subagent_runs").iterate()) {
     // The shipped subagent_runs columns are unchanged; the codec admits the payload.
     const row = value as SubagentRunSqliteRow;
     const stored = safeParseJsonRecord(row.payload_json);
     const payload = isRecord(stored?.parentCompletion) ? stored.parentCompletion : stored;
-    if (payload?.operatorRecoverySource !== undefined) {
+    const source =
+      payload?.operatorRecoverySource === undefined
+        ? undefined
+        : readReleasedOperatorSource(payload.operatorRecoverySource);
+    if (
+      !source &&
+      (payload?.operatorRecoverySource !== undefined ||
+        payload?.completionAuthorityRequired === true)
+    ) {
+      // Released signed-in work could retain its authority requirement without a serializable
+      // source. That explicit refusal must never become source-less legacy permission.
       continue;
     }
     const run = rowToSubagentRunRecord(row);
@@ -114,15 +140,24 @@ export function planLegacyYieldRestartUpgrade(params: {
       run.requesterOperatorSource === undefined
     ) {
       runs.set(run.runId, run);
+      sources.set(run.runId, source);
     }
   }
   const candidates = new Map<
     string,
-    { agentId: string; storePath: string; sessionKey: string; identity: YieldIdentity }
+    {
+      agentId: string;
+      storePath: string;
+      sessionKey: string;
+      identity: YieldIdentity;
+      operatorSource?: QueuedOperatorRecoverySource;
+    }
   >();
+  const conflictingCandidates = new Set<string>();
   for (const run of runs.values()) {
     const wake = run.requesterSettleWake;
     const agentId = resolveRecordedRequester(run);
+    const source = sources.get(run.runId);
     if (
       !agentId ||
       !wake?.requesterYieldBatch ||
@@ -131,6 +166,16 @@ export function planLegacyYieldRestartUpgrade(params: {
       !wake.batchRunIds?.includes(run.runId) ||
       !run.completionRequesterSessionId ||
       !run.completionRequesterLifecycleRevision
+    ) {
+      continue;
+    }
+    if (
+      source &&
+      (source.agentId !== agentId ||
+        source.sessionKey !== run.requesterSessionKey ||
+        source.sessionId !== run.completionRequesterSessionId ||
+        source.lifecycleRevision !== run.completionRequesterLifecycleRevision ||
+        (run.requesterTurnRunId !== undefined && source.sourceRunId !== run.requesterTurnRunId))
     ) {
       continue;
     }
@@ -164,6 +209,10 @@ export function planLegacyYieldRestartUpgrade(params: {
           member.completionRequesterLifecycleRevision ===
             run.completionRequesterLifecycleRevision &&
           member.requesterOperatorSource === undefined &&
+          isDeepStrictEqual(sources.get(member.runId), source) &&
+          (!source ||
+            member.requesterTurnRunId === undefined ||
+            member.requesterTurnRunId === source.sourceRunId) &&
           member.requesterSettleWake?.requesterRunId === undefined &&
           member.requesterSettleWake?.requesterYieldBatch === true &&
           member.requesterSettleWake.rearmGeneration === wake.rearmGeneration &&
@@ -183,16 +232,38 @@ export function planLegacyYieldRestartUpgrade(params: {
       | undefined;
     const entry = row && parseSqliteSessionEntryRecord(row);
     const identity = entry && yieldIdentity(entry);
+    const storedSource = entry?.restartRecoveryOperatorSource;
+    if (
+      (source && source.sourceRunId !== identity?.lifecycleRunId) ||
+      (storedSource !== undefined &&
+        (!source || !isDeepStrictEqual(readReleasedOperatorSource(storedSource), source)))
+    ) {
+      continue;
+    }
     if (
       identity &&
       identity.sessionId === run.completionRequesterSessionId &&
       identity.lifecycleRevision === run.completionRequesterLifecycleRevision
     ) {
-      candidates.set(`${storePath}\0${run.requesterSessionKey}`, {
+      const key = `${storePath}\0${run.requesterSessionKey}`;
+      if (conflictingCandidates.has(key)) {
+        continue;
+      }
+      const operatorSource = source
+        ? decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: source.snapshot })
+        : undefined;
+      const previous = candidates.get(key);
+      if (previous && !isDeepStrictEqual(previous.operatorSource, operatorSource)) {
+        candidates.delete(key);
+        conflictingCandidates.add(key);
+        continue;
+      }
+      candidates.set(key, {
         agentId,
         storePath,
         sessionKey: run.requesterSessionKey,
         identity,
+        ...(operatorSource ? { operatorSource } : {}),
       });
     }
   }
@@ -230,6 +301,9 @@ export function planLegacyYieldRestartUpgrade(params: {
                       ...current.entry,
                       resumeAfterRestart: createRestartResumeMarker({
                         sourceRunId: candidate.identity.lifecycleRunId,
+                        ...(candidate.operatorSource
+                          ? { operatorSource: candidate.operatorSource }
+                          : {}),
                       }),
                     },
                   },

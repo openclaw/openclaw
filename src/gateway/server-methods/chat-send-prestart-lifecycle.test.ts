@@ -169,7 +169,7 @@ it.for(["held", "setup-error"] as const)(
   "preserves accepted input before runtime start (%s)",
   async (outcome) => {
     await using fixture = await createFixture({ active: false });
-    const runId = `prestart-${outcome}`;
+    const runId = outcome === "held" ? `prestart-${"x".repeat(4097)}` : `prestart-${outcome}`;
     fixture.params.idempotencyKey = runId;
     // Crash recovery before runtime start compares the scope admission recorded.
     vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", "token-a");
