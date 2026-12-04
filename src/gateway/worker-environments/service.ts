@@ -383,7 +383,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       }
       sessionAttachments.retireSessionIdentityMutation(mutation);
     });
-    for (const profileId of new Set(store.listForReconcile().map((record) => record.profileId))) {
+    for (const profileId of new Set(
+      store.listForDisplay().environments.map((record) => record.profileId),
+    )) {
       providerLifecycle.warmMachineShape(profileId);
     }
     const everyMs = options.reconcileIntervalMs ?? 60_000;
@@ -558,6 +560,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     isStopping: () => stopping,
     recordError: saveError,
     list: environmentAccess.list,
+    listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,
     readRuntimeRefresh: providerLifecycle.readRuntimeRefresh,
