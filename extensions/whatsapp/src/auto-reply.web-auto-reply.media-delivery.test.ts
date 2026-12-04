@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { createNoisyPngBuffer, createSolidPngBuffer } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -29,7 +30,15 @@ async function captureInbound(resolverValue: ReplyPayload) {
     captured = onMessage;
     return createMockWebListener();
   };
-  await monitorWebChannel(false, listenerFactory, false, vi.fn().mockResolvedValue(resolverValue));
+  await monitorWebChannel(
+    false,
+    listenerFactory,
+    false,
+    vi.fn().mockResolvedValue(resolverValue),
+    undefined,
+    undefined,
+    { channelRuntime: createPluginRuntimeMock().channel },
+  );
   if (!captured) {
     throw new Error("expected WhatsApp web message handler");
   }

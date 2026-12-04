@@ -117,6 +117,7 @@ async function checkReload(root: string, accountId: string, changeChannel: boole
   });
   const run = withPluginRuntimeRegistryScope(old, () =>
     monitorWebChannel(false, listenerFactory, true, resolver, undefined, abort.signal, {
+      channelRuntime: createPluginRuntimeMock().channel,
       accountId,
       statusSink: (status) => {
         if (status.connected) {

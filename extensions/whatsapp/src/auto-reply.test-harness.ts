@@ -375,6 +375,7 @@ export function startWebAutoReplyMonitor(params: {
     runtime as never,
     params.signal ?? controller.signal,
     {
+      channelRuntime: createPluginRuntimeMock().channel,
       heartbeatSeconds: params.heartbeatSeconds ?? 1,
       transportTimeoutMs: params.transportTimeoutMs,
       messageTimeoutMs: params.messageTimeoutMs,

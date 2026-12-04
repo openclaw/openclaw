@@ -1,5 +1,5 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   recordInboundSession,
@@ -55,6 +55,7 @@ function abortedProcessingResult(
 
 type TelegramMessageProcessorDeps = Omit<
   BuildTelegramMessageContextParams,
+  | "sessionRuntime"
   | "primaryCtx"
   | "allMedia"
   | "storeAllowFrom"
@@ -68,7 +69,7 @@ type TelegramMessageProcessorDeps = Omit<
   | "ackReactionScope"
 > & {
   runtime: RuntimeEnv;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   telegramTransport?: TelegramTransport;
   opts: Pick<
     TelegramBotOptions,
@@ -123,22 +124,23 @@ export function resolveTelegramMessageTurnSettings(params: {
     ),
   };
 }
+const sessionStoreRuntime = {
+  readSessionUpdatedAtAsync,
+  readAmbientTranscriptWatermarkAsync,
+  recordInboundSession,
+  resolveAmbientTranscriptWatermarkKey,
+  resolveInboundLastRouteSessionKey,
+  resolvePinnedMainDmOwnerFromAllowlist,
+  resolveStorePath,
+};
+export type TelegramSessionStoreRuntime = typeof sessionStoreRuntime;
 
 export const createTelegramMessageProcessor = (
   deps: TelegramMessageProcessorDeps,
 ): RegisterTelegramHandlerParams["processMessage"] => {
   const { runtime, buildContext, opts, ...contextOptions } = deps;
   const { bot, account } = contextOptions;
-  const sessionRuntime = {
-    buildChannelInboundEventContext: buildContext ?? buildChannelInboundEventContext,
-    readSessionUpdatedAtAsync,
-    readAmbientTranscriptWatermarkAsync,
-    recordInboundSession,
-    resolveAmbientTranscriptWatermarkKey,
-    resolveInboundLastRouteSessionKey,
-    resolvePinnedMainDmOwnerFromAllowlist,
-    resolveStorePath,
-  };
+  const sessionRuntime = { ...sessionStoreRuntime, buildChannelInboundEventContext: buildContext };
   const resolveDirectAvatar = createTelegramDirectAvatarResolver({
     api: bot.api,
     abortSignal: opts.fetchAbortSignal,
