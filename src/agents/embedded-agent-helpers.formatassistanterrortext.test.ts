@@ -6,7 +6,7 @@ import {
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
 } from "../shared/assistant-error-format.js";
 import {
-  registerProviderPlugins,
+  createCapturedPluginRegistration,
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
@@ -52,7 +52,8 @@ describe("formatAssistantErrorText", () => {
   };
 
   it("renders the registered Ollama recovery text without changing model_not_found classification", async () => {
-    const providers = await registerProviderPlugins(await loadBundledProviderPlugin("ollama"));
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    (await loadBundledProviderPlugin("ollama")).register(api);
     const providerOwner = requireRegisteredProvider(providers, "ollama");
     const msg = makeAssistantMessageFixture({
       api: "ollama",

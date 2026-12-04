@@ -688,7 +688,7 @@ describe("node worker tunnel lifetime", () => {
       const first = await manager.start(request);
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),
-      ).rejects.toThrow("not connected");
+      ).rejects.toThrow("The device supervisor is unavailable");
       expect(manager.status(record.environmentId)).toBe("stopped");
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),

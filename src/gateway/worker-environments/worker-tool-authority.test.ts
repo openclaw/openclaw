@@ -116,6 +116,17 @@ afterEach(() => {
 });
 
 describe("resolveWorkerToolAuthority", () => {
+  it.each([
+    { deny: ["code-mode-quickjs"] },
+    { entries: { "code-mode-quickjs": { enabled: false } } },
+  ])("refuses a denied executor before exporting the tool presentation: %j", async (plugins) => {
+    await expect(
+      resolvedAuthority({
+        config: { tools: { codeMode: { enabled: true, executor: "quickjs" } }, plugins },
+      }),
+    ).rejects.toThrow('Code Mode executor "quickjs" is unavailable or disabled');
+  });
+
   it.each<[string, TurnOverrides]>([
     ["default", {}],
     [

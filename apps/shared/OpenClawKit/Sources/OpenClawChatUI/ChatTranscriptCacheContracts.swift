@@ -159,6 +159,8 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
     public let thinking: String
     /// A per-message choice; nil leaves the Gateway's session queue mode in charge.
     public let queueMode: OpenClawChatQueueMode?
+    /// The recorded message this one replies to, sent as `chat.send` `replyToId`.
+    public let replyToId: String?
     /// Permission and tool state captured with this command. Durable replay
     /// must use this command-owned fence, never the currently visible session.
     public let expectedSessionSettings: OpenClawChatSessionSettingsExpectation?
@@ -183,6 +185,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         attachments: [OpenClawChatOutboxAttachment] = [],
         thinking: String,
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
         createdAt: Double,
         status: Status,
@@ -201,6 +204,7 @@ public struct OpenClawChatOutboxCommand: Hashable, Sendable, Identifiable {
         self.attachments = attachments
         self.thinking = thinking
         self.queueMode = queueMode
+        self.replyToId = ChatPayloadDecoding.trimmedNonEmptyString(replyToId)
         self.expectedSessionSettings = expectedSessionSettings
         self.createdAt = createdAt
         self.status = status

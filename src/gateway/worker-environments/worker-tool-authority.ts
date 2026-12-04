@@ -21,6 +21,7 @@ import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-deliv
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
 import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { logWarn } from "../../logger.js";
+import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
@@ -159,6 +160,11 @@ export async function resolveWorkerToolAuthority(params: {
         forceDirectMessageTool: messageToolOwnsVisibleReply(turn),
         isRawModelRun: turn.modelRun === true || turn.promptMode === "none",
       });
+      if (presentation.codeMode.enabled && presentation.codeMode.executor !== "node") {
+        resolvePluginCodeModeExecutor(presentation.codeMode.executor, turn.config, {
+          portableWorker: true,
+        });
+      }
       const installedSkills = prepareInstalledSkillCatalog({
         snapshot: turn.skillsSnapshot,
         workspaceDir: turn.bootstrapWorkspaceDir ?? turn.workspaceDir,
