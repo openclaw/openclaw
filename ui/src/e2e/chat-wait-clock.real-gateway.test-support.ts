@@ -189,14 +189,28 @@ export async function startWaitClockProvider() {
               messageId: "update_reply",
               responseId: "update_response",
             });
-          } else {
-            expect(step, "exactly one completion turn must resume the parent").toBe(4);
+          } else if (step === 4) {
             expect(childReleased).toBe(true);
             expect(JSON.stringify(body.input)).toContain(waitClockFixture.childReply);
             writeOpenAiResponsesText(response, {
               text: waitClockFixture.resumedReply,
               messageId: "resumed_reply",
               responseId: "resumed_response",
+            });
+          } else {
+            // This check is part of the same parent turn, not a second child wake.
+            expect(step).toBe(5);
+            const input = body.input ?? [];
+            const checkIndex = input.findLastIndex((item) =>
+              JSON.stringify(item).includes("Continue unfinished work on the original assignment"),
+            );
+            // The stable Gateway may append a context frame after the check.
+            expect(checkIndex).toBeGreaterThanOrEqual(Math.max(1, input.length - 2));
+            expect(JSON.stringify(input[checkIndex - 1])).toContain(waitClockFixture.resumedReply);
+            writeOpenAiResponsesText(response, {
+              text: "NO_REPLY",
+              messageId: "checked_reply",
+              responseId: "checked_response",
             });
           }
         })();

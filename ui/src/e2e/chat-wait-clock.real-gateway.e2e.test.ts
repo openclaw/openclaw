@@ -311,7 +311,7 @@ suite.define(() => {
           expect(completed.parent.endedAt).toBeGreaterThanOrEqual(completed.parent.startedAt!);
           expect(completed.child.endedAt).toBeGreaterThanOrEqual(initial.child.startedAt!);
           expect(await clocks(parent)).toEqual([]);
-          expect(provider.parentRequests()).toBe(5);
+          expect(provider.parentRequests()).toBe(6);
           await provider.check();
           proof.completed = {
             parent: lifecycle(completed.parent),
