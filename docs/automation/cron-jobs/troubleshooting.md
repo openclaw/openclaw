@@ -15,14 +15,13 @@ A command ladder and the common failure shapes for scheduled jobs. Part of the [
 
 ### Editing an automation from chat
 
-The **Owner** field controls who can manage the automation on the **Automations**
-page. Setting it doesn't give that person's chats permission to edit the automation.
+With automation access, you can create automations from any chat you own or created.
+From those chats you can also edit any automation you own or created, even if it
+was set up on the **Automations** page. You do not need to recreate it.
 
-If chat says the automation isn't linked to a chat for editing, open
-**Automations**, select the automation, and choose **Edit**. If you can't edit
-it there, ask someone who manages the automation to make the change. To set up a
-separate automation that you can edit from this chat, ask the assistant to create
-it here instead.
+If the current chat cannot edit the automation, try a chat you own or created, or
+choose **Edit** on the **Automations** page. If the automation is not yours, ask
+its owner or creator to make the change.
 
 ### Command ladder
 
