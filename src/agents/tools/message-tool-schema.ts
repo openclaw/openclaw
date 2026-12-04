@@ -561,7 +561,7 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     final: Type.Optional(
       Type.Boolean({
         description:
-          "For source replies, set false for progress; set true, or omit, for a completed send. For react, set true when adding a reaction to the current source message is your complete response; omit or set false when more work follows. A confirmed final source reply ends the turn.",
+          "Source sends: false for progress, true when complete. A solo send is normally final; a direct embedded send with a non-message tool is progress if omitted. For react, use true when it is the whole reply, false or omit otherwise. A confirmed final reply ends the turn.",
       }),
     ),
   });
