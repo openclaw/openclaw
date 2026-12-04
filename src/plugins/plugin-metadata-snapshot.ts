@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { findSnapshotModelDisplayName } from "../agents/model-catalog-manifest.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -677,6 +678,7 @@ export function buildPluginMetadataSnapshot(
 // instance whenever the metadata system is loaded; the require fallback only
 // covers cold processes.
 registerPluginMetadataSnapshotReaders({
+  findSnapshotModelDisplayName,
   resolvePluginMetadataSnapshot,
   loadPluginMetadataSnapshot,
 });

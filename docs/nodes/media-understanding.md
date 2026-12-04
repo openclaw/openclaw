@@ -70,6 +70,8 @@ Per-capability (`image`/`audio`/`video`) keys:
 
 Prompts, limits, language hints, request overrides, and provider options can be set as capability defaults or overridden on individual `tools.media.models[]` entries. Capability defaults also cover auto-detected providers when no explicit model is configured. A model list selects which entries run; it does not hide other enabled providers from provider discovery.
 
+For native Ollama image descriptions, point `tools.media.image.baseUrl` at the server that has the vision model. A `baseUrl` on the selected model entry takes precedence. When the image server differs from the chat server, OpenClaw does not send the chat server’s API key or headers. Set headers for the image server alongside its URL. An entry that points to a different server uses its own headers, not the image defaults.
+
 ### Model entries
 
 Each `models[]` entry is a **provider** entry (default) or a **CLI** entry:

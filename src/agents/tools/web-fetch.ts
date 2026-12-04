@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { extensionForMime, getFileExtension } from "@openclaw/media-core/mime";
 import {
   asPositiveFiniteNumber,
   resolveIntegerOption,
@@ -66,6 +67,7 @@ import type { CacheEntry } from "./web-shared.js";
 import { resolveWebToolRuntimeContext } from "./web-tool-runtime-context.js";
 
 const EXTRACT_MODES = ["markdown", "text"] as const;
+const DOCUMENT_EXTENSIONS = new Set([".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"]);
 
 const DEFAULT_FETCH_MAX_CHARS = 20_000;
 const DEFAULT_FETCH_MAX_RESPONSE_BYTES = 750_000;
@@ -497,7 +499,7 @@ export function createWebFetchTool(options?: {
   const cacheScope = options?.sandboxed
     ? sha256Hex(JSON.stringify([options.agentSessionKey ?? randomUUID(), options.sandboxRoot]))
     : options?.spillOwner
-      ? sha256Hex(JSON.stringify([options.spillOwner.agentId, options.spillOwner.sessionKey]))
+      ? sha256Hex(JSON.stringify([options.spillOwner.agentId, options.spillOwner.sessionId]))
       : undefined;
   const tool: AnyAgentTool = {
     label: "Web Fetch",
@@ -701,12 +703,27 @@ export function createWebFetchTool(options?: {
               throw new Error(`Web fetch failed (${res.status}): ${wrappedDetail.text}`);
             }
 
+            const contentType = normalizeContentType(res.headers.get("content-type"));
+            const extension =
+              !contentType || contentType === "application/octet-stream"
+                ? getFileExtension(finalUrl)
+                : extensionForMime(contentType);
+            if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
+              const payload = await fetchProviderPayload(url);
+              if (payload) {
+                return payload;
+              }
+              throw new Error(
+                "Web fetch can't read this document without a service that extracts its text. " +
+                  "Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback",
+              );
+            }
+
             const bodyResult = await readResponseText(res, { maxBytes: maxResponseBytes });
             throwIfFetchAborted(signal);
             const body = bodyResult.text;
             const normalizedContentType =
-              normalizeContentType(res.headers.get("content-type")) ??
-              (looksLikeHtml(body) ? "text/html" : "application/octet-stream");
+              contentType ?? (looksLikeHtml(body) ? "text/html" : "application/octet-stream");
             const responseTruncatedWarning = bodyResult.truncated
               ? `Response body incomplete after ${bodyResult.bytesRead} bytes.`
               : undefined;

@@ -67,7 +67,6 @@ export function forwardChatWheelToTranscript(
   transcript.scrollBy({ top: event.deltaY * unit, behavior: "instant" });
 }
 
-/** Native wheel intent belongs to the transcript only after nested scrollports yield. */
 export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLElement): boolean {
   if (
     event.defaultPrevented ||
@@ -80,6 +79,11 @@ export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLEleme
   ) {
     return false;
   }
+  return scrollReachesTranscript(event, transcript, event.deltaY);
+}
+
+/** Native scroll intent belongs to the transcript only after nested scrollports yield. */
+function scrollReachesTranscript(event: Event, transcript: HTMLElement, deltaY: number): boolean {
   for (const target of event.composedPath()) {
     if (target === transcript) {
       break;
@@ -90,7 +94,7 @@ export function isTranscriptScrollWheel(event: WheelEvent, transcript: HTMLEleme
     const style = getComputedStyle(target);
     if (
       /^(auto|scroll)$/.test(style.overflowY) &&
-      ((event.deltaY < 0
+      ((deltaY < 0
         ? target.scrollTop > 0
         : target.scrollTop < target.scrollHeight - target.clientHeight) ||
         style.overscrollBehaviorY === "contain" ||
@@ -230,6 +234,7 @@ export class TranscriptHistoryInput {
           origin.x = touch.clientX;
           origin.y = touch.clientY;
         }
+        return upward && scrollReachesTranscript(event, transcript, -dy);
       }
     }
     return upward;

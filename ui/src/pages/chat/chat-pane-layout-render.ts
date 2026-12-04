@@ -315,10 +315,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     this.syncSessionCompanionPresentation(companionPresented.isPresented() && !mobileHost?.exiting);
     // Another pane can own keyboard focus while this desktop remains visible.
     const desktopPresented = slotPresentation("desktop");
+    const desktopAgentId = scopedAgentParamsForSession(state, state.sessionKey).agentId;
     const discoveredDesktopSource = this.activeSessionResources.desktopSource(
       state.client,
       state.sessionKey,
-      scopedAgentParamsForSession(state, state.sessionKey).agentId,
+      desktopAgentId,
       state.connectionEpoch,
       this.resourceSessionObservation()?.row ?? undefined,
     );
@@ -328,7 +329,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         .find((panel) => panel.slot === "desktop")?.environmentId ??
       (discoveredDesktopSource !== undefined
         ? discoveredDesktopSource
-        : resolveChatPaneDesktopTarget(selectedSession));
+        : resolveChatPaneDesktopTarget(selectedSession, desktopAgentId));
     const desktopFocusKey = JSON.stringify([
       state.sessionKey,
       this.connectionGeneration,

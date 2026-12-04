@@ -41,9 +41,11 @@ targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, attaches the event to a suitable scheduled
 automation for that session; it reports an error if no eligible job exists.
 A one-shot reminder can receive the event even if it must wait for its active
-hours. A reminder with an empty window (equal start and end) cannot.
+hours. A reminder with an empty window (equal start and end) cannot. An exact cron
+reminder using the same time zone as its active hours is skipped as a receiver
+if none of its scheduled hours and minutes fall inside that window.
 If the Gateway restarts before that job runs, the notice stays with the job.
-If you change the time of a one-shot reminder, its pending notice follows it to the new time.
+If you change a reminder’s time, repeat interval, or cron expression, its pending notice follows the rescheduled run.
 Disabling or removing the job discards its pending notices.
 It does not move to another reminder or to the next user message.
 Use an explicit automation schedule when you need delayed work.
