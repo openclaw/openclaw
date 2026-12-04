@@ -67,7 +67,7 @@ it("restores files an npm project install dropped or replaced", async () => {
   for (const [file, text] of Object.entries(FILES)) {
     expect(await fs.readFile(path.join(root, file), "utf8")).toBe(text);
   }
-  expect(await fs.readdir(root)).toEqual(["dist", "node_modules", "package.json"]);
+  expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
 });
 
 it("refuses an archive that is not this release and changes nothing", async () => {
@@ -84,7 +84,7 @@ it("refuses an archive that is not this release and changes nothing", async () =
   expect(await fs.readFile(path.join(root, "node_modules/dep/index.js"), "utf8")).toBe(
     "export {};\n",
   );
-  expect(await fs.readdir(root)).toEqual(["dist", "node_modules", "package.json"]);
+  expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
 });
 
 it("reports why the archive could not be fetched", async () => {
