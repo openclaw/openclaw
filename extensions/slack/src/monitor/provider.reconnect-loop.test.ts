@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ describe("slack socket reconnect loop", () => {
   const start = () =>
     monitorSlackProvider({
       scheduler: createTestPluginServiceScheduler(),
+      channelRuntime: createPluginRuntimeMock().channel,
       botToken: "bot-token",
       appToken: "app-token",
       abortSignal: controller.signal,

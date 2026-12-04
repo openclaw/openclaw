@@ -400,6 +400,7 @@ describe("user identity provider transport", () => {
     const controller = new AbortController();
     const run = monitorSlackProvider({
       scheduler: createTestPluginServiceScheduler(),
+      channelRuntime: createPluginRuntimeMock().channel,
       config,
       abortSignal: controller.signal,
     });

@@ -6,6 +6,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -29,6 +30,7 @@ async function withMonitor(config: OpenClawConfig, use: () => Promise<void>, acc
   const controller = new AbortController();
   const run = monitorSlackProvider({
     scheduler: createTestPluginServiceScheduler(),
+    channelRuntime: createPluginRuntimeMock().channel,
     config,
     accountId,
     abortSignal: controller.signal,

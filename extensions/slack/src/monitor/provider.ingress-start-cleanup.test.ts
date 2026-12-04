@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { getSlackTestState, resetSlackTestState } from "../monitor.test-helpers.js";
@@ -37,6 +38,7 @@ it("stops ingress and the Bolt transport when ingress start throws", async () =>
   await expect(
     monitorSlackProvider({
       scheduler: createTestPluginServiceScheduler(),
+      channelRuntime: createPluginRuntimeMock().channel,
       botToken: "bot-token",
       appToken: "app-token",
       config: getSlackTestState().config,
