@@ -117,7 +117,7 @@ const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_U
  * while `facts_updated_at` equals `rollup_updated_at`: a build that upserts the source without
  * them leaves an older stamp behind.
  */
-export const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
+const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
   "facts_updated_at INTEGER",
   "session_id TEXT",
   "checkpoint_mtime_ms INTEGER",

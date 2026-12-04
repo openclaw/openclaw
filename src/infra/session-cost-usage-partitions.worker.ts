@@ -52,7 +52,7 @@ type UsageTablesDatabase = CacheDatabase & {
   session_usage_models: Owned<SessionUsageRows["models"][number]>;
   session_usage_tools: Owned<SessionUsageRows["tools"][number]>;
 };
-/** `SESSION_USAGE_SOURCE_FACT_COLUMNS`, set from the rollup facts by this build's writer. */
+/** Rollup fact columns (`ensureSessionUsageTables`), set from the facts by this build's writer. */
 type SourceFactColumns = {
   facts_updated_at: number | null;
   session_id: string | null;
