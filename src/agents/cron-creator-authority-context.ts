@@ -69,24 +69,25 @@ const activeCronCreatorAuthorityResolver = new AsyncContext<CronCreatorAuthority
   Symbol("cronCreatorAuthorityResolver"),
 );
 
+function getCronManagementScope(runId: string | undefined) {
+  const scope = activeCronCreatorAuthority.getStore();
+  return scope && (scope.managementEntitlement || scope.personalProfileId) && scope.runId === runId
+    ? scope
+    : undefined;
+}
+
 /** A task tool may use the personal grant already issued to this run, not the session label. */
 export function readPersonalCronGrant(runId: string | undefined): string | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  return scope?.active && scope.runId === runId && !scope.signal.aborted
-    ? scope.personalProfileId
-    : undefined;
+  const scope = getCronManagementScope(runId);
+  return scope?.active && !scope.signal.aborted ? scope.personalProfileId : undefined;
 }
 
 /** Retain only the live Cron scope; late CLI admission still supplies caller authority. */
 export function bindCronManagementToolConstruction(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  if (
-    !scope ||
-    (!scope.managementEntitlement && !scope.personalProfileId) ||
-    scope.runId !== runId?.trim()
-  ) {
+  const scope = getCronManagementScope(runId?.trim());
+  if (!scope) {
     return undefined;
   }
   return <T>(run: () => T): T => {
@@ -101,15 +102,9 @@ export function bindCronManagementToolConstruction(
 export function bindRequesterYieldCronAuthority(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(runId);
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
-  if (
-    !scope ||
-    (!scope.managementEntitlement && !scope.personalProfileId) ||
-    scope.runId !== runId ||
-    !authority ||
-    authority.operationalRunInstance.runId !== runId
-  ) {
+  if (!scope || !authority || authority.operationalRunInstance.runId !== runId) {
     return undefined;
   }
   return <T>(run: () => T): T => {
@@ -140,15 +135,13 @@ export function captureActiveCronManagementAuthority(params: {
       isActive: () => boolean;
     }
   | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(params.runId);
   const caller = getGatewayToolCallerIdentity();
   const authority = caller?.approvalAuthority;
   const context = getAgentRunContext(params.runId);
   const sessionId = context?.sessionId;
   if (
     !scope ||
-    (!scope.managementEntitlement && !scope.personalProfileId) ||
-    scope.runId !== params.runId ||
     caller?.sessionKey !== params.sessionKey ||
     caller.agentId !== params.agentId ||
     context?.sessionKey !== params.sessionKey ||
