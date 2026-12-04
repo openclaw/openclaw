@@ -549,7 +549,8 @@ function readUsageRowTotalsInDatabase(
       .map((row) => row.quarter_time),
   );
   const exact = new Map<string, Uint8Array | null>();
-  const quarters: Array<{ slot: number; values: UsageTotalsColumns }> = [];
+  const quarters: Array<{ slot: number; values: UsageTotalsColumns & { quarter_time: number } }> =
+    [];
   if (unresolved.size > 0) {
     const rows = readSessionUsageSourceQuartersInDatabase(db, {
       rollupIds,
@@ -587,12 +588,29 @@ function readUsageRowTotalsInDatabase(
       quarters.push({ slot, values: row });
     }
   }
+  // Accepted: a clock-change quarter attributes missing costs to the day it starts on.
+  const missingSlot = (quarterTime: number) =>
+    range.slotAt(quarterTime) ?? range.slotAt(quarterTime, [0, 0])!;
+  // Usage without provider and model has no model row; its count stays in the quarter.
+  const unattributed = new Map<number, number>();
+  for (const { values } of quarters) {
+    unattributed.set(
+      values.quarter_time,
+      (unattributed.get(values.quarter_time) ?? 0) + values.missing_cost_entries,
+    );
+  }
   const missing: Array<{ slot: number; provider: string; model: string; missing: number }> = [];
   for (const row of readSessionUsageMissingCostInDatabase(db, { rollupIds, ...bounds })) {
-    // Accepted: a clock-change quarter attributes missing costs to the day it starts on.
-    const slot = range.slotAt(row.quarter_time) ?? range.slotAt(row.quarter_time, [0, 0])!;
+    unattributed.set(row.quarter_time, (unattributed.get(row.quarter_time) ?? 0) - row.missing);
+    const slot = missingSlot(row.quarter_time);
     if (slot >= 0) {
       missing.push({ slot, ...row });
+    }
+  }
+  for (const [quarterTime, count] of unattributed) {
+    const slot = missingSlot(quarterTime);
+    if (count > 0 && slot >= 0) {
+      missing.push({ slot, provider: "", model: "", missing: count });
     }
   }
   return { current, exact, quarters, missing };

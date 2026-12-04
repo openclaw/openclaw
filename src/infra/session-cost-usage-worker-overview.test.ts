@@ -207,6 +207,8 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
         entry("2026-09-18T18:14:00Z", 2, "a", 0.02),
         entry("2026-09-18T18:40:00Z", 5, "b"),
         entry("2026-09-19T01:00:00Z", 7, "b"),
+        // Without provider and model the entry has no model row.
+        JSON.stringify(createUsageTranscriptEntry(3, { timestamp: "2026-09-19T02:00:00Z" })),
       ],
       // Active inside the quarter the sub-quarter range edge splits.
       edge: [
@@ -261,8 +263,8 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
     await probe.run(async () => {
       fromRows = await summaries();
     });
-    expect(fromRows.map((summary) => summary.totals.totalTokens)).toEqual([38, 25, 36]);
-    expect(fromRows[0]?.totals.missingCostByModel).toEqual({ "p/b": 2 });
+    expect(fromRows.map((summary) => summary.totals.totalTokens)).toEqual([41, 28, 36]);
+    expect(fromRows[0]?.totals.missingCostByModel).toEqual({ "p/b": 2, "unknown/unknown": 1 });
     // Report rows answer without stored quarter rows; only the split edge replays a transcript.
     expect((await probe.read()).filter(({ kind }) => kind === "partitions")).toEqual([]);
     const { db } = openOpenClawAgentDatabase({ agentId });
