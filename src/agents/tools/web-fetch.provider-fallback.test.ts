@@ -434,6 +434,35 @@ describe("web_fetch", () => {
     });
   });
 
+  it.each([
+    ["blocked hostnames", { ssrfPolicy: { blockedHostnames: ["blocked.example"] } }, undefined],
+    ["a hostname allowlist", {}, ["example.com"]],
+  ])(
+    "returns the direct-fetch error without the provider under %s",
+    async (_policy, fetch: FetchConfig, hostnameAllowlist) => {
+      failDirectFetch();
+      const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
+      setProvider(providerExecute);
+      const tool = createWebFetchTool({
+        config: { tools: { web: { fetch } } },
+        sandboxed: false,
+        hostnameAllowlistRef: { value: hostnameAllowlist },
+      });
+
+      await expect(execute(tool, "host-policy")).rejects.toThrow("network failed");
+      expect(providerExecute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a provider result whose final URL is on a private host", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "private body", finalUrl: "http://127.0.0.1:8082/" }));
+
+    await expect(execute(fallbackTool(), "private-final-url")).rejects.toThrow(
+      "private/internal/special-use",
+    );
+  });
+
   it("cancels an unread error response when provider fallback throws", async () => {
     const cancel = vi.fn();
     unreadError(cancel);

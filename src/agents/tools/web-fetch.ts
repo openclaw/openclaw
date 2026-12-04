@@ -16,7 +16,12 @@ import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
-import { SsrFBlockedError, type LookupFn } from "../../infra/net/ssrf.js";
+import {
+  assertHostnameAllowedWithPolicy,
+  resolveSsrFPolicyForUrl,
+  SsrFBlockedError,
+  type LookupFn,
+} from "../../infra/net/ssrf.js";
 import { logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
@@ -608,6 +613,10 @@ export function createWebFetchTool(options?: {
           async function fetchProviderPayload(
             urlToFetch: string,
           ): Promise<Record<string, unknown> | null> {
+            // Providers follow redirects outside the guard, where a host policy cannot see each hop.
+            if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
+              return null;
+            }
             const tookMs = Date.now() - start;
             const providerFallback = await resolveProviderFallback();
             throwIfFetchAborted(signal);
@@ -626,6 +635,16 @@ export function createWebFetchTool(options?: {
               throw error;
             }
             throwIfFetchAborted(signal);
+            const reportedFinalUrl = URL.parse(
+              normalizeProviderFinalUrl(isRecord(rawPayload) ? rawPayload.finalUrl : undefined) ??
+                "",
+            );
+            if (reportedFinalUrl) {
+              assertHostnameAllowedWithPolicy(
+                reportedFinalUrl.hostname,
+                resolveSsrFPolicyForUrl(reportedFinalUrl, ssrfPolicy),
+              );
+            }
             return await buildWebFetchPayload({
               providerId: providerFallback.provider.id,
               payload: rawPayload,
