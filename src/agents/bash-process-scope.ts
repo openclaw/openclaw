@@ -23,10 +23,11 @@ export function createProcessToolScope(
     sessionKey?: string;
     agentId?: string;
     sessionStore?: string;
+    sandboxContainerName?: string;
   },
   assertCallerCurrent: () => void,
 ) {
-  const { scopeKey, agentId, sessionKey, sessionStore } = defaults;
+  const { scopeKey, agentId, sessionKey, sessionStore, sandboxContainerName } = defaults;
   const ancestors = new Set<string>();
   const authorities: PreparedSessionSourceAuthority[] = [];
   const assertCurrent = () => {
@@ -44,7 +45,9 @@ export function createProcessToolScope(
     await releaseSessionSourceAuthorities(authorities);
   };
   return {
-    isInScope: (candidate?: { scopeKey?: string; agentId?: string } | null): boolean => {
+    isInScope: (
+      candidate?: { scopeKey?: string; agentId?: string; sandboxContainerName?: string } | null,
+    ): boolean => {
       assertCurrent();
       if (!scopeKey) {
         return true;
@@ -56,6 +59,7 @@ export function createProcessToolScope(
         agentId &&
         candidate?.agentId === agentId &&
         candidate.scopeKey &&
+        (!sandboxContainerName || candidate.sandboxContainerName === sandboxContainerName) &&
         ancestors.has(candidate.scopeKey),
       );
     },

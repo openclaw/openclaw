@@ -58,6 +58,8 @@ export type ProcessToolDefaults = {
   sessionKey?: string;
   agentId?: string;
   sessionStore?: string;
+  /** A sandboxed caller can reach ancestor processes only in this runtime. */
+  sandboxContainerName?: string;
 };
 
 const DEFAULT_LOG_TAIL_LINES = 200;
