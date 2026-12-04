@@ -17,6 +17,7 @@ import { formatErrorMessage } from "./errors.js";
 import { sameFileMutationFingerprint, type FileMutationFingerprint } from "./file-descriptor.js";
 import { openNodeSqliteDatabase, resolveSqliteFilesystemPath } from "./node-sqlite.js";
 import { backupNodeSqliteDatabase } from "./sqlite-backup.js";
+import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { copySqliteFile } from "./sqlite-file-copy.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
@@ -758,6 +759,8 @@ async function verifyAndPublishSqliteSnapshot(
     );
   } finally {
     if (!privateSourcePath) {
+      // The staged copy was admitted when opened; deleting it alone keeps its bytes until exit.
+      retireSqliteDatabaseAdmissionForPath(stagedPath);
       await fs.rm(stagingDir, { force: true, recursive: true }).catch(() => undefined);
     }
   }
