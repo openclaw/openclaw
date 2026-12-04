@@ -35,6 +35,7 @@ const prepare = (
     safeDenyToolNames,
     codex.CODEX_NATIVE_TOOL_REQUIREMENTS,
   );
+const delegationKeys = ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"];
 const threadConfig = (policy: {
   toolPolicyRestricted: boolean;
   safeDeniedToolNames?: readonly string[];
@@ -150,8 +151,9 @@ describe("Codex subagent native tool policy", () => {
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
-    // sessions_spawn is the only subagent surface: every Codex thread disables native delegation.
-    expect(config["agents.enabled"]).toBe(false);
+    for (const key of delegationKeys) {
+      expect(config).not.toHaveProperty([key]);
+    }
   });
 
   it("restricts the whole native surface for an unaudited denial", async () => {
@@ -197,13 +199,11 @@ describe("Codex subagent native tool policy", () => {
     for (const tool of ["gateway", "openclaw", "sessions_send", "conversations_turn"]) {
       expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
     }
-    // Session and conversation denies keep the native shell and file surface;
-    // native delegation (the native tools that can address other threads) is
-    // disabled on every Codex thread.
+    // Keep shell and file tools, but prevent native delegation from bypassing session denies.
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
-    for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
+    for (const key of delegationKeys) {
       expect(config[key], key).toBe(false);
     }
   });
