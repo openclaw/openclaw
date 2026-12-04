@@ -7,6 +7,7 @@ import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
+import { onApprovalDecision } from "../../infra/approval-decision-events.js";
 import {
   listImageGenerationProviders,
   listMusicGenerationProviders,
@@ -146,7 +147,7 @@ function createRuntimeWorktrees(): PluginRuntime["worktrees"] {
   return {
     async resolveCheckoutRoot(params) {
       const { findGitCheckoutRoot } = await import("../../agents/worktrees/git.js");
-      return findGitCheckoutRoot(params.path) ?? undefined;
+      return (await findGitCheckoutRoot(params.path)) ?? undefined;
     },
     async hasSelfContainedCheckoutMetadata(params) {
       const { hasSelfContainedGitMetadata } = await import("../../agents/worktrees/git.js");
@@ -260,7 +261,7 @@ function createRuntimeSandbox(agent: PluginRuntime["agent"]): PluginRuntime["san
           "modelOverride",
           "providerOverride",
         ],
-        errorMessage: "Session workspace authority changed during sandbox preparation.",
+        errorMessage: "Session workspace preparation ended. Retry the action.",
       });
       try {
         const sessionEntry = prepared.entry;
@@ -360,7 +361,7 @@ export const createPluginRuntime: PluginRuntimeFactory = (
         ? { dispatchReplyFromConfig: _options.dispatchReplyFromConfig }
         : undefined,
     ),
-    events: { onAgentEvent, onSessionTranscriptUpdate },
+    events: { onAgentEvent, onApprovalDecision, onSessionTranscriptUpdate },
     logging: createRuntimeLogging(),
     state: base.state,
 

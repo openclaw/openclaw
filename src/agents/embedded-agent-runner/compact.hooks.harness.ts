@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { vi, type Mock } from "vitest";
 import type { ContextEngine } from "../../context-engine/types.js";
+import * as agentToolAvailability from "../agent-tool-availability.js";
 import type { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { clearAgentHarnesses } from "../harness/registry.js";
@@ -30,12 +31,15 @@ import {
   mockCompactHooksPluginMetadata,
   resolveCompactHooksApiKeyMock,
   type CompactHooksQueuedCompaction,
+  wrapCompactHooksEntryPoints,
   type MockResolvedModel,
 } from "./compact.hooks.metadata.test-support.js";
+import { mockNonDurableCompactionRuntime } from "./compact.hooks.non-durable-mocks.test-support.js";
 import {
   mockCompactHooksSkills,
   mockCompactHooksTools,
 } from "./compact.hooks.tools.test-support.js";
+import { mockCompactionPreparation } from "./compact.preparation.test-support.js";
 import { createCompactionSessionManagerMock } from "./compact.session-manager.test-support.js";
 import type { resolveModelAsync } from "./model.js";
 import type { attemptServerEndpointCompaction } from "./server-endpoint-compaction.js";
@@ -105,7 +109,7 @@ export const attemptServerEndpointCompactionMock: Mock<
   (params: Parameters<typeof attemptServerEndpointCompaction>[0]) => Promise<unknown>
 > = vi.fn(async () => undefined);
 export const triggerInternalHookMock: Mock<(event?: unknown) => void> = vi.fn();
-const sanitizeSessionHistoryMock = vi.fn(
+export const sanitizeSessionHistoryMock = vi.fn(
   async (params: { messages: unknown[] }) => params.messages,
 );
 const validateReplayTurnsMock = vi.fn(async ({ messages }: { messages: unknown[] }) => messages);
@@ -121,7 +125,7 @@ export const resolveSessionAgentIdsMock = vi.fn<
 const resolveAgentConfigMock = vi.fn((_config?: unknown, _agentId?: string): unknown => undefined);
 let fixture: { workspaceDir: string; sessionId: string };
 export const resolveDefaultAgentDirMock = vi.fn<() => string>();
-export const estimateTokensMock = vi.fn((_message?: unknown) => 10);
+const estimateTokensMock = vi.fn((_message?: unknown) => 10);
 export const resolveAgentHarnessPolicyMock = vi.fn(() => ({ runtime: "openclaw" }));
 function createSelectedAgentHarnessMock(params: {
   agentHarnessId?: string;
@@ -224,7 +228,9 @@ export const createAgentSessionMock = vi.fn(async (..._args: [unknown?, unknown?
 export const createOpenClawCodingToolsMock = vi.fn<typeof createOpenClawCodingToolsInternal>(
   () => [],
 );
-const buildEmbeddedExtensionFactoriesMock = vi.fn(() => []);
+export const buildEmbeddedExtensionFactoriesMock = vi.fn<
+  typeof import("./extensions.js").buildEmbeddedExtensionFactories
+>(() => []);
 export const resolveEffectiveCompactionModeMock = vi.fn(() => "default");
 const guardSessionManagerMock = vi.fn((sessionManager: Record<string, unknown>) => ({
   ...sessionManager,
@@ -487,12 +493,14 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   onInternalSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onInternalSessionTranscriptUpdate;
 }> {
   vi.resetModules();
+  // mock-isolation: Keep the real availability owner that fixture tools share across the module reset.
+  vi.doMock("../agent-tool-availability.js", () => agentToolAvailability);
   if (options.durableSession) {
-    vi.doUnmock("./bounded-compaction-session.js");
     vi.doUnmock("./server-endpoint-compaction.js");
     vi.doUnmock("../sessions/model-registry-runtime.js");
     vi.doUnmock("../sessions/resource-loader.js");
-    vi.doUnmock("../sessions/index.js");
+    vi.doUnmock("../sessions/session-manager.js");
+    vi.doUnmock("../sessions/compaction/compaction.js");
     vi.doUnmock("../sessions/sdk.js");
     vi.doUnmock("../session-tool-result-guard-wrapper.js");
     vi.doUnmock("../agent-settings.js");
@@ -500,13 +508,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   }
 
   if (!options.durableSession) {
-    // This fixture supplies in-memory session messages; durable worker preparation has its own integration coverage.
-    vi.doMock("./bounded-compaction-session.js", async () => ({
-      ...(await vi.importActual<typeof import("./bounded-compaction-session.js")>(
-        "./bounded-compaction-session.js",
-      )),
-      usesBoundedCompactionSource: () => false,
-    }));
     vi.doMock("./server-endpoint-compaction.js", () => ({
       attemptServerEndpointCompaction: attemptServerEndpointCompactionMock,
     }));
@@ -572,9 +573,7 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   }));
 
   if (!options.durableSession) {
-    vi.doMock("../sessions/model-registry-runtime.js", () => ({
-      getModelRegistryRuntime: getModelRegistryRuntimeMock,
-    }));
+    mockNonDurableCompactionRuntime(getModelRegistryRuntimeMock);
   }
 
   vi.doMock("../../hooks/internal-hooks.js", async () => {
@@ -596,13 +595,12 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
       },
     }));
 
-    vi.doMock("../sessions/index.js", () => ({
-      AuthStorage: function AuthStorage() {},
-      ModelRegistry: function ModelRegistry() {},
+    vi.doMock("../sessions/session-manager.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../sessions/session-manager.js")>()),
       SessionManager: createCompactionSessionManagerMock(sessionMessages),
-      SettingsManager: {
-        create: vi.fn(() => ({})),
-      },
+    }));
+    vi.doMock("../sessions/compaction/compaction.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../sessions/compaction/compaction.js")>()),
       estimateTokens: estimateTokensMock,
       generateSummary: vi.fn(async () => "summary"),
     }));
@@ -666,7 +664,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
       getApiKeyForModelMock(params),
     hasUsableCustomProviderApiKey: vi.fn(() => false),
     resolveProviderEntryApiKeyProfileReference: resolveProviderEntryApiKeyProfileReferenceMock,
-    resolveModelAuthModeAsync: vi.fn(() => "env"),
     shouldPreferExplicitConfigApiKeyAuth: shouldPreferExplicitConfigApiKeyAuthMock,
   }));
 
@@ -741,11 +738,11 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     resolveEmbeddedAgentStream: resolveEmbeddedAgentStreamMock,
   }));
 
-  vi.doMock("./extra-params.js", () => ({
+  mockCompactionPreparation(options, {
     applyExtraParamsToAgent: applyExtraParamsToAgentMock,
     resolveAgentTransportOverride: resolveAgentTransportOverrideMock,
-    resolvePreparedExtraParams: vi.fn(() => ({})),
-  }));
+    buildEmbeddedExtensionFactories: buildEmbeddedExtensionFactoriesMock,
+  });
 
   vi.doMock("./compaction-safety-timeout.js", async () => {
     const actual = await vi.importActual<typeof import("./compaction-safety-timeout.js")>(
@@ -769,11 +766,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
       validateGeminiTurns: false,
       validateAnthropicTurns: false,
     })),
-  }));
-
-  // mock-isolation: Keep extension state isolated while safeguard tests install their own factories.
-  vi.doMock("./extensions.js", () => ({
-    buildEmbeddedExtensionFactories: buildEmbeddedExtensionFactoriesMock,
   }));
 
   vi.doMock("./history.js", () => ({
@@ -925,16 +917,8 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
 
   return {
     ...compactModule,
-    compactEmbeddedAgentSession: (params, host = {}) =>
-      compactQueuedModule.compactQueuedEmbeddedAgentSession(params, {
-        ...host,
-        sourceAuthority: host.sourceAuthority ?? {
-          assertActive: host.assertActive ?? (() => {}),
-          operatorAuthority: undefined,
-        },
-      }),
+    ...wrapCompactHooksEntryPoints(compactModule, compactQueuedModule),
     onSessionTranscriptUpdate: transcriptEvents.onSessionTranscriptUpdate,
     onInternalSessionTranscriptUpdate: transcriptEvents.onInternalSessionTranscriptUpdate,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

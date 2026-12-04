@@ -1,4 +1,4 @@
-import type { CompactionRequestBudget } from "../../sessions/compaction/request-budget.types.js";
+import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import {
   restoreEmbeddedRunTimeoutAbandonment,
   type EmbeddedRunTimeoutRecoveryMarker,
@@ -6,7 +6,8 @@ import {
 import type { EmbeddedAgentMeta } from "../types.js";
 import type { EmbeddedContextAccountingEvent } from "./internal-params.js";
 
-export function createEmbeddedRunContextRecoveryState() {
+export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
+  let settledToolEffects = initialSettledToolEffects;
   let timeoutRecoveryMarker: EmbeddedRunTimeoutRecoveryMarker | undefined;
   const state = {
     autoCompactionCount: 0,
@@ -19,6 +20,15 @@ export function createEmbeddedRunContextRecoveryState() {
     overflowCompactionAttempts: 0,
     timeoutCompactionAttempts: 0,
     toolResultTruncationAttempted: false,
+    itemConflictRecoveryAttempted: false,
+    degenerateOutputRetryAttempted: false,
+    rejectedHistoryCompactionAttempted: false,
+    observeToolSettlement(settled: boolean | undefined) {
+      if (settled !== undefined) {
+        settledToolEffects = settledToolEffects !== false && settled;
+      }
+      return settledToolEffects === true;
+    },
     observeContextAccounting(event: EmbeddedContextAccountingEvent) {
       // Producer order, not terminal usage copies, determines the current context.
       const tokens = event.kind === "compaction" ? event.tokensAfter : event.contextTokens;

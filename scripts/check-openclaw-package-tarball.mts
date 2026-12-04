@@ -9,7 +9,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { inspectTarArchive } from "@openclaw/fs-safe/archive";
 import { root as openRoot } from "@openclaw/fs-safe/root";
-import { extract as extractTar, list as listTar, type ReadEntry } from "tar";
+import { extract as extractTar, list as listTar, type ReadEntry } from "tar/raw";
 import { coerceErrorMessage } from "./lib/error-format.mts";
 import { collectNpmPackInventory, compareNpmPackInventory } from "./lib/npm-pack-inventory.mts";
 import { assertNpmShrinkwrapDependencies } from "./lib/npm-shrinkwrap-dependencies.mjs";
@@ -19,6 +19,7 @@ import {
   comparePackageDistInventory,
   comparePackageDistContentInventory,
   parsePackageDistContentInventory,
+  PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
 } from "./lib/package-dist-inventory-contract.mts";
@@ -722,6 +723,31 @@ if (entrySet.has(PACKAGE_DIST_INVENTORY_RELATIVE_PATH)) {
     }
   } catch (error) {
     errors.push(`unreadable ${PACKAGE_DIST_INVENTORY_RELATIVE_PATH}: ${coerceErrorMessage(error)}`);
+  }
+}
+
+// Updaters repair a staged release from this list, so every entry must be packed as listed.
+if (entrySet.has(PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH)) {
+  try {
+    const bundled: { path: string; sha256: string }[] = JSON.parse(
+      readTarEntry(PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH),
+    );
+    for (const file of bundled) {
+      if (
+        !entrySet.has(file.path) ||
+        createHash("sha256")
+          .update(fs.readFileSync(path.join(extractedPackageRoot, file.path)))
+          .digest("hex") !== file.sha256
+      ) {
+        errors.push(
+          `${PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH} does not match packed ${file.path}`,
+        );
+      }
+    }
+  } catch (error) {
+    errors.push(
+      `unreadable ${PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH}: ${coerceErrorMessage(error)}`,
+    );
   }
 }
 

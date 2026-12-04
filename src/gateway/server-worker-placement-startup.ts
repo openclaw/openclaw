@@ -79,6 +79,7 @@ type WorkerPlacementSidecar = { stop: () => Promise<void> };
 export type GatewayWorkerPlacementRuntimeParams = {
   githubPublicationRuntime?: ReturnType<typeof createGitHubPublicationRuntime>;
   scheduler: GatewayScheduler;
+  hasDesktopSession?: (environmentId: string, ownerEpoch: number) => boolean;
   placements: WorkerSessionPlacementStore;
   initialPlacements: readonly WorkerSessionPlacementRecord[];
   getCommittedRuntimeConfig: () => OpenClawConfig;
@@ -154,6 +155,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     placements: params.placements,
     environments: params.environments,
     runnerAvailability,
+    hasCurrentRunner: (deviceId) => nodeWorkerSupervisorTransport?.hasCurrentRunner(deviceId),
     warn: params.warn,
   });
   const reclaimBarriers = createGatewayWorkerPlacementReclaimBarriers({
@@ -334,6 +336,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     })(...args);
   };
   const placementIdleSweep = createWorkerPlacementIdleSweep({
+    hasDesktopSession: params.hasDesktopSession,
     placements: params.placements,
     environments: params.environments,
     dispatch: dispatchService,

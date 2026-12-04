@@ -1,6 +1,10 @@
-import fs from "node:fs";
 import path from "node:path";
 import { root as fsRoot } from "../infra/fs-safe.js";
+import { canAccess } from "../infra/path-existence.js";
+import {
+  resolvePromptSkillReadRoots,
+  type SkillReadResources,
+} from "../skills/runtime/skill-read-index.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import {
@@ -30,17 +34,21 @@ import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint
 import { createApplyPatchTool } from "./apply-patch.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { ProcessToolDefaults } from "./bash-tools.process.js";
+import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
+import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import { resolveReadOnlyWorkspaceSkillMounts } from "./sandbox/workspace-mounts.js";
 import { createLsTool, type LsOperations } from "./sessions/tools/ls.js";
+import { resolveOwnSpillFile, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
+import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachment-paths.js";
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
 import { getAgentWorkspaceAccess, WorkspaceAccessUnavailableError } from "./workspace-access.js";
@@ -54,27 +62,10 @@ const processAction: AgentToolActionDescriptor = Object.freeze({
   operation: "process",
 });
 
-function resolveSkillReadRoots(skills?: SkillSnapshot["resolvedSkills"]): string[] | undefined {
-  const roots = new Set<string>();
-  for (const skill of skills ?? []) {
-    if (resolveSkillFileHost(skill) === "workspace") {
-      continue;
-    }
-    const baseDir = typeof skill.baseDir === "string" ? skill.baseDir.trim() : "";
-    const filePath = typeof skill.filePath === "string" ? skill.filePath.trim() : "";
-    const root = baseDir || (filePath ? path.dirname(filePath) : "");
-    if (!root || !path.isAbsolute(root)) {
-      continue;
-    }
-    roots.add(path.resolve(root));
-  }
-  return roots.size > 0 ? Array.from(roots) : undefined;
-}
-
 /** Route only selected workspace Skills; their paths never name Gateway files. */
 function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
-  skills: SkillSnapshot["resolvedSkills"],
+  skills: SkillReadResources["skills"] | undefined,
   options: CoreCodingToolsOptions,
 ): AnyAgentTool<ReadToolDetails> {
   const remoteSkills = skills?.filter((skill) => resolveSkillFileHost(skill) === "workspace") ?? [];
@@ -114,7 +105,7 @@ function wrapWorkspaceSkillRead(
       const physicalMatch =
         physicalMatches.length === 1 &&
         physicalPath &&
-        !fs.existsSync(physicalPath) &&
+        !(await canAccess(physicalPath)) &&
         !localSkills.some(
           (candidate) => relativePathInsideSandboxRoot(candidate.baseDir, physicalPath) !== null,
         )
@@ -176,22 +167,26 @@ function wrapWorkspaceSkillRead(
 
 type CoreCodingToolsOptions = {
   abortSignal?: AbortSignal;
+  spillOwner?: SpillOwner;
   attachmentReadRoot?: string;
   codingRoot: string;
   containmentRoot: string;
   includeBaseCodingTools: boolean;
   shellTools: "disabled" | "patch-only" | "full";
   workspaceOnly: boolean;
+  /** Keep participant access within this root, except exact-session attachment reads. */
+  strictWorkspaceRoot?: boolean;
   readOnly: boolean;
   sandbox?: SandboxContext;
   skillsSnapshot?: SkillSnapshot;
-  skillReadResources?: SkillSnapshot["resolvedSkills"];
+  skillReadResources?: SkillReadResources;
   skillInstructionPaths?: readonly string[];
   skillInstructionDeliveryCache?: SkillInstructionDeliveryCache;
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
   memoryWriteProvenance?: MemoryWriteProvenanceObserver;
+  prepareHostFileMutation?: HostFileMutationPreparer;
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
@@ -202,6 +197,7 @@ type CoreCodingToolsOptions = {
 
 /** Materialize only the core file and shell families selected by the runtime owner. */
 export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgentTool[] {
+  const spillOwner = options.spillOwner;
   const sandbox = options.sandbox;
   const sandboxRoot = sandbox?.workspaceDir;
   const sandboxFsBridge = sandbox?.fsBridge;
@@ -214,24 +210,30 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     throw new Error("Sandbox filesystem bridge is unavailable.");
   }
 
-  const skillReadResources = options.skillReadResources ?? options.skillsSnapshot?.resolvedSkills;
-  const skillReadRoots = sandboxRoot ? undefined : resolveSkillReadRoots(skillReadResources);
+  const skills = options.strictWorkspaceRoot
+    ? undefined
+    : (options.skillReadResources?.skills ?? options.skillsSnapshot?.resolvedSkills);
+  const skillReadRoots =
+    sandboxRoot || options.strictWorkspaceRoot
+      ? undefined
+      : (options.skillReadResources?.hostRoots ??
+        resolvePromptSkillReadRoots(options.skillsSnapshot));
   const attachmentReadRoot = !sandboxRoot ? options.attachmentReadRoot : undefined;
-  const hostReadRoots = [
-    ...(skillReadRoots ?? []),
-    ...(attachmentReadRoot ? [attachmentReadRoot] : []),
-  ];
+  const hostReadRoots = attachmentReadRoot
+    ? [...(skillReadRoots ?? []), attachmentReadRoot]
+    : skillReadRoots;
   const needsReadOnlyWorkspaceSkillMounts =
     options.shellTools !== "disabled" || (options.includeBaseCodingTools && options.workspaceOnly);
   const readOnlyWorkspaceSkillMounts =
     sandbox && needsReadOnlyWorkspaceSkillMounts
-      ? resolveReadOnlyWorkspaceSkillMounts({
+      ? (sandbox.fsPreparation?.readOnlyWorkspaceSkillMounts ??
+        resolveReadOnlyWorkspaceSkillMounts({
           workspaceDir: sandbox.workspaceDir,
           agentWorkspaceDir: sandbox.agentWorkspaceDir,
           skillsWorkspaceDir: sandbox.skillsWorkspaceDir,
           workdir: sandbox.containerWorkdir,
           workspaceAccess: sandbox.workspaceAccess,
-        })
+        }))
       : [];
 
   // Older external SDK bridges predate pathMappings. Only absence selects
@@ -252,7 +254,16 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     : [];
   // Declared mount read exceptions do not grant writes or enumeration outside
   // the container workspace. Both sets reuse the same effective selection.
-  const sandboxReadMounts = sandboxFileMounts;
+  const sandboxReadMounts = options.strictWorkspaceRoot
+    ? sandboxFileMounts.filter(
+        (mount) =>
+          sandboxWorkspaceMounts.includes(mount) ||
+          (mount.containerRoot === SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT &&
+            options.attachmentReadRoot !== undefined &&
+            resolveSandboxHostPathViaExistingAncestor(mount.hostRoot) ===
+              resolveSandboxHostPathViaExistingAncestor(options.attachmentReadRoot)),
+      )
+    : sandboxFileMounts;
 
   const guardWorkspaceTool = (tool: AnyAgentTool) =>
     options.workspaceOnly
@@ -270,7 +281,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 resolutionCwd: options.codingRoot,
                 containmentSource: options.applyPatchContainmentSource,
                 normalizeGuardedPathParams: true,
-                allowLinkedWorktrees: tool.name !== "ls",
+                allowLinkedWorktrees: !options.strictWorkspaceRoot && tool.name !== "ls",
               },
         )
       : tool;
@@ -341,11 +352,14 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
                 readPathValidation: "bridge",
               }
             : {
-                additionalRoots: hostReadRoots.length > 0 ? hostReadRoots : undefined,
+                additionalRoots: hostReadRoots,
                 containmentSource: options.applyPatchContainmentSource,
-                allowLinkedWorktrees: true,
+                allowLinkedWorktrees: !options.strictWorkspaceRoot,
                 resolutionCwd: options.codingRoot,
                 normalizeGuardedPathParams: true,
+                ownFile: spillOwner
+                  ? (filePath) => resolveOwnSpillFile(spillOwner, filePath)
+                  : undefined,
               },
         )
       : read;
@@ -361,8 +375,8 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     base.push(
       bindAgentToolReplaySafety(
         wrapReadToolWithSkillContent(
-          sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skillReadResources, options),
-          skillReadResources?.map((skill) => ({
+          sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
+          skills?.map((skill) => ({
             filePath: resolveSkillReadPath(skill),
             readContent: skill.readContent,
           })),
@@ -419,8 +433,10 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
               }
             : undefined,
         workspaceOnly: options.applyPatchWorkspaceOnly,
+        strictWorkspaceRoot: options.strictWorkspaceRoot,
         containmentSource: options.applyPatchContainmentSource,
         memoryWriteProvenance: options.memoryWriteProvenance,
+        prepareHostFileMutation: options.prepareHostFileMutation,
         abortSignal: options.abortSignal,
       }),
     );
@@ -429,6 +445,8 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     shell.push(
       createLazyExecTool({
         ...options.execDefaults,
+        scratchRoot: options.containmentRoot,
+        participationRoot: options.execDefaults.participation ? options.containmentRoot : undefined,
         ...(sandbox?.required ? { sandboxRequired: true } : {}),
         cwd: options.codingRoot,
         sandbox: sandbox
@@ -450,7 +468,10 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             }
           : undefined,
       }),
-      createLazyProcessTool(options.processDefaults),
+      createLazyProcessTool({
+        ...options.processDefaults,
+        ...(sandbox ? { sandboxContainerName: sandbox.containerName } : {}),
+      }),
     );
   }
   options.recordToolPrepStage?.("shell-tools");

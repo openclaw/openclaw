@@ -4,7 +4,7 @@ import type {
 } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
-import type { CompactionRequestBudget } from "../../agents/sessions/compaction/request-budget.types.js";
+import type { CompactionRequestBudget } from "../../agents/sessions/compaction/preparation.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -128,6 +128,8 @@ export type ReplyAgentTurnContext = {
 export type AgentTurnParams = ReplyAgentTurnContext & {
   /** Shared by fallback candidates; required preflight already attempted its checkpoint. */
   recoveryMemoryFlushAttempted?: boolean;
+  /** Queued delivery has no waiting-status outbox to release children after this turn. */
+  implicitChildSettlement?: "turn-end";
   /** The admitted queued delivery owner settles every terminal outcome. */
   completionSource?: "reply-dispatch";
   replyThreading?: TemplateContext["ReplyThreading"];

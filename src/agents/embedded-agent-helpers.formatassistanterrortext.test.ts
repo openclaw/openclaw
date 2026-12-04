@@ -1,9 +1,14 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
   formatRawAssistantErrorForUi,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
 } from "../shared/assistant-error-format.js";
+import {
+  registerProviderPlugins,
+  requireRegisteredProvider,
+} from "../test-utils/plugin-registration.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
@@ -28,9 +33,9 @@ describe("formatAssistantErrorText", () => {
       content: [{ type: "text", text: errorMessage }],
     });
   const authInvalidTokenCopy =
-    "Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.";
+    "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
   const replyLimitCopy =
-    "The reply length is set too high for this model. Lower its reply limit in the Control UI settings, or choose another model.";
+    "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
   const tokenLimitBody = JSON.stringify({
     type: "error",
     error: {
@@ -45,6 +50,38 @@ describe("formatAssistantErrorText", () => {
     expect(formatAssistantErrorText(msg)).toBe(expected);
     expect(formatUserFacingAssistantErrorText(msg)).toBe(expected);
   };
+
+  it("renders the registered Ollama recovery text without changing model_not_found classification", async () => {
+    const providers = await registerProviderPlugins(await loadBundledProviderPlugin("ollama"));
+    const providerOwner = requireRegisteredProvider(providers, "ollama");
+    const msg = makeAssistantMessageFixture({
+      api: "ollama",
+      provider: "ollama",
+      model: "qwen3:8b",
+      errorMessage: `404 ${JSON.stringify({ error: "model 'qwen3:8b' not found" })}`,
+    });
+
+    expect(classifyAssistantFailoverReason(msg, { providerOwner })).toBe("model_not_found");
+    expect(formatUserFacingAssistantErrorText(msg, { providerOwner })).toBe(
+      'Ollama model "qwen3:8b" was not found. Run `ollama pull qwen3:8b` on the configured Ollama host. Choose another model in the OpenClaw app instead.',
+    );
+  });
+
+  it("retains affordability from structured provider details without exposing the body", () => {
+    const message = makeAssistantMessageFixture({
+      errorMessage: "402 Payment Required",
+      errorBody: JSON.stringify({
+        error: {
+          message:
+            "This request requires more credits, or fewer max_tokens. You requested up to 217003 tokens, but can only afford 134896.",
+        },
+        request: "PRIVATE_CANARY",
+      }),
+    });
+    const copy = formatUserFacingAssistantErrorText(message);
+    expect(copy).toContain("Reduce the maximum output tokens (`max_tokens`)");
+    expect(copy).not.toContain("PRIVATE_CANARY");
+  });
 
   it.each([401, 403])(
     "does not treat an upstream %s with a colliding code as a deployment denial",
@@ -61,7 +98,7 @@ describe("formatAssistantErrorText", () => {
   it.each([
     [
       '<!DOCTYPE html><html><head><title>Just a moment...</title><link rel="dns-prefetch" href="//chatgpt.com"></head><body><span id="challenge-error-text">Enable JavaScript and cookies to continue</span><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script></body></html>',
-      "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+      "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
     ],
     ["request ended without sending any chunks", "LLM request timed out."],
     [
@@ -71,11 +108,11 @@ describe("formatAssistantErrorText", () => {
     ["403 <!DOCTYPE html><html><body>Access denied</body></html>", authInvalidTokenCopy],
     [
       "407 Proxy Authentication Required",
-      "Couldn't connect to the AI service. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+      "Couldn't connect to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
     ],
     [
       "Hostname/IP does not match certificate's altnames: Host: api.example.com",
-      "Couldn't connect securely to the AI service. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+      "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
     ],
   ])("formats assistant error: %s", (raw, expected) => {
     expectCopy(raw, expected);
@@ -128,7 +165,7 @@ describe("formatAssistantErrorText", () => {
     ],
     [
       "Error: 521 <!DOCTYPE html><html><body>rate limit</body></html>",
-      "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+      "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
     ],
     [
       "OAuth token refresh failed for openai: invalid_grant. Please try again or re-authenticate.",
@@ -140,7 +177,7 @@ describe("formatAssistantErrorText", () => {
     ],
     [
       'OAuth refresh call "refreshProviderOAuthCredentialWithPlugin(openai)" exceeded hard timeout (120000ms)',
-      "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the Control UI.",
+      "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the OpenClaw app.",
     ],
     [
       'Unexpected event order, got message_start before receiving "message_stop"',
@@ -165,11 +202,34 @@ describe("formatAssistantErrorText", () => {
       "Session history or replay state is invalid. Use /new to start a fresh session and try again.";
     expectBothCopies(msg, replayCopy);
   });
-  it("handles JSON-wrapped role errors", () => {
-    const msg = makeAssistantError('{"error":{"message":"400 Incorrect role information"}}');
-    const result = formatAssistantErrorText(msg);
-    expect(result).toContain("Message ordering conflict");
-    expect(result).not.toContain("400");
+  it.each([
+    "400 Incorrect role information",
+    "roles must alternate",
+    '{"error":{"message":"400 Incorrect role information"}}',
+    '{"error":{"message":"roles must alternate"}}',
+  ])("preserves ordering recovery for %s", (raw) => {
+    expectBothCopies(
+      makeAssistantError(raw),
+      "Message ordering conflict - please try again. If this persists, use /new to start a fresh session.",
+    );
+  });
+  it.each([
+    ["400 System role not supported", "System role not supported"],
+    [
+      "400 Only user and assistant roles are supported!",
+      String.raw`Only user and assistant roles are supported\!`,
+    ],
+    ["400 Invalid value for messages[0].role", String.raw`Invalid value for messages\[0\]\.role`],
+    [
+      '400 {"error":{"message":"System role not supported","type":"BadRequestError","code":400}}',
+      "System role not supported",
+    ],
+    [
+      '400\n{"error":{"message":"Unsupported role in provider information"}}',
+      "Unsupported role in provider information",
+    ],
+  ])("preserves non-ordering role rejection details for %s", (raw, detail) => {
+    expectBothCopies(makeAssistantError(raw), `LLM request rejected: ${detail}`);
   });
   it("points unclassified failures to diagnostics", () => {
     expect(
@@ -178,7 +238,7 @@ describe("formatAssistantErrorText", () => {
         model: "test-model",
       }),
     ).toBe(
-      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow` in your terminal.",
+      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.",
     );
   });
 
@@ -232,7 +292,7 @@ describe("formatAssistantErrorText", () => {
     });
 
     expect(userFacing).toBe(
-      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.",
+      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
     );
     expect(userFacing).not.toContain("opaque-auth-canary");
   });
@@ -302,7 +362,7 @@ describe("formatAssistantErrorText", () => {
   it("uses structured transport codes with a generic provider message", () => {
     expectBothCopies(
       { ...makeAssistantError("Connection error."), errorCode: "ENOTFOUND" },
-      "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow`.",
+      "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
     );
   });
 
@@ -318,7 +378,7 @@ describe("formatAssistantErrorText", () => {
       '{"type":"error","error":{"type":"permission_error","message":"Missing scopes: api.responses.write model.request"},"code":401}',
     );
     expect(formatAssistantErrorText(msg, { provider: "openai" })).toBe(
-      "This login doesn't have the access OpenClaw needs. Sign in again under Models in the Control UI.",
+      "This login doesn't have the access OpenClaw needs. Sign in again under Models in the OpenClaw app.",
     );
   });
 
@@ -338,7 +398,7 @@ describe("formatAssistantErrorText", () => {
       content: [],
     });
 
-    expectBothCopies(msg, "This model was not found. Choose another model in the Control UI.");
+    expectBothCopies(msg, "This model was not found. Choose another model in the OpenClaw app.");
   });
 });
 

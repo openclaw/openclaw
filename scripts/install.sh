@@ -231,6 +231,19 @@ has_visible_prompt_output() {
     [[ -t 1 ]]
 }
 
+# Prints the controlling terminal's own device, such as /dev/ttys003, for OpenClaw stdin.
+# macOS resolves /dev/tty against the caller's session on every use, so a detached
+# Node grandchild that inherits it aborts at startup. The device keeps working.
+controlling_tty_path() {
+    local name=""
+    name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
+    if [[ -n "$name" && -c "/dev/$name" && -r "/dev/$name" && -w "/dev/$name" ]]; then
+        echo "/dev/$name"
+    else
+        echo "/dev/tty"
+    fi
+}
+
 resolve_subprocess_stdin_path() {
     local prompt_output_visible="${1:-0}"
     if [[ "${NO_PROMPT:-0}" == "1" ]]; then
@@ -241,7 +254,7 @@ resolve_subprocess_stdin_path() {
         return 1
     fi
     if has_controlling_tty && [[ "$prompt_output_visible" == "1" ]]; then
-        echo "/dev/tty"
+        controlling_tty_path
     else
         echo "/dev/null"
     fi
@@ -540,6 +553,7 @@ show_install_plan() {
     fi
     if [[ "$INSTALL_METHOD" == "git" ]]; then
         ui_kv "Git directory" "$GIT_DIR"
+        ui_info "Git installs compile OpenClaw locally. For a prebuilt installation on a small host, use --install-method npm."
         ui_kv "Git update" "$GIT_UPDATE"
     fi
     if [[ -n "$detected_checkout" ]]; then
@@ -631,12 +645,14 @@ run_with_spinner() {
     fi
 }
 
+# Quiet steps hide output, so they never read the terminal. A terminal stdin
+# under sudo-rs use_pty with redirected output stops apt with SIGTTOU.
 run_quiet_step() {
     local title="$1"
     shift
 
     if [[ "$VERBOSE" == "1" ]]; then
-        run_with_spinner "$title" "$@"
+        run_with_spinner "$title" "$@" < /dev/null
         return $?
     fi
 
@@ -649,18 +665,14 @@ run_quiet_step() {
         local log_quoted=""
         printf -v cmd_quoted '%q ' "$@"
         printf -v log_quoted '%q' "$log"
-        run_with_spinner "$title" bash -c "${cmd_quoted}>${log_quoted} 2>&1" || cmd_exit=$?
+        run_with_spinner "$title" bash -c "${cmd_quoted}</dev/null >${log_quoted} 2>&1" || cmd_exit=$?
         if (( cmd_exit == 0 )); then
             return 0
         fi
     else
         # Keep users informed even when gum spinner cannot run (for example shell functions).
         ui_info "${title}"
-        if needs_stdin_isolation; then
-            "$@" < /dev/null >"$log" 2>&1 || cmd_exit=$?
-        else
-            "$@" >"$log" 2>&1 || cmd_exit=$?
-        fi
+        "$@" < /dev/null >"$log" 2>&1 || cmd_exit=$?
         if (( cmd_exit == 0 )); then
             return 0
         fi
@@ -974,7 +986,7 @@ run_npm_global_install() {
         local log_quoted=""
         printf -v cmd_quoted '%q ' "${cmd[@]}"
         printf -v log_quoted '%q' "$log"
-        run_with_spinner "Installing OpenClaw package" bash -c "${cmd_quoted}>${log_quoted} 2>&1" || install_status=$?
+        run_with_spinner "Installing OpenClaw package" bash -c "${cmd_quoted}</dev/null >${log_quoted} 2>&1" || install_status=$?
     else
         ui_info "Installing OpenClaw package"
         "${cmd[@]}" < /dev/null >"$log" 2>&1 || install_status=$?
@@ -1509,7 +1521,8 @@ install_homebrew() {
                 exit 1
             fi
             ui_info "Homebrew not found, installing"
-            run_quiet_step "Installing Homebrew" run_remote_bash "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" || return $?
+            # Interactive: Homebrew asks for the admin password and confirmation on the terminal.
+            run_with_safe_stdin run_remote_bash "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" || return $?
 
             # Add Homebrew to PATH for this session
             if [[ -f "/opt/homebrew/bin/brew" ]]; then
@@ -2992,6 +3005,11 @@ install_openclaw_from_git() {
     fi
 
     ensure_node "$repo_dir" || return $?
+    # Older checkouts own different build budgets and may have no standalone check.
+    local memory_check="$repo_dir/scripts/lib/tsdown-memory-admission.mts"
+    if [[ -f "$memory_check" ]]; then
+        node "$memory_check" || return $?
+    fi
     ensure_pnpm "$repo_dir"
 
     local install_lockfile_flag
@@ -3158,31 +3176,27 @@ maybe_open_dashboard() {
 }
 
 has_openclaw_config() {
-    local effective_home
-    effective_home="$(resolve_openclaw_effective_home)"
+    local config_path state_dir
     if [[ -n "${OPENCLAW_CONFIG_PATH:-}" ]]; then
-        local config_path
         config_path="$(resolve_openclaw_user_path "$OPENCLAW_CONFIG_PATH")"
         [[ -f "$config_path" ]]
         return
     fi
 
     if [[ -n "${OPENCLAW_STATE_DIR:-}" ]]; then
-        local state_dir
-        state_dir="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")"
-        if [[ -f "$state_dir/openclaw.json" || -f "$state_dir/clawdbot.json" ]]; then
-            return 0
-        fi
-        return 1
+        config_path="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")/openclaw.json"
+    elif [[ -n "${OPENCLAW_PROFILE:-}" ]]; then
+        config_path="$("$OPENCLAW_BIN" config file)" || return 1
+    else
+        config_path="$(resolve_openclaw_effective_home)/.openclaw/openclaw.json"
     fi
 
-    if [[ -f "$effective_home/.openclaw/openclaw.json" ||
-        -f "$effective_home/.openclaw/clawdbot.json" ||
-        -f "$effective_home/.clawdbot/openclaw.json" ||
-        -f "$effective_home/.clawdbot/clawdbot.json" ]]; then
+    state_dir="${config_path%/*}"
+    if [[ -f "$config_path" || -f "$state_dir/clawdbot.json" ]]; then
         return 0
     fi
-    return 1
+    [[ -z "${OPENCLAW_STATE_DIR:-}" && "${state_dir##*/}" == .openclaw &&
+        ( -f "${state_dir%/*}/.clawdbot/openclaw.json" || -f "${state_dir%/*}/.clawdbot/clawdbot.json" ) ]]
 }
 
 load_install_version_helpers() {
@@ -3244,33 +3258,28 @@ resolve_openclaw_version() {
     echo "$version"
 }
 
-is_gateway_daemon_loaded() {
-    local claw="$1"
-    if [[ -z "$claw" ]]; then
-        return 1
-    fi
-
-    local status_json=""
-    status_json="$(bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true)"
-    if [[ -z "$status_json" ]]; then
-        return 1
-    fi
-
-    local status_runtime=node
+gateway_service_refresh_plan() {
+    local claw="$1" status_runtime=node
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    printf '%s' "$status_json" | "$status_runtime" -e '
-const fs = require("fs");
-const raw = fs.readFileSync(0, "utf8").trim();
-if (!raw) process.exit(1);
+    { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
 try {
-  const data = JSON.parse(raw);
-  process.exit(data?.service?.loaded ? 0 : 1);
+  const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
+  const state = service?.runtime?.state;
+  if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
+  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
-  process.exit(1);
+  console.log("unknown");
 }
-' >/dev/null 2>&1
+'
+}
+
+gateway_service_should_restart() {
+    local mode
+    read -r mode _ < <(gateway_service_refresh_plan "$1") && [[ "$mode" == restart ]]
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3282,32 +3291,41 @@ refresh_gateway_service_if_loaded() {
         return 0
     fi
 
-    if ! is_gateway_daemon_loaded "$claw"; then
-        return 0
-    fi
+    local mode port
+    local -a install_args=(gateway install --force)
+    read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
+    case "$mode" in
+        stage) install_args+=(--stage-only) ;;
+        restart) ;;
+        unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
+        *) return 0 ;;
+    esac
+    if [[ -n "$port" ]]; then install_args+=(--port "$port"); fi
 
     ui_info "Refreshing loaded gateway service"
-    if ! refresh_output="$({ set +x; "$claw" gateway install --force; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
+    if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
         refresh_output="$(printf '%s\n' "$refresh_output" | sed '/^node-runtime-replaced$/d')"
         if [[ -n "$refresh_output" ]]; then
             ui_warn "Code installed; gateway service definition left unchanged; ${refresh_output}"
             ui_info "Run openclaw gateway status --deep, verify the installation owner, and restart it manually if needed."
-            return 0
+        elif [[ "$mode" == stage ]]; then
+            ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$claw") gateway status --deep"
         else
             ui_warn "Gateway service refresh failed; continuing"
-            return 0
         fi
-    else
-        if [[ "$refresh_output" == *node-runtime-replaced* ]]; then
-            ui_success "Gateway service Node runtime replaced"
-        fi
-        ui_success "Gateway service metadata refreshed"
+        return 0
     fi
+    if [[ "$refresh_output" == *node-runtime-replaced* ]]; then
+        ui_success "Gateway service Node runtime replaced"
+    fi
+    ui_success "Gateway service metadata refreshed"
 
-    # `gateway install --force` activates the replacement service. Keep the
+    # A non-staged install activates the replacement service. Keep the
     # explicit lifecycle restart in the finalization phase so doctor/plugin
     # changes can still be applied without restarting twice here.
-    run_quiet_step "Probing gateway service" "$claw" gateway status --deep || true
+    if [[ "$mode" == restart ]]; then
+        run_quiet_step "Probing gateway service" "$claw" gateway status --deep || true
+    fi
 }
 
 verify_installation() {
@@ -3331,7 +3349,7 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif is_gateway_daemon_loaded "$claw"; then
+    elif gateway_service_should_restart "$claw"; then
         run_quiet_step "Checking gateway service" "$claw" gateway status --deep || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
@@ -3340,7 +3358,7 @@ verify_installation() {
             return 1
         }
     else
-        ui_info "Gateway service not loaded; skipping gateway deep probe"
+        ui_info "Skipping gateway health check"
     fi
 
     ui_success "Install verify complete"
@@ -3381,7 +3399,11 @@ is_installer_git_wrapper() {
     IFS= read -r first < "$wrapper" || return 1
     second="$(sed -n '2p' "$wrapper")"; third="$(sed -n '3p' "$wrapper")"; fourth="$(sed -n '4p' "$wrapper")"
     [[ "$first" == "#!/usr/bin/env bash" && "$second" == "set -euo pipefail" && -z "$fourth" ]] || return 1
-    case "$third" in "exec "*"/dist/entry.js \"\$@\"") return 0 ;; *) return 1 ;; esac
+    # `openclaw update` points a Git install's wrapper at the release launcher.
+    case "$third" in
+        "exec "*"/dist/entry.js \"\$@\"" | "exec "*"/git-install/openclaw-launcher.mjs \"\$@\"") return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 prepare_git_wrapper_backup_for_npm() {
@@ -3772,19 +3794,25 @@ install_with_bun() {
     if [[ -n "$old_claw" && "$old_claw" != "$OPENCLAW_BIN" ]]; then
         ui_info "Bun bin directory now takes precedence over ${old_claw} in this session."
     fi
-    local gateway_loaded=false
-    if is_gateway_daemon_loaded "$OPENCLAW_BIN"; then gateway_loaded=true; fi
+    local mode port
+    read -r mode port < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
     # Service installation persists TMPDIR; never record installer scratch.
     if [[ -n "$caller_tmpdir_set" ]]; then
         TMPDIR="$caller_tmpdir"
     else
         unset TMPDIR
     fi
-    if [[ "$gateway_loaded" == true ]]; then
-        run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" gateway install --runtime bun --runtime-path "$BUN_PATH" --force
+    local -a pin_args=(gateway install --runtime bun --runtime-path "$BUN_PATH" --force)
+    if [[ -n "$port" ]]; then pin_args+=(--port "$port"); fi
+    if [[ "$mode" == stage ]]; then
+        run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+    elif [[ "$mode" == restart ]]; then
+        run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
+    elif [[ "$mode" == unknown ]]; then
+        ui_warn "Could not check whether the Gateway was running; leaving it unchanged"
     elif [[ "$NO_ONBOARD" != 1 ]] && ! has_openclaw_config; then
         if is_promptable; then
-            "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun </dev/tty
+            "$OPENCLAW_BIN" onboard --install-daemon --daemon-runtime bun <"$(controlling_tty_path)"
             # Onboarding has no runtime-path option; record the exact fork now.
             "$OPENCLAW_BIN" gateway install --runtime bun --runtime-path "$BUN_PATH" --force
         else
@@ -3924,18 +3952,6 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
-    # PATH warning: installs can succeed while the user's login shell still lacks npm's global bin dir.
-    local npm_bin=""
-    npm_bin="$(npm_global_bin_dir || true)"
-    if [[ "$INSTALL_METHOD" == "npm" ]]; then
-        warn_shell_path_missing_dir "$npm_bin" "npm global bin dir"
-    fi
-    if [[ "$INSTALL_METHOD" == "git" ]]; then
-        if [[ -x "$HOME/.local/bin/openclaw" ]]; then
-            warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir (~/.local/bin)"
-        fi
-    fi
-
     local config_present=false defer_success=false
     if has_openclaw_config; then
         config_present=true
@@ -3966,7 +3982,7 @@ main() {
             if [[ "$NO_ONBOARD" == "1" || "$NO_PROMPT" == "1" ]]; then
                 OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" </dev/null || doctor_exit=$?
             else
-                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" </dev/tty || doctor_exit=$?
+                OPENCLAW_UPDATE_IN_PROGRESS=1 "$claw" doctor "${doctor_args[@]}" <"$(controlling_tty_path)" || doctor_exit=$?
             fi
             if (( doctor_exit == 130 )); then
                 abort_install_int
@@ -3997,7 +4013,7 @@ main() {
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
-        if [[ -n "$claw" ]] && is_gateway_daemon_loaded "$claw"; then
+        if [[ -n "$claw" ]] && gateway_service_should_restart "$claw"; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"
@@ -4018,15 +4034,34 @@ main() {
         return 1
     fi
 
+    # Keep caller-shell setup separate from PATH changes in this child process.
+    local shell_bin="" shell_bin_label=""
+    if [[ "$INSTALL_METHOD" == "npm" ]]; then
+        shell_bin="$(npm_global_bin_dir || true)"
+        shell_bin_label="npm global bin dir"
+    elif [[ -x "$HOME/.local/bin/openclaw" ]]; then
+        shell_bin="$HOME/.local/bin"
+        shell_bin_label="user-local bin dir (~/.local/bin)"
+    fi
+    local shell_setup_needed=false
+    if [[ -n "$shell_bin" ]] && ! path_has_dir "$ORIGINAL_PATH" "$shell_bin"; then
+        shell_setup_needed=true
+    fi
+
     local installed_version=""
     installed_version="$(resolve_openclaw_version)"
     echo ""
-    if [[ -n "$installed_version" ]]; then
+    if [[ "$shell_setup_needed" == "true" ]]; then
+        ui_warn "Installed; one shell setup step remains${installed_version:+ (${installed_version})}"
+    elif [[ -n "$installed_version" ]]; then
         ui_celebrate "🦞 OpenClaw installed successfully (${installed_version})!"
     else
         ui_celebrate "🦞 OpenClaw installed successfully!"
     fi
-    if [[ "$is_upgrade" == "true" ]]; then
+    if [[ "$shell_setup_needed" == "true" ]]; then
+        echo "  A piped installer cannot change its parent shell environment."
+        warn_shell_path_missing_dir "$shell_bin" "$shell_bin_label"
+    elif [[ "$is_upgrade" == "true" ]]; then
         ui_info "Upgrade complete"
     else
         local completion_messages=(
@@ -4075,7 +4110,7 @@ main() {
                     warn_openclaw_not_found
                     return 0
                 fi
-                exec </dev/tty
+                exec <"$(controlling_tty_path)"
                 exec "$claw" onboard
             fi
             local user_claw

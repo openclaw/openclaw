@@ -9,7 +9,13 @@ import { persistAuthProfileBatch } from "../src/agents/auth-profiles/upsert-with
 import { refreshPreparedModelRuntimeSnapshots } from "../src/agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../src/agents/prepared-model-runtime.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../src/agents/tools/automations-tool-name.js";
+import { getCommandOwnerAuthority } from "../src/auto-reply/command-owner-authority.js";
 import { getReplyFromConfig } from "../src/auto-reply/reply/get-reply.js";
+import {
+  createHostIngressFixture,
+  ingressInput,
+  ingressMessage,
+} from "../src/channels/message-access/host-ingress.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfig,
@@ -117,6 +123,7 @@ const scenarios: Scenario[] = [
 // Only the model's decisions and Discord responses are synthetic. This child reads
 // the real CLI-generated MCP config and credentials; it creates no authority.
 const PROTOCOL_CHILD = String.raw`
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
@@ -148,33 +155,52 @@ const rpc = async (method, params) => {
   if (!response.ok) throw new Error("MCP HTTP status " + response.status);
   return await response.json();
 };
-createInterface({ input: process.stdin }).on("line", (line) => {
+const input = createInterface({ input: process.stdin });
+let preToolUse;
+const callTool = async (name, args) => {
+  const id = "pre-tool-" + ++sequence;
+  const response = once(input, "line");
+  send({ type: "control_request", request_id: id, request: {
+    subtype: "hook_callback", callback_id: preToolUse, tool_use_id: "tool-" + sequence,
+    input: { hook_event_name: "PreToolUse", tool_name: "mcp__openclaw__" + name, tool_input: args },
+  } });
+  const [line] = await response;
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_response" || frame.response?.request_id !== id ||
+      frame.response.subtype !== "success" || frame.response.response?.continue !== true) {
+    throw new Error("Claude PreToolUse did not allow the MCP tool call.");
+  }
+  return rpc("tools/call", { name, arguments: args });
+};
+input.on("line", (line) => {
   const message = JSON.parse(line);
-  if (message.type === "control_request") {
+  if (message.type === "control_request" && message.request.subtype === "initialize") {
+    preToolUse = message.request.hooks.PreToolUse[0].hookCallbackIds[0];
     send({ type: "control_response", response: {
       subtype: "success", request_id: message.request_id, response: {},
     } });
   } else if (message.type === "user") {
     void (async () => {
       const sessionId = message.session_id || argument("--session-id");
-      send({ type: "system", subtype: "init", session_id: sessionId, tools: [] });
       const createJob = process.env.OPENCLAW_SCHEDULED_CREATE_JOB;
       if (!createJob) {
         const gap = await fetch(process.env.OPENCLAW_SCHEDULED_READ_CLOCK_URL, { method: "POST" });
         if (!gap.ok) throw new Error("Could not advance the scheduled-read fixture clock.");
       }
       const listed = await rpc("tools/list");
-      const reply = await rpc("tools/call", {
-        name: createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
-        arguments: createJob
+      send({ type: "system", subtype: "init", session_id: sessionId, tools: [],
+        mcp_servers: [{ name: "openclaw", status: "connected" }],
+      });
+      const reply = await callTool(createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
+        createJob
           ? { action: "add", job: JSON.parse(createJob) }
           : JSON.parse(process.env.OPENCLAW_SCHEDULED_READ_ARGUMENTS),
-      });
+      );
       const followupArguments = createJob
         ? undefined
         : process.env.OPENCLAW_SCHEDULED_MESSAGE_FOLLOWUP_ARGUMENTS;
       const followupReply = followupArguments
-        ? await rpc("tools/call", { name: "message", arguments: JSON.parse(followupArguments) })
+        ? await callTool("message", JSON.parse(followupArguments))
         : undefined;
       const resultFile = createJob ? "./created-job.json" : "./mcp-result.json";
       writeFileSync(new URL(resultFile, import.meta.url), JSON.stringify({ listed, reply, followupReply }));
@@ -655,27 +681,52 @@ describe("scheduled message actions", () => {
         } satisfies CronJobCreate;
         let created: { id: string };
         if (nativeCreator) {
+          // Native requester authority comes from host ingress, not plain sender fields.
+          const host = createHostIngressFixture("discord", runtimeConfig);
+          cleanup.push(() => host.retire());
+          const message = ingressMessage("discord", creatorSessionKey, nativeRequesterId, {
+            accountId: creatorAccountId,
+            messageId: "100000000000000021",
+            from: `discord:channel:${channelId}`,
+            conversation: {
+              kind: "channel",
+              id: channelId,
+              nativeChannelId: channelId,
+              spaceId: guildId,
+            },
+            reply: { to: `channel:${channelId}` },
+            message: { rawBody: "Schedule these Discord channel topic changes for later." },
+            access: { mentions: { canDetectMention: true, wasMentioned: true } },
+          });
+          const channelIngress = await host.ingress.resolveStable(
+            ingressInput(message, {
+              identity: { authentication: "verified" },
+              dmPolicy: "disabled",
+              groupPolicy: "allowlist",
+              allowFrom: [],
+              groupAllowFrom: [nativeRequesterId],
+              mentionFacts: { canDetectMention: true, wasMentioned: true },
+              contextBinding: {
+                agentId: "main",
+                sessionKey: creatorSessionKey,
+                nativeChannelId: channelId,
+                messageId: message.messageId,
+                inboundEventKind: "user_request",
+              },
+            }),
+          );
+          expect(channelIngress.ingress.admission).toBe("dispatch");
+          const creatorContext = host.buildContext({ ...message, channelIngress });
+          const authority = getCommandOwnerAuthority(creatorContext);
+          expect(authority?.isCurrent()).toBe(true);
+          expect(authority?.channelPrincipal).toEqual({
+            channelId: "discord",
+            accountId: creatorAccountId,
+            senderId: nativeRequesterId,
+          });
           const producerReply = await withEnvAsync(
             { OPENCLAW_SCHEDULED_CREATE_JOB: JSON.stringify(params) },
-            () =>
-              getReplyFromConfig(
-                {
-                  Body: "Schedule these Discord channel topic changes for later.",
-                  From: `discord:channel:${channelId}`,
-                  To: `channel:${channelId}`,
-                  Provider: "discord",
-                  Surface: "discord",
-                  AccountId: creatorAccountId,
-                  SessionKey: creatorSessionKey,
-                  ChatType: "channel",
-                  NativeChannelId: channelId,
-                  GroupSpace: guildId,
-                  SenderId: nativeRequesterId,
-                  MessageSid: "100000000000000021",
-                  WasMentioned: true,
-                },
-                { runId: "native-cron-creator" },
-              ),
+            () => getReplyFromConfig(creatorContext, { runId: "native-cron-creator" }),
           );
           for (const payload of Array.isArray(producerReply) ? producerReply : [producerReply]) {
             expect(payload?.isError).not.toBe(true);
@@ -857,7 +908,9 @@ describe("scheduled message actions", () => {
           text = embeddedModel.observation.toolOutput;
         }
         if (disableBeforeResponse === 429) {
-          expect(text).toMatch(/authority is no longer active|disabled by operator|abort|cancel/i);
+          expect(text).toMatch(
+            /authority is no longer active|disabled by operator|message turn has ended|abort|cancel/i,
+          );
         } else {
           assertToolResult(expectDefined(text, "scheduled provider tool result"));
         }

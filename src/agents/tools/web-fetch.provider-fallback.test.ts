@@ -1,4 +1,5 @@
-import { readFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Value } from "typebox/value";
@@ -8,10 +9,12 @@ import {
   listenLoopback,
 } from "../../../test/helpers/gateway-integration-fixtures.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import * as contentExtractors from "../../plugins/web-content-extractors.runtime.js";
 import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-state.js";
 import { wrapExternalContent, wrapWebContent } from "../../security/external-content.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
 import { forceFullGc } from "../../test-utils/retention.js";
+import { resolveOwnSpillFile, type SpillOwner } from "../sessions/tools/private-temp-file.js";
 import { createWebFetchTool } from "./web-fetch.js";
 import * as webGuardedFetch from "./web-guarded-fetch.js";
 
@@ -50,8 +53,12 @@ type FetchDetails = {
   cached?: boolean;
 };
 type FetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
-function fallbackTool(fetch: FetchConfig = {}) {
-  return createWebFetchTool({ config: { tools: { web: { fetch } } }, sandboxed: false });
+function fallbackTool(fetch: FetchConfig = {}, spillOwner?: SpillOwner) {
+  return createWebFetchTool({
+    config: { tools: { web: { fetch } } },
+    sandboxed: false,
+    spillOwner,
+  });
 }
 
 function execute(
@@ -255,6 +262,32 @@ describe("web_fetch", () => {
     expect(spilledText).toContain("[[END_MARKER_SANITIZED]]");
   });
 
+  it("keeps cached host spill files scoped to the writer's exact session", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "host spill content ".repeat(500) }));
+    const owner = { agentId: "main", sessionId: randomUUID() };
+    const other = { ...owner, sessionId: randomUUID() };
+    const firstTool = fallbackTool({ maxChars: 800 }, owner);
+    const first = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
+    const cached = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
+    const second = await fetchDetails(
+      fallbackTool({ maxChars: 800 }, other),
+      "https://example.com/host-owner-cache",
+    );
+    expect(first.spill).toBeDefined();
+    expect(cached.cached).toBe(true);
+    expect(cached.spill).toEqual(first.spill);
+    expect(second.spill).toBeDefined();
+    expect(second.spill!.path).not.toBe(first.spill!.path);
+    expect(await resolveOwnSpillFile(owner, first.spill!.path)).toBe(
+      await realpath(first.spill!.path),
+    );
+    expect(await resolveOwnSpillFile(other, first.spill!.path)).toBeUndefined();
+    expect(await resolveOwnSpillFile(other, second.spill!.path)).toBe(
+      await realpath(second.spill!.path),
+    );
+  });
+
   it("preserves short source-truncated provider results through cache", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async () => ({
@@ -365,6 +398,27 @@ describe("web_fetch", () => {
     expect(secondDetails.cached).toBeUndefined();
   });
 
+  it.each([
+    ["download", "application/pdf", "%PDF-1.6"],
+    ["report.csv", "application/vnd.ms-excel", "\x09\x04\x06\x00"],
+    ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
+    [
+      "asset-id",
+      "application/octet-stream",
+      "%PDF-1.6",
+      { "content-disposition": "attachment; filename=report.pdf" },
+    ],
+  ])("reads document %s", async (path, type, body, extra?: Record<string, string>) => {
+    const headers = { "content-type": type, ...extra };
+    global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
+    const tool = fallbackTool({ cacheTtlMinutes: 0 });
+    await expect(execute(tool, path)).rejects.toThrow(/document/i);
+    setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+    expect((await execute(tool, path)).details).toMatchObject({
+      text: expect.stringContaining("Quarterly revenue: 42"),
+    });
+  });
+
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
@@ -379,6 +433,35 @@ describe("web_fetch", () => {
       extractMode: "markdown",
       maxChars: 20_000,
     });
+  });
+
+  it.each([
+    ["blocked hostnames", { ssrfPolicy: { blockedHostnames: ["blocked.example"] } }, undefined],
+    ["a hostname allowlist", {}, ["example.com"]],
+  ])(
+    "returns the direct-fetch error without the provider under %s",
+    async (_policy, fetch: FetchConfig, hostnameAllowlist) => {
+      failDirectFetch();
+      const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
+      setProvider(providerExecute);
+      const tool = createWebFetchTool({
+        config: { tools: { web: { fetch } } },
+        sandboxed: false,
+        hostnameAllowlistRef: { value: hostnameAllowlist },
+      });
+
+      await expect(execute(tool, "host-policy")).rejects.toThrow("network failed");
+      expect(providerExecute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a provider result whose final URL is on a private host", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "private body", finalUrl: "http://127.0.0.1:8082/" }));
+
+    await expect(execute(fallbackTool(), "private-final-url")).rejects.toThrow(
+      "private/internal/special-use",
+    );
   });
 
   it("cancels an unread error response when provider fallback throws", async () => {
@@ -459,6 +542,64 @@ describe("web_fetch", () => {
     }
   });
 
+  it.each(["abort", "timeout"])(
+    "discards late extraction after %s without fallback or cache publication",
+    async (stop) => {
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<{ text: string }>();
+      const extract = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          started.resolve();
+          return late.promise;
+        })
+        .mockResolvedValue({ text: "fresh extraction" });
+      vi.spyOn(contentExtractors, "resolvePluginWebContentExtractors").mockReturnValue([
+        { id: "synthetic", pluginId: "synthetic", label: "Synthetic", extract },
+      ]);
+      const provider = vi.fn(async () => ({ text: "unexpected fallback" }));
+      setProvider(provider);
+      const server = createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "text/html" });
+        response.end("<article><p>Synthetic article</p></article>");
+      });
+      try {
+        const url = `${await listenLoopback(server)}/extraction-${stop}`;
+        // Fake only the deadline clock; real HTTP and dispatcher cleanup still run.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const tool = fallbackTool({
+          cacheTtlMinutes: 1,
+          timeoutSeconds: 1,
+          ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        })!;
+        const pending = tool.execute("cancel-extraction", { url }, controller.signal);
+        const rejected = expect(pending).rejects.toThrow(
+          stop === "abort" ? "caller stopped" : "request timed out",
+        );
+        await started.promise;
+        if (stop === "abort") {
+          controller.abort(new Error("caller stopped"));
+        } else {
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        await rejected;
+        late.resolve({ text: "discarded late extraction" });
+        await nextTurn();
+        vi.useRealTimers();
+        const fresh = requireDetails(await tool.execute("fresh-extraction", { url }));
+        expect(fresh.text).toContain("fresh extraction");
+        expect(fresh.cached).toBeUndefined();
+        expect(extract).toHaveBeenCalledTimes(2);
+        expect(provider).not.toHaveBeenCalled();
+      } finally {
+        late.resolve({ text: "discarded late extraction" });
+        vi.useRealTimers();
+        await closeHttpServer(server);
+      }
+    },
+  );
+
   it.each([0, 15])("honors zero TTL after starting with TTL %i", async (initialTtl) => {
     let body = "original body";
     let networkCalls = 0;
@@ -511,6 +652,17 @@ describe("web_fetch", () => {
       vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation(
         fetchWithWebToolsNetworkGuardMock,
       );
+    });
+
+    it("returns CSV rows when the server labels the download as Excel", async () => {
+      const csv = "region,revenue\nNorth,42";
+      mockHttpResponse(csv, {
+        headers: {
+          "content-type": "application/vnd.ms-excel",
+          "content-disposition": 'attachment; filename="report.csv"',
+        },
+      });
+      expect((await fetchContract("download")).text).toContain(csv);
     });
 
     it("preserves literal HTML text in HTTP failure diagnostics", async () => {

@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Locator, Page } from "playwright";
+import { devices, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -11,6 +11,7 @@ import {
   TALK_READY_HISTORY_MESSAGE,
 } from "./browser-talk-start-stop.fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { ONE_PIXEL_PNG_B64 } from "./new-session-page.test-support.ts";
 
 function catalog(transcription: boolean, realtime?: boolean) {
   return {
@@ -107,15 +108,188 @@ const expectDraft = async (textarea: Locator, value: string) => {
 };
 
 suite.define(() => {
+  it.each([
+    ["new", false],
+    ["new", true],
+    ["chat", false],
+  ] as const)(
+    "keeps phone dictation actions inside the %s composer (desktop identity: %s)",
+    (route, desktopIdentity) =>
+      suite.withPage(
+        {
+          ...devices["iPhone 13"],
+          deviceScaleFactor: 1,
+          colorScheme: "dark",
+          ...(desktopIdentity
+            ? {
+                userAgent:
+                  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+              }
+            : {}),
+        },
+        async ({ page }) => {
+          if (desktopIdentity) {
+            await page.addInitScript(() => {
+              Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });
+              Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+            });
+          }
+          const { gateway, textarea, admit, emit, close } = await openDictation(page, { route });
+          const draft = "Review the sample notes.\nKeep the agenda short.\nList the next steps.";
+          await textarea.fill(draft);
+          await textarea.blur();
+          const surface = page.locator(
+            route === "new"
+              ? ".new-session-page__composer > .agent-chat__input"
+              : ".agent-chat__input--chat",
+          );
+          const mic = button(page, route === "new" ? "Dictate" : "Dictation", true);
+          const send = surface.getByRole("button", { name: "Send", exact: true });
+          await mic.waitFor();
+          const footerPadding = () =>
+            surface
+              .locator(".agent-chat__composer-footer")
+              .evaluate((el) => getComputedStyle(el).padding);
+          const idlePadding = await footerPadding();
+          await mic.tap();
+          await admit();
+          await emit("Use fictional names.");
+          await expect.poll(() => textarea.inputValue()).toContain("Use fictional names.");
+          const wave = surface.locator('.agent-chat__voice-activity[data-status="listening"]');
+          const stop = surface.getByRole("button", { name: "Stop and keep text", exact: true });
+          await wave.waitFor();
+          await page.evaluate(() => {
+            const fixture = (window as Window & { openclawTalkE2eState?: { meterLevel: number } })
+              .openclawTalkE2eState;
+            if (!fixture) {
+              throw new Error("Talk media fixture was not installed");
+            }
+            fixture.meterLevel = 0.16;
+          });
+          await wave.locator("canvas[data-ready]").waitFor();
+          await stop.waitFor();
+          await send.waitFor();
+          const geometry = await surface.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const read = (selector: string) => {
+              const node = [...el.querySelectorAll(selector)].find(
+                (candidate) => candidate.getBoundingClientRect().width > 0,
+              )!;
+              const rect = node.getBoundingClientRect();
+              const style = getComputedStyle(node);
+              return {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                right: box.right - rect.right,
+                bottom: box.bottom - rect.bottom,
+                padding: style.padding,
+                hit: node.contains(
+                  document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                ),
+              };
+            };
+            return {
+              surface: box.toJSON(),
+              wave: read('.agent-chat__voice-activity[data-status="listening"]'),
+              footer: read(".agent-chat__composer-footer"),
+              actions: read(".agent-chat__composer-actions"),
+              stop: read(".chat-send-btn--dictating"),
+              send: read(".chat-send-btn--dictation-commit"),
+              keyboard: document.documentElement.hasAttribute("data-shell-keyboard"),
+            };
+          });
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            console.info(route, { desktopIdentity, idlePadding, ...geometry });
+            await captureFullPage(
+              page,
+              `phone-dictation-${route}-${desktopIdentity ? "desktop" : "mobile"}`,
+            );
+          }
+          if (route === "new") {
+            await textarea.focus();
+            expect(await footerPadding()).toBe(desktopIdentity ? idlePadding : "4px 8px 8px");
+            await textarea.blur();
+          }
+          await stop.tap();
+          await gateway.waitForRequest("talk.session.close");
+          await close();
+          await mic.waitFor();
+          expect(await footerPadding()).toBe(idlePadding);
+          expect(
+            await gateway.getRequests(route === "new" ? "sessions.create" : "chat.send"),
+          ).toHaveLength(0);
+          for (const action of [geometry.stop, geometry.send]) {
+            expect(action.hit).toBe(true);
+            expect(Math.min(action.width, action.height)).toBeGreaterThanOrEqual(36);
+            expect(action.bottom).toBeGreaterThan(0);
+          }
+          expect(geometry.wave.x + geometry.wave.width).toBeLessThanOrEqual(geometry.stop.x);
+          expect(geometry.stop.x + geometry.stop.width).toBeLessThanOrEqual(geometry.send.x);
+          expect(geometry.keyboard).toBe(false);
+          if (route === "new") {
+            expect(geometry.send.right).toBeCloseTo(geometry.send.bottom, 0);
+            expect(geometry.stop.bottom).toBeCloseTo(geometry.send.bottom, 0);
+            expect(geometry.send.bottom).toBeGreaterThan(4);
+          } else {
+            expect(geometry.send).toMatchObject({ right: 9, bottom: 1 });
+          }
+        },
+      ),
+  );
+  it.each(["chat", "new"])(
+    "keeps native microphone capture across background events in %s",
+    (route) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        // Keep native getUserMedia/AudioContext: this checks that audio still reaches
+        // the Gateway boundary, not just that the listening label remains painted.
+        const gateway = await installMockGateway(page, {
+          methodResponses: createDictationMethodResponses(),
+        });
+        await page.goto(`${suite.server.baseUrl}${route}`);
+        await button(page, route === "new" ? "Dictate" : "Dictation", true).click();
+        const listening = page.locator(".agent-chat__dictation-phase--listening");
+        await listening.waitFor();
+        await gateway.waitForRequest("talk.session.appendAudio");
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("blur"));
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: "hidden",
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        // Headless Chromium cannot activate a different OS window; these are
+        // explicit platform-event fixtures, not a real window/tab-switch claim.
+        await captureComposer(page, `dictation-background-${route}.png`);
+        expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);
+        const appended = (await gateway.getRequests("talk.session.appendAudio")).length;
+        await expect
+          .poll(async () => (await gateway.getRequests("talk.session.appendAudio")).length)
+          .toBeGreaterThan(appended);
+        await listening.waitFor();
+        await page.evaluate(() => {
+          Reflect.deleteProperty(document, "visibilityState");
+          document.dispatchEvent(new Event("visibilitychange"));
+          window.dispatchEvent(new Event("focus"));
+        });
+        await button(page, "Stop and keep text", true).click();
+        await gateway.waitForRequest("talk.session.close");
+        expect(await gateway.getRequests("talk.session.close")).toHaveLength(1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      }),
+  );
+
   it("dictates for a session-only guest without reading operator configuration", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway, textarea, admit, emit, close } = await openDictation(page, {
         operatorScopes: ["operator.sessions.write"],
         operatorSessionCap: "view",
-        sessionInfo: { key: "agent:main:main", sharingRole: "owner" },
+        sessions: [{ key: "agent:main:main", sharingRole: "owner" }],
       });
       await textarea.waitFor();
-      await button(page, "Start voice input", true).hover();
+      await button(page, "Dictation", true).hover();
       await button(page, "Microphone input", true).click();
       await captureComposer(page, "guest-dictation-ready.png");
       await captureFullPage(page, "guest-dictation-capabilities");
@@ -127,13 +301,19 @@ suite.define(() => {
         sessionKey: "agent:main:main",
       });
       expect(await gateway.getRequests("talk.config")).toHaveLength(0);
-      await button(page, "Start voice input", true).hover();
-      await page.mouse.down();
+      const composerHeight = () =>
+        page
+          .locator(".agent-chat__composer-shell")
+          .evaluate((shell) => shell.getBoundingClientRect().height);
+      const idleHeight = await composerHeight();
+      await button(page, "Dictation", true).click();
       await gateway.waitForRequest("talk.session.create");
-      await page.mouse.up();
       await admit();
       await emit("Guest dictation stays in this draft.");
       await expectDraft(textarea, "Guest dictation stays in this draft.");
+      // The listening status shares the button row, so the draft does not move.
+      await page.locator(".agent-chat__dictation-phase--listening").waitFor();
+      expect(await composerHeight()).toBe(idleHeight);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       await button(page, "Stop and keep text", true).click();
       await gateway.waitForRequest("talk.session.close");
@@ -239,7 +419,8 @@ suite.define(() => {
             const phase = composer.locator(".agent-chat__dictation-phase");
             const stop = composer.getByRole("button", { name: "Stop and keep text" });
             const send = composer.getByRole("button", { name: "Send", exact: true });
-            await expect.poll(() => phase.isVisible()).toBe(true);
+            // Phones drop the label; the timeline alone shows listening.
+            await expect.poll(() => phase.isVisible()).toBe(false);
             await expect
               .poll(() => phase.textContent().then((text) => text?.trim()))
               .toBe("Listening…");
@@ -248,13 +429,13 @@ suite.define(() => {
             await expect.poll(() => stop.isVisible()).toBe(true);
             await expect.poll(() => send.isVisible()).toBe(true);
             await captureComposer(page, "dictation-status-actions.png");
-            await captureFullPage(page, "dictation-latched-after-release");
+            await captureFullPage(page, "dictation-active");
             // Observe controls in one frame while the dictation owner can republish.
             const layout = await composer.evaluate((element) => {
               const composerBox = element.getBoundingClientRect();
               const controls = [
-                ".agent-chat__dictation-phase",
-                ".chat-mobile-dictation-action .chat-send-btn--dictating",
+                ".agent-chat__dictation-status .agent-chat__voice-activity",
+                ".chat-talk-control .chat-send-btn--dictating",
                 ".chat-send-btn--dictation-commit",
               ].map((selector) => {
                 const control = element.querySelector(selector);
@@ -317,10 +498,8 @@ suite.define(() => {
           element.setSelectionRange(selection.start, selection.end),
         { start, end },
       );
-      await button(page, "Start voice input").hover();
-      await page.mouse.down();
+      await button(page, "Dictation", true).click();
       await admit();
-      await page.mouse.up();
       await emit("please");
       await expectDraft(textarea, expected);
       await page.mouse.move(0, 0);
@@ -337,7 +516,7 @@ suite.define(() => {
         }),
       ).toBe(true);
       if (cancel) {
-        await button(page, "Sessions", true).click();
+        await button(page, "Collapse sidebar", true).click();
         await page.locator(".shell--nav-collapsed").waitFor();
         expect(await isFocused(textarea)).toBe(false);
         await page.keyboard.press("Escape");
@@ -377,10 +556,8 @@ suite.define(() => {
           await textarea.evaluate((element: HTMLTextAreaElement) =>
             element.setSelectionRange(5, 5),
           );
-          await button(page, "Start voice input").hover();
-          await page.mouse.down();
+          await button(page, "Dictation", true).click();
           await admit();
-          await page.mouse.up();
         }
         await button(page, "Stop and keep text").click();
         await gateway.waitForRequest("talk.session.close");
@@ -405,6 +582,67 @@ suite.define(() => {
         }
       }),
   );
+
+  it("restores the new-session image drop highlight after keeping dictated text", () =>
+    suite.withPage(
+      {
+        permissions: ["microphone"],
+        viewport: { width: 1056, height: 740 },
+        colorScheme: "dark",
+        reducedMotion: "reduce",
+      },
+      async ({ page }) => {
+        const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+          route: "new",
+        });
+        await button(page, "Dictate", true).click();
+        await admit();
+        await emit("Describe this image");
+        await expectDraft(textarea, "Describe this image");
+
+        const input = page.locator(".new-session-page__composer > .agent-chat__input");
+        const tintOpacity = () =>
+          input.evaluate((element) => Number(getComputedStyle(element, "::before").opacity));
+        expect(await tintOpacity()).toBe(0);
+        const transfer = await page.evaluateHandle((base64) => {
+          const data = new DataTransfer();
+          data.items.add(
+            new File([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], "pixel.png", {
+              type: "image/png",
+            }),
+          );
+          return data;
+        }, ONE_PIXEL_PNG_B64);
+        const drag = (type: string) => textarea.dispatchEvent(type, { dataTransfer: transfer });
+        try {
+          await drag("dragenter");
+          await drag("dragover");
+          expect(await tintOpacity()).toBe(0);
+          const draft = "Describe this image in detail";
+          await emit(draft);
+          await expectDraft(textarea, draft);
+          await drag("dragleave");
+
+          await button(page, "Stop and keep text", true).click();
+          await gateway.waitForRequest("talk.session.close");
+          await emit(draft, true);
+          await close();
+          await expect.poll(() => textarea.isEditable()).toBe(true);
+
+          await drag("dragenter");
+          await drag("dragover");
+          await expect.poll(tintOpacity).toBeGreaterThan(0);
+          await expectDraft(textarea, draft);
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await captureFullPage(page, "dictation-image-drag.png");
+          }
+          await drag("dragleave");
+          await expect.poll(tintOpacity).toBe(0);
+        } finally {
+          await transfer.dispose();
+        }
+      },
+    ));
 
   it("cancels new-session dictation after dismissing its tooltip", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
@@ -453,7 +691,81 @@ suite.define(() => {
       await captureComposer(page, "dictation-new-session-tooltip-cancelled.png");
     }));
 
-  it("keeps the slow microphone permission hint whole in a narrow composer", () =>
+  it.each([
+    { route: "chat", width: 390, draft: "", resting: true },
+    { route: "chat", width: 320, draft: "The rollout is ready.", resting: false },
+    { route: "new", width: 390, draft: "The rollout is ready.", resting: false },
+  ] as const)(
+    "keeps pending-transcript status clear in $route on a $width px phone after Stop",
+    ({ route, width, draft, resting }) =>
+      suite.withPage(
+        {
+          permissions: ["microphone"],
+          viewport: { width, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        },
+        async ({ page }) => {
+          const { gateway, textarea, admit } = await openDictation(page, {
+            route,
+            deferredMethods: ["talk.session.create", "talk.session.close"],
+          });
+          await textarea.waitFor();
+          if (draft) {
+            await textarea.fill(draft);
+          }
+          const shell = page.locator(
+            route === "new" ? ".new-session-page__composer" : ".agent-chat__composer-shell",
+          );
+          if (route === "chat") {
+            await expect
+              .poll(async () => (await shell.getAttribute("data-composer-resting")) === "true")
+              .toBe(resting);
+          }
+          await shell
+            .getByRole("button", {
+              name: route === "new" ? "Dictate" : "Dictation",
+              exact: true,
+            })
+            .click();
+          await admit();
+          await button(page, "Stop and keep text").click();
+          await gateway.waitForRequest("talk.session.close");
+          // Stop ends capture while the transcript is still pending, so the status stays.
+          await expect.poll(() => shell.locator(".agent-chat__input--dictating").count()).toBe(0);
+          const status = shell.locator(".agent-chat__dictation-status");
+          await status.waitFor();
+          const overlaps = await status.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            return [
+              ".agent-chat__composer-input-row",
+              ".agent-chat__composer-controls button",
+              ".agent-chat__composer-actions",
+            ].flatMap((selector) =>
+              [...element.closest(".agent-chat__input")!.querySelectorAll(selector)]
+                .filter((target) => {
+                  const other = target.getBoundingClientRect();
+                  return (
+                    other.top < box.bottom &&
+                    box.top < other.bottom &&
+                    other.left < box.right &&
+                    box.left < other.right
+                  );
+                })
+                .map(() => selector),
+            );
+          });
+          expect(overlaps).toEqual([]);
+          expect(
+            await status.evaluate((element) => element.scrollWidth <= element.clientWidth),
+          ).toBe(true);
+          await expectDraft(textarea, draft);
+          await captureComposer(page, `dictation-pending-${route}-${width}.png`);
+        },
+      ),
+  );
+
+  it("keeps the slow microphone permission hint whole and the starting highlight moving in a narrow composer", () =>
     suite.withPage(
       { permissions: ["microphone"], viewport: { width: 320, height: 720 } },
       async ({ page }) => {
@@ -481,6 +793,12 @@ suite.define(() => {
         );
         await captureComposer(page, "dictation-permission-hint-narrow.png");
         expect(clipped).toBe(false);
+        // While the microphone opens, a highlight sweeps across the resting dots.
+        const starting = page.locator('.agent-chat__voice-activity[data-status="connecting"]');
+        const highlight = () =>
+          starting.evaluate((element) => getComputedStyle(element, "::after").maskPosition);
+        const firstHighlight = await highlight();
+        await expect.poll(highlight).not.toBe(firstHighlight);
       },
     ));
 
@@ -495,13 +813,14 @@ suite.define(() => {
       await installTalkBrowserFixtures(page);
       await page.goto(`${suite.server.baseUrl}chat`);
 
-      // The enabled dictation microphone can be clicked before history/catalog admission.
       await gateway.waitForRequest("chat.startup");
       await gateway.waitForRequest("talk.catalog");
-      await button(page, "Start voice input").click();
       await gateway.resolveDeferred("talk.catalog");
       await gateway.resolveDeferred("chat.startup");
       await page.getByText(TALK_READY_HISTORY_MESSAGE.content, { exact: true }).waitFor();
+      await button(page, "Dictation", true).click();
+      expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
+      expect(await button(page, "Tap to talk", true).count()).toBe(0);
       const unavailable = page.locator('[data-status="unavailable"]');
       await expect.poll(() => unavailable.count()).toBe(2);
       const picker = page.locator(".chat-talk-input-picker");

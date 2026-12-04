@@ -6,6 +6,44 @@ import WebKit
 
 @MainActor
 struct IOSDeviceSettingsBridgeTests {
+    @Test(.testWaitLimit)
+    func `native bridge refreshes when Talk reply chime availability changes`() async {
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let controller = GatewayConnectionController(appModel: model, startDiscovery: false)
+        let bridge = IOSDeviceSettingsBridge(
+            appModel: model,
+            appearanceModel: AppAppearanceModel(),
+            gatewayController: controller,
+            openPanel: { _ in })
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let updates = AsyncStream<Bool>.makeStream()
+        defer {
+            bridge.detach()
+            updates.continuation.finish()
+        }
+        bridge.attach(to: webView) {
+            updates.continuation.yield(model.talkMode.talkReplyChimeAvailable)
+        }
+        var published = updates.stream.makeAsyncIterator()
+        // Join the initial location-availability refresh before changing the observed Talk route.
+        #expect(await published.next() == true)
+        let realtime = TalkModeGatewayConfigParser.parse(
+            config: ["talk": ["realtime": [
+                "provider": "openai",
+                "mode": "realtime",
+                "transport": "gateway-relay",
+            ]]],
+            defaultProvider: "elevenlabs",
+            defaultModelIdFallback: "eleven_v3",
+            defaultRealtimeModelIdFallback: "gpt-live-test-canary",
+            defaultSilenceTimeoutMs: 1500)
+        model.talkMode._test_applyLoadedTalkConfig(realtime)
+        #expect(await published.next() == false)
+        #expect(!model.talkMode.isEnabled)
+    }
+
     @Test func `retained documents reject coalesced authority changes and accept fresh requests`() throws {
         let original = try Self.controlUIConfig()
         let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)

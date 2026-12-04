@@ -19,7 +19,6 @@ import {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
-import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { registerMemoryCapability } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { MESSAGE_TOOL_DELIVERY_HINTS } from "openclaw/plugin-sdk/message-tool-delivery-hints";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -29,6 +28,7 @@ import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { defaultCodexAppInventoryCache } from "./app-inventory-cache.js";
 import { codexAppInventoryResponse } from "./app-inventory.test-helpers.js";
+import type { AssistantTranscriptMessage } from "./assistant-transcript-preparer.test-support.js";
 import * as attemptStartup from "./attempt-startup.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { TURN_FINALIZE_DRAIN_ABORT_GRACE_MS } from "./attempt-timeouts.js";
@@ -107,6 +107,7 @@ import * as attemptTurnState from "./run-attempt-turn-state.js";
 import { setAgentWorkspaceForTest } from "./run-attempt-workspace.test-support.js";
 import { writeExistingBinding } from "./run-attempt.existing-binding.test-support.js";
 import { registerSettledFinalizationTests } from "./run-attempt.settled-finalization.test-support.js";
+import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
 import { registerCodexUsageLimitTests } from "./run-attempt.usage-limits.test-support.js";
 import { registerCodexWorkspacePolicyTests } from "./run-attempt.workspace-policy.test-support.js";
 import {
@@ -1052,7 +1053,7 @@ describe("runCodexAppServerAttempt", () => {
       path.join(tempDir, "sessions-terminal-disconnect.json"),
       "session-terminal-disconnect",
     );
-    const preparedMessages: AssistantMessage[] = [];
+    const preparedMessages: AssistantTranscriptMessage[] = [];
     params.prepareAssistantTranscriptMessage = (message) => {
       preparedMessages.push(structuredClone(message));
       return message;
@@ -3432,6 +3433,59 @@ describe("runCodexAppServerAttempt", () => {
     }
   });
 
+  it.each([
+    { maxSpawnDepth: 1, disabled: true },
+    { maxSpawnDepth: 2, disabled: false },
+  ])(
+    "carries captured hidden-child depth policy into thread startup (%j)",
+    async ({ maxSpawnDepth, disabled }) => {
+      const harness = createStartedThreadHarness();
+      const { params } = createRunFixture({ sessionKey: "agent:main:subagent:depth-policy" });
+      const target = {
+        agentId: "main",
+        sessionKey: params.sessionKey!,
+        sessionId: params.sessionId,
+        storePath: path.join(tempDir, "agents/main/sessions/sessions.json"),
+      };
+      await upsertSessionEntry({
+        ...target,
+        entry: {
+          sessionId: params.sessionId,
+          updatedAt: Date.now(),
+          createdVia: "spawn",
+          spawnDepth: 1,
+          spawnedBy: "agent:main:session-1",
+          subagentRole: "leaf",
+          subagentControlScope: "none",
+        },
+      });
+      params.sessionTarget = target;
+      params.config = {
+        ...params.config,
+        agents: {
+          ...params.config?.agents,
+          defaults: {
+            ...params.config?.agents?.defaults,
+            subagents: { maxSpawnDepth },
+          },
+        },
+      };
+      params.pluginHarnessToolPolicySafeDeniedTools = ["sessions_send", "conversations_turn"];
+      const run = runCodexAppServerAttempt(params);
+      await awaitTurnStart(harness, run);
+      const config = getRequestParams(harness.requests, "thread/start")?.config;
+      for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
+        if (disabled) {
+          expect(config?.[key]).toBe(false);
+        } else {
+          expect(config).not.toHaveProperty([key]);
+        }
+      }
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+    },
+  );
+
   it("does not install an active run handle when turn start resolves after abort", async () => {
     const turnStart = createDeferred<ReturnType<typeof turnStartResult>>();
     const harness = createStartedThreadHarness(async (method) =>
@@ -3484,13 +3538,11 @@ describe("runCodexAppServerAttempt", () => {
         timestamp: Date.now(),
         __openclaw: { senderId: sender.id, senderName: sender.name },
       };
-      params.userTurnTranscriptRecorder = {
+      params.userTurnTranscriptRecorder = createSteeringRecorder(
         message,
-        resolveMessage: async () => message,
-        getAdmissionReceipt: () => undefined,
-        markRuntimePersistencePending() {},
-        markRuntimePersisted() {},
-      } as unknown as EmbeddedRunAttemptParams["userTurnTranscriptRecorder"];
+        async () => undefined,
+        () => false,
+      );
       const run = runCodexAppServerAttempt(params);
       await vi.waitFor(
         () => expect(requestsFor(harness.requests, "turn/start")).toHaveLength(expectedTurnStarts),
@@ -4183,7 +4235,6 @@ describe("runCodexAppServerAttempt", () => {
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("saved assistant occurrence settlement", () => {
   it("defers failed-after-sleep lifecycle terminal ownership", async () => {

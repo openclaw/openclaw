@@ -8,12 +8,7 @@ import {
   captureRetainedNativeWorkerSource,
   closeDefaultRetainedNativeWorkerSource,
 } from "../infra/worker-native-lifecycle.js";
-import { preparePluginDoctorContractModules } from "./doctor-contract-preparation.js";
-import {
-  listPluginDoctorLegacyConfigRules,
-  listPluginDoctorSessionRouteStateOwners,
-  listPluginDoctorStateMigrationEntries,
-} from "./doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import { createDoctorGenerationFixture } from "./doctor-generation.test-support.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
@@ -22,7 +17,6 @@ import {
 } from "./plugin-generation-metrics.js";
 import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
-import { withPreparedPluginSetupRead } from "./plugin-setup-module.js";
 import { writeArtifacts as writeTree } from "./public-surface.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -58,11 +52,11 @@ it("prepares manifest-owned session routes without capturing broken runtime sour
   await using cache = createPluginCache();
   await withPluginGenerationMetrics(metrics, () =>
     withPluginCache(cache, async () => {
-      await preparePluginDoctorContractModules({
+      const owners = await readPluginDoctorContracts({
         manifestRegistry,
-        surfaces: ["sessionRouteStateOwners"],
+        surface: "sessionRouteStateOwners",
       });
-      expect(listPluginDoctorSessionRouteStateOwners({ manifestRegistry })).toEqual([owner]);
+      expect(owners).toEqual([owner]);
     }),
   );
   expect(metrics.captures).toBe(0);
@@ -98,8 +92,9 @@ it("retains direct dependency resource reads for dedicated Doctor callbacks", as
     doctorContract: { stateMigrations: [{ id: "resource-state" }] },
   });
   await using cache = createPluginCache();
-  const entries = withPluginCache(cache, () =>
-    listPluginDoctorStateMigrationEntries({
+  const entries = await withPluginCache(cache, () =>
+    readPluginDoctorContracts({
+      surface: "stateMigrations",
       manifestRegistry: { plugins: [record], diagnostics: [] },
     }),
   );
@@ -176,13 +171,17 @@ it("keeps other plugin migrations available after a dependency link cannot be cr
   expect([...collected.inspectedPluginIds]).toEqual(["healthy-plugin"]);
   expect(collected.requiredPluginIds).toEqual(new Set(["unprepared-plugin", "healthy-plugin"]));
   expect(collected.plans.map((plan) => plan.pluginId)).toEqual(["healthy-plugin"]);
-  expect(warnings).toEqual([expect.stringContaining("Plugin unprepared-plugin is not prepared")]);
+  expect(warnings).toEqual([]);
+  expect(collected.unavailablePlugins.get("unprepared-plugin")).toMatchObject({
+    requiresStateMigration: true,
+    reason: expect.stringContaining("Cannot prepare dependency broken-dependency"),
+  });
   expect(await collected.plans[0]!.migration.migrateLegacyState(migrationInput(roots[1]!))).toEqual(
     { changes: ["healthy migration ran"], warnings: [] },
   );
 });
 
-it("prepares only the raw diagnostic read's selected sources before resuming", async () => {
+it("prepares selected diagnostic sources before returning their contracts", async () => {
   const records = ["first", "second"].map((id) => {
     const rootDir = dirs.make(`doctor-raw-${id}-`);
     writeTree(rootDir, {
@@ -203,14 +202,14 @@ it("prepares only the raw diagnostic read's selected sources before resuming", a
   await withPluginCache(cache, () =>
     withPluginGenerationSourceCustody(async () => {
       const read = () =>
-        listPluginDoctorLegacyConfigRules({
+        readPluginDoctorContracts({
           manifestRegistry: { plugins: records, diagnostics: [] },
+          surface: "configRepair",
         });
-      expect(() => read()).toThrow("Doctor source must be prepared");
-      const rules = await withPreparedPluginSetupRead(read);
+      const rules = (await read()).legacyConfigRules();
       expect(rules.map((rule) => rule.path)).toEqual([["first"], ["second"]]);
       expect(cache.setupModules.size).toBe(2);
-      expect(read()).toEqual(rules);
+      expect((await read()).legacyConfigRules()).toEqual(rules);
     }),
   );
 });

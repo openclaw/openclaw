@@ -34,6 +34,7 @@ import {
   renderSessionEntrySnapshot,
   sqliteSessionFileState,
   type SessionEntryRenderSink,
+  type SessionEntryRenderedPage,
 } from "./session-entry-render.js";
 import { resolveBuildSessionSqliteIdentity } from "./session-entry-source.js";
 import { assertBoundIncognitoMemorySyncAccess } from "./session-memory-authority.js";
@@ -90,6 +91,8 @@ export type SessionEntryPage = {
   lines: string[];
   /** 1-indexed JSONL source line per exported line. */
   lineMap: number[];
+  /** Original transcript entry ID for each line, when present on the record. */
+  entryIds?: Array<string | null>;
   /** Epoch ms per exported line; 0 means unknown timestamp. */
   messageTimestampsMs: number[];
   lineProvenance: MemoryEntryProvenance[];
@@ -423,6 +426,11 @@ export async function streamSessionEntries(
   }
   const streamWorkerEntries = async (indexes: readonly number[]) => {
     const workerInputs = indexes.map((index) => inputs[index]!);
+    // Legacy observers cannot retract callbacks. Retain only their original messages until
+    // this entry settles; ordinary page consumers remain bounded and receive resets directly.
+    const pendingMessages = workerInputs.map(
+      (): NonNullable<SessionEntryRenderedPage["messages"]> => [],
+    );
     return await streamSessionEntriesInWorker(
       workerInputs.map(({ absPath, options = {}, stream }) => {
         const { onTranscriptMessage, ...rest } = options;
@@ -438,13 +446,25 @@ export async function streamSessionEntries(
       }),
       async (offset, update) => {
         const { options, stream } = workerInputs[offset]!;
+        if ("value" in update) {
+          if ("summary" in update.value && update.value.summary) {
+            for (const { message, observedAt } of pendingMessages[offset]!) {
+              options?.onTranscriptMessage?.(message, observedAt);
+            }
+          }
+          pendingMessages[offset] = [];
+          return;
+        }
         if ("reset" in update) {
+          if (update.resetMessages) {
+            pendingMessages[offset] = [];
+          }
           await stream?.onReset?.();
           return;
         }
         const { messages, ...page } = update.page;
-        for (const { message, observedAt } of messages ?? []) {
-          options?.onTranscriptMessage?.(message, observedAt);
+        for (const message of messages ?? []) {
+          pendingMessages[offset]!.push(message);
         }
         if (page.lines.length > 0) {
           await stream?.onPage?.(page);

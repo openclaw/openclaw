@@ -131,7 +131,7 @@ function updateReadContext(
     .mockReturnValueOnce(first)
     .mockReturnValueOnce(second);
   const context = configContext({
-    gateway: connectedGateway(["update.status"]),
+    gateway: connectedGateway(["update.status", "update.run"]),
     overlays: {
       refreshUpdateStatus,
       snapshot: { updateStatusBanner: { ...(source ? { source } : {}), tone: "warn", text } },
@@ -270,11 +270,12 @@ it("renders Web Push registration publications and dispatches Unsubscribe withou
   snapshot.loading = false;
   snapshot.preferences = { durableIdentity: true, user, device, effective: { ...user, ...device } };
   publishConfigSource(webPush);
-  expect(buttonNamed(container, "Send test").disabled).toBe(false);
+  expect(buttonNamed(container, "Test all browsers").disabled).toBe(false);
   expect(container.textContent).toContain("Subscribed");
   expect(container.textContent).not.toContain("Checking");
   expect(
-    container.querySelector<HTMLInputElement>('input[aria-label="Notification label"]')?.value,
+    container.querySelector<HTMLInputElement>('input[aria-label="Notification title prefix"]')
+      ?.value,
   ).toBe("Settings test browser");
   const unsubscribe = buttonNamed(container, "Unsubscribe");
   expect(unsubscribe.disabled).toBe(false);
@@ -718,6 +719,44 @@ it.each([
   const { state } = mountConfigPageState(context);
   expect(state.mutationDisabled()).toBe(true);
 });
+
+it.each([
+  ["advanced", ["operator.read"], true],
+  ["talk", ["operator.read"], true],
+  ["advanced", ["operator.admin"], false],
+] as const)(
+  "shows the %s settings document as Gateway-managed for scopes %j: %s",
+  async (pageId, scopes, managed) => {
+    // A read-scope config.get carries only the public display projection, so its absent
+    // values are undisclosed; a form or raw view built from it would present defaults.
+    const context = configContext({
+      gateway: {
+        snapshot: {
+          client: {},
+          phase: "connected",
+          hello: { auth: auth([...scopes]), features: { methods: ["config.get"] } },
+        },
+      },
+      runtimeConfig: {
+        canSet: !managed,
+        state: {
+          connected: true,
+          configSnapshot: { config: { ui: { seamColor: "#ff8800" } }, raw: null },
+        },
+      },
+    });
+    const { container } = mountConfigPage(context, { pageId });
+    const message = "These settings are managed by Gateway operators.";
+    if (managed) {
+      await waitForSolid(() => expect(container.textContent).toContain(message));
+    } else {
+      await waitForSolid(() =>
+        expect(container.querySelector("#config-section-panel")).not.toBeNull(),
+      );
+      expect(container.textContent).not.toContain(message);
+    }
+  },
+);
 
 it.each([false, true])("presents and retries update status reads (failed=%s)", async (failed) => {
   const initial = deferred<boolean>();

@@ -72,8 +72,18 @@ export const operations = {
     a: Access,
     input: { value: In<Storage["createRelationship"]>; actor: string },
   ) => s.createRelationship(input.value, a, input.actor),
-  remember: (s: Storage, a: Access, input: In<Storage["remember"]>) =>
-    s.remember(input, a, "agent"),
+  planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
+    s.planConversations(input, a),
+  finishConversation: (
+    s: Storage,
+    a: Access,
+    window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
+  ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
+  remember: (
+    s: Storage,
+    a: Access,
+    input: { value: In<Storage["remember"]>; legacyFlushRequestId?: string },
+  ) => s.remember(input.value, a, "agent", input.legacyFlushRequestId),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>

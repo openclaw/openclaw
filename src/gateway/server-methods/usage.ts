@@ -30,6 +30,7 @@ import {
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import type { projectSessionActor } from "../session-identity-projection.js";
+import { readSessionMemberProfile } from "../session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import {
   getSessionRowProjection,
@@ -129,7 +130,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const profileId = gatewayClientSessionCreator(client ?? null)?.id;
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
     const { startMs, endMs, includeUntimestamped } = range;
-    const dayBucket = resolveDayBucket(dateInterpretation);
+    const dayBucket = resolveDayBucket(dateInterpretation, range.civilDays);
     const limit = p.projection === "overview" ? 50 : (p.limit ?? 50);
     const hasOverviewOptions =
       p.projection === "overview" ||
@@ -206,8 +207,6 @@ export const usageHandlers: GatewayRequestHandlers = {
         specificKey,
         includeContextWeight,
         creatorKey,
-        // Paging, sorting, and usage filters derive from the same source snapshot.
-        overview: overviewOptions !== undefined,
         projection: p.projection === "overview" ? "overview" : "detail",
         includeAllContext,
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
@@ -237,9 +236,15 @@ export const usageHandlers: GatewayRequestHandlers = {
           const mergedEntries = matchedEntries
             .filter(({ creator }) => !creatorKey || creator.key === creatorKey)
             .map(({ entry }) => entry);
-          if (mergedEntries.reduce((count, entry) => count + entry.instances.length, 0) > 20_000) {
+          // Overview reports stay inside the request deadline and read budget, returning a
+          // marked partial result when a large range exceeds them. Detail reports decode every
+          // instance's full rollup, so they keep a size limit.
+          if (
+            p.projection !== "overview" &&
+            mergedEntries.reduce((count, entry) => count + entry.instances.length, 0) > 20_000
+          ) {
             throw new UsageSessionInvalidRequestError(
-              "Usage includes more than 20,000 session instances; narrow the date range or select a session.",
+              "Usage details include more than 20,000 session instances; narrow the date range or open a session.",
             );
           }
 
@@ -463,7 +468,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                   !currentFilter(
                     session.key,
                     current,
-                    Boolean(profileId && membership?.has(profileId)),
+                    readSessionMemberProfile(profileId, membership).present,
                   ))
               : currentSessionCap === "none" || currentSessionCap === "invited"
           ) {
@@ -629,8 +634,33 @@ export const usageHandlers: GatewayRequestHandlers = {
     if (!resolved) {
       return;
     }
+    let matchesTimestamp: ((ms: number) => boolean) | undefined;
+    if (params?.selectedDays !== undefined) {
+      if (
+        !assertValidParams(
+          params,
+          validateSessionsUsageParams,
+          "sessions.usage.timeseries",
+          respond,
+        )
+      ) {
+        return;
+      }
+      const dates = resolveUsageDateRangeOrRespond(params, respond);
+      if (!dates) {
+        return;
+      }
+      const days = new Set(params.selectedDays);
+      const { startMs, endMs } = dates.range;
+      // A sample can span midnight. Select the original turns in the displayed calendar first.
+      matchesTimestamp = (ms) =>
+        ms >= startMs &&
+        ms <= endMs &&
+        (!days.size || days.has(formatDateLabel(ms, dates.interpretation)));
+    }
     const timeseries = await loadSessionUsageTimeSeries({
       ...resolved,
+      matchesTimestamp,
       maxPoints: 200,
     });
 
@@ -638,7 +668,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
-        `No transcript found for session: ${resolved.key}`,
+        `No chat history found for session: ${resolved.key}`,
       );
       return;
     }

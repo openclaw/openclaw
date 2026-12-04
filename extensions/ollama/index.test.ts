@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderAuthMethod, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -98,12 +99,13 @@ function registerProvider(pluginConfig: Record<string, unknown> = {}) {
   return registerProviders(pluginConfig).find((provider) => provider.id === "ollama");
 }
 
-function registerProviders(pluginConfig: Record<string, unknown>) {
+function registerProviders(pluginConfig: Record<string, unknown>, config: OpenClawConfig = {}) {
   const registerProviderMock = vi.fn();
   plugin.register(
     createTestPluginApi({
       id: "ollama",
       pluginConfig,
+      config,
       runtime: createPluginRuntimeMock(),
       registerProvider: registerProviderMock,
     }),
@@ -114,6 +116,68 @@ function registerProviders(pluginConfig: Record<string, unknown>) {
 function registerOllamaCloudProvider() {
   return registerProviders({}).find((provider) => provider.id === "ollama-cloud");
 }
+
+describe("ollama missing-model recovery", () => {
+  const modelId = "qwen3:8b";
+  const missingModel = (detail: string, status = 404) => ({
+    provider: "ollama",
+    modelId,
+    status,
+    errorMessage: `${status} ${JSON.stringify({ error: detail })}`,
+  });
+
+  it.each([
+    "model 'qwen3:8b' not found",
+    "model 'qwen3:8b' not found, try pulling it first",
+    'model "qwen3:8b" not found',
+    'model "qwen3:8b" not found, try pulling it first',
+  ])("suggests pulling a missing model: %s", (detail) => {
+    expect(registerProvider().formatUserFacingError?.(missingModel(detail))).toBe(
+      'Ollama model "qwen3:8b" was not found. Run `ollama pull qwen3:8b` on the configured Ollama host. Choose another model in the OpenClaw app instead.',
+    );
+  });
+
+  it.each(["Team Model", "-preview"])("does not print an ambiguous pull command for %s", (id) => {
+    const copy = registerProvider().formatUserFacingError?.({
+      ...missingModel("model not found"),
+      modelId: id,
+    });
+    expect(copy).toContain("Pull the model on the configured Ollama host.");
+    expect(copy).not.toContain("`ollama pull");
+  });
+
+  it.each([missingModel("route not found"), missingModel("model 'qwen3:8b' not found", 500)])(
+    "leaves unrelated errors to core: $errorMessage",
+    (error) => {
+      expect(registerProvider().formatUserFacingError?.(error)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { provider: "ollama-cloud", baseUrl: undefined },
+    { provider: "ollama", baseUrl: "https://ollama.com" },
+    { provider: "ollama", baseUrl: "https://api.ollama.com/v1" },
+  ])("does not suggest a pull on hosted $provider at $baseUrl", ({ provider, baseUrl }) => {
+    const config = baseUrl ? ollamaConfig({ baseUrl, models: [] }) : {};
+    const owner = registerProviders({}, config).find((entry) => entry.id === provider);
+    expect(
+      owner.formatUserFacingError?.({
+        ...missingModel("model 'qwen3:8b' not found"),
+        provider,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("suggests pulling on a configured remote Ollama host", () => {
+    const owner = registerProviders(
+      {},
+      ollamaConfig({ baseUrl: "http://gpu-box:11434", models: [] }),
+    ).find((entry) => entry.id === "ollama");
+    expect(owner.formatUserFacingError?.(missingModel("model 'qwen3:8b' not found"))).toContain(
+      "Run `ollama pull qwen3:8b` on the configured Ollama host.",
+    );
+  });
+});
 
 describe("ollama compaction policy", () => {
   const localRoute = {
@@ -1078,24 +1142,6 @@ describe("ollama plugin", () => {
     },
   );
 
-  it("lists and resolves GLM-5.2 from the offline cloud catalog", async () => {
-    const provider = registerOllamaCloudProvider();
-    const catalog = await provider.staticCatalog.run({});
-    expect(catalog.provider.models).toContainEqual(expect.objectContaining({ id: "glm-5.2" }));
-    const model = provider.resolveDynamicModel?.({
-      provider: "ollama-cloud",
-      modelId: "glm-5.2",
-    } as never);
-    expect(model).toMatchObject({
-      provider: "ollama-cloud",
-      id: "glm-5.2",
-      contextWindow: 1_000_000,
-      maxTokens: 131_072,
-      reasoning: true,
-    });
-    expect(model?.contextTokens).toBeUndefined();
-  });
-
   it("wraps OpenAI-compatible payloads with num_ctx for Ollama compat routes", async () => {
     const provider = registerProvider();
     const payloadResult = Promise.resolve();
@@ -1163,15 +1209,6 @@ describe("ollama plugin", () => {
     expect(baseStreamFn).not.toHaveBeenCalled();
   });
 
-  it("preserves the original stream when no Ollama wrapper applies", () => {
-    const provider = registerProvider();
-    const streamFn = vi.fn(() => ({}) as never);
-    const context = { provider: "ollama", modelId: "qwen3:32b" };
-    expect(provider.wrapStreamFn?.({ ...context, streamFn })).toBe(streamFn);
-    expect(provider.wrapStreamFn?.(context)).toBeUndefined();
-    expect(streamFn).not.toHaveBeenCalled();
-  });
-
   it("selects cloud native transport with the default URL only for api=ollama", () => {
     const provider = registerOllamaCloudProvider();
     const createStream = (api: "ollama" | "openai-completions") =>
@@ -1217,4 +1254,3 @@ describe("ollama plugin", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

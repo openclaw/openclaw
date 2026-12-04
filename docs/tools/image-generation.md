@@ -19,6 +19,10 @@ session is inactive or its active wake fails, OpenClaw sends a
 direct fallback with the generated images so the result is not lost. Retries do
 not post the same images again.
 
+Cron runs are already background work, so there the tool waits for the provider
+and returns the generated images as its result. The cron run then uses or sends
+them itself before it finishes.
+
 You can send a follow-up while the completion agent is still working. The new
 turn waits for the completion and its delivery to settle before starting.
 On an external channel, the generated files are sent once the turn that
@@ -182,7 +186,7 @@ does not force the legacy `response_format` parameter on custom endpoints.
 | OpenRouter image generation                      | `openrouter/google/gemini-3.1-flash-image-preview`                                                  | `OPENROUTER_API_KEY`                           |
 | LiteLLM image generation                         | `litellm/gpt-image-2`                                                                               | `LITELLM_API_KEY`                              |
 | Microsoft Foundry MAI image generation           | `microsoft-foundry/<deployment-name>`                                                               | `AZURE_OPENAI_API_KEY` or Entra ID             |
-| Google Gemini image generation                   | `google/gemini-3.1-flash-image`                                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
+| Google Gemini image generation                   | `google/gemini-nano-banana-2.1`                                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
 
 The same tool handles text-to-image and reference-image editing. Use `image`
 for one reference or `images` for multiple. For Krea 2 models on fal, those
@@ -200,21 +204,35 @@ backend. For CLI requests, pass `--openai-moderation low|auto` to either
 
 ## Supported providers
 
-| Provider          | Default model                           | Edit support                       | Auth                                                  |
-| ----------------- | --------------------------------------- | ---------------------------------- | ----------------------------------------------------- |
-| ComfyUI           | `workflow`                              | Yes (1 image, workflow-configured) | `COMFY_API_KEY` or `COMFY_CLOUD_API_KEY` for cloud    |
-| DeepInfra         | `black-forest-labs/FLUX-1-schnell`      | Yes (1 image)                      | `DEEPINFRA_API_KEY`                                   |
-| fal               | `fal-ai/flux/dev`                       | Yes (model-specific limits)        | `FAL_KEY`                                             |
-| Google            | `gemini-3.1-flash-image`                | Yes (up to 5 images)               | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                  |
-| LiteLLM           | `gpt-image-2`                           | Yes (up to 5 input images)         | `LITELLM_API_KEY`                                     |
-| Microsoft Foundry | `<deployment-name>`                     | Yes (MAI-Image-2.5 models only)    | `AZURE_OPENAI_API_KEY` or Entra ID (`az login`)       |
-| MiniMax           | `image-01`                              | Yes (subject reference)            | `MINIMAX_API_KEY` or MiniMax OAuth (`minimax-portal`) |
-| OpenAI            | `gpt-image-2`                           | Yes (up to 5 images)               | `OPENAI_API_KEY` or OpenAI ChatGPT/Codex OAuth        |
-| OpenRouter        | `google/gemini-3.1-flash-image-preview` | Yes (up to 5 input images)         | `OPENROUTER_API_KEY`                                  |
-| Vydra             | `grok-imagine`                          | No                                 | `VYDRA_API_KEY`                                       |
-| xAI               | `grok-imagine-image`                    | Yes (up to 3 images)               | `XAI_API_KEY`                                         |
+<!-- openclaw-plugin-inventory:image-start -->
 
-Use `action: "list"` to inspect available providers and models at runtime:
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve image generation, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer image providers` to see providers on this host.
+
+| Provider id         | Plugin                                                    | Availability                                                    |
+| ------------------- | --------------------------------------------------------- | --------------------------------------------------------------- |
+| `clawrouter`        | [clawrouter](/plugins/reference/clawrouter)               | Included in OpenClaw                                            |
+| `comfy`             | [comfy](/plugins/reference/comfy)                         | [Install separately](/plugins/reference/comfy#distribution)     |
+| `deepinfra`         | [deepinfra](/plugins/reference/deepinfra)                 | [Install separately](/plugins/reference/deepinfra#distribution) |
+| `fal`               | [fal](/plugins/reference/fal)                             | Included in OpenClaw                                            |
+| `google`            | [google](/plugins/reference/google)                       | Included in OpenClaw                                            |
+| `litellm`           | [litellm](/plugins/reference/litellm)                     | Included in OpenClaw                                            |
+| `microsoft-foundry` | [microsoft-foundry](/plugins/reference/microsoft-foundry) | Included in OpenClaw                                            |
+| `minimax`           | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                            |
+| `minimax-portal`    | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                            |
+| `openai`            | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                            |
+| `openrouter`        | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                            |
+| `vydra`             | [vydra](/plugins/reference/vydra)                         | [Install separately](/plugins/reference/vydra#distribution)     |
+| `xai`               | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                            |
+
+<!-- openclaw-plugin-inventory:image-end -->
+
+Use `action: "list"` to inspect available providers and models at runtime. The
+models it prints are examples, not the provider's full catalog: any model id the
+provider serves is accepted as `<provider>/<model id>`, and the provider's own
+error is final:
 
 ```text
 /tool image_generate action=list
@@ -239,13 +257,8 @@ visually preserved. Inline image payloads are omitted from printable receipts.
 
 ## Provider capabilities
 
-| Capability            | ComfyUI            | DeepInfra | fal                                                         | Google         | Microsoft Foundry | MiniMax               | OpenAI         | Vydra | xAI            |
-| --------------------- | ------------------ | --------- | ----------------------------------------------------------- | -------------- | ----------------- | --------------------- | -------------- | ----- | -------------- |
-| Generate (max count)  | 1                  | 4         | 4                                                           | 4              | 1                 | 9                     | 4              | 1     | 4              |
-| Edit / reference      | 1 image (workflow) | 1 image   | Flux: 1; GPT: 10; GPT 2.5: 16; Krea style refs: 10; NB2: 14 | Up to 5 images | 1 image           | 1 image (subject ref) | Up to 5 images | -     | Up to 3 images |
-| Size control          | -                  | ✓         | ✓                                                           | ✓              | ✓                 | -                     | Up to 4K       | -     | -              |
-| Aspect ratio          | -                  | -         | ✓                                                           | ✓              | -                 | ✓                     | -              | -     | ✓              |
-| Resolution (1K/2K/4K) | -                  | -         | ✓                                                           | ✓              | -                 | -                     | -              | -     | 1K, 2K         |
+Reference-image limits and output controls depend on the selected provider and model.
+Use `image_generate action=list` to inspect runtime capabilities.
 
 ## Tool parameters
 
@@ -467,8 +480,11 @@ and ComfyUI support 1.
     ignored overrides.
 
     OpenClaw also reports `size` in `ignoredOverrides` when it can read a
-    returned image's dimensions and they differ from the requested size.
-    The generated image is still returned.
+    returned image's dimensions and they differ from the size sent to the provider.
+    If the subscription route maps a requested size to a preset, the image CLI reports
+    the requested and applied sizes in `normalization.size` with `--json`. An image
+    matching that preset is not an ignored override. An image with different
+    dimensions is still returned.
 
     For direct OpenAI Images API requests, `gpt-image-2` and its
     `gpt-image-2-2026-04-21` snapshot preserve valid explicit

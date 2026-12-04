@@ -13,11 +13,16 @@ import {
 } from "../../../trajectory/runtime.js";
 import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import type { createCacheTrace } from "../../cache-trace.js";
+import {
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+} from "../../code-mode-control-tools.js";
 import { createAgentHarnessPromptToolPolicy } from "../../harness/prompt-tool-policy.js";
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchCatalogRef } from "../../tool-search.js";
 import { log } from "../logger.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
@@ -158,15 +163,30 @@ export function applyPromptBuildToolsAllow<
     catalogEntries: params.baseline.catalogEntries,
     codeModeControlsEnabled: params.codeModeControlsEnabled,
   }).apply(policyInput);
-  const callableNames = new Set(promptPolicy.callableToolNames.map(normalizeToolPolicyName));
+  // The execution cap keeps already-refused definitions on their original executor.
+  // Reachable listed catalog names also survive; guidance consumes the callable list below.
+  const allowedToolNames = promptPolicy.tools.map((tool) => tool.name);
+  if (
+    promptPolicy.tools.some((tool) => {
+      const name = normalizeToolPolicyName(tool.name);
+      return params.codeModeControlsEnabled
+        ? name === CODE_MODE_EXEC_TOOL_NAME || name === CODE_MODE_WAIT_TOOL_NAME
+        : TOOL_SEARCH_CONTROL_TOOL_NAMES.has(name);
+    })
+  ) {
+    allowedToolNames.push(
+      ...(params.catalogRef?.current?.entries ?? []).map((entry) => entry.name),
+    );
+  }
+  const allowedNames = new Set(allowedToolNames.map(normalizeToolPolicyName));
   const filterTools = <T extends NamedTool>(tools: T[]) =>
     createAgentHarnessPromptToolPolicy({ tools, codeModeControlsEnabled: false })
       .apply(policyInput)
-      .tools.filter((tool) => callableNames.has(normalizeToolPolicyName(tool.name)));
+      .tools.filter((tool) => allowedNames.has(normalizeToolPolicyName(tool.name)));
   const allowedUncompactedTools = filterTools(params.uncompactedEffectiveTools);
   const allowedTools = filterTools(params.tools);
   const activeToolNames = [...params.baseline.activeToolNames];
-  params.session.setActiveToolsByName(activeToolNames, promptPolicy.callableToolNames);
+  params.session.setActiveToolsByName(activeToolNames, allowedToolNames);
 
   return {
     activeToolNames,

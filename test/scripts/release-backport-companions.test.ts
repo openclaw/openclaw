@@ -27,9 +27,9 @@ function commit(root: string, message: string, files: Record<string, string>): s
   return git(root, ["rev-parse", "HEAD"]);
 }
 
-function audit(root: string, bounds: Record<string, string> = {}, separator = false) {
+function audit(root: string, bounds: Record<string, string> = {}, ...flags: string[]) {
   const args = Object.entries(bounds).flatMap(([name, value]) => [`--${name}`, value]);
-  return spawnSync(process.execPath, [script, ...(separator ? ["--"] : []), ...args, "--json"], {
+  return spawnSync(process.execPath, [script, ...flags, ...args, "--json"], {
     cwd: root,
     encoding: "utf8",
   });
@@ -82,7 +82,7 @@ describe("release-backport-companions", () => {
         "scan-end": repo.prMentionFollowup,
         selected: repo.selected,
       },
-      true,
+      "--",
     );
     expect(result.status, result.stderr).toBe(0);
     const report = JSON.parse(result.stdout);
@@ -108,6 +108,87 @@ describe("release-backport-companions", () => {
     expect(metricsDifference).toMatchObject({ path: "src/metrics.ts", selectedSha: repo.selected });
     expect(metricsDifference.candidateObject).not.toBe(metricsDifference.object);
     expect(report.comparison.extraCandidatePaths).toEqual(["release-note.md"]);
+  });
+
+  it("finds bounded SHA-only followups across paths without matching unrelated tokens", () => {
+    const repo = fixture();
+    git(repo.root, ["switch", "-q", "main"]);
+    const selected = commit(repo.root, "fix: standalone producer", {
+      "src/standalone.ts": "fix\n",
+    });
+    const full = commit(repo.root, `fix: follow up on ${selected}`, {
+      "src/consumer.ts": "full\n",
+    });
+    const abbreviated = commit(
+      repo.root,
+      `test: follow up\n\nCovers (${selected.slice(0, 7).toUpperCase()}) and ${selected.slice(0, 12)}.`,
+      { "test/consumer.test.ts": "short\n" },
+    );
+    const wrongPrefix = `${selected.slice(0, 7)}${selected[7] === "a" ? "b" : "a"}`;
+    const scanEnd = commit(
+      repo.root,
+      `unrelated: ${selected.slice(0, 6)} ${wrongPrefix} ${selected}0 x${selected} ${selected}_suffix`,
+      { "unrelated.txt": "unrelated\n" },
+    );
+    commit(repo.root, `fix: beyond pinned end ${selected}`, { "late.txt": "late\n" });
+    const result = audit(repo.root, { baseline: repo.baseline, "scan-end": scanEnd, selected });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).selection[0]).toMatchObject({
+      prLookupRequired: true,
+      laterSamePath: [],
+      laterPrMentions: [],
+      laterShaMentions: [full, abbreviated]
+        .toSorted()
+        .map((sha) => expect.objectContaining({ sha })),
+    });
+  });
+
+  it("keeps mentions advisory and reopens only the affected companion decision", () => {
+    const repo = fixture();
+    const file = "scripts/prometheus-ipc-producer.mjs";
+    git(repo.root, ["switch", "-qc", "line", repo.baseline]);
+    git(repo.root, ["cherry-pick", "-x", repo.selected]);
+    git(repo.root, ["switch", "-q", "main"]);
+    const reference = commit(
+      repo.root,
+      `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
+      {
+        [file]: "refactored\n",
+      },
+    );
+    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
+      [file]: "corrected\n",
+    });
+    const guard = commit(repo.root, "guard the caller", { caller: "guarded" });
+    const scan = (exit: number) => {
+      const result = audit(repo.root, { candidate: "line", "scan-end": "main" }, "--check");
+      expect(result.status, result.stderr).toBe(exit);
+      const { followUps }: { followUps: { sha: string; disposition: string }[] } = JSON.parse(
+        result.stdout,
+      );
+      return Object.fromEntries(followUps.map(({ sha, disposition }) => [sha, disposition]));
+    };
+    git(repo.root, ["switch", "-q", "line"]);
+    commit(repo.root, `chore: compared with ${correction}`, { notes: "freeze" });
+    expect(scan(0)).toMatchObject({ [reference]: "lead", [correction]: "lead" });
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${guard} not-applicable producer disabled`,
+      { notes: "decision" },
+    );
+    commit(repo.root, "refresh release notes", { notes: "final" });
+    expect(scan(0)[guard]).toBe("not-applicable");
+    commit(repo.root, "enable producer", { [file]: "selected\nenabled\n" });
+    expect(scan(1)).toMatchObject({ [guard]: "unresolved", [correction]: "lead" });
+    commit(
+      repo.root,
+      `audit\n\nBackport-companion: ${repo.selected} ${guard} missing caller still unguarded\nBackport-companion: ${repo.selected} ${correction} missing producer still broken`,
+      { notes: "reassessed" },
+    );
+    commit(repo.root, "adapt producer repair", { [file]: "corrected\n" });
+    expect(scan(1)).toMatchObject({ [guard]: "missing", [correction]: "present-equivalent" });
+    commit(repo.root, "protect release caller", { caller: "guarded" });
+    expect(scan(0)[guard]).toBe("present-equivalent");
   });
 
   it("rejects a selected commit already included in the pinned baseline", () => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import type { Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -25,7 +26,7 @@ import {
 } from "./plugins.e2e.test-support.ts";
 
 // Browser + mock Gateway boundary proof, not real plugin installation/runtime proof.
-const prompts = [
+const prompts: [string, string, string] = [
   "Plan my week — keep the author's exact wording & punctuation.",
   "Find free time for a project review.",
   "Summarize tomorrow’s meetings.\nKeep preparation notes separate.",
@@ -58,6 +59,9 @@ const methods = [
 const capture = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 const recommendation = (page: Page) => page.locator(".plugin-recommended-prompts__prompt");
 const composer = (page: Page) => page.getByRole("textbox", { name: "Chat composer", exact: true });
+const catalogPath = `/plugins/${calendarDiscoveryPlugin.id}`;
+const tryPath = (prompt: string) =>
+  `${catalogPath}?tryPrompt=${createHash("sha256").update(prompt, "utf8").digest("hex")}`;
 const navigate = (page: Page, pathname: string) =>
   evaluateControlUiContext(
     page,
@@ -142,6 +146,215 @@ async function expectUnsent(
 describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
+  it("shows recovery when the desktop example lookup fails but the plugin page is available", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: responses(),
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      await recommendation(page).first().waitFor();
+      const after = await gateway.deferNext("plugins.catalog.get", {
+        id: calendarDiscoveryPlugin.id,
+      });
+      const url = new URL(tryPath(prompts[1]), page.url());
+      const openExample = () =>
+        evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
+          pathname: url.pathname,
+          search: url.search,
+        });
+      await openExample();
+      await gateway.waitForRequest("plugins.catalog.get", { after });
+      await gateway.rejectDeferred("plugins.catalog.get", {
+        code: "UNAVAILABLE",
+        message: "Synthetic example lookup unavailable",
+      });
+      await expect.poll(() => recommendation(page).first().isEnabled()).toBe(true);
+      const notice = page.getByRole("alert").filter({ hasText: "Reopen the example in ClawHub" });
+      await notice.waitFor({ timeout: 2500 });
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      if (capture) {
+        const dir = createControlUiE2eArtifactDir("desktop-example-lookup-failed");
+        const frame = await takeControlUiScreenshotFrame(
+          page,
+          page.locator("#control-ui-main"),
+          [notice, page.locator(".plugin-recommended-prompts")],
+          { animations: "disabled" },
+        );
+        writeFileSync(dir + "/lookup-failed.png", frame.png);
+      }
+      await openExample();
+      await page.getByRole("button", { name: "Install and continue", exact: true }).waitFor();
+      expect(await notice.count()).toBe(0);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
+  it("opens the exact published example from the desktop handoff without sending", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: {
+        ...responses(),
+        "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[0]] }]),
+        "plugins.catalog.get": {
+          ...detail,
+          plugin: {
+            ...detail.plugin,
+            local: { ...detail.plugin.local, pluginId: installed.id, installed: true },
+          },
+        },
+      },
+    });
+    try {
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      await expectUnsent(page, gateway, prompts[1]);
+      expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+      expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
+      await proof(page, "desktop-handoff-draft");
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "plugins", pathname: catalogPath });
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+      await page.reload();
+      await recommendation(page).first().waitFor();
+      await settleLaunch(page);
+      // The mock request log belongs to the new document after reload.
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
+  it.each(["install", "enable", "cancel", "failure", "policy", "supersede"] as const)(
+    "uses the existing activation flow for a desktop prompt handoff: %s",
+    async (outcome) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const disabled = { ...installed, enabled: false, state: "disabled" as const };
+      const enabling = outcome === "enable";
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(enabling ? disabled : installed),
+          "plugins.list": enabling ? inventory([disabled]) : initialInventory,
+        },
+      });
+      try {
+        const method = enabling ? "plugins.setEnabled" : "plugins.install";
+        const confirm = page.getByRole("button", {
+          name: enabling ? "Enable and continue" : "Install and continue",
+          exact: true,
+        });
+        const url = new URL(tryPath(prompts[1]), server.baseUrl);
+        await page.goto(
+          outcome === "supersede" ? new URL(tryPath(prompts[0]), url).href : url.href,
+        );
+        await confirm.waitFor();
+        if (outcome === "supersede") {
+          const oldConfirm = await confirm.elementHandle();
+          await evaluateControlUiContext(
+            page,
+            (app, location) => app.navigate("plugins", location),
+            { pathname: url.pathname, search: url.search },
+          );
+          await oldConfirm.waitForElementState("hidden");
+          await confirm.waitFor();
+        }
+        expect(await gateway.getRequests(method)).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        if (outcome === "cancel") {
+          await page.getByRole("button", { name: "Cancel", exact: true }).click();
+          await recommendation(page).first().waitFor();
+          await page.reload();
+          await recommendation(page).first().waitFor();
+          expect(await confirm.count()).toBe(0);
+        } else {
+          await gateway.deferNext(method);
+          await confirm.click();
+          await gateway.waitForRequest(method);
+          expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+          if (outcome === "failure" || outcome === "policy") {
+            await gateway.rejectDeferred(method, {
+              code: outcome === "policy" ? "INVALID_REQUEST" : "UNAVAILABLE",
+              message:
+                outcome === "policy"
+                  ? "Synthetic policy blocked install"
+                  : "Synthetic download failed",
+              details: { pluginInstallRejected: true },
+            });
+            await page.locator('.plugins-row-message[role="alert"]').waitFor();
+          } else {
+            await gateway.setMethodResponse("plugins.list", inventory([installed], 1));
+            await gateway.resolveDeferred(method, {
+              ok: true,
+              plugin: installed,
+              restartRequired: false,
+            });
+            await expectUnsent(page, gateway, prompts[1]);
+            return;
+          }
+        }
+        expect(new URL(page.url()).pathname).toBe(catalogPath);
+        expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      } finally {
+        await context.close();
+      }
+    },
+  );
+
+  it.each(["stale", "invalid", "legacy"] as const)(
+    "stays on the plugin page without substituting an example: %s",
+    async (kind) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: responses(),
+      });
+      try {
+        await page.goto(
+          new URL(
+            kind === "legacy"
+              ? catalogPath
+              : kind === "invalid"
+                ? catalogPath + "?tryPrompt=invalid"
+                : tryPath("A removed published example."),
+            server.baseUrl,
+          ).href,
+        );
+        await recommendation(page).first().waitFor();
+        await expect.poll(() => new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+        await expect.poll(() => recommendation(page).first().isEnabled()).toBe(true);
+        expect(new URL(page.url()).pathname).toBe(catalogPath);
+        expect(
+          await page.getByRole("button", { name: "Install and continue", exact: true }).count(),
+        ).toBe(0);
+        expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(
+          await page
+            .getByRole("alert")
+            .filter({ hasText: "Reopen the example in ClawHub" })
+            .count(),
+        ).toBe(0);
+        if (kind === "legacy") {
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await proof(page, "legacy-link-listing");
+        }
+      } finally {
+        await context.close();
+      }
+    },
+  );
+
   it("omits absent metadata, keeps header/actions, waits for install and preserves another chat draft", async () => {
     const context = await newContext();
     const page = await context.newPage();
@@ -272,7 +485,9 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         restartRequired: false,
       });
       await gateway.waitForRequest("sessions.create");
-      await page.getByRole("button", { name: "Disable Calendar Plus", exact: true }).waitFor();
+      await page
+        .getByRole("switch", { name: "Calendar Plus", checked: true, exact: true })
+        .waitFor();
       await expect.poll(() => recommendation(page).first().isEnabled()).toBe(true);
       expect(new URL(page.url()).pathname).toBe(`/plugins/${calendarDiscoveryPlugin.id}`);
       expect(await page.locator('.plugins-row-message[role="alert"]').allTextContents()).toEqual(

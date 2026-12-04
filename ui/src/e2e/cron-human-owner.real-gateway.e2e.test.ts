@@ -5,6 +5,7 @@ import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
+import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
@@ -28,7 +29,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
+import { selectChatModel, selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -45,12 +46,19 @@ const proxies: ViteDevServer[] = [];
 const urls: string[] = [];
 const profiles: string[] = [];
 const providerAuthorizations: (string | undefined)[] = [];
+const namingPrompt = "Every morning, check the water level in the fictional garden.";
+const namingTitle = "Morning garden watering";
+const namingModels: unknown[] = [];
 let heldProviderResponse: ServerResponse | undefined;
 const legacyRunKey = "agent:main:legacy-admin-run";
 let legacyOperation: "model" | "cap" | "run" | undefined;
 let legacyCalls = 0;
 let legacyWitness = "";
 const legacyModels: unknown[] = [];
+const chatEditJobId = "legacy-chat-edit";
+const chatEditRequest = "Change the morning garden reminder to check the soil first.";
+const chatEditPrompt = "Check the soil before watering.";
+const chatEditOriginalPrompt = "Check the water level in the garden.";
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
@@ -65,7 +73,45 @@ const suite = createControlUiE2eSuite({
               response.writeHead(404).end();
               return;
             }
-            const body: { model?: unknown } = JSON.parse((await buffer(request)).toString("utf8"));
+            const body: {
+              model?: unknown;
+              input?: Array<{ type?: string; output?: string }>;
+            } = JSON.parse((await buffer(request)).toString("utf8"));
+            if (summarizeMockInferenceRequest(body).purpose === "activity-recap") {
+              writeOpenAiResponsesText(response, {
+                text: "Legacy automation execution completed.",
+                messageId: "activity-recap-message",
+                responseId: "activity-recap-response",
+              });
+              return;
+            }
+            if (JSON.stringify(body.input)?.includes(namingPrompt)) {
+              namingModels.push(body.model);
+              writeOpenAiResponsesText(response, {
+                text: namingTitle,
+                messageId: "garden-message",
+                responseId: "garden-response",
+              });
+              return;
+            }
+            if (JSON.stringify(body.input)?.includes(chatEditRequest)) {
+              const result = body.input?.findLast((item) => item.type === "function_call_output");
+              if (!result) {
+                writeToolCall(response, "automations", {
+                  action: "update",
+                  jobId: chatEditJobId,
+                  job: { payload: { kind: "agentTurn", message: chatEditPrompt } },
+                });
+              } else {
+                const refusal = /This automation[^"\n]+/u.exec(result.output ?? "")?.[0];
+                writeOpenAiResponsesText(response, {
+                  text: refusal ?? "No automation refusal was returned.",
+                  messageId: "legacy-chat-edit-message",
+                  responseId: "legacy-chat-edit-response",
+                });
+              }
+              return;
+            }
             providerAuthorizations.push(request.headers.authorization);
             if (legacyOperation) {
               legacyModels.push(body.model);
@@ -185,6 +231,7 @@ const suite = createControlUiE2eSuite({
           agents: {
             defaults: {
               model: "fixture/echo",
+              utilityModel: "fixture/edited",
               models: {
                 "fixture/echo": { agentRuntime: { id: "openclaw" } },
                 "fixture/edited": { agentRuntime: { id: "openclaw" } },
@@ -253,6 +300,21 @@ const suite = createControlUiE2eSuite({
           }),
         );
         try {
+          jobs.push({
+            id: chatEditJobId,
+            name: "Morning garden reminder",
+            agentId: "main",
+            ownerProfileId: profiles[0],
+            enabled: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 3_600_000 },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: chatEditOriginalPrompt },
+            delivery: { mode: "none" },
+            state: {},
+          });
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -287,6 +349,104 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
+  it("explains why a human-owned automation cannot be edited from chat", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await context.newPage();
+    await admin.goto(new URL("automations?job=" + chatEditJobId, urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    await admin.locator('[data-test-id="cron-edit"]').click();
+    await admin.locator('[data-test-id="cron-advanced"]').click();
+    const ownerPicker = admin.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
+    await selectPickerValue(ownerPicker, profiles[1]!);
+    const artifacts =
+      process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
+        ? createControlUiE2eArtifactDir("automation-chat-owner")
+        : undefined;
+    if (artifacts) {
+      await ownerPicker.scrollIntoViewIfNeeded();
+      await admin.screenshot({
+        path: path.join(artifacts, "owner-editor.png"),
+        animations: "disabled",
+      });
+    }
+    await admin.locator('[data-test-id="cron-submit"]').click();
+    await expect
+      .poll(
+        async () => (await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId })).ownerProfileId,
+      )
+      .toBe(profiles[1]);
+
+    const memberContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const member = await memberContext.newPage();
+    const editorKey = "agent:main:member-automation-editor";
+    await member.goto(new URL("automations", urls[1]).toString());
+    await waitForControlUiGatewayReady(member);
+    await rpc(member, "sessions.create", { key: editorKey, agentId: "main" });
+    await member.goto(controlUiSessionUrl(urls[1]!, editorKey));
+    await waitForControlUiGatewayReady(member);
+    const pane = member.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
+    await pane.getByRole("textbox", { name: "Chat composer", exact: true }).fill(chatEditRequest);
+    await pane.getByRole("button", { name: "Send message", exact: true }).click();
+    const reply = pane
+      .locator(".chat-bubble")
+      .getByText(/This automation|No automation refusal was returned/u);
+    await reply.waitFor({ timeout: 30_000 });
+    if (artifacts) {
+      await member.screenshot({
+        path: path.join(artifacts, "chat-refusal.png"),
+        animations: "disabled",
+      });
+    }
+    const refusal = await reply.textContent();
+    console.info("[automation owner proof] Actual chat tool refusal:", refusal);
+    expect(await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId })).toMatchObject({
+      ownerProfileId: profiles[1],
+      payload: { message: chatEditOriginalPrompt },
+    });
+    expect(refusal).toContain("isn’t linked to a chat");
+    expect(refusal).toContain("Automations page");
+    expect(
+      await pane
+        .locator(".chat-bubble")
+        .getByRole("link", { name: "Learn more" })
+        .getAttribute("href"),
+    ).toBe(
+      "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
+    );
+  }, 90_000);
+
+  it("creates a prompt-only automation with its utility model title", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const page = await context.newPage();
+    await page.goto(new URL("automations?new", urls[0]).toString());
+    await waitForControlUiGatewayReady(page);
+    await page.locator("#cron-payload-text").fill(namingPrompt);
+    expect(await page.locator("#cron-name").count()).toBe(0);
+    await page.locator('[data-test-id="cron-submit"]').click();
+    await page.getByText(namingTitle, { exact: true }).first().waitFor();
+    const { jobs } = await rpc<{ jobs: CronJob[] }>(page, "cron.list", { includeDisabled: true });
+    const created = jobs.filter((job) => job.name === namingTitle);
+    expect(created).toHaveLength(1);
+    await page.goto(new URL(`automations?job=${created[0]!.id}`, urls[0]).toString());
+    await page.locator('[data-test-id="cron-edit"]').click();
+    await page.locator("#cron-name").fill("");
+    expect(await page.locator("#cron-name").getAttribute("placeholder")).toBe(namingTitle);
+    await page.locator('[data-test-id="cron-submit"]').click();
+    await page.locator('[data-test-id="cron-edit"]').waitFor();
+    expect((await rpc<CronJob>(page, "cron.get", { id: created[0]!.id })).name).toBe(namingTitle);
+    const menu = page.locator(".cron-detail-actions .cron-job-menu");
+    await menu.locator(".cron-job-menu__trigger").click();
+    await menu.locator('[data-value="clone"]').click();
+    const name = page.locator("#cron-name");
+    expect(await name.inputValue()).toBe(`${namingTitle} copy`);
+    await name.fill("Second garden");
+    await page.locator('[data-test-id="cron-submit"]').click();
+    await page.getByText("Second garden", { exact: true }).first().waitFor();
+    const copies = await rpc<{ jobs: CronJob[] }>(page, "cron.list", { includeDisabled: true });
+    expect(copies.jobs.filter((job) => job.name === "Second garden")).toHaveLength(1);
+    expect(namingModels).toEqual(["edited"]);
+  });
+
   it("saves and transfers an owned automation, then denies the former owner", async () => {
     const pages: Page[] = [];
     for (let index = 0; index < people.length; index++) {
@@ -339,6 +499,7 @@ suite.define(() => {
     for (const [index, page] of pages.entries()) {
       await page.goto(new URL("automations?job=" + job.id, urls[index]).toString());
       await waitForControlUiGatewayReady(page);
+      await page.locator('[data-test-id="cron-edit"]').click();
       await page.locator("#cron-name").waitFor();
     }
     expect(await alice.locator("#cron-name").isDisabled()).toBe(false);
@@ -362,6 +523,8 @@ suite.define(() => {
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
       .toBe("Hourly ping edited by Alice");
+    await alice.locator('[data-test-id="cron-edit"]').click();
+    await alice.locator('[data-test-id="cron-advanced"]').click();
     await selectPickerValue(ownerPicker, profiles[2]!);
     await alice.locator('[data-test-id="cron-submit"]').click();
     await expect
@@ -369,12 +532,14 @@ suite.define(() => {
       .toBe(profiles[2]);
     const transferred = await rpc<CronJob>(admin, "cron.get", { id: job.id });
     expect(transferred.enabled).toBe(false);
+    await alice.locator('[data-test-id="cron-edit"]').click();
     await expect.poll(() => alice.locator("#cron-name").isDisabled()).toBe(true);
     await expect(
       rpc(alice, "cron.update", { id: job.id, patch: { name: "Former owner cannot edit" } }),
     ).rejects.toThrow();
     await bob.reload();
     await waitForControlUiGatewayReady(bob);
+    await bob.locator('[data-test-id="cron-edit"]').click();
     await expect.poll(() => bob.locator("#cron-name").isDisabled()).toBe(false);
     await bob.locator("#cron-name").fill("Hourly ping edited by Bob");
     await bob.locator('[data-test-id="cron-submit"]').click();
@@ -416,11 +581,9 @@ suite.define(() => {
     // The same administrator edits a fresh legacy job through the actual page.
     await admin.goto(new URL("automations?job=legacy-ui-edit", urls[0]).toString());
     await waitForControlUiGatewayReady(admin);
+    await admin.locator('[data-test-id="cron-edit"]').click();
     await admin.locator("#cron-name").waitFor();
-    await selectPickerValue(
-      admin.locator("openclaw-select-picker:has(#cron-payload-model-picker)"),
-      "fixture/edited",
-    );
+    await selectChatModel(admin.locator(".cron-prompt__run-controls"), "fixture/edited");
     await admin.locator('[data-test-id="cron-submit"]').click();
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: "legacy-ui-edit" })).payload)

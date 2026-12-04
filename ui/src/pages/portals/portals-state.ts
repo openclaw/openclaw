@@ -37,11 +37,9 @@ export function createPortals(
   let presentationPending = false;
   let presentationLifetime = Promise.withResolvers<void>();
   let listLifetime = Promise.withResolvers<void>();
-  let presentationEpoch = 0;
   function retirePresentation() {
     presentationLifetime.resolve();
     presentationLifetime = Promise.withResolvers<void>();
-    presentationEpoch += 1;
   }
   const snapshotPresentation = (): PortalsPresentation => {
     const current = presentation();
@@ -63,7 +61,8 @@ export function createPortals(
     listReady: boolean;
     listRead: { result: Promise<void> };
     error: string | null;
-    closingPortalId: string | null;
+    closeFailures: Map<string, string>;
+    closingPortalIds: Set<string>;
     portalProbeState: PortalProbeState | null;
     pendingEnvironment: EnvironmentSummary | null;
     environmentRead: { result: Promise<void> };
@@ -82,7 +81,8 @@ export function createPortals(
     listReady: false,
     listRead: { result: Promise.resolve() },
     error: null,
-    closingPortalId: null,
+    closeFailures: new Map(),
+    closingPortalIds: new Set(),
     portalProbeState: null,
     pendingEnvironment: null,
     environmentRead: { result: Promise.resolve() },
@@ -306,6 +306,7 @@ export function createPortals(
     state.listReady = false;
     state.error = null;
     portalProbeCache.clear();
+    state.closeFailures.clear();
     state.portalProbeState = null;
   }
 
@@ -319,7 +320,7 @@ export function createPortals(
     environmentLoading = false;
     pollEnvironment(false);
     state.loading = false;
-    state.closingPortalId = null;
+    state.closingPortalIds.clear();
     if (state.portalProbeState?.status === "probing") {
       state.portalProbeState = null;
     }
@@ -337,6 +338,11 @@ export function createPortals(
     state.selectedPortalId = selectedPortalId;
     state.loaded = true;
     state.error = null;
+    for (const id of state.closeFailures.keys()) {
+      if (!portals.some((portal) => portal.id === id)) {
+        state.closeFailures.delete(id);
+      }
+    }
     const selectedPortal = portals.find((portal) => portal.id === selectedPortalId);
     if (selectedPortal) {
       ensurePortalProbe(selectedPortal, selectedPortalId !== previousPortalId);
@@ -408,56 +414,50 @@ export function createPortals(
     });
   }
 
-  function loadPortals(): Promise<void> {
+  async function loadPortals(afterClose = false): Promise<void> {
     if (
       state.pendingEnvironmentId ||
       !state.canReadPortalState ||
       !state.portalListSupported ||
-      state.loading ||
+      (state.loading && !afterClose) ||
       (presentation().embedded && !presentation().presented)
     ) {
-      return Promise.resolve();
+      return;
     }
     const scope = lifecycle.capture();
     if (!scope) {
-      return Promise.resolve();
+      return;
     }
-    const isCurrent = () => lifecycle.isCurrent(scope);
+    // A successful close needs a list sampled after it, even if an older list is in flight.
+    const completion = Promise.withResolvers<void>();
+    const read = { result: Promise.race([completion.promise, listLifetime.promise]) };
+    state.listRead = read;
+    const isCurrent = () => lifecycle.isCurrent(scope) && state.listRead === read;
     state.loading = true;
     state.error = null;
-    const pending = (async () => {
-      try {
-        const result = await scope.client.request<PortalListResult>("portal.list", {});
-        if (isCurrent()) {
-          state.listReady = true;
-          applyPortalSet(result.portals);
-        }
-      } catch (error) {
-        if (isCurrent() && state.portalListSupported) {
-          state.error = t("portalsPage.loadFailed", { error: formatUiError(error) });
-          state.loaded = true;
-        }
-      } finally {
-        if (isCurrent()) {
-          state.loading = false;
-        }
-        notify();
-      }
-    })();
-    // Hidden panels keep their admitted read; only Gateway retirement releases its readiness.
-    state.listRead = { result: Promise.race([pending, listLifetime.promise]) };
     notify();
-    return pending;
+    try {
+      const result = await scope.client.request<PortalListResult>("portal.list", {});
+      if (isCurrent()) {
+        state.listReady = true;
+        applyPortalSet(result.portals);
+      }
+    } catch (error) {
+      if (isCurrent() && state.portalListSupported) {
+        state.error = t("portalsPage.loadFailed", { error: formatUiError(error) });
+        state.loaded = true;
+      }
+    } finally {
+      if (isCurrent()) {
+        state.loading = false;
+      }
+      completion.resolve();
+      notify();
+    }
   }
 
   return {
     state: projection.read,
-    get presentationEpoch() {
-      return presentationEpoch;
-    },
-    get retired() {
-      return presentationLifetime.promise;
-    },
     presentation: () => {
       projection.revision();
       return presentation();
@@ -475,7 +475,7 @@ export function createPortals(
         incoming.requestedEnvironmentId !== previousPresentation.requestedEnvironmentId ||
         (!incoming.presented && previousPresentation.presented)
       ) {
-        // Native target/visibility intent releases actions before Solid commits the new view.
+        // Release the previous environment read before Solid commits the new view.
         retirePresentation();
       }
       if (presentationPending) {
@@ -516,29 +516,32 @@ export function createPortals(
       ensurePortalProbe(portal, true);
     },
     async closePortal(portal: PortalSummary) {
-      if (!state.canClosePortal || state.closingPortalId) {
+      if (!state.canClosePortal || state.closingPortalIds.has(portal.id)) {
         return;
       }
       const scope = lifecycle.capture();
       if (!scope) {
         return;
       }
-      state.closingPortalId = portal.id;
+      state.closingPortalIds.add(portal.id);
       state.error = null;
+      state.closeFailures.delete(portal.id);
       notify();
-      const current = () => lifecycle.isCurrent(scope) && state.closingPortalId === portal.id;
       try {
         await scope.client.request<PortalCloseResult>("portal.close", { id: portal.id });
-        if (current()) {
-          void loadPortals();
+        if (lifecycle.isCurrent(scope)) {
+          await loadPortals(true);
         }
       } catch (error) {
-        if (current()) {
-          state.error = t("portalsPage.closeFailed", { error: formatUiError(error) });
+        if (lifecycle.isCurrent(scope)) {
+          state.closeFailures.set(
+            portal.id,
+            t("portalsPage.closeFailed", { error: formatUiError(error) }),
+          );
         }
       } finally {
-        if (current()) {
-          state.closingPortalId = null;
+        if (lifecycle.isCurrent(scope)) {
+          state.closingPortalIds.delete(portal.id);
         }
         notify();
       }

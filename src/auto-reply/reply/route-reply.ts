@@ -7,7 +7,6 @@ import { getBundledChannelPlugin } from "../../channels/plugins/bundled.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
 import { runAdmittingGatewayDelivery } from "../../channels/turn/admitting-gateway-delivery.js";
-import type { SessionDeliveryGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -27,13 +26,16 @@ import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { isPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
+import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
+  hasExplicitReplyTarget,
   shouldSuppressReasoningPayload,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -61,7 +63,7 @@ type RouteReplyParams = {
   /** Session key for deriving agent identity defaults (multi-agent). */
   sessionKey?: string;
   /** Original session generation retained by durable delivery after producer settlement. */
-  sessionGeneration?: SessionDeliveryGeneration;
+  sessionGeneration?: ChatRef;
   /** Prepared owner for unscoped sessions; an agent-scoped target remains authoritative. */
   agentId?: string;
   /** Session key for policy resolution when native-command delivery targets a different session. */
@@ -81,6 +83,7 @@ type RouteReplyParams = {
   threadId?: string | number;
   /** Originating inbound message fact for the owning channel's reply resolver. */
   currentMessageId?: string;
+  implicitReply?: GetReplyOptions["queuedOriginReply"];
   /** Reply policy fallback for delivery kinds that do not carry payload metadata. */
   replyDelivery?: ReplyDeliveryContext;
   cfg: OpenClawConfig;
@@ -305,24 +308,37 @@ async function routeReplyOperation(
       threadId,
       replyToId,
       currentMessageId: params.currentMessageId,
-      replyToIsExplicit: Boolean(
-        payloadMetadata?.replyToIdExplicit || normalized.replyToTag || normalized.replyToCurrent,
-      ),
+      replyToIsExplicit: hasExplicitReplyTarget(normalized),
       replyToCurrent: normalized.replyToCurrent,
       replyDelivery,
     }) ?? null;
+  const implicitReply =
+    replyTransport?.replyToId === undefined &&
+    payload.replyToId === undefined &&
+    replyToId == null &&
+    payload.replyToCurrent !== false
+      ? params.implicitReply
+      : undefined;
   const resolvedReplyToId =
     replyTransport?.replyToId === null
       ? undefined
-      : (replyTransport?.replyToId ?? replyToId ?? undefined);
+      : (replyTransport?.replyToId ?? replyToId ?? implicitReply?.replyToId);
   const resolvedThreadId =
     replyTransport && Object.hasOwn(replyTransport, "threadId")
       ? (replyTransport.threadId ?? null)
       : (threadId ?? null);
-  const inferredReplyTarget = replyTransport?.replyToIdSource === "implicit";
+  const implicitReplyMode =
+    implicitReply?.mode ??
+    (replyTransport?.replyToIdSource === "implicit" ||
+    (replyDelivery?.replyToMode === "batched" &&
+      replyTransport?.replyToId === undefined &&
+      replyToId === params.currentMessageId &&
+      payloadMetadata?.replyToIdExplicit === false)
+      ? (replyDelivery?.replyToMode ?? "all")
+      : undefined);
   const deliveryPayload = copyReplyPayloadMetadata(normalized, {
     ...externalPayload,
-    replyToId: inferredReplyTarget ? undefined : resolvedReplyToId,
+    replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
   try {
@@ -367,7 +383,7 @@ async function routeReplyOperation(
         },
       },
       replyToId: resolvedReplyToId ?? null,
-      ...(inferredReplyTarget ? { replyToMode: replyDelivery?.replyToMode ?? "all" } : {}),
+      ...(implicitReplyMode ? { replyToMode: implicitReplyMode } : {}),
       threadId: resolvedThreadId,
       session: outboundSession,
       signal: abortSignal,

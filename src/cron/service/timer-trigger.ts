@@ -8,6 +8,7 @@ import {
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
 import type {
+  CronCompletionStatus,
   CronJob,
   CronDeliveryTrace,
   CronFailureNotificationDetail,
@@ -23,7 +24,7 @@ import {
 } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
-/** Default max retries for cron jobs on transient errors (#24355). */
+/** Default max retries for cron jobs on transient errors. */
 const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {
@@ -55,6 +56,7 @@ export function applyTriggerRunResult(
   job: CronJob,
   result: {
     status: CronRunStatus;
+    completionStatus: CronCompletionStatus;
     endedAt: number;
     triggerEval?: CronTriggerEvalOutcome;
     errorClassification?: CronRunErrorClassification;
@@ -74,17 +76,14 @@ export function applyTriggerRunResult(
     result.errorClassification?.kind !== "aborted" &&
     !result.interruptedByRestart &&
     sessionPrAutoFixTarget(job) !== undefined;
+  const once = job.trigger?.once === true;
+  const succeeded = once ? result.completionStatus === "succeeded" : result.status === "ok";
   const persistedEval =
-    result.status === "ok" || failedAutoFixAttempt
+    succeeded || failedAutoFixAttempt
       ? result.triggerEval
       : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (
-    opts?.scheduleOwnership !== "stale" &&
-    result.triggerEval.fired &&
-    job.trigger?.once === true &&
-    result.status === "ok"
-  ) {
+  if (opts?.scheduleOwnership !== "stale" && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }
@@ -129,6 +128,9 @@ export function holdsFailureNotificationForRetry(
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
   category: CronRetryOn | undefined,
 ): boolean {
+  if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
+    return result.failureNotificationDetail.catalogUnavailable;
+  }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;
   }
@@ -159,15 +161,19 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "permanent error",
     };
   }
-  const retryHint = resolveCronExecutionRetryHint({
-    error: params.error,
-    retryOn: undefined,
-    classifiedReason:
-      params.errorClassification?.kind === "reason"
-        ? params.errorClassification.reason
-        : params.lastErrorReason,
-    executionStarted: params.executionStarted,
-  });
+  const retryHint =
+    params.errorClassification?.kind === "session-conflict" ||
+    params.errorClassification?.kind === "transient-preflight"
+      ? { retryable: params.executionStarted !== true, category: undefined }
+      : resolveCronExecutionRetryHint({
+          error: params.error,
+          retryOn: undefined,
+          classifiedReason:
+            params.errorClassification?.kind === "reason"
+              ? params.errorClassification.reason
+              : params.lastErrorReason,
+          executionStarted: params.executionStarted,
+        });
   const consecutiveErrors = params.consecutiveErrors ?? 0;
   if (!retryHint.retryable) {
     return {
@@ -250,11 +256,8 @@ export function resolveDeliveryState(params: {
         failureNotification: noFailureNotification,
       };
     }
-    return {
-      status: "unknown",
-      error: params.error,
-      failureNotification: noFailureNotification,
-    };
+    // The run failed before reporting any delivery: its error is the run's, not delivery's.
+    return { status: "unknown", failureNotification: noFailureNotification };
   }
   if (params.delivered === false) {
     return {

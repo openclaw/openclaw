@@ -6,10 +6,8 @@ import {
 } from "../../../auto-reply/reply-payload.js";
 import type { SessionTranscriptWriterFence } from "../../../config/sessions/transcript-write-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import {
-  captureModelCostPricing,
-  estimateAggregateUsageCostAsync,
-} from "../../../utils/usage-format.js";
+import { captureModelCostPricing } from "../../../model-catalog/usage-pricing.js";
+import { estimateAggregateUsageCostAsync } from "../../../utils/usage-format.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import {
   buildAgentRunTerminalOutcome,
@@ -33,7 +31,8 @@ import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { resolveRuntimeModelAttempt } from "./backend.js";
 import {
-  isSettledTurnCutOffByOutputLimit,
+  isSettledTurnCutOffByLengthLimit,
+  resolveSettledTurnFinalizationRequest,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
 import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "./incomplete-turn-resolution.js";
@@ -44,7 +43,6 @@ import {
   type EmbeddedRunTerminalState,
 } from "./terminal-outcome.js";
 import { prepareEmbeddedRunTerminal } from "./terminal-preparation.js";
-import { resolveSettledTurnFinalizationRequest } from "./terminal-resolution.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type TerminalPreparationInput = Parameters<typeof prepareEmbeddedRunTerminal>[0];
@@ -89,6 +87,11 @@ async function prepareSettledTurnFinalization(
     });
     if (costUsd !== undefined) {
       meta.costUsd = costUsd;
+      if (meta.usage) {
+        meta.usage.cost = { ...meta.usage.cost, total: costUsd };
+      }
+    } else if (meta.usage) {
+      delete meta.usage.cost;
     }
   };
   const minimumAssistantMessageIndex = (attempt.answerSegments?.at(-1)?.messageEnd ?? -1) + 1;
@@ -214,7 +217,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     input.finalization.abortSignal,
   );
   if (!assertFinalizationActive) {
-    throw new Error("admitted run authority is no longer active");
+    throw new Error("This agent run is no longer active. Start a new turn to retry.");
   }
   const runParams = input.terminalBase.runParams;
   const errorContext = input.terminalBase.activeErrorContext;
@@ -310,11 +313,11 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     return preserveInitial("failed");
   }
 
-  const recoveredOutputLimit =
+  const recoveredLengthStop =
     finalizerAnswered &&
     finalizationOutcome === "answered" &&
     initial.terminalState.outcome.stopReason === "length";
-  // A summary recovers the reply, but cannot complete work interrupted by an output limit.
+  // A summary recovers the reply, but cannot complete work interrupted by a length limit.
   const completion =
     finalizationOutcome !== "answered" && preserveOriginalTerminal
       ? initial
@@ -326,7 +329,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
             finalizationOutcome !== "answered"
               ? initial.terminalState
               : {
-                  outcome: recoveredOutputLimit
+                  outcome: recoveredLengthStop
                     ? buildAgentRunTerminalOutcome({
                         ...initial.terminalState.outcome,
                         status: "error",
@@ -354,7 +357,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   if (
     finalizationOutcome === "answered" &&
     finalizedPrepared.payloadsWithToolMedia?.length &&
-    isSettledTurnCutOffByOutputLimit(initial.attempt)
+    isSettledTurnCutOffByLengthLimit(initial.attempt)
   ) {
     finalizedPrepared.payloadsWithToolMedia.push(
       setReplyPayloadMetadata({ text: CUT_OFF_SUMMARY_NOTICE_TEXT }, { hostNotice: true }),
@@ -390,6 +393,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
         }
       : {}),
     attemptToolSummary: prepared.attemptToolSummary,
+    runToolSummary: prepared.runToolSummary,
     failureSignal: prepared.failureSignal,
     terminalToolFailure: prepared.terminalToolFailure,
   };
@@ -397,7 +401,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     // Recovery owns the selected terminal only after delivery observation and
     // authority checks; failed or cancelled summaries retain the original facts.
     assertFinalizationActive();
-    if (!recoveredOutputLimit) {
+    if (!recoveredLengthStop) {
       runParams.onAttemptTerminalReplaced?.();
     }
   }

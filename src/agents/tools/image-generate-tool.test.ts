@@ -29,7 +29,6 @@ import { configWithDefaults } from "./media-config.test-support.js";
 import {
   defineMediaGenerationCancellationTests,
   defineMediaGenerationDuplicateTests,
-  withHeldCronMediaGenerationResult,
   withHeldMediaGenerationResult,
 } from "./media-generation-lifecycle.test-support.js";
 
@@ -64,6 +63,7 @@ let imageGenerationRuntime: typeof import("../../image-generation/runtime.js");
 let mediaGenerationToolProviders: typeof import("./media-generation-tool-providers.js");
 let mediaGenerationRegistry: typeof import("../../media-generation/registry.js");
 let imageOps: typeof import("../../media/media-services.js");
+let imageHeaderMetadata: typeof import("../../media/image-header-metadata.js");
 let splitMediaFromOutput: typeof import("../../media/parse.js").splitMediaFromOutput;
 let mediaStore: typeof import("../../media/store.js");
 let webMedia: typeof import("../../media/web-media.js");
@@ -440,6 +440,7 @@ describe("createImageGenerateTool", () => {
     mediaGenerationToolProviders = await import("./media-generation-tool-providers.js");
     mediaGenerationRegistry = await import("../../media-generation/registry.js");
     imageOps = await import("../../media/media-services.js");
+    imageHeaderMetadata = await import("../../media/image-header-metadata.js");
     ({ splitMediaFromOutput } = await import("../../media/parse.js"));
     mediaStore = await import("../../media/store.js");
     webMedia = await import("../../media/web-media.js");
@@ -715,7 +716,7 @@ describe("createImageGenerateTool", () => {
     expect(cap).toBe(maxBytes);
     expect(fileName).toBe("cat.jpg");
     expect(saved?.byteLength).toBeLessThanOrEqual(maxBytes);
-    expect(imageOps.readImageMetadataFromHeader(saved as Buffer)).toEqual({
+    expect(imageHeaderMetadata.readImageMetadataFromHeader(saved as Buffer)).toEqual({
       width: 1024,
       height: 1024,
     });
@@ -755,15 +756,12 @@ describe("createImageGenerateTool", () => {
     });
     const terminalError = new Error("image persistence failed");
     const lateSavedMedia = savedMedia("late.png", 4);
-    let resolveLateSave!: (saved: typeof lateSavedMedia) => void;
-    const lateSave = new Promise<typeof lateSavedMedia>((resolve) => {
-      resolveLateSave = resolve;
-    });
+    const lateSave = createDeferred<typeof lateSavedMedia>();
     const immediatelySavedMedia = savedMedia("saved.png", 5);
     const saveMediaBuffer = vi
       .spyOn(mediaStore, "saveMediaBuffer")
       .mockRejectedValueOnce(terminalError)
-      .mockImplementationOnce(() => lateSave)
+      .mockImplementationOnce(() => lateSave.promise)
       .mockResolvedValueOnce(immediatelySavedMedia);
     const deleteMediaBuffer = vi
       .spyOn(mediaStore, "deleteMediaBuffer")
@@ -777,7 +775,7 @@ describe("createImageGenerateTool", () => {
     await Promise.resolve();
     expect(executionSettled()).toBe(false);
 
-    resolveLateSave(lateSavedMedia);
+    lateSave.resolve(lateSavedMedia);
     await expect(execution).rejects.toBe(terminalError);
     expect(deleteMediaBuffer).toHaveBeenCalledTimes(2);
     expect(deleteMediaBuffer).toHaveBeenCalledWith("late.png", "tool-image-generation");
@@ -1025,54 +1023,6 @@ describe("createImageGenerateTool", () => {
     expect(acquireProviders).toHaveBeenCalledOnce();
     expect(taskRuntimeMocks.createOperation).not.toHaveBeenCalled();
     expect(generateImage).not.toHaveBeenCalled();
-  });
-
-  it("starts run-scoped cron image generation as a tracked async task", async () => {
-    stubImageGenerationProviders();
-    vi.stubEnv("OPENAI_API_KEY", "openai-test");
-    sessionAccessorMocks.loadSessionEntryReadOnly.mockReturnValue({
-      sessionId: "run-123",
-      updatedAt: 1,
-      cronRunContinuation: {
-        lifecycleRevision: "revision-1",
-        phase: "running",
-      },
-    });
-    const generateImage = mockGeneratedImage({
-      images: [imageAsset("png-out", "cron.png")],
-    });
-    vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue(savedMedia("generated-cron.png", 7));
-    taskRuntimeMocks.createOperation.mockReturnValue({
-      taskId: "task-cron-image",
-    });
-    const tool = createToolWithPrimaryImageModel("openai/gpt-image-1", {
-      agentDir: "/tmp/agent",
-      agentSessionKey: "agent:main:cron:daily-media:run:run-123",
-      requesterOrigin: {
-        channel: "slack",
-        to: "channel:C123",
-      },
-    });
-
-    await withHeldCronMediaGenerationResult(generateImage, taskRuntimeMocks, async (complete) => {
-      const result = await tool.execute("call-cron-inline", {
-        prompt: "Daily proof image",
-        model: "openai/gpt-image-1",
-      });
-
-      expect(taskRuntimeMocks.completeOperation).not.toHaveBeenCalled();
-      expect(resultText(result)).toContain("Background task started for image generation");
-      expect(resultDetails(result).async).toBe(true);
-      expect(resultDetails(result).runId).toEqual(expect.stringMatching(/^tool:image_generate:/));
-      expect(taskRuntimeMocks.createOperation).toHaveBeenCalledWith(
-        expect.objectContaining({
-          runId: expect.stringMatching(/^tool:image_generate:/),
-          requesterSessionKey: "agent:main:cron:daily-media:run:run-123",
-        }),
-      );
-      await complete();
-      expect(generateImage).toHaveBeenCalledOnce();
-    });
   });
 
   it("starts a distinct image request while another image task is active", async () => {
@@ -2110,8 +2060,14 @@ describe("createImageGenerateTool", () => {
     const text = resultText(result);
 
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
-    expect(text).toContain("gemini-3.1-flash-image-preview");
-    expect(text).toContain("gemini-3-pro-image-preview");
+    // A hand-written provider list is a sample, never the provider's full catalog.
+    expect(text).toContain(
+      "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",
+    );
+    expect(text).toContain(
+      "  not a full list: any model id google serves is accepted as google/<model id>",
+    );
+    expect(text).not.toMatch(/^\s+models:/m);
     expect(text).toContain("auth: set GEMINI_API_KEY / GOOGLE_API_KEY to use google/*");
     expect(text).toContain(
       "auth: set OPENAI_API_KEY or configure an OpenClaw Codex login OAuth profile (not SIWC) for openai/gpt-image-2",
@@ -2158,6 +2114,74 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list-model-limits", { action: "list" });
 
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
+  });
+
+  it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
+    const baseCapabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 9,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 9,
+        maxInputImages: 1,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"] },
+    };
+    const h3Capabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 10,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 10,
+        maxInputImages: 16,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K", "4K"] },
+      output: { formats: ["png", "jpeg", "webp"] },
+    };
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      {
+        id: "minimax",
+        label: "MiniMax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilities: baseCapabilities,
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+        generateImage: vi.fn(async () => {
+          throw new Error("not used");
+        }),
+      },
+    ]);
+    const tool = createToolWithPrimaryImageModel("minimax/image-01");
+
+    const result = await tool.execute("call-list-capabilities-by-model", { action: "list" });
+    const text = resultText(result);
+
+    expect(text).toContain("editing up to 16 refs depending on model");
+    expect(text).toContain(
+      "model MiniMax-H3-Image: modes=generate/edit, editing up to 16 refs; resolutions 1K/2K/4K; aspect ratios 1:1, 16:9; formats png/jpeg/webp",
+    );
+    const details = resultDetails(result);
+    const providers = details.providers as Array<Record<string, unknown>>;
+    const minimax = providers[0] as Record<string, unknown>;
+    expect(minimax.capabilitiesByModel).toEqual({ "MiniMax-H3-Image": h3Capabilities });
+    const catalog = minimax.catalog as Array<Record<string, unknown>>;
+    expect(catalog.find((entry) => entry.model === "MiniMax-H3-Image")?.capabilities).toEqual(
+      h3Capabilities,
+    );
   });
 
   it("skips auth hints for prototype-like provider ids", async () => {
@@ -2250,4 +2274,3 @@ describe("createImageGenerateTool", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

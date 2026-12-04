@@ -1,7 +1,9 @@
 import path from "node:path";
+import {
+  providerToolResultObserver,
+  resolveCompactionThreshold,
+} from "@openclaw/ai/internal/shared";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
-import { resolveCompactionThreshold } from "../../../../packages/agent-core/src/harness/compaction/compaction-threshold.js";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
@@ -29,7 +31,7 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
   resolveProviderRuntimePluginHandle,
@@ -41,6 +43,7 @@ import { readModelPromptProjection } from "../../../sessions/user-turn-transcrip
 import { extractTextFromChatContent } from "../../../shared/chat-content.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
+import { decideContextPressure } from "../../context-pressure.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
@@ -50,6 +53,8 @@ import type { guardSessionManager } from "../../session-tool-result-guard-wrappe
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/index.js";
+import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
+import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
 import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
@@ -61,6 +66,8 @@ import {
   installToolResultContextGuard,
 } from "../tool-result-context-guard.js";
 import {
+  estimateToolResultReductionPotential,
+  projectToolResultMessages,
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
   resolveLiveToolResultMaxChars,
@@ -250,6 +257,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   agentDir: string;
   attempt: EmbeddedRunAttemptInternalParams;
   computerContextEpoch: { value: number };
+  spillOwner?: SpillOwner;
   dropThinkingBlocksForEstimate: boolean;
   effectiveCwd: string;
   effectiveFsWorkspaceOnly: boolean;
@@ -299,10 +307,11 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousCacheTtlTransform = activeSession.agent.transformContext;
   const cacheTouch = createCacheTouchRecorder(
     cacheTtlSettings
-      ? readLastCacheTtlTimestamp(input.sessionManager, {
-          provider: attempt.provider,
-          modelId: attempt.modelId,
-        })
+      ? readLastCacheTtlTimestamp(
+          input.sessionManager,
+          { provider: attempt.provider, modelId: attempt.modelId },
+          attempt.promptCacheKeepWarm,
+        )
       : null,
   );
   if (cacheTtlSettings) {
@@ -362,6 +371,11 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
+      getCurrentUserIdempotencyKey: () =>
+        (
+          attempt.userTurnTranscriptRecorder?.getPersistedMessage?.() ??
+          attempt.userTurnTranscriptRecorder?.message
+        )?.idempotencyKey,
       // Only the outer accepted-turn owner may advance an admitted engine.
       deferredTurn: attempt.onContextEngineTurnCandidate
         ? {
@@ -387,10 +401,11 @@ export function installEmbeddedAttemptContextGuards(input: {
               messagesSnapshot: messages,
               prePromptMessageCount,
               retention: input.getPromptCacheRetention(),
-              fallbackLastCacheTouchAt: readLastCacheTtlTimestamp(input.sessionManager, {
-                provider: attempt.provider,
-                modelId: attempt.modelId,
-              }),
+              fallbackLastCacheTouchAt: readLastCacheTtlTimestamp(
+                input.sessionManager,
+                { provider: attempt.provider, modelId: attempt.modelId },
+                attempt.promptCacheKeepWarm,
+              ),
             }),
         }),
       runtimeSettings,
@@ -401,23 +416,32 @@ export function installEmbeddedAttemptContextGuards(input: {
     contextWindowTokens: contextTokenBudget,
   });
 
+  // Full outputs of results the session bounds go where this run's reader can open them.
+  const spill =
+    input.sandbox?.enabled && input.sandbox.fsBridge
+      ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
+      : { owner: input.spillOwner };
+  setSessionToolResultSpill(input.sessionManager, spill);
+  const previousProviderToolResult = providerToolResultObserver.get(activeSession.agent);
+  providerToolResultObserver.set(activeSession.agent, (result) =>
+    attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
+  );
+
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
-    let localRoots: readonly string[] | undefined;
     const hydrated = await hydratePromptMediaMessages(messages, {
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,
-      maxBytes: MAX_IMAGE_BYTES,
       maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
       workspaceOnly: input.effectiveFsWorkspaceOnly,
       localRoots: input.effectiveFsWorkspaceOnly
         ? undefined
-        : () =>
-            (localRoots ??= getAgentScopedMediaLocalRoots(
-              attempt.config ?? {},
-              input.sessionAgentId,
-            )),
+        : sessionMediaLocalRoots({
+            cfg: attempt.config,
+            agentId: input.sessionAgentId,
+            sessionWorkspaceDir: input.effectiveWorkspace,
+          }),
       sandbox:
         input.sandbox?.enabled && input.sandbox.fsBridge
           ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
@@ -441,7 +465,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       request: Pick<
         Parameters<typeof resolveProjectedRequestPressure>[0],
         "context" | "previousRequest" | "fixedTokenPressure"
-      > & { measuredContextTokens?: number },
+      > & { measuredContextTokens?: number; boundarySafe?: () => boolean },
     ) => {
       // Deferring maintenance never authorizes an over-window provider request.
       const deferThreshold = activeSession[agentSessionDeferThresholdCompaction];
@@ -458,8 +482,21 @@ export function installEmbeddedAttemptContextGuards(input: {
         !deferThreshold &&
         compaction?.enabled !== false &&
         (request.measuredContextTokens ?? request.previousRequest?.contextTokens ?? 0) >= threshold;
+      // The reserve only selects the compaction target; context-pressure owns the verdict.
       const decision = resolveProjectedRequestPressure({
         ...request,
+        // Provider projections may contain text that the transcript owner cannot rewrite.
+        estimateRecoverableToolResultChars: () =>
+          estimateToolResultReductionPotential({
+            messages: projectToolResultMessages({
+              messages: input.sessionManager.buildSessionContext().messages,
+              projectionState: input.toolResultPromptProjectionState,
+              recovering: true,
+            }).messages,
+            contextWindowTokens: contextTokenBudget,
+            maxCharsOverride: toolResultMaxChars,
+            preserveSentToolResults: true,
+          }).maxReducibleChars,
         contextTokenBudget,
         reserveTokens: deferThreshold
           ? 0
@@ -473,13 +510,24 @@ export function installEmbeddedAttemptContextGuards(input: {
         replay: {
           model: attempt.model,
           sessionId: attempt.sessionId,
-          authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
           enabled: input.getCompactionReplayEnabled(),
         },
       });
       await publishEmbeddedRequestContext(attempt, decision.estimatedPromptTokens);
-      if (decision.route !== "fits") {
-        pendingMidTurnPrecheckRequest = { ...decision, route: decision.route };
+      const pressure = decideContextPressure({
+        estimatedPromptTokens: decision.estimatedPromptTokens,
+        windowTokens: contextTokenBudget,
+        maintenanceDue: decision.route !== "fits",
+        // Evaluated lazily: only due maintenance needs the tool-batch evidence.
+        boundarySafe: decision.route !== "fits" && (request.boundarySafe?.() ?? false),
+        runId: attempt.runId,
+      });
+      if (pressure) {
+        pendingMidTurnPrecheckRequest = {
+          ...decision,
+          pressure,
+          route: decision.route === "fits" ? "compact_only" : decision.route,
+        };
         throw new MidTurnPrecheckSignal(pendingMidTurnPrecheckRequest);
       }
       return decision.estimatedPromptTokens;
@@ -488,6 +536,7 @@ export function installEmbeddedAttemptContextGuards(input: {
     recordCacheTouch: cacheTouch.recordCacheTouch,
     remove: () => {
       activeSession.agent.transformContext = previousContextTransform;
+      providerToolResultObserver.set(activeSession.agent, previousProviderToolResult);
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;

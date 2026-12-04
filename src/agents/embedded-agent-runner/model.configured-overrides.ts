@@ -27,12 +27,14 @@ import {
   modelTransportRoutesMatch,
   resolveCatalogOwnedModelCompat,
 } from "../model-compat-catalog.js";
-import { modelKey, normalizeStaticProviderModelId } from "../model-ref-shared.js";
+import { modelKey } from "../model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
+import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
   attachModelProviderRequestRouteFacts,
@@ -683,7 +685,7 @@ export function applyConfiguredProviderOverrides(params: {
         } as Model, // SAFETY: Runtime models allow an omitted unknown output cap.
         providerRequest,
       ),
-      providerConfig.localService,
+      configuredLocalService(providerConfig),
     ),
     params.providerMetadataOwners,
   );

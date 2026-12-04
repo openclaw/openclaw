@@ -96,11 +96,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionStore,
   } = params;
   const assertPreparationActive = composeSessionSourceAssertion(
-    [
-      opts?.operatorAuthority?.assertCurrent,
-      opts?.internalEventExecution?.assertCurrent,
-      opts?.scheduledAutomation?.assertCurrent,
-    ],
+    [opts?.internalEventExecution?.assertCurrent, opts?.scheduledAutomation?.assertCurrent],
     (assertSourceCurrent) => {
       opts?.abortSignal?.throwIfAborted();
       opts?.replyOperation?.abortSignal.throwIfAborted();
@@ -283,13 +279,26 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     sessionEntryHandle?.replaceCurrent(sessionEntry);
   }
   const skillsSnapshot = skillResult.skillsSnapshot;
+  let preparedModelProfile = params.preparedModelProfile;
+  const initialThinkingCatalog =
+    params.preparedThinkingCatalog ?? modelState.allowedModelCatalog ?? [];
+  let thinkingCatalog = initialThinkingCatalog.length > 0 ? initialThinkingCatalog : undefined;
   if (!resolvedThinkLevel) {
-    resolvedThinkLevel = await traceRunPhase("reply.resolve_default_thinking", () =>
-      modelState.resolveDefaultThinkingLevel({ provider, model, agentRuntime: thinkingRuntime }),
-    );
+    const selection = { provider, model, agentRuntime: thinkingRuntime };
+    const profile = preparedModelProfile;
+    if (profile) {
+      const preparedDefault = await traceRunPhase("reply.resolve_default_thinking", () =>
+        modelState.resolvePreparedThinkingDefault(selection, profile),
+      );
+      resolvedThinkLevel = preparedDefault.level;
+      preparedModelProfile = preparedDefault.preparedModelProfile;
+      thinkingCatalog = preparedDefault.preparedThinkingCatalog ?? thinkingCatalog;
+    } else {
+      resolvedThinkLevel = await traceRunPhase("reply.resolve_default_thinking", () =>
+        modelState.resolveDefaultThinkingLevel(selection),
+      );
+    }
   }
-  const allowedThinkingCatalog = modelState.allowedModelCatalog ?? [];
-  let thinkingCatalog = allowedThinkingCatalog.length > 0 ? allowedThinkingCatalog : undefined;
   const resolveCurrentThinkingSelection = () =>
     resolveThinkingSelectionForModel({
       provider,
@@ -317,11 +326,17 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const explicitThink =
       (directives.hasThinkDirective && directives.thinkLevel !== undefined) ||
       explicitThinkingLevelOverride !== undefined;
-    if (explicitThink) {
-      return finishReplyPreparation(typing, () => ({
-        text: `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`,
-      }));
+    if (explicitThink && !opts?.normalizeThinkingLevelOverride) {
+      const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`;
+      // Session events settle before a model run starts here. Give their owner the
+      // same actionable reason the interactive caller receives.
+      opts?.internalEventExecution?.onFailed?.(text);
+      return finishReplyPreparation(typing, () => ({ text }));
     }
+  }
+
+  if (opts?.normalizeThinkingLevelOverride && explicitThinkingLevelOverride !== undefined) {
+    resolvedThinkLevel = thinkingSelection.level;
   }
 
   const providedReplyOperation = opts?.replyOperation;
@@ -583,6 +598,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     context,
     resolvedThinkLevel,
     thinkLevelOverride,
+    preparedModelProfile,
     thinkingCatalog,
     skillsSnapshot,
     promptBodies,
