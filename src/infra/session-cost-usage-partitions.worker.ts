@@ -252,6 +252,29 @@ export function readSessionUsageMissingCostInDatabase(
   return executeSqliteQuerySync(db, query).rows;
 }
 
+/** Each rollup's missing-cost entries per model for the given quarters. */
+export function readSessionUsageSourceMissingCostInDatabase(
+  db: EngineConnection,
+  params: { rollupIds: readonly string[]; quarterTimes: readonly number[] },
+): Array<{
+  rollup_key: string;
+  quarter_time: number;
+  provider: string;
+  model: string;
+  missing: number;
+}> {
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const query = kysely
+    .selectFrom("session_usage_models as m")
+    .innerJoin("session_usage_sources as s", "s.source_id", "m.source_id")
+    .select(["s.rollup_key", "m.quarter_time", "m.provider", "m.model"])
+    .select("m.missing_cost_entries as missing")
+    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
+    .where("m.missing_cost_entries", ">", 0)
+    .where("m.quarter_time", "in", params.quarterTimes);
+  return executeSqliteQuerySync(db, query).rows;
+}
+
 /** Remove the report rows of rollups whose rows the caller deletes. */
 function deleteSessionUsageSourcesInDatabase(db: EngineConnection, rollupIds: readonly string[]) {
   if (!hasSessionUsageTables(db)) {

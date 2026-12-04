@@ -14,6 +14,7 @@ import { expandUsageOverviewFamilies } from "./session-cost-usage-overview-load.
 import {
   readSessionUsageMissingCostInDatabase,
   readSessionUsageQuarterTotalsInDatabase,
+  readSessionUsageSourceMissingCostInDatabase,
   readSessionUsageSourceQuartersInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
 } from "./session-cost-usage-partitions.worker.js";
@@ -549,8 +550,15 @@ function readUsageRowTotalsInDatabase(
       .map((row) => row.quarter_time),
   );
   const exact = new Map<string, Uint8Array | null>();
-  const quarters: Array<{ slot: number; values: UsageTotalsColumns & { quarter_time: number } }> =
-    [];
+  const quarters: Array<{ slot: number; values: UsageTotalsColumns }> = [];
+  // Usage without provider and model has no model row; its missing count stays in the quarter.
+  const unattributed = new Map<string, { slot: number; count: number }>();
+  const attribute = (key: string, slot: number, count: number) => {
+    unattributed.set(key, { slot, count: (unattributed.get(key)?.count ?? 0) + count });
+  };
+  // A clock change can put one quarter on different local days per source.
+  const sourceSlots = new Map<string, number>();
+  const sourceQuarter = (key: string, quarterTime: number) => `${quarterTime}\u0000${key}`;
   if (unresolved.size > 0) {
     const rows = readSessionUsageSourceQuartersInDatabase(db, {
       rollupIds,
@@ -564,10 +572,12 @@ function readUsageRowTotalsInDatabase(
         exact.set(row.rollup_key, null);
       }
     }
-    // A clock change can put one quarter on different local days per source.
     for (const { row, slot } of rows) {
       if (slot >= 0 && !exact.has(row.rollup_key)) {
+        const key = sourceQuarter(row.rollup_key, row.quarter_time);
+        sourceSlots.set(key, slot);
         quarters.push({ slot, values: row });
+        attribute(key, slot, row.missing_cost_entries);
       }
     }
     if (exact.size > 0) {
@@ -586,30 +596,36 @@ function readUsageRowTotalsInDatabase(
     const slot = unresolved.has(row.quarter_time) ? -1 : range.slotAt(row.quarter_time)!;
     if (slot >= 0) {
       quarters.push({ slot, values: row });
+      attribute(String(row.quarter_time), slot, row.missing_cost_entries);
     }
-  }
-  // Accepted: a clock-change quarter attributes missing costs to the day it starts on.
-  const missingSlot = (quarterTime: number) =>
-    range.slotAt(quarterTime) ?? range.slotAt(quarterTime, [0, 0])!;
-  // Usage without provider and model has no model row; its count stays in the quarter.
-  const unattributed = new Map<number, number>();
-  for (const { values } of quarters) {
-    unattributed.set(
-      values.quarter_time,
-      (unattributed.get(values.quarter_time) ?? 0) + values.missing_cost_entries,
-    );
   }
   const missing: Array<{ slot: number; provider: string; model: string; missing: number }> = [];
-  for (const row of readSessionUsageMissingCostInDatabase(db, { rollupIds, ...bounds })) {
-    unattributed.set(row.quarter_time, (unattributed.get(row.quarter_time) ?? 0) - row.missing);
-    const slot = missingSlot(row.quarter_time);
-    if (slot >= 0) {
+  const addMissingRow = (
+    key: string,
+    slot: number | undefined,
+    row: { provider: string; model: string; missing: number },
+  ) => {
+    if (slot !== undefined && slot >= 0) {
       missing.push({ slot, ...row });
+      attribute(key, slot, -row.missing);
+    }
+  };
+  for (const row of readSessionUsageMissingCostInDatabase(db, { rollupIds, ...bounds })) {
+    if (!unresolved.has(row.quarter_time)) {
+      addMissingRow(String(row.quarter_time), range.slotAt(row.quarter_time), row);
     }
   }
-  for (const [quarterTime, count] of unattributed) {
-    const slot = missingSlot(quarterTime);
-    if (count > 0 && slot >= 0) {
+  if (sourceSlots.size > 0) {
+    for (const row of readSessionUsageSourceMissingCostInDatabase(db, {
+      rollupIds,
+      quarterTimes: [...unresolved],
+    })) {
+      const key = sourceQuarter(row.rollup_key, row.quarter_time);
+      addMissingRow(key, sourceSlots.get(key), row);
+    }
+  }
+  for (const { slot, count } of unattributed.values()) {
+    if (count > 0) {
       missing.push({ slot, provider: "", model: "", missing: count });
     }
   }
