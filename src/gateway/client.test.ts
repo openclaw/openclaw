@@ -901,13 +901,26 @@ describe("GatewayClient connect auth payload", () => {
       clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
       platform: "macos",
       deviceFamily: "Mac",
+      computerUse: { version: 1 },
       onHelloOk,
     });
 
     const { ws: currentWs, connect: currentConnect } = await startClientAndConnect({ client });
+    expect(currentConnect.params).toMatchObject({ computerUse: { version: 1 } });
     emitConnectFailure(
       currentWs,
       currentConnect.id,
+      {},
+      "invalid connect params: at root: unexpected property 'computerUse'",
+    );
+    const schemaRetry = await advanceToNextReconnect();
+    schemaRetry.emitOpen();
+    emitConnectChallenge(schemaRetry, "nonce-before-version-check");
+    const retry = connectRequestFrom(schemaRetry);
+    expect(retry.params).not.toHaveProperty("computerUse");
+    emitConnectFailure(
+      schemaRetry,
+      retry.id,
       { code: "PROTOCOL_MISMATCH", expectedProtocol: MIN_NODE_PROTOCOL_VERSION },
       "protocol mismatch",
     );
@@ -940,6 +953,7 @@ describe("GatewayClient connect auth payload", () => {
     emitConnectChallenge(currentReconnectWs, "nonce-v4-upgraded");
     const currentReconnect = connectRequestFrom(currentReconnectWs);
     expect(currentReconnect.params).toMatchObject({
+      computerUse: { version: 1 },
       minProtocol: PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,
       client: { platform: "macos", deviceFamily: "Mac" },
