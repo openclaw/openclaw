@@ -265,7 +265,9 @@ Compat overrides for stricter OpenAI-compatible backends:
 
 - **String-only content**: some servers accept only string `messages[].content`, not structured content-part arrays. Set `models.providers.<provider>.models[].compat.requiresStringContent: true`.
 - **Strict message keys**: if the server rejects message entries with more than `role`/`content`, set `compat.strictMessageKeys: true`.
-- **Forcing tool use**: if tool calls remain in an unsupported text form or `tool_calls` is empty, check the server's chat template and parser. Some [text forms run as tool calls](#tool-calls-written-as-text) without this override. If the server's parser only works when tool use is forced, override the default proxy value of `tool_choice: "auto"` per model:
+- **Tool calls written as text**: On embedded runs, a supported standalone request, including some XML-like replies, can call an available tool. The same [tool policy and approvals](/tools#configure-access-and-approvals) apply as for native calls. Use those controls to limit what can run; the reply format is not a permission boundary.
+- **Unexecuted attempts**: A diagnostic warning can identify the run, provider, model, pattern, and tool name when available. “No tool ran for that call” refers to that attempt, not earlier tools in the turn.
+- **Forcing tool use**: tools can show up as assistant text, as raw JSON, XML, or ReAct, or as an empty `tool_calls` array. First check that the server's chat template and parser support tool calls. If the parser only works when tool use is forced, override the default proxy value of `tool_choice: "auto"` per model:
 
   ```json5
   {
@@ -322,40 +324,6 @@ Compat overrides for stricter OpenAI-compatible backends:
     },
   }
   ```
-
-### Tool calls written as text
-
-On embedded runs, OpenClaw can turn standalone assistant text into real tool calls.
-This applies to all model providers, not just local or OpenAI-compatible backends.
-**Promoted text runs the tool like a structured call**, with the same tool policy,
-argument validation, and configured approval checks. Promotion doesn't bypass
-those checks or add an approval prompt when the equivalent structured call wouldn't need one.
-
-- **Accepted text forms**: the assistant's text must consist of complete call blocks, without surrounding prose or Markdown code examples. The parser accepts:
-  - `[tool_name]`, a newline, a JSON argument object, then `[END_TOOL_REQUEST]` or `[/tool_name]`.
-  - `[tool:tool_name]` followed by a JSON argument object. A closing `<|call|>`, `[END_TOOL_REQUEST]`, or `[/tool_name]` is optional.
-  - `<function=tool_name>` containing `<parameter=argument_name>value</parameter>` fields, closed by `</function>`. A function with no parameters is also accepted.
-  - `[tool_name]`, a newline, parameter fields, then `</function>`. The `[tool:tool_name]` variant accepts parameter fields without a required newline or `</function>` closer.
-  - Harmony-style `commentary to=tool_name code` followed by a JSON argument object. `analysis` and `final` also work as channel names. An opening `<|channel|>`, a `<|message|>` before the JSON, and a closing `<|call|>`, `[END_TOOL_REQUEST]`, or `[/tool_name]` are optional.
-
-  Names must resolve to a tool callable by name in the run. Resolution tries an
-  exact name, then a normalized name or alias, then an unambiguous case-insensitive
-  match. It also repairs recognized tool-name prefixes and namespaces.
-  For example, `bash` can resolve to `exec`, and `READ` can resolve to `Read`.
-  `<function=bash><parameter=command>pwd</parameter></function>` can therefore run
-  `exec` with `{"command":"pwd"}`, even when the provider ends with `finish_reason: "stop"`.
-
-- **Unstructured tool-call-looking text**: text that names no callable tool or uses a form the parser doesn't accept is not promoted. Examples include bare tool-call JSON, `<tool_call>`-wrapped XML, ReAct `Action`/`Action Input`, and legacy `[TOOL_CALL]` blocks. They remain unexecuted text, although display sanitization may hide the markup. Recognized tool-call-looking text without a structured invocation produces a diagnostic warning with the run ID, provider, model, pattern, and tool name when available.
-
-  A separate recovery guard recognizes standalone, unexecuted attempts naming an
-  available tool, including deferred tools that require native dispatch. It asks
-  the model once to call the tool through its native interface when recovery is
-  safe. Earlier side effects or unfinished work can prevent that retry.
-  If the attempt remains unresolved and no delivery or continuation already owns
-  the reply, you can see: "The model wrote a tool call as text instead of calling
-  the tool. No tool ran for that call." This describes the unexecuted call, not
-  earlier tools in the turn. It does not describe successfully promoted calls.
-  Examples within substantive answers remain text rather than triggering this retry.
 
 ## Smaller or stricter backends
 

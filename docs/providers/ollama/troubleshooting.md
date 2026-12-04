@@ -126,22 +126,10 @@ sidebarTitle: "Troubleshooting"
     If a small local model still fails on tool schemas, set
     `compat.supportsTools: false` on that model entry and retest.
 
-    On embedded runs, OpenClaw promotes supported standalone bracketed,
-    `<function=…><parameter=…>`, and Harmony-style text into real tool calls.
-    This applies to all providers, including native Ollama. Promoted calls run
-    with the same tool policy and configured approvals as structured calls.
-    Names can match exactly, through normalization or aliases such as `bash` to
-    `exec`, or case-insensitively. See [Tool calls written as text](/gateway/local-models#tool-calls-written-as-text)
-    for the accepted forms and name rules.
-
-    A separate guard handles standalone tool-call attempts that weren't promoted,
-    such as bare tool-call JSON, `<tool_call>`-wrapped XML, ReAct
-    `Action`/`Action Input`, and legacy `[TOOL_CALL]` blocks. When the attempt
-    names an available tool, OpenClaw asks the model once to call it natively
-    if recovery is safe. Earlier side effects or unfinished work can prevent
-    that retry. An unresolved attempt can fail visibly with "No tool ran for
-    that call" instead of reporting success. This guard doesn't execute the
-    text itself. Examples in substantive answers remain text.
+    On embedded runs, supported standalone text can call an available tool with
+    the usual permissions and approvals. If a tool request did not run, OpenClaw
+    can ask once for a native call when replay is safe. “No tool ran for that
+    call” refers only to that attempt. Examples in ordinary answers remain text.
     The original reply and corrective continuation remain in session history.
 
     If tool calls still arrive as text, try [llmman](/providers/llmman#advanced-configuration)
