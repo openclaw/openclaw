@@ -289,7 +289,7 @@ it.each([
     });
   if (route === "conflict") {
     await expect(run()).rejects.toThrow(
-      `exec node="node-1" conflicts with host="${host}"; omit host or use host="node" to run on this node.`,
+      `exec node="node-1" conflicts with host="${host}"; omit node to run on the configured host, or omit host or use host="node" to run on this node.`,
     );
     expect(localSpawn).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
