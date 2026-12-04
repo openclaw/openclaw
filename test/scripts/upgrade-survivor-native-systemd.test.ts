@@ -15,7 +15,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("native upgrade survivor", () => {
-  it("runs the selected Node from the fixture's own runtime", () => {
+  it("runs the selected Node and npm from the fixture's own runtime", () => {
     const runtime = realpathSync(tempDirs.make("survivor-native-runtime-"));
     const result = spawnSync(
       "node",
@@ -27,6 +27,8 @@ describe("native upgrade survivor", () => {
       version: process.version,
       execPath: path.join(runtime, "node"),
     });
+    const npm = spawnSync("npm", ["--version"], { env: { PATH: runtime }, encoding: "utf8" });
+    expect(npm.status, npm.stderr).toBe(0);
   });
 
   it("selects sequential systemd cells with restart enabled and the extended-channel hop", () => {
