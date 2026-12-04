@@ -183,7 +183,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
       // Owner-class permissions are checked first, so this denies read to the
       // owner too. Admission has to open the object to verify its identity, so
       // an unopenable store is left alone rather than mutated unverified -- and
-      // permission hardening stays best-effort, never fatal to a start (#91919).
+      // permission hardening stays best-effort, never fatal to a start.
       fs.chmodSync(directory, 0o2070);
       const before = mode(directory);
 
@@ -219,7 +219,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
 
   // Kept deliberately. PRIVATE_STATE_STORES repeats these path literals, and
   // nothing else fails if a resolver moves a store while that constant stays
-  // put: the restore would quietly stop covering it and #192959 would come back.
+  // put: the restore would quietly stop covering it.
   // Every repair test above reaches its paths through the resolvers, so none of
   // them can see that drift. Review flagged this as low value; this records why
   // it is here, so the next reader removes it on purpose rather than by default.

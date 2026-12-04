@@ -3,6 +3,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { SESSION_REFRESH_GUIDANCE } from "../../../../src/shared/run-failure-notice.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
@@ -72,6 +73,7 @@ it.each([false, true])(
       { runError: { summary: "First diagnostic\nAdditional detail" } },
       mobile,
     );
+    await vi.dynamicImportSettled();
     const message = await waitForElement(container, ".app-toast__message", "first diagnostic");
     expect(message.textContent).toBe("First diagnostic\nAdditional detail");
     publish({ messages: [], runError: { summary: "Second diagnostic\nReplacement detail" } });
@@ -204,7 +206,7 @@ it.each([
 ])("refreshes without retrying (contention=%s, connected=%s)", async (contention, connected) => {
   const onRefresh = vi.fn(),
     onRetrySessionPlacementStartup = vi.fn();
-  const diagnostic = contention ? `Busy\n${model}` : "The conversation changed.";
+  const diagnostic = contention ? `Busy\n${model}` : SESSION_REFRESH_GUIDANCE;
   const { container } = publishedComposer({
     connected,
     runError: {
@@ -350,7 +352,7 @@ describe("chat view notice integration", () => {
 
   describe("chat run error", () => {
     it.each([false, true])(
-      "keeps the full redacted reply error and recovery focus (mobile=%s)",
+      "keeps the full redacted reply error and dismiss focus (mobile=%s)",
       async (mobile) => {
         const diagnostic =
           "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=synthetic-secret\nFinal diagnostic line  ";
@@ -377,21 +379,18 @@ describe("chat view notice integration", () => {
             "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail, .report-issue-link",
           ),
         ).toBeNull();
-        expect(notice.querySelectorAll("button")).toHaveLength(2);
-        const refresh = notice.querySelector<HTMLButtonElement>(".chat-error__refresh")!;
+        expect(notice.querySelectorAll("button")).toHaveLength(1);
         const dismiss = notice.querySelector<HTMLButtonElement>(
           ".chat-error__dismiss.app-toast__dismiss",
         )!;
-        expect(refresh.textContent).toBe("Refresh");
         expect(dismiss.getAttribute("aria-label")).toBe("Dismiss error");
-        refresh.focus();
+        dismiss.focus();
         publishHistory(publish, initial, () => {
           expect(container.querySelector(".chat-error--reply")).toBe(notice);
           expect(message.textContent).toBe(renderedDiagnostic);
-          expect(document.activeElement).toBe(refresh);
+          expect(document.activeElement).toBe(dismiss);
         });
-        refresh.click();
-        expect(onRefresh).toHaveBeenCalledOnce();
+        expect(onRefresh).not.toHaveBeenCalled();
         expect(onDismissRunError).not.toHaveBeenCalled();
         dismiss.click();
         expect(onDismissRunError).toHaveBeenCalledOnce();

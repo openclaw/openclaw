@@ -32,7 +32,10 @@ the existing hashed service identity, with exact versioned `value_json` and
 reports an error instead of treating them as unpinned. The single-row
 `daemon_runtime_pin_migration` receipt records version 1, the source state path,
 `copied` or `complete`, and its update time. A pending receipt is never unpinned.
-Profile setup and Gateway startup record the completed no-work receipt when shared
+The additive `launchd_operator_disables` table records operator stops by native
+launchd service target. The daemon creates it on the first explicit disable;
+older stores without the table have no recorded operator stops. It shares the
+daemon service lock and local store with runtime selection. Profile setup and Gateway startup record the completed no-work receipt when shared
 state has no legacy runtime pins, before the Gateway serves. They preserve existing
 receipts, including interrupted copies and receipts for another source.
 
@@ -337,8 +340,7 @@ allowing unchanged metadata writes to drift. Explicit Doctor shared-state
 repair rebuilds all derived totals
 atomically, preserving event JSON text, identifiers, timestamps, and sequence.
 Repair does not prune history. The next ordinary session write applies the
-existing caps and eviction order, so corrected Unicode history may trim sooner
-and use transcript fallback when loaded.
+existing caps and eviction order, so corrected Unicode history may trim sooner.
 
 Normal runtime opens and automatic startup schema preparation leave existing
 accounting columns unchanged, including after the application version changes. If
@@ -877,7 +879,9 @@ reclamation, or host-maintenance deletion.
 Agent schema 42 adds `agent_tool_usage(tool_id, score, updated_at)` in the
 executing agent's database. It stores only aggregate successful-call scores and
 last-success timestamps. The existing `cache_entries` owner holds import coverage
-boundaries and a reset generation; it does not retain per-call IDs or payloads.
+boundaries, a reset generation, and the time the agent first offered each tool to
+a ranked prompt; it does not retain per-call IDs or payloads. Reset keeps the
+first-seen times so existing tools do not become new again.
 
 The opt-in Labs feature reads at prompt boundaries. Run admission and accumulated
 counts share the existing transcript actor's transaction and authority grant when

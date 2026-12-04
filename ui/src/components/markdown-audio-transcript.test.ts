@@ -3,16 +3,19 @@ import { htmlFragment } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
 const transcriptLine = (text: string) =>
+  `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(text)}`;
+const storedTranscriptLine = (text: string) =>
   `[Audio transcript (machine-generated, untrusted)]: ${JSON.stringify(text)}`;
 
 describe("audio transcript Markdown", () => {
   it.each(["你好世界", "Hello", "Hello world", 'say "hello"\nthen continue'])(
     "keeps the generated transcript visible: %s",
     (text) => {
-      const line = transcriptLine(text);
-      const rendered = htmlFragment(toSanitizedMarkdownHtml(line));
-      expect(rendered.querySelector("p")?.textContent).toBe(line.replaceAll('\\"', '"'));
-      expect(rendered.querySelector("a")).toBeNull();
+      for (const line of [transcriptLine(text), storedTranscriptLine(text)]) {
+        const rendered = htmlFragment(toSanitizedMarkdownHtml(line));
+        expect(rendered.querySelector("p")?.textContent).toBe(line.replaceAll('\\"', '"'));
+        expect(rendered.querySelector("a")).toBeNull();
+      }
     },
   );
 

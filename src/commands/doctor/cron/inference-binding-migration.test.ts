@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { captureAuthProfileAuthorization } from "../../../agents/auth-profiles/authorization.js";
-import { clearRuntimeAuthProfileStoreSnapshots } from "../../../agents/auth-profiles/runtime-snapshots.js";
 import { updateAuthProfileStoreWithLock } from "../../../agents/auth-profiles/store-runtime.js";
 import {
   persistAuthProfileBatch,
@@ -35,7 +34,6 @@ import * as snapshots from "../../../infra/sqlite-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
 import { createNonExitingRuntime } from "../../../runtime.js";
-import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import * as stateDb from "../../../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -145,6 +143,31 @@ function legacyJob(id: string, model?: string): CronStoredJob {
     state: { lastRunAtMs: 123, lastRunStatus: "ok", consecutiveErrors: 2 },
   };
 }
+
+it("adopts the main session's account for a saved system event, not the subagent model", async () => {
+  await withAccounts(async (state) => {
+    const cfg = await configure(
+      state,
+      config(state, { model: "openai/gpt-5.5", subagents: { model: "anthropic/claude-opus-4-6" } }),
+    );
+    await saveProfiles(apiProfile("openai:main", "fixture-main"));
+    const job: CronStoredJob = {
+      ...legacyJob("reminder"),
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "Reminder" },
+    };
+    const path = state.statePath("cron", "jobs.json");
+    await saveJobs(path, job);
+    await doctor.withDoctorConfigMaintenance(async () => {
+      await migrate(cfg);
+      expect((await readJobs(path))[0]).toMatchObject({
+        id: job.id,
+        payload: job.payload,
+        inferenceBinding: { provider: "openai", profileId: "openai:main" },
+      });
+    });
+  });
+});
 
 it.each(["model", "provider", "session"] as const)(
   "repairs migrated heartbeat-main on explicit Codex %s runtime twice before scheduled auth",
@@ -288,52 +311,6 @@ it.each(["model", "provider", "session"] as const)(
   },
 );
 
-it("records shadow-Doctor bindings that can run against the live credential databases", async () => {
-  await withAccounts(async (live) => {
-    const cfg = await configure(live);
-    await saveProfiles(oauthProfile("openai:default", "synthetic-access"));
-    const expected = await captureCronInferenceBinding({
-      cfg,
-      agentId: "main",
-      model: "openai/gpt-5.5@openai:default",
-    });
-    await saveJobs(live.statePath("cron", "jobs.json"), legacyJob("carried-over"));
-    await stateDb.closeOpenClawStateDatabaseAsync();
-    closeOpenClawAgentDatabasesForTest();
-    clearRuntimeAuthProfileStoreSnapshots();
-    const repaired = await withOpenClawTestState({ label: "upgrade-shadow" }, async (shadow) => {
-      await fs.cp(live.stateDir, shadow.stateDir, { recursive: true });
-      await shadow.writeConfig(config(shadow));
-      await doctor.withDoctorConfigMaintenance(async () => {
-        await using ctx = await doctor.prepareDoctorContext(shadow.configPath, {
-          options: { repair: true, nonInteractive: true, stateUpgradeLiveStateDir: live.stateDir },
-        });
-        await runLegacyCronHealth(ctx);
-      });
-      const [job] = await readJobs(shadow.statePath("cron", "jobs.json"));
-      expect(job?.inferenceBinding?.authorizationId).toBe(expected?.authorizationId);
-      if (!job?.inferenceBinding) {
-        throw new Error("Shadow Doctor did not record the carried-over job's account");
-      }
-      return job;
-    });
-    setRuntimeConfigSnapshot(cfg);
-    const inference = await prepareCronRunInference({
-      job: repaired,
-      cfg,
-      binding: repaired.inferenceBinding,
-      agentDir: live.agentDir(),
-    });
-    try {
-      expect(inference).toBeDefined();
-      expect(() => inference?.assertCandidate("openai", false)).not.toThrow();
-    } finally {
-      inference?.dispose();
-    }
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-  });
-});
-
 it("recovers only an old upgrade's path-bound jobs, without rerunning or reenabling them", async () => {
   await withAccounts(async (state) => {
     const cfg = await configure(state);
@@ -360,16 +337,17 @@ it("recovers only an old upgrade's path-bound jobs, without rerunning or reenabl
     expect(broken).not.toEqual(current);
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("missed"), enabled: false, inferenceBinding: broken };
-    const refused = await prepareCronRunInference({
+    // The account still exists, so the run stays on it under its current authorization.
+    const stale = await prepareCronRunInference({
       job,
       cfg,
       agentDir: state.agentDir(),
       binding: broken,
     });
     try {
-      expect(() => refused?.assertCandidate("openai", false)).toThrow(/replaced/);
+      expect(stale?.runParams("openai")).toMatchObject({ authProfileId: profileId });
     } finally {
-      refused?.dispose();
+      stale?.dispose();
     }
     await saveJobs(
       store,
@@ -638,82 +616,98 @@ it("warns that an unbound job whose default moved to a stored account is refused
   });
 });
 
-it.each(["native", "stored", "native-default", "stored-default", "pinned-native", "incompatible"])(
-  "diagnoses CLI account selection without adoption: %s",
-  async (scenario) => {
-    await withAccounts(async (state) => {
-      const model = "anthropic/claude-opus-4-6";
-      const profile = scenario === "native-default" ? "anthropic:claude-cli" : "anthropic:work";
-      const cfg = config(state, {
-        systemAgent: { agentId: "main" },
-        model: scenario.endsWith("default") ? `${model}@${profile}` : model,
-        models: { "anthropic/*": { agentRuntime: { id: "claude-cli" } } },
-      });
-      cfg.plugins = { allow: ["anthropic"], slots: { memory: "none" } };
-      cfg.session = { reset: { mode: "idle", idleMinutes: 1 } };
-      await configure(state, cfg);
-      if (scenario !== "native" && scenario !== "incompatible") {
-        await saveProfiles(
-          scenario === "stored-default"
-            ? apiProfile(profile, "synthetic-key")
-            : {
-                profileId: "anthropic:token",
-                credential: { type: "token", provider: "anthropic", token: "synthetic-token" },
-              },
-        );
-      }
-      await saveProfiles(apiProfile("openai:work", "synthetic-openai-key"));
-      const sessionKey = "agent:main:selection";
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "selection",
-          updatedAt: 1,
-          ...(scenario === "incompatible"
-            ? { authProfileOverride: "openai:work", authProfileOverrideSource: "user" as const }
-            : { cliSessionBindings: { "claude-cli": { sessionId: "native-resume" } } }),
-        },
-      );
-      const originalSession = loadSessionEntry({ agentId: "main", sessionKey });
-      const job: CronStoredJob = {
-        ...makeAccountJob(
-          scenario,
-          scenario === "stored" || scenario === "native" ? undefined : model,
-        ),
-        ...(["pinned-native", "incompatible"].includes(scenario)
-          ? { sessionTarget: `session:${sessionKey}` }
-          : {}),
-      };
-      const storePath = state.statePath("cron", "jobs.json");
-      await saveJobs(storePath, job);
-      await doctor.withDoctorConfigMaintenance(async () => {
-        const findings = await cronInferenceCheck.detect({
-          cfg,
-          mode: "lint",
-          runtime: createNonExitingRuntime(),
-        });
-        const result = await migrate(cfg);
-        expect(result.changes).toEqual([]);
-        expect(findings.map((finding) => finding.message)).toEqual(result.warnings);
-        if (scenario === "stored" || scenario === "stored-default") {
-          expect(result.warnings).toHaveLength(1);
-          contains(
-            result.warnings[0]!,
-            scenario,
-            "claude-cli",
-            "never borrow a stored account",
-            `openclaw automations edit ${scenario} --model ${model}@${scenario === "stored" ? "anthropic:token" : profile}`,
-          );
-        } else {
-          expect(result.warnings).toEqual([]);
-        }
-        expect(await readJobs(storePath)).toEqual([job]);
-        expect(loadSessionEntry({ agentId: "main", sessionKey })).toEqual(originalSession);
-        expect(globalThis.fetch).not.toHaveBeenCalled();
-      });
+it.each([
+  "native",
+  "stored",
+  "system-event",
+  "native-default",
+  "stored-default",
+  "pinned-native",
+  "incompatible",
+])("diagnoses CLI account selection without adoption: %s", async (scenario) => {
+  await withAccounts(async (state) => {
+    const model = "anthropic/claude-opus-4-6";
+    const profile = scenario === "native-default" ? "anthropic:claude-cli" : "anthropic:work";
+    const cfg = config(state, {
+      systemAgent: { agentId: "main" },
+      model: scenario.endsWith("default") ? `${model}@${profile}` : model,
+      models: { "anthropic/*": { agentRuntime: { id: "claude-cli" } } },
     });
-  },
-);
+    cfg.plugins = { allow: ["anthropic"], slots: { memory: "none" } };
+    cfg.session = { reset: { mode: "idle", idleMinutes: 1 } };
+    await configure(state, cfg);
+    if (scenario !== "native" && scenario !== "incompatible") {
+      await saveProfiles(
+        scenario === "stored-default"
+          ? apiProfile(profile, "synthetic-key")
+          : {
+              profileId: "anthropic:token",
+              credential: { type: "token", provider: "anthropic", token: "synthetic-token" },
+            },
+      );
+    }
+    await saveProfiles(apiProfile("openai:work", "synthetic-openai-key"));
+    const sessionKey = "agent:main:selection";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey },
+      {
+        sessionId: "selection",
+        updatedAt: 1,
+        ...(scenario === "incompatible"
+          ? { authProfileOverride: "openai:work", authProfileOverrideSource: "user" as const }
+          : { cliSessionBindings: { "claude-cli": { sessionId: "native-resume" } } }),
+      },
+    );
+    const originalSession = loadSessionEntry({ agentId: "main", sessionKey });
+    const job: CronStoredJob = {
+      ...makeAccountJob(
+        scenario,
+        scenario === "stored" || scenario === "native" ? undefined : model,
+      ),
+      ...(scenario === "system-event"
+        ? {
+            sessionTarget: "main" as const,
+            payload: { kind: "systemEvent" as const, text: "Private reminder" },
+          }
+        : {}),
+      ...(["pinned-native", "incompatible"].includes(scenario)
+        ? { sessionTarget: `session:${sessionKey}` }
+        : {}),
+    };
+    const storePath = state.statePath("cron", "jobs.json");
+    await saveJobs(storePath, job);
+    await doctor.withDoctorConfigMaintenance(async () => {
+      const findings = await cronInferenceCheck.detect({
+        cfg,
+        mode: "lint",
+        runtime: createNonExitingRuntime(),
+      });
+      const result = await migrate(cfg);
+      expect(result.changes).toEqual([]);
+      expect(findings.map((finding) => finding.message)).toEqual(result.warnings);
+      if (scenario === "system-event") {
+        expect(result.warnings).toHaveLength(1);
+        contains(result.warnings[0]!, "main session", "openclaw doctor --fix");
+        expect(result.warnings[0]).not.toContain("automations edit system-event --model");
+        expect(result.warnings[0]).not.toContain("Private reminder");
+      } else if (scenario === "stored" || scenario === "stored-default") {
+        expect(result.warnings).toHaveLength(1);
+        contains(
+          result.warnings[0]!,
+          scenario,
+          "claude-cli",
+          "never borrow a stored account",
+          `openclaw automations edit ${scenario} --model ${model}@${scenario === "stored" ? "anthropic:token" : profile}`,
+        );
+      } else {
+        expect(result.warnings).toEqual([]);
+      }
+      expect(await readJobs(storePath)).toEqual([job]);
+      expect(loadSessionEntry({ agentId: "main", sessionKey })).toEqual(originalSession);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+  });
+});
 
 it("records the planner's first account for ambiguous jobs, keeps direct keys unbound and refuses missing accounts instead of pinning a previous fallback", async () => {
   await withAccounts(async (state) => {

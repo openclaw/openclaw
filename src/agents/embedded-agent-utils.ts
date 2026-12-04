@@ -247,7 +247,7 @@ export function extractEmbeddedAssistantText(msg: AssistantHistoryMessage): stri
   // Only apply keyword-based error rewrites when the assistant message is actually an error.
   // Otherwise normal prose that *mentions* errors (e.g. "context overflow") can get clobbered.
   // Gate on stopReason only — a non-error response with an errorMessage set (e.g. from a
-  // background tool failure) should not have its content rewritten (#13935).
+  // background tool failure) should not have its content rewritten.
   return finalizeAssistantExtraction(msg.stopReason === "error", extracted);
 }
 

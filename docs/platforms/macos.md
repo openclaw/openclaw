@@ -58,6 +58,12 @@ Some releases only ship CLI, evidence, or Windows assets. If the newest release
 has no macOS app asset, use the newest one that does, or build from source with
 [macOS dev setup](/platforms/mac/dev-setup).
 
+If the app reports **OpenClaw app update required**, the app's bundled runtime
+cannot read the local state schema. Choose **Open Downloads** and install a
+compatible app for your Gateway's release channel. If a compatible build is not
+available yet, keep your state and credentials intact and wait for the matching
+installer. Running Doctor with the older app's CLI cannot downgrade the schema.
+
 ## First run
 
 Install and launch **OpenClaw.app**. On a fresh installation with no saved Gateway
@@ -85,8 +91,10 @@ installation step from the flow.
 
 Existing installations and remote connections keep their saved setup. Native AI
 detection only presents available connections; it checks and activates one after
-you select it. A verified existing model opens the normal dashboard without
-replacing the configured route.
+you select it. After verifying a primary model, OpenClaw opens agent chat in your chosen view
+(native or dashboard), ready for your first message. A utility-only model
+opens **Ask OpenClaw** to add a primary model. A verified existing model opens
+the normal dashboard without replacing the configured route.
 
 Automatic setup preserves an existing configured model. Otherwise it tries saved
 OpenClaw auth profiles, a stored Codex login, a Claude CLI login, `OPENAI_API_KEY`,

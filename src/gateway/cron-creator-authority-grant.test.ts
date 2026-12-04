@@ -20,6 +20,7 @@ import {
   hasCronCreatorGrantProvenance,
   mintCronCreatorAuthorityGrant as mint,
   resolveCronCreatorAuthorityGrantProvenance as provenance,
+  recordCronDashboardReadOrigin,
   revokeCronCreatorAuthorityRunScope as revokeScope,
   withCronManagementGrant as withGrant,
 } from "./cron-creator-authority-grant.js";
@@ -128,11 +129,32 @@ describe("cron creator authority grants", () => {
     ).toBe(false);
   });
 
+  it("records a fresh Control UI read origin without upgrading a remote creator to local execution", () => {
+    const scope = createScope(
+      "dashboard",
+      { kind: "unknown" },
+      { source: "operator" },
+      undefined,
+      undefined,
+      true,
+    );
+    const capture = () =>
+      provenance(mint(scope, undefined, undefined, undefined, "requester"), scope.runId);
+    expect(capture()?.callerOrigin).toBeUndefined();
+    recordCronDashboardReadOrigin(scope);
+    expect(capture()).toMatchObject({
+      callerOrigin: { kind: "control-ui" },
+      capturesRuntimeAuthority: false,
+    });
+    expect(scope.callerOrigin).toEqual({ kind: "unknown" });
+    expect(() => mint(scope)).toThrow();
+    expect(createScope("replay", { kind: "control-ui" }).callerOrigin).toEqual({ kind: "unknown" });
+  });
+
   it("does not infer external origin from scoped creation authority", () => {
     const scope = createScope(
       "scoped-external",
       { kind: "external", channel: "discord" },
-      undefined,
       undefined,
       undefined,
       undefined,

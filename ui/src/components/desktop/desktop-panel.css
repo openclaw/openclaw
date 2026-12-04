@@ -1,3 +1,23 @@
+/* A customizable select sizes to its selected option. Reserve the widest translated
+   choice without moving the other controls when the operator changes modes. */
+:is(.systems-desktop .desktop-toolbar, openclaw-desktop-panel .desktop-touch-toolbar)
+  select.desktop-sizing {
+  display: inline-block;
+  width: max-content;
+  min-width: 88px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+:is(.systems-desktop .desktop-toolbar, openclaw-desktop-panel .desktop-touch-toolbar)
+  .desktop-sizing::after {
+  display: block;
+  height: 0;
+  visibility: hidden;
+  content: attr(data-sizing-labels);
+  white-space: pre;
+  letter-spacing: normal;
+}
+
 openclaw-desktop-panel {
   .desktop-apps {
     display: flex;
@@ -410,6 +430,16 @@ openclaw-desktop-panel {
     font: inherit;
     font-size: 12px;
   }
+  .desktop-source-retry {
+    min-height: 36px;
+    padding-inline: 16px;
+    font-size: var(--control-ui-text-md, 14px);
+  }
+  @media (pointer: coarse) {
+    .desktop-source-retry {
+      min-height: 44px;
+    }
+  }
   .desktop-presentation--desktop .desktop-picker:has(> openclaw-panel-empty-state),
   .desktop-presentation--mobile .desktop-picker:has(> openclaw-panel-empty-state) {
     padding: 0;
@@ -711,10 +741,12 @@ openclaw-desktop-panel {
     overflow: hidden;
     max-width: 100%;
     color: var(--muted);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .desktop-session[data-identifier="true"] {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .desktop-note {
     padding: 7px 12px;
@@ -935,11 +967,12 @@ openclaw-desktop-panel {
     .desktop-touch-toolbar {
       display: grid;
       width: calc(100% - 24px);
-      grid-template-columns: repeat(3, minmax(44px, 1fr));
+      grid-template-columns: minmax(44px, 1fr) minmax(max-content, 1fr) minmax(44px, 1fr);
     }
-    .desktop-touch-toolbar .desktop-sizing {
+    .desktop-document .desktop-touch-toolbar select.desktop-sizing {
       box-sizing: border-box;
-      width: 100%;
+      width: auto;
+      justify-self: stretch;
     }
   }
 }

@@ -32,16 +32,44 @@ the oldest schema reader that can safely use the installed content.
 An absent column, absent shared marker, or null floor means the writer version
 (the greater of shared-state header and content versions). Strict steps keep
 this implicit encoding or clear a retained lower floor to null. A tolerable step
-adds the nullable floor column and records a lower integer. From agent schema43
-onward, SQLite derives tolerance by comparing the migrated catalog against its
-predecessor before publishing the version and floor in the same transaction;
-earlier history stays strict.
+adds the nullable floor column and records a lower integer. Agent schema 43
+introduced floor-aware readers. `AGENT_STRICT_READER_FLOOR` records the last
+strict agent step (43), while `AGENT_SCHEMA_READER_FLOOR` sets the floor for fresh
+stores and upgrades from before schema 43 (45).
+
+Every agent publisher uses `agentReaderFloor(previous, targetVersion)`. Floor-aware
+stores retain their recorded floor, or their writer version when no floor is recorded.
+Fresh stores and older upgrades start from `AGENT_SCHEMA_READER_FLOOR`.
+The result is at least `AGENT_STRICT_READER_FLOOR` and at most the target version.
+PostgreSQL steps retain the greater of the stored floor and the step's floor.
 
 A build admits a store when its supported schema version is at least the floor.
 It retains the actual writer version without downgrading metadata or repairing
 newer DDL. A higher floor causes an actionable schema refusal. Never lower a floor
 manually. A tolerable step must remain safe for every reader at or above its floor,
 including after an interrupted boot.
+
+Schema changes are additive by default. The `schema-reader-floor` CI check
+(`scripts/check-schema-reader-floor.mts`) reports:
+
+- A per-agent catalog change the base classifier rejects, or any shared-state version bump.
+- A PostgreSQL step that raises the stored floor, or a raised declaration on an existing step.
+- An agent PostgreSQL step whose explicit `minReader` differs from `AGENT_STRICT_READER_FLOOR`.
+  Steps without `minReader` remain strict.
+- A change to either agent reader-floor constant, in either direction.
+- A new compatibility allowance for an existing table, column, or index.
+- An edit to a guarded classifier, publisher, or check file, except verified ordinary comments in the agent schema helper.
+
+The check also opens temporary SQLite stores through head's real agent admission path.
+It covers fresh stores, the base version with and without a recorded floor, schema 42,
+schema 43 with floor 43, and head's predecessor with its own version as the floor.
+Each result must match the base constants' floor policy and pass the base classifier
+at its published floor. This catches floor changes that an adjacent-catalog comparison misses.
+The simulation uses no network or PostgreSQL server and reports its runtime.
+
+The base allowlists decide compatibility because older readers run them.
+The compatibility and simulation checks still run when guarded files change.
+There is no in-repo bypass. Maintainers land an intended floor raise by hand.
 
 Catalog checks permit unknown tables and nullable columns while validating known
 objects. A column-local `CHECK` is additive only if it accepts both explicit NULL
@@ -179,7 +207,7 @@ the JSON cannot reimport a revoked token. The original files remain untouched,
 and their consumed claims survive a native-source rebuild. Exact private keys, token bytes,
 scope strings, and timestamps survive migration.
 
-When Gateway startup encounters a reader floor above this build's schema support, it exits with status 78 so the generated systemd service does not restart it repeatedly. On macOS, it also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to CLI bootstrap and server startup and does not depend on the database-backed crash counter. Start a build that supports the floor. The older install cannot repair an incompatible store with `openclaw doctor --fix`; run Doctor from the compatible install if migration is required, then restart through the service or deployment owner.
+When Gateway startup encounters a reader floor above this build's schema support, it exits with status 78. Direct-Gateway systemd units use `RestartPreventExitStatus=78` to stop repeated restarts; launcher-managed installs outside a trial retry with crash backoff (1, 2, 5, 10, then 30 seconds indefinitely). On macOS, direct-Gateway startup also parks its managed LaunchAgent to stop `KeepAlive` retries. This applies to CLI bootstrap and server startup and does not depend on the database-backed crash counter. Start a build that supports the floor. The older install cannot repair an incompatible store with `openclaw doctor --fix`; run Doctor from the compatible install if migration is required, then restart through the service or deployment owner.
 
 Read admission reports the newer published schema version even when this build
 cannot parse its catalog. A known legacy index defect must not replace that
@@ -689,8 +717,12 @@ Scheduling edits made while a run awaits reconciliation record a private
 `runningScheduleChangeId` in the existing job runtime state, in the same
 transaction as the edit. The fresh value distinguishes successive committed
 edits even when a passive editor's snapshot spans two runs. Completion and
-recovery preserve the edited scheduling state; a new run and pending-run cleanup
-clear the marker. This adds no table, column, or public job field.
+recovery preserve the edited scheduling state. If the old run fails or a Gateway
+crash interrupts it, an edited interval or cron expression retains the marker.
+Its next slot follows the edited schedule, and restart catch-up applies the
+configured missed-job policy to that slot. A new run clears the marker
+at launch. Other pending-run cleanup clears it immediately. The marker uses no
+additional table, column, or public job field.
 
 Pending runs without this marker retain their previous recovery behavior.
 Edits acknowledged by older builds cannot be reconstructed reliably from

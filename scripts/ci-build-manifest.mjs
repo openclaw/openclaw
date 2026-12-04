@@ -495,25 +495,6 @@ let runUiTests =
     !docsOnly &&
     !nodeDataOnly &&
     !releaseFastLane);
-// The UI owner graph also covers protocol and Gateway-served inputs
-// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
-const selectUiE2eFamily = (family) =>
-  fullUiPullRequest ||
-  (!docsOnly &&
-    !nodeDataOnly &&
-    !releaseFastLane &&
-    (runtimePullRequest &&
-    (!frozenTarget || releaseGate) &&
-    !compatibilityTarget &&
-    changedPaths !== null &&
-    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
-      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
-      : runUiTests));
-let runControlUiE2e = selectUiE2eFamily("control-ui");
-let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
-let runUiRealGateway =
-  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
-let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const nodeRunnerBackend = process.env.OPENCLAW_CI_NODE_RUNNER_BACKEND || runnerProfile;
 const boatNodeJobLimit = process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT;
 let remainingBoatNodeJobs = boatNodeJobLimit ? Number(boatNodeJobLimit) : 0;
@@ -726,6 +707,26 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+// Node selection prepares shared source facts before UI queries traverse their own edges.
+// The UI owner graph also covers protocol and Gateway-served inputs
+// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
+const selectUiE2eFamily = (family) =>
+  fullUiPullRequest ||
+  (!docsOnly &&
+    !nodeDataOnly &&
+    !releaseFastLane &&
+    (runtimePullRequest &&
+    (!frozenTarget || releaseGate) &&
+    !compatibilityTarget &&
+    changedPaths !== null &&
+    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
+      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
+      : runUiTests));
+let runControlUiE2e = selectUiE2eFamily("control-ui");
+let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
+let runUiRealGateway =
+  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
+let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const fullIosSimulatorPr = parseCiEnvFlag(process.env.OPENCLAW_CI_IOS_SIMULATOR_FULL);
 const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
   enabled: runIosBuild,
@@ -736,8 +737,15 @@ const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
       ? "compatibility target"
       : "scheduled, main, or release validation",
 });
+const onlyUnsharedUiE2eChanges =
+  ordinaryPullRequest &&
+  !fullUiPullRequest &&
+  Array.isArray(selectedTestTargets) &&
+  changedPaths !== null &&
+  typeof changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges === "function" &&
+  changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges(changedPaths);
 const uiOwnerScope = {
-  unit: runUiTests,
+  unit: runUiTests && !onlyUnsharedUiE2eChanges,
   mocked: runControlUiE2e,
   browser: runBrowserExtensionE2e,
   realGateway: runUiRealGateway,
@@ -1018,8 +1026,6 @@ if (runtimePullRequest && runNodeFull) {
     dedicatedContractShards: [...pluginContractShards, ...channelContractShards],
     dedicatedUiE2e: (runUiE2e || runUiRealGateway) && !compatibilityTarget,
     dedicatedUiTests: runUiTests,
-    dedicatedMaxLinesRatchet:
-      runBaselineRatchets && (!proposedCheckScope || proposedCheckScope.baselineRatchets),
   });
   if (changedNodeTestShards === null) {
     throw new Error(
@@ -1054,33 +1060,20 @@ if (runCheckPlan && proposedCheckScope?.types) {
   );
   const compilerPaths = resolveChangedCiTsgoInputs(changedPaths, existsSync);
   if (preserveFullChecks && extensionLintMode && !releaseFastLane && compilerPaths) {
-    const { getChangedPathFacts, isTestLineAllocationPath } = await import(
+    const { getChangedPathFacts } = await import(
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );
-    const { resolveCiCheckFamilyScope } = await import(
-      fromTarget("./scripts/lib/ci-check-family-scope.mts")
-    );
-    const budgetCompanions = changedPaths.filter((file) => !isTestLineAllocationPath(file));
-    const budgetOnlyFallback =
-      budgetCompanions.length < changedPaths.length &&
-      resolveCiCheckFamilyScope(budgetCompanions).mode === "scoped";
     const sourceOnlyFallback = compilerPaths.every((file) => file.startsWith("src/"));
-    // Shared tests and numeric allocations retain every guard family, including
-    // allocation validation. A budget record does not widen otherwise scoped
-    // companions. Ordinary source inputs can also use complete compiler/lint
-    // consumer discovery even when a fixture requires all guard families.
+    // Source inputs can use complete compiler/lint consumer discovery even when
+    // a fixture requires all guard families.
     preserveFullChecks = !changedPaths.every((file) => {
       const facts = getChangedPathFacts(file);
       return (
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
-        (isTestLineAllocationPath(file) ||
-          (budgetOnlyFallback && facts.surface === "rootTest") ||
-          ((budgetOnlyFallback || sourceOnlyFallback) && facts.surface === "docs") ||
+        ((sourceOnlyFallback && facts.surface === "docs") ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
-            (budgetOnlyFallback ||
-              sourceOnlyFallback ||
-              (facts.isTestOnly && facts.isChangedLaneTest))))
+            (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
     });
   }
@@ -1213,7 +1206,9 @@ const postgresConformancePaths = [
   "src/gateway/server-methods/cron-add.ts",
   "src/gateway/server-methods/cron-run.ts",
   "src/infra/gateway-lock.ts",
+  "src/infra/gateway-lock-payload.ts",
   "src/infra/gateway-lock-recovery*.ts",
+  "src/infra/gateway-owner-lease*.ts",
   "src/infra/gateway-postgres-*.ts",
   "src/cli/gateway-cli/run.ts",
   "src/commands/*preflight*.ts",
@@ -1263,8 +1258,10 @@ const postgresConformancePaths = [
   "src/infra/kysely-sync*.ts",
   "src/infra/sqlite-transaction.ts",
   "src/plugin-state/**",
+  "src/transcripts/meeting-chronology.postgres.test-support.ts",
   "src/transcripts/sqlite-schema.ts",
   "src/transcripts/store-read*.ts",
+  "src/transcripts/store-sqlite-read.ts",
   "src/transcripts/store-sqlite-write*.ts",
   "extensions/workboard/**",
   "extensions/logbook/src/store*.ts",
@@ -1319,6 +1316,57 @@ const runPostgresConformance =
                     isTestFileTarget(pattern)),
               )),
         ))));
+// Reader floors: every file the check reads (scripts/lib/schema-reader-floor-files.mjs), plus
+// generated PostgreSQL schemas. The harness copies only listed modules, so the list stays inline;
+// test/scripts/ci-workflow-planning.test.ts proves it covers the check's files.
+const schemaReaderFloorPaths = [
+  "src/state/openclaw-agent-schema.sql",
+  "src/state/openclaw-state-schema.sql",
+  "src/state/openclaw-schema-versions.ts",
+  "src/state/openclaw-agent-db-engine.ts",
+  "src/state/openclaw-agent-member-access-schema.ts",
+  "src/state/openclaw-state-db-engine.ts",
+  "src/state/postgres-schema.generated/**",
+  "src/state/openclaw-agent-db-schema-compatibility.ts",
+  "src/state/openclaw-agent-db-additive-columns.ts",
+  "src/state/openclaw-state-schema-compatibility.ts",
+  "src/state/openclaw-state-db-additive-columns.ts",
+  "src/state/openclaw-state-db-contract.ts",
+  "src/infra/sqlite-additive-column.ts",
+  "src/infra/sqlite-schema-catalog*.ts",
+  "src/infra/sqlite-schema-contract*.ts",
+  "src/infra/sqlite-schema-fingerprint.ts",
+  "src/infra/sqlite-schema-issues.ts",
+  "src/infra/sqlite-schema-sql.ts",
+  "scripts/check-schema-reader-floor.mts",
+  "scripts/lib/schema-reader-floor.mts",
+  "scripts/lib/schema-reader-floor-files.mjs",
+  "scripts/lib/sqlite-schema-catalog.mts",
+  "scripts/lib/typecheck-inert.mts",
+  "scripts/lib/native-typescript.mts",
+  "scripts/lib/ts-guard-utils.mts",
+  "src/infra/database-engine/schema-floor.ts",
+  "src/infra/database-engine/adapters.ts",
+  "src/infra/database-engine/port.worker.ts",
+  "src/infra/database-engine/port-descriptor.ts",
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  "src/infra/state-migrations.agent-database-plan.ts",
+  "src/state/state-upgrade-databases.ts",
+  "src/state/openclaw-agent-schema-history.ts",
+  "src/state/openclaw-agent-db-metadata.ts",
+  "src/state/openclaw-agent-db-metadata-write.ts",
+  "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-db-schema.ts",
+  "src/state/openclaw-state-schema-publication.ts",
+];
+const runSchemaReaderFloor =
+  existsSync("scripts/check-schema-reader-floor.mts") &&
+  eventName === "pull_request" &&
+  !docsOnly &&
+  (changedPaths === null ||
+    changedPaths.some((file) =>
+      schemaReaderFloorPaths.some((pattern) => matchesGlob(file, pattern)),
+    ));
 const runBuildArtifacts =
   runBuiltSourceVerifiers ||
   publishedDriverUpdate ||
@@ -1511,7 +1559,7 @@ const workerPresetOwner =
 const workerCachePreset = (shard) => {
   if (
     shard.requiresDist ||
-    shard.pretestBuildMode ||
+    (shard.pretestBuildMode && shard.pretestBuildMode !== "runtime") ||
     !workerPresetOwner?.resolveCiVitestWorkerPreset
   ) {
     return undefined;
@@ -2021,6 +2069,7 @@ const manifest = {
   run_prompt_snapshots: runNodeFull && !releaseFastLane && changedScopeHasPromptSnapshotImpact,
   run_sqlite_session_lifecycle: runSqliteSessionLifecycle,
   run_postgres_conformance: runPostgresConformance,
+  run_schema_reader_floor: runSchemaReaderFloor,
   checks_fast_core_matrix: createMatrix(checksFastCoreTasks),
   run_plugin_contracts_shards: pluginContractShards.length > 0,
   plugin_contracts_matrix: createContractMatrix(pluginContractShards, "contracts-plugins"),
@@ -2043,7 +2092,9 @@ const manifest = {
   changed_root_test_paths_json:
     runCheck && runtimePullRequest && !frozenTarget && !compatibilityTarget
       ? JSON.stringify(
-          (changedPaths ?? []).filter((file) => getHarnessChangedPathFacts(file).isRootTestSource),
+          (changedPaths ?? []).filter(
+            (file) => getHarnessChangedPathFacts(file).isRootTestLintSource,
+          ),
         )
       : "[]",
   run_check_plan: runCheckPlan,
@@ -2302,6 +2353,7 @@ if (hybridHostedEligible) {
       manifest.run_postgres_conformance,
       workflowEventName === "pull_request" ? 7 : 6,
     ),
+    "schema-reader-floor": count(manifest.run_schema_reader_floor),
     "skills-python": count(manifest.run_skills_python_job),
     "checks-windows": count(
       manifest.run_checks_windows,

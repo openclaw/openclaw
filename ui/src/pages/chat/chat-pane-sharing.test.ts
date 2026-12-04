@@ -26,20 +26,27 @@ import type {
 } from "./components/chat-session-sharing-shared.tsx";
 import { handleChatInputHistoryKey } from "./input-history.ts";
 
-const { confirmPublicShare, copyPublicShare } = vi.hoisted(() => ({
+const { confirmPublicShare, copyPublicShare, showSharingToast } = vi.hoisted(() => ({
+  showSharingToast: vi.fn(),
   confirmPublicShare: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
   copyPublicShare: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
 }));
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: confirmPublicShare }));
 vi.mock("../../lib/clipboard.ts", () => ({ copyToClipboard: copyPublicShare }));
+vi.mock("../../lib/toast.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/toast.ts")>()),
+  showToast: showSharingToast,
+}));
 afterEach(() => {
   confirmPublicShare.mockReset();
   copyPublicShare.mockReset();
+  showSharingToast.mockReset();
 });
 
 type SharingPane = TestChatPane & {
   loadSessionSharing: (row: GatewaySessionRow, force?: boolean) => Promise<void>;
   syncSelectedSessionSharing: (row: GatewaySessionRow | undefined) => void;
+  invalidateSessionSharing: (payload: unknown) => void;
   sessionSharingCacheKey: (sessionKey: string) => string;
   mutateSessionSharing: (
     row: GatewaySessionRow,
@@ -196,6 +203,35 @@ const mutations = [
 ] as const;
 
 describe("public session sharing", () => {
+  it("keeps the roster and acknowledged public link when the refresh after publication fails", async () => {
+    const row = sessionRow();
+    const publicShare = { token: `v1.${"a".repeat(96)}`, createdAt: 1 };
+    const roster = { ...sharingResult(row), members: [{ identityId: "alice", addedAt: 1 }] };
+    const request = vi.fn(async (method: string) => {
+      if (method === "session.publicShare.set") {
+        return { ok: true, sessionKey: row.key, publicShare };
+      }
+      if (method === "session.members.listEvidence") {
+        if (request.mock.calls.length === 1) {
+          return roster;
+        }
+        throw new Error("Membership read failed");
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    const { pane } = sharingPane(request);
+    await pane.loadSessionSharing(row);
+    confirmPublicShare.mockResolvedValue(true);
+
+    await pane.setSessionPublicShare(row, true);
+
+    expect(sharingState(pane, row)).toMatchObject({
+      loading: false,
+      error: "Membership read failed",
+      result: { ...roster, publicShare },
+    });
+  });
+
   it.each([true, false])(
     "confirms publication, copies a mounted link (advertised=%s), and revokes independently of team visibility",
     async (advertised) => {
@@ -373,6 +409,7 @@ describe("chat pane sharing authorization", () => {
     });
     expect(sharingState(pane, row)).toEqual({
       loading: false,
+      sessionId: row.sessionId,
       result: sharingResult(row),
     });
   });
@@ -444,6 +481,29 @@ describe("chat pane sharing authorization", () => {
     expect(sharingState(pane, row)).toBe(failed);
   });
 
+  it("keeps an invalidated roster from seeding a replacement session's read", async () => {
+    const stale = sessionRow();
+    const replacement = { ...sessionRow(), sessionId: "session-replacement" };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...sharingResult(stale),
+        members: [{ identityId: "alice", addedAt: 1 }],
+      })
+      .mockRejectedValueOnce(new Error("Membership read failed"));
+    const { pane, state } = sharingPane(request);
+    await pane.loadSessionSharing(stale);
+    pane.invalidateSessionSharing(undefined);
+    state.sessionsResult = sharingSessionsResult(replacement);
+
+    await pane.loadSessionSharing(replacement);
+
+    expect(sharingState(pane, replacement)).toEqual({
+      loading: false,
+      error: "Membership read failed",
+    });
+  });
+
   it("releases a stale same-key sharing load for the replacement session", async () => {
     const stale = sessionRow();
     const replacement = { ...sessionRow(), sessionId: "session-replacement" };
@@ -472,6 +532,7 @@ describe("chat pane sharing authorization", () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(sharingState(pane, replacement)).toEqual({
       loading: false,
+      sessionId: replacement.sessionId,
       result: sharingResult(replacement),
     });
   });
@@ -646,6 +707,39 @@ it("sets invited access through the advertised method and reconciles its result"
   expect(sessions.reconcileMutation).toHaveBeenCalledOnce();
 });
 
+it.each(["stopped", "unconfirmed"] as const)(
+  "reports %s work settlement after access changes",
+  async (workStop) => {
+    const row = sessionRow();
+    const request = vi.fn(async (method: string) => {
+      if (method === "session.members.setAccess") {
+        return { ok: true, workStop };
+      }
+      if (method === "session.members.listEvidence") {
+        return sharingResult(row);
+      }
+      throw new Error(`unexpected request: ${method}`);
+    });
+    const sessions = refreshingSessions();
+    const { pane } = sharingPane(request, sessions);
+    setSharingAuthorization(pane, { methods: [...SHARING_METHODS, "session.members.setAccess"] });
+    expect(await pane.mutateSessionSharing(row, { identityId: "alice", access: "read" })).toEqual({
+      status: "success",
+    });
+    if (workStop === "unconfirmed") {
+      expect(showSharingToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          severity: "warning",
+          message: expect.stringContaining("may still be running"),
+        }),
+      );
+    } else {
+      expect(showSharingToast).not.toHaveBeenCalled();
+    }
+    expect(sessions.reconcileMutation).toHaveBeenCalledOnce();
+  },
+);
+
 describe("chat pane sharing mutation phase ownership", () => {
   it.each([
     { mutation: mutations[0], phase: "session refresh", rejectRead: false },
@@ -730,12 +824,6 @@ it("retires draft invitation access when live membership evidence arrives", asyn
       key,
       selectionStart: 0,
       selectionEnd: 0,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     });
   pressKey("ArrowUp");
   await pane.loadSessionSharing(row);

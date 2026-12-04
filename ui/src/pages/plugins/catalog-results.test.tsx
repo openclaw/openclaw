@@ -278,8 +278,7 @@ describe("renderPluginCatalogResults", () => {
     const ui = catalogProbe(container);
     const retry = () =>
       container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
-    const more = () =>
-      container.querySelector<HTMLButtonElement>(".plugin-catalog-load-more button")!;
+
     await waitForSolid(() => {
       ui.node(".plugin-catalog-chip--skeleton").not.toBeNull();
       ui.node(".plugin-catalog-results__body").toBeNull();
@@ -305,7 +304,7 @@ describe("renderPluginCatalogResults", () => {
       ui.node(".plugin-catalog-grid--skeleton").not.toBeNull();
       ui.node('[role="alert"]').toBeNull();
     });
-    reads[1]!.resolve({ items: [plugin("tool")], nextCursor: "page-2" });
+    reads[1]!.resolve({ items: [plugin("tool")] });
     await waitForSolid(() => ui.node('[data-plugin-id="tool"]').not.toBeNull());
     const card = container.querySelector('[data-plugin-id="tool"]');
     const refreshing = discovery.refresh();
@@ -317,14 +316,13 @@ describe("renderPluginCatalogResults", () => {
     });
     await refreshing;
     await waitForSolid(() => expect(card?.textContent).toContain("Updated tool"));
-    more().click();
-    await waitForSolid(() => expect(more().disabled).toBe(true));
+    await waitForSolid(() => expect(browseIndex).toBe(4));
     ui.node('[data-plugin-id="tool"]').toBe(card);
     reads[3]!.reject(new Error("Pagination unavailable"));
     await waitForSolid(() => ui.content('[role="alert"]').toContain("Pagination unavailable"));
     retry();
     await waitForSolid(() => {
-      expect(more().disabled).toBe(true);
+      expect(browseIndex).toBe(5);
       ui.node('[role="alert"]').toBeNull();
     });
     ui.node('[data-plugin-id="tool"]').toBe(card);
@@ -512,12 +510,7 @@ describe("renderPluginCatalogResults", () => {
         for (const [index, entries] of [official, community].entries()) {
           expect(cardIds(sections[index]!)).toEqual(entries.map((entry) => entry.id));
         }
-        const loadMore = container.querySelectorAll<HTMLButtonElement>(
-          ".plugin-catalog-load-more button",
-        );
-        expect(loadMore).toHaveLength(1);
-        loadMore[0]!.click();
-        expect(onLoadMore).toHaveBeenCalledOnce();
+        await waitForSolid(() => expect(onLoadMore).toHaveBeenCalledOnce());
       } else {
         ui.all(".plugin-catalog-grid--results .plugin-catalog-card").toHaveLength(
           kind === "empty" ? 0 : 1,
@@ -585,24 +578,38 @@ describe("renderPluginCatalogResults", () => {
     const props = baseProps({
       featured: [],
       trending: [],
-      categories: categories.map((slug, order) => ({
-        slug,
-        label: slug,
-        description: slug,
-        icon: "package",
-        order,
-      })),
+      categories: [...categories, "other"]
+        .map((slug, order) => ({
+          slug,
+          label: slug,
+          description: slug,
+          icon: "package",
+          order,
+        }))
+        .toReversed(),
       result: {
         items: ids.toReversed().map((id) =>
           plugin(id, {
             catalog: {
-              categories: categories.filter((category) => membership[category]!.includes(id)),
+              categories: [
+                "other",
+                ...categories.filter((category) => membership[category]!.includes(id)),
+              ],
             },
           }),
         ),
       },
     });
     const { container } = await mount(props);
+    const chipLabels = [...container.querySelectorAll(".plugin-catalog-chip")].map((chip) =>
+      chip.textContent?.trim(),
+    );
+    expect(chipLabels).toEqual(["All", "Featured", "Trending", ...categories]);
+    expect(
+      [...container.querySelectorAll<HTMLElement>("[data-catalog-section]")].map(
+        (section) => section.dataset.catalogSection,
+      ),
+    ).toEqual(categories);
     for (const [shelf, members] of Object.entries(membership)) {
       const section = container.querySelector(`[data-catalog-section="${shelf}"]`);
       expect(cardIds(section!)).toEqual(members);

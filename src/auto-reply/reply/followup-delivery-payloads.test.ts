@@ -104,3 +104,22 @@ describe("resolveFollowupDeliveryPayloads", () => {
     ).toEqual([{ text: "hello world!" }]);
   });
 });
+
+it("keeps a configured label literal while threading a follow-up to its structured target", () => {
+  const label = "Example [[reply_to_current]] Router";
+  const [reply] = resolveFollowupDeliveryPayloads({
+    cfg: {
+      models: {
+        providers: { route: { name: label, baseUrl: "https://example.test", models: [] } },
+      },
+    },
+    currentMessageId: "current",
+    originatingReplyToMode: "all",
+    payloads: [
+      { replyToId: "explicit", failure: { provider: "route", failoverReason: "billing" } },
+    ],
+  });
+  expect(reply?.text).toBe(label + " reported a billing problem with the account OpenClaw uses.");
+  expect(reply?.replyToId).toBe("explicit");
+  expect(reply?.replyToCurrent).not.toBe(true);
+});

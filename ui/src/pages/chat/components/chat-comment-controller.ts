@@ -9,7 +9,7 @@ import { releaseDisplacedChatAttachmentPayloads } from "../attachment-payload-st
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { currentAttachments } from "./chat-attachment-draft.ts";
 import { stagedAttachmentBytes } from "./chat-attachments.ts";
-import type { ChatCommentAction } from "./chat-selection-annotations.tsx";
+import type { ChatCommentAction } from "./chat-comment-action.ts";
 import { createChatSelectionAttachment } from "./chat-selection-attachment.ts";
 import { showChatAnnotationEditor } from "./chat-selection-popup.tsx";
 
