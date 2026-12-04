@@ -41,6 +41,9 @@ export default defineSingleProviderPluginEntry({
             const models = await discoverOpenAICompatibleLocalModels({
               baseUrl,
               apiKey: params.apiKey,
+              configuredProvider: { config: ctx.config, id: PROVIDER_ID },
+              env: ctx.env,
+              signal: ctx.signal,
               label: PROVIDER_ID,
               discoverRuntimeContext: false,
             });

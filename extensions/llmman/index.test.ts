@@ -7,6 +7,7 @@ import {
   requireRegisteredProvider,
   runProviderCatalog,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import plugin, { formatLlmmanModelName } from "./index.js";
 
@@ -15,12 +16,12 @@ const manifest = JSON.parse(
   fs.readFileSync(new URL("./openclaw.plugin.json", import.meta.url), "utf8"),
 );
 
-type StubServer = { baseUrl: string; authorization: (string | undefined)[]; close: () => void };
+type StubServer = { baseUrl: string; requests: http.IncomingHttpHeaders[]; close: () => void };
 
 async function startStubServer(models: string[]): Promise<StubServer> {
-  const authorization: (string | undefined)[] = [];
+  const requests: http.IncomingHttpHeaders[] = [];
   const server = http.createServer((req, res) => {
-    authorization.push(req.headers.authorization);
+    requests.push(req.headers);
     if (req.url !== "/v1/models") {
       res.writeHead(404).end();
       return;
@@ -34,31 +35,31 @@ async function startStubServer(models: string[]): Promise<StubServer> {
     server.listen(0, "127.0.0.1", resolve);
   });
   const { port } = server.address() as AddressInfo;
-  return { baseUrl: `http://127.0.0.1:${port}/v1`, authorization, close: () => server.close() };
+  return { baseUrl: `http://127.0.0.1:${port}/v1`, requests, close: () => server.close() };
 }
 
 const provider = () =>
   requireRegisteredProvider(capturePluginRegistration(plugin).providers, "llmman");
 
-function catalog(config: OpenClawConfig, key: string | undefined) {
+function catalog(config: OpenClawConfig, key: string | undefined, env: NodeJS.ProcessEnv = {}) {
   return runProviderCatalog({
     provider: provider(),
     config,
-    env: {},
+    env,
     resolveProviderApiKey: () => ({ apiKey: key, discoveryApiKey: key }),
     resolveProviderAuth: () => ({ apiKey: key, mode: "api_key", source: "profile" }),
   });
 }
 
-function wildcardConfig(baseUrl?: string): OpenClawConfig {
+function wildcardConfig(baseUrl: string, headers?: ModelProviderConfig["headers"]): OpenClawConfig {
   return {
     agents: { defaults: { models: { "llmman/*": {} } } },
     models: {
       providers: {
-        llmman: { ...(baseUrl ? { baseUrl } : {}), api: "openai-completions", models: [] },
+        llmman: { baseUrl, headers, api: "openai-completions", models: [] },
       },
     },
-  } as OpenClawConfig;
+  };
 }
 
 const servers: StubServer[] = [];
@@ -144,14 +145,19 @@ it.each([
   expect(formatLlmmanModelName(id)).toBe(name);
 });
 
-it("sends the saved key as the bearer, the llmman-local placeholder included", async () => {
+it("sends the saved bearer and configured headers during discovery", async () => {
   const local = await stub(["qwen3.8"]);
   await catalog(wildcardConfig(local.baseUrl), "llmman-local");
-  expect(local.authorization).toEqual(["Bearer llmman-local"]);
+  expect(local.requests).toMatchObject([{ authorization: "Bearer llmman-local" }]);
 
   const remote = await stub(["qwen3.8"]);
-  await catalog(wildcardConfig(remote.baseUrl), "synthetic-remote-key");
-  expect(remote.authorization).toEqual(["Bearer synthetic-remote-key"]);
+  const config = wildcardConfig(remote.baseUrl, {
+    "X-Tenant": { source: "env", provider: "default", id: "LLMMAN_TEST_TENANT" },
+  });
+  await catalog(config, "synthetic-remote-key", { LLMMAN_TEST_TENANT: "example-tenant" });
+  expect(remote.requests).toMatchObject([
+    { authorization: "Bearer synthetic-remote-key", "x-tenant": "example-tenant" },
+  ]);
 });
 
 it("discovers at the default local address when nothing is configured", async () => {
