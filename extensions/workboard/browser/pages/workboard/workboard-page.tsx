@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import { render } from "@solidjs/web";
-import type { ControlUiView } from "openclaw/plugin-sdk/control-ui";
+import type { ControlUiToast, ControlUiView } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createSignal, Match, Show, Switch } from "solid-js";
 import { AgentPicker } from "../../components/host-components.tsx";
@@ -25,6 +25,7 @@ import {
   shouldDeferWorkboardLiveRefresh,
 } from "../../lib/workboard/loading.ts";
 import {
+  getWorkboardRuntime,
   invalidateWorkboardLoads,
   resetWorkboardConnectionState,
   stopWorkboardLiveRefresh,
@@ -54,7 +55,7 @@ import {
 } from "./view-board-modal.tsx";
 import { getVisibleDetailCard } from "./view-card-details.tsx";
 import {
-  workboardErrorMessage,
+  dispatchSummaryMessage,
   workboardScopeSessionChoices,
   type WorkboardProps,
 } from "./view-helpers.tsx";
@@ -81,6 +82,7 @@ export function createWorkboardPage(
       selectedBoard: (typeof state.boards)[number] | null | undefined;
       boardAutomation?: AutomationRead["state"];
       unavailableTarget: "board" | "card" | undefined;
+      pageError?: string;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
       revision: number;
@@ -107,6 +109,31 @@ export function createWorkboardPage(
         preserveSearch: true,
       });
     const state = workboard.state;
+    const runtime = getWorkboardRuntime(workboard);
+    // Announce at the page lifetime, not at each modal that renders the same outcome.
+    const notice = (
+      placement: ControlUiToast["placement"],
+      severity: ControlUiToast["severity"],
+    ) => {
+      let previous: unknown;
+      let active: AbortController | undefined;
+      return (message?: string, key: unknown = message) => {
+        if (Object.is(key, previous)) {
+          return;
+        }
+        previous = key;
+        active?.abort();
+        active = undefined;
+        if (message && context.presented && !disposed && !context.signal.aborted) {
+          active = new AbortController();
+          host.ui.showToast({ message, severity, placement, signal: active.signal });
+        }
+      };
+    };
+    const actionError = notice("action", "error");
+    const arrivalsError = notice("background", "error");
+    const actionResult = notice("action", "info");
+    const boardSaveError = notice("action", "error");
     let roster: typeof host.sessions.rows | undefined;
     let sessions = indexWorkboardSessions([]);
     const publishPresentation = () => {
@@ -318,6 +345,33 @@ export function createWorkboardPage(
           ? sessionResolution.error
           : undefined;
       const pageError = [metadataError, sessionError].filter(Boolean).join("\n") || undefined;
+      const cardsKnown = state.loaded || state.cards.length > 0;
+      const showsCards = selectedBoard?.kind !== "sessions";
+      const readError = runtime.loadError ?? state.lastRefreshError ?? undefined;
+      const initialError = showsCards && !cardsKnown ? readError : undefined;
+      if (context.presented && showsCards) {
+        const manual = runtime.loadSource === "manual";
+        const mutationError = state.error !== runtime.loadError ? state.error : null;
+        const actionFailure = mutationError ?? (manual && cardsKnown ? readError : undefined);
+        actionError(actionFailure ?? undefined);
+        arrivalsError(
+          [
+            ...new Set([pageError, !manual && cardsKnown ? readError : undefined].filter(Boolean)),
+          ].join("\n") || undefined,
+        );
+        const result = state.bulkResult ?? state.lastDispatchSummary;
+        actionResult(
+          !actionFailure && result
+            ? state.bulkResult
+              ? t("workboard.bulkResult", {
+                  completed: String(state.bulkResult.completed),
+                  total: String(state.bulkResult.total),
+                })
+              : dispatchSummaryMessage(state)
+            : undefined,
+          result ?? undefined,
+        );
+      }
       // Use only the window the host already holds. Session boards bring their own rows.
       const nextRoster =
         connected && selectedBoard?.kind !== "sessions" ? host.sessions.rows : undefined;
@@ -331,7 +385,7 @@ export function createWorkboardPage(
       };
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
         getRecoveryStorage: () => host.recoveryStorage,
-        pageError,
+        initialError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,
         detailBoardAutomation: detailJobId ? automations.get(detailJobId)?.state : undefined,
@@ -378,6 +432,7 @@ export function createWorkboardPage(
             : selectedBoard !== undefined && lastLinkedCard && linkedCardUnavailable
               ? "card"
               : undefined,
+        pageError,
         boards: state.boards,
         boardDraft,
         revision: ++revision,
@@ -543,7 +598,7 @@ export function createWorkboardPage(
                     revision={current().revision}
                     heading={<PageHeading />}
                     scopeControl={<ScopeControl />}
-                    pageError={current().workboardProps.pageError ?? undefined}
+                    pageError={current().pageError}
                     overlayOpen={Boolean(current().boardDraft)}
                     onNewBoard={() => current().workboardProps.onNewBoard?.()}
                     onEditBoard={() => editBoard(current().selectedBoard!, true)}
@@ -562,13 +617,16 @@ export function createWorkboardPage(
                         : undefined
                     }
                     revision={current().revision}
-                    toastOwner={state}
-                    pageError={workboardErrorMessage(state, current().workboardProps.pageError)}
+                    pageError={
+                      current().selectedBoard?.kind === "sessions" ? current().pageError : undefined
+                    }
+                    onSaveError={boardSaveError}
                     client={liveClient()}
                     sessions={scopeSessionChoices()}
                     canWrite={canWrite()}
                     onChange={publishPresentation}
                     onCancel={() => {
+                      boardSaveError();
                       boardDraft = null;
                       publishPresentation();
                     }}
@@ -688,6 +746,10 @@ export function createWorkboardPage(
       },
       dispose() {
         disposed = true;
+        actionError();
+        arrivalsError();
+        actionResult();
+        boardSaveError();
         if (lastLinkedCard && state.detailCardId === lastLinkedCard) {
           state.detailCardId = null;
         }
