@@ -2899,6 +2899,7 @@
     {"path":"apps/macos/Sources/OpenClaw/DebugSettings.swift","kind":"ui-call","surface":"apple","id":"native.apple.60afac6bd599d53c","source":"Clear log"},
     {"path":"apps/macos/Sources/OpenClaw/DebugSettings.swift","kind":"ui-call","surface":"apple","id":"native.apple.380a9edbcbbf2f4f","source":"Copy"},
     {"path":"apps/macos/Sources/OpenClaw/DebugSettings.swift","kind":"ui-call","surface":"apple","id":"native.apple.a9dfaf4cd16d2aed","source":"Copy sample URL"},
+    {"path":"apps/macos/Sources/OpenClaw/DebugSettings.swift","kind":"ui-call","surface":"apple","id":"native.apple.583df5395a7776ca","source":"Dashboard hangs"},
     {"path":"apps/macos/Sources/OpenClaw/DebugSettings.swift","kind":"ui-call","surface":"apple","id":"native.apple.425180d9993eac60","source":"Deep links (openclaw://…) are always enabled; the key controls unattended runs."},
     {"path":"apps/macos/Sources/OpenClaw/DebugSettings.swift","kind":"ui-call","surface":"apple","id":"native.apple.8dd4f137eecea01b","source":"Enable/disable Canvas in General settings."},
     {"path":"apps/macos/Sources/OpenClaw/DebugSettings.swift","kind":"ui-call","surface":"apple","id":"native.apple.37f31d76727f4b0d","source":"Experiments"},

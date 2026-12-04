@@ -129,6 +129,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     private var deferredFinishSourceID: String?
     private(set) var gatewayHealth: DashboardGatewayHealth?
     private var gatewayHealthReadRevision: UInt64 = 0
+    var hangDiagnostics = DashboardHangDiagnostics.shared
     var onGatewayHealthChanged: (() -> Void)?
     private(set) var isShowingFailurePage: Bool {
         get { self.documentHost.isShowingFailurePage }
@@ -1619,6 +1620,20 @@ extension DashboardWindowController {
         } else if self.nativeBrowser.owns(webView) {
             self.nativeBrowser.webContentProcessDidTerminate(webView)
         }
+    }
+
+    /// Private `WKNavigationDelegatePrivate` callback WebKit sends after a UI-to-WebContent
+    /// message goes unanswered for ~3 s. Diagnostics only: the page is neither terminated nor reloaded.
+    @objc(_webViewWebProcessDidBecomeUnresponsive:)
+    func webViewWebProcessDidBecomeUnresponsive(_ webView: WKWebView) {
+        guard webView === self.webView, let pid = DashboardHangDiagnostics.webContentPID(of: webView) else { return }
+        self.hangDiagnostics.webContentBecameUnresponsive(pid: pid, pageURL: webView.url)
+    }
+
+    @objc(_webViewWebProcessDidBecomeResponsive:)
+    func webViewWebProcessDidBecomeResponsive(_ webView: WKWebView) {
+        guard webView === self.webView, let pid = DashboardHangDiagnostics.webContentPID(of: webView) else { return }
+        self.hangDiagnostics.webContentBecameResponsive(pid: pid)
     }
 
     func webView(_ webView: WKWebView, navigationAction _: WKNavigationAction, didBecome download: WKDownload) {
