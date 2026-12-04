@@ -29,6 +29,12 @@ import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./sto
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
 
+// The fixture represents a stable install even when the checkout is a beta release.
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  VERSION: "2026.12.1",
+}));
+
 let home: TempHomeEnv;
 let root: string;
 const capabilities = vi.hoisted(() => [] as boolean[]);
@@ -37,7 +43,7 @@ beforeEach(async () => {
   root = path.join(home.home, "checkout");
   await fs.mkdir(root);
   await runCommandWithTimeout(["git", "init", root], { timeoutMs: 10_000 });
-  // The selected release is this build's version unless a case asks for a downgrade.
+  // The selected release matches the installed version unless a case asks for a downgrade.
   packageTarget.version = VERSION;
 });
 
