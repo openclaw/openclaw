@@ -57,9 +57,11 @@ vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOri
   return { ...actual, streamSessionEntry: vi.fn(actual.streamSessionEntry) };
 });
 
-// mock-isolation: Connect the CLI to the registered handler without a socket or physical lock.
-// Both routes still read, verify, and apply the canonical transcript.
-vi.mock("openclaw/plugin-sdk/cli-state-owner", () => ({ runWithLocalStateOwner: vi.fn() }));
+// Connect the CLI to the registered handler without a socket or physical lock.
+vi.mock("openclaw/plugin-sdk/cli-state-owner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/cli-state-owner")>()),
+  runWithLocalStateOwner: vi.fn(),
+}));
 vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
   runWithLocalStateMutationOwner: (
