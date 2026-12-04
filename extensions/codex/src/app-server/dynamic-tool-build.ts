@@ -36,11 +36,11 @@ import {
   resolveCodexToolConstructionPlan,
 } from "./dynamic-tool-construction-plan.js";
 import {
-  filterCodexDynamicTools,
   isForcedPrivateQaCodexRuntime,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
   normalizeCodexDynamicToolName,
 } from "./dynamic-tool-profile.js";
+import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import {
   resolveCodexNodeExecToolOverrides,
   prepareCodexNativeExecutionPolicyForRun,

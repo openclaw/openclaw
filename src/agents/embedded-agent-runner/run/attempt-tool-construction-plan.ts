@@ -6,6 +6,7 @@ import {
   listCoreToolFactoryDescriptors,
   resolveCoreToolFactoryFamily,
 } from "../../tool-catalog.js";
+import { filterToolEntries } from "../../tool-operation-policy.js";
 import { createRuntimeToolMatcher } from "../../tool-policy-match.js";
 import {
   attachToolAllowlistIntersection,
@@ -52,31 +53,46 @@ export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
     toolAliases?: (tool: T) => readonly string[];
   },
 ): T[] {
+  return applyEmbeddedToolEntryCap(
+    tools,
+    toolsAllow,
+    (tool) => tool,
+    (_entry, tool) => tool,
+    options,
+  );
+}
+
+/** Keep the narrowed executable paired with its catalog identity (names can collide). */
+export function applyEmbeddedToolEntryCap<E, T extends { name: string }>(
+  entries: E[],
+  toolsAllow: string[] | undefined,
+  toolOf: (entry: E) => T,
+  withTool: (entry: E, tool: T) => E,
+  options?: {
+    toolMeta?: (tool: T) => { pluginId: string } | undefined;
+    toolAliases?: (tool: T) => readonly string[];
+  },
+): E[] {
   if (!toolsAllow) {
-    return tools;
+    return entries;
   }
   const restrictions = readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow];
-  return restrictions.reduce<T[]>((currentTools, restriction) => {
-    if (restriction.length === 0) {
+  return restrictions.reduce<E[]>((current, restriction) => {
+    if (!restriction.length || !current.length) {
       return [];
     }
     if (hasWildcardToolAllowlist(restriction)) {
-      return currentTools;
-    }
-    if (currentTools.length === 0) {
-      return [];
+      return current;
     }
     const pluginGroups = options?.toolMeta
-      ? buildPluginToolGroups({ tools: currentTools, toolMeta: options.toolMeta })
+      ? buildPluginToolGroups({ tools: current.map(toolOf), toolMeta: options.toolMeta })
       : undefined;
     const policy = pluginGroups
       ? expandPolicyWithPluginGroups({ allow: restriction }, pluginGroups)
       : { allow: expandShippedCoreToolPolicyNames(restriction) };
     const matches = createRuntimeToolMatcher(policy?.allow);
-    return currentTools.filter(
-      (tool) => matches(tool.name) || options?.toolAliases?.(tool).some(matches),
-    );
-  }, tools);
+    return filterToolEntries(current, toolOf, withTool, matches, options?.toolAliases);
+  }, entries);
 }
 
 /**

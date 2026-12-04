@@ -762,7 +762,7 @@ describe("worker turn execution", () => {
           ownerEpoch: request.plan.admission.ownerEpoch,
           turnClaim: request.turnClaim,
         });
-        expect(runtime?.getAdditionalInheritedToolNames()).toEqual([]);
+        expect(runtime?.getInheritedToolNames(() => false)).toEqual([]);
         throw new WorkerRunnerCapacityError();
       });
       const tunnel = unusedTunnel({

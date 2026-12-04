@@ -182,13 +182,13 @@ export async function createCopilotToolBridge(
     throw new Error("Copilot tool construction requires a current host capability");
   }
   const sourceTools = await createToolSurfaceAsync(toolOptions, bindingOptions);
-  const boundSourceTools = new Set(sourceTools);
 
   const allowedSourceTools = applyEmbeddedAttemptToolsAllow(
     sourceTools,
     toolSurfaceRuntime.runtimeToolAllowlist,
     { toolMeta: getPluginToolMeta },
   );
+  const boundSourceTools = new Set(allowedSourceTools);
   const compactedTools = toolSurfaceRuntime.compactTools(allowedSourceTools, {
     localModelLeanApplied: true,
   });
@@ -204,6 +204,7 @@ export async function createCopilotToolBridge(
   for (let index = 0; index < newlyConstructedTools.length; index += 1) {
     newlyBoundTools.set(newlyConstructedTools[index]!, boundNewlyConstructedTools[index]!);
   }
+  const needsBinding = new Set(newlyConstructedTools.map((tool) => tool.name));
   const exposedTools = compactedTools.tools.map((tool) => newlyBoundTools.get(tool) ?? tool);
 
   // Run duplicate detection after filtering so a duplicate in a
@@ -239,9 +240,7 @@ export async function createCopilotToolBridge(
     }
     return run;
   };
-  const sdkTools = exposedTools.map((sourceTool) =>
-    convertOpenClawToolToSdkTool(sourceTool, input, scheduleToolExecution),
-  );
+
   return {
     cleanup: toolSurfaceRuntime.cleanup,
     settle: async () => {
@@ -261,9 +260,17 @@ export async function createCopilotToolBridge(
             forceMessageTool: shouldForceCopilotMessageTool(attemptParams),
           }).runtimeToolAllowlist,
         });
-        const directToolNames = new Set(result.tools.map((tool) => tool.name));
         return {
-          tools: sdkTools.filter((tool) => directToolNames.has(tool.name)),
+          tools: result.tools.map((tool) =>
+            convertOpenClawToolToSdkTool(
+              newlyBoundTools.get(tool) ??
+                (needsBinding.has(tool.name)
+                  ? hostCapabilities.bindToolSurface([tool], bindingOptions)[0]!
+                  : tool),
+              input,
+              scheduleToolExecution,
+            ),
+          ),
           callableToolNames: result.callableToolNames,
           toolSchemaDirectoryPrompt: result.toolSchemaDirectoryPrompt,
         };

@@ -137,6 +137,10 @@ handler receives a discriminated invocation context: `source` is
 surface. Tool policy, authenticated command handling, and Gateway scope checks
 remain owned by their existing execution paths.
 
+To present several existing operations as one tool, set `toolRoutes[operation]` in the backend definition. Each route maps the presented input to the target's input, or returns `undefined` when it does not match. Routes are tried in order **among the admitted operations**. Use `direct.input` for the original operation's narrower input when its tool schema includes selectors. Every selected target still validates its canonical input. Keep targets in the same plugin and of the same kind (queries or actions). Tools with an `action` field use the existing Gateway action policy rather than grouping.
+
+Declare the additional operation IDs in `toolMetadata.<tool>.policyOperations`. For example, `["revision"]` on `knowledge_history` keeps `knowledge_revision` as an independent policy name. An exact allow of `knowledge_history` does not grant revision reads, and a revision-only allow can use the same tool presentation without gaining the list operation. Plugin groups still cover their admitted operations. No saved policy or job needs rewriting.
+
 Operation count is not tool count: a custom UI can use many typed session
 actions without exposing them to the agent. Contracts have no operation-count,
 tool-count, or declared event-type cap. Operation and event IDs, schemas, bounded

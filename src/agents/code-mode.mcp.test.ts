@@ -38,7 +38,7 @@ import {
   resultDetails,
 } from "./code-mode.test-support.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
-import { filterToolsByPolicy } from "./tool-policy-match.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { AnyAgentTool } from "./tools/common.js";

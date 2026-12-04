@@ -175,7 +175,7 @@ export function copyAgentToolMetadata<T extends AnyAgentTool>(
 
 export function wrapAgentToolExecutionContext<T extends AnyAgentTool>(
   tool: T,
-  execute: T["execute"],
+  execute: AnyAgentTool["execute"],
   run: <R>(operation: () => Promise<R>) => Promise<R>,
   rewrap: ToolExecutionWrapper,
 ): T {

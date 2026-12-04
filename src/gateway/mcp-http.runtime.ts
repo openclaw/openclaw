@@ -19,6 +19,8 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
+import { toolPolicyNames } from "../agents/tool-operation-identity.js";
+import { filterToolOperations } from "../agents/tool-operation-policy.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
@@ -376,7 +378,10 @@ async function constructMcpLoopbackTools(
       ? applyGrantToolsAllow(permissionTools, toolsAllow)
       : applyPolicyToolsAllow(permissionTools, toolsAllow);
   const toolSchema = buildMcpToolSchema(tools);
-  scoped.captureFinalCronCreatorTools?.(new Set(toolSchema.map((tool) => tool.name)));
+  const schemaNames = new Set(toolSchema.map((tool) => tool.name));
+  scoped.captureFinalCronCreatorTools?.(
+    new Set(tools.filter((tool) => schemaNames.has(tool.name)).flatMap(toolPolicyNames)),
+  );
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   return {
     agentId: scoped.agentId,
@@ -436,10 +441,7 @@ function applyGrantToolsAllow(
     return tools;
   }
   const allowed = new Set(toolsAllow.map((name) => normalizeToolPolicyName(name)).filter(Boolean));
-  return tools.filter((tool) => {
-    const name = readMcpLoopbackToolName(tool);
-    return name !== undefined && allowed.has(normalizeToolPolicyName(name));
-  });
+  return filterToolOperations(tools, (name) => allowed.has(normalizeToolPolicyName(name)));
 }
 
 function applyPolicyToolsAllow(
@@ -451,13 +453,11 @@ function applyPolicyToolsAllow(
   }
   // Grant lists remain exact; only this pre-mint path may expand groups,
   // globs, plugin ids, and write-to-apply_patch policy semantics.
-  const candidates = tools.flatMap((tool) => {
-    const name = readMcpLoopbackToolName(tool);
-    return name ? [{ name, tool }] : [];
-  });
-  return applyEmbeddedAttemptToolsAllow(candidates, toolsAllow, {
-    toolMeta: (candidate) => getPluginToolMeta(candidate.tool),
-  }).map((candidate) => candidate.tool);
+  return applyEmbeddedAttemptToolsAllow(
+    tools.filter((tool) => readMcpLoopbackToolName(tool)),
+    toolsAllow,
+    { toolMeta: getPluginToolMeta },
+  );
 }
 
 function buildMcpLoopbackToolCacheKey(params: McpLoopbackScopeParams): string {

@@ -484,7 +484,9 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
     last: null,
     message: expect.stringMatching(/no match|absence|no eligible/i),
   });
-  await expect(dates({ mode: "last_seen", limit: 2 })).rejects.toThrow(/fields for this mode/);
+  await expect(dates({ mode: "last_seen", limit: 2 })).rejects.toThrow(
+    /limit|additional properties/,
+  );
   expect(await dates({ mode: "last_seen" })).toEqual({
     entity: s.project.id,
     last: timeline.items[0],
@@ -680,7 +682,7 @@ it("undoing an identity merge restores separate pages and preserves later edits"
   await expect(s.write("knowledge_merge", { ...stale, undo: true })).rejects.toThrow(/changed/);
   const undo = { ...(await pair()), undo: true, requestId: randomUUID() };
   await expect(s.tool("knowledge_merge", { ...undo, title: "Changed" })).rejects.toThrow(
-    /not a new title/,
+    /title|additional properties/,
   );
   const receipt = await s.tool("knowledge_merge", undo);
   expect(await s.tool("knowledge_merge", undo)).toEqual(receipt);

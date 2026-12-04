@@ -29,8 +29,8 @@ import { createScheduledMessageInvocationAdmission } from "../agents/scheduled-m
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
 import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm-collector-capability.js";
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
+import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
-import { filterToolsByPolicy } from "../agents/tool-policy-match.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
@@ -695,7 +695,10 @@ export async function resolveGatewayScopedTools(
     applyGatewayToolPolicy(
       applySwarmCollectorToolContract(
         applyDelegationCapability(
-          filtered.filter((tool) => !gatewayDenySet.has(normalizeToolPolicyName(tool.name))),
+          filterToolOperations(
+            filtered,
+            (name) => !gatewayDenySet.has(normalizeToolPolicyName(name)),
+          ),
           params.delegationCapability,
         ),
         {
@@ -752,7 +755,7 @@ export async function resolveGatewayScopedTools(
           captureFinalEffectiveCronCreatorToolAllowlist(
             cronCreatorToolAllowlist,
             cronCreatorToolAllowlistCaptureRef,
-            inheritableTools.filter((tool) => callableToolNames.has(tool.name.trim())),
+            filterToolOperations(inheritableTools, (name) => callableToolNames.has(name.trim())),
             (tool) => getPluginToolMeta(tool),
             {
               ...nativeCapture,

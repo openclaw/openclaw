@@ -1,8 +1,7 @@
 import type { FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import type { Static } from "typebox";
-import { Check } from "typebox/value";
 import type { ChronicleOutput, LastSeenOutput } from "./chronicle-contract.js";
-import { contract, type FullOutputContract } from "./contract.js";
+import type { contract, FullOutputContract } from "./contract.js";
 import type { EvidenceReadOutput } from "./evidence-read-contract.js";
 import type { ReconcileEvidenceOutput } from "./evidence-reconciliation-contract.js";
 import { hashPrefix } from "./hash-fence.js";
@@ -554,11 +553,6 @@ export function leanToolResults(
 ): FeatureHandlers<typeof contract> {
   const receipt = <I>(handler: Handler<I, Receipt>) =>
     project(handler, (o: Receipt) => leanReceipt(o));
-  const ops = contract.operations;
-  const timeline = project(h.timeline, leanChronicle);
-  const day = project(h.chronicle_day, leanChronicle);
-  const lastSeen = project(h.chronicle_last_seen, leanLastSeen);
-  const status = project(h.status, leanStatus);
   return {
     ...h,
     record: async (input, context) =>
@@ -579,33 +573,12 @@ export function leanToolResults(
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
     grep: agentLimit(project(h.grep, leanSearch)),
     lookup: agentLimit(project(h.lookup, leanLookup)),
-    timeline: ({ mode, ...input }, context) => {
-      if (mode === "day" && Check(ops.chronicle_day.input, input)) {
-        return day(input, context);
-      }
-      if (mode === "last_seen" && Check(ops.chronicle_last_seen.input, input)) {
-        return lastSeen(input, context);
-      }
-      if (mode === undefined && Check(ops.timeline.direct.input, input)) {
-        return timeline(input, context);
-      }
-      throw new Error(
-        "Invalid timeline fields for this mode. Use date for day, entity for last_seen, or since/until for a range.",
-      );
-    },
-    history: (input, context) => {
-      if (Check(ops.revision.input, input)) {
-        return h.revision(input, context);
-      }
-      if (Check(ops.history.direct.input, input)) {
-        return h.history(input, context);
-      }
-      throw new Error(
-        "For a historical revision supply sequence, optional offset and maxChars; otherwise use id, offset and limit.",
-      );
-    },
+    timeline: project(h.timeline, leanChronicle),
+    chronicle_day: project(h.chronicle_day, leanChronicle),
+    chronicle_last_seen: project(h.chronicle_last_seen, leanLastSeen),
+    chronicle_since: project(h.chronicle_since, leanChronicle),
     ontology: project(h.ontology, leanOntology),
-    status: ({ view }, context) => (view === "diagnostics" ? h.diagnostics : status)({}, context),
+    status: project(h.status, leanStatus),
     verify: project(h.verify, leanVerify),
     evidence_read: project(h.evidence_read, leanEvidenceRead),
     source_check: project(h.source_check, leanSourceCheck),
@@ -621,19 +594,8 @@ export function leanToolResults(
     correct: receipt(h.correct),
     withdraw: receipt(h.withdraw),
     supersede: receipt(h.supersede),
-    merge: receipt(({ undo, ...input }, context) => {
-      if (!undo) {
-        return h.merge(input, context);
-      }
-      const { absorbed: merged, ...rest } = input;
-      const inverse = { ...rest, merged };
-      if (!Check(ops.unmerge.input, inverse)) {
-        throw new Error(
-          "Undo takes the two current page fences and a reason, not a new title, body or evidence.",
-        );
-      }
-      return h.unmerge(inverse, context);
-    }),
+    merge: receipt(h.merge),
+    unmerge: receipt(h.unmerge),
     recall: receipt(h.recall),
     resume: receipt(h.resume),
   };

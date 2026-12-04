@@ -13,11 +13,15 @@ import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  applyEmbeddedToolEntryCap,
+} from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
 import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
 import { projectAgentToolDefinition } from "../../agents/prepared-tool-definition.js";
 import { readToolExecutionRefusal } from "../../agents/tool-effect-receipt.js";
+import { toolPolicyNames } from "../../agents/tool-operation-identity.js";
 import { buildRunGrantedToolDirectory } from "../../agents/tool-search.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -77,25 +81,30 @@ export function createWorkerGatewayToolRuntime(params: {
       if (toolsAllow === undefined) {
         return Array.from(handles.values(), (tool) => tool.name);
       }
-      const allowed = new Set(
-        applyEmbeddedAttemptToolsAllow([...handles.values()], toolsAllow).map((tool) => tool.name),
+      const admitted = applyEmbeddedToolEntryCap(
+        [...handles],
+        toolsAllow,
+        ([, tool]) => tool,
+        ([id], tool): [string, AnyAgentTool] => [id, tool],
+        { toolMeta: getPluginToolMeta },
       );
       additionalInheritedToolNames = applyEmbeddedAttemptToolsAllow(
         additionalInheritedToolNames.map((name) => ({ name })),
         toolsAllow,
       ).map((tool) => tool.name);
-      for (const [id, tool] of handles) {
-        if (!allowed.has(tool.name)) {
-          handles.delete(id);
-        }
-      }
-      preparedSurface.tools = preparedSurface.tools.filter((tool) => handles.has(tool.id));
+      issuedTools = new Map(admitted);
+      preparedSurface.tools = preparedSurface.tools.filter((tool) => issuedTools!.has(tool.id));
       modelTools = undefined;
-      return [...allowed];
+      return admitted.map(([, tool]) => tool.name);
     },
-    getAdditionalInheritedToolNames() {
+    getInheritedToolNames(authorized) {
       assertCurrent();
-      return additionalInheritedToolNames;
+      return [
+        ...Array.from(issuedTools?.values() ?? [])
+          .filter((tool) => authorized(tool.name) && isAgentToolExecutionAvailable(tool))
+          .flatMap(toolPolicyNames),
+        ...additionalInheritedToolNames,
+      ];
     },
     isToolCallable(name) {
       assertCurrent();
