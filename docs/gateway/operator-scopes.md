@@ -986,11 +986,15 @@ overwrites emit a `session-sqlite` warning. Inspect them with
 whose creator does not require sandboxing retain their existing behavior.
 
 Session-run admission rejects a target lacking the required sandbox stamp, even
-when the requester is explicitly invited. For a required session's exec and file
-tools, an unavailable sandbox backend or failed provisioning is an error, not a
-fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
-configured host targets do not bypass that exec-tool policy. This is not a
-restriction on every execution path available to the role.
+when the requester is explicitly invited. A `wake` without `sessionKey` is
+admitted as a run in the agent's main session. For a required session's exec and
+file tools, an unavailable sandbox backend or failed provisioning is an error,
+not a fallback to the Gateway or a node. `/elevated`, `exec` host overrides, and
+configured host targets do not bypass that exec-tool policy. Direct messages and
+side questions keep the session's requirement when their sandbox mode is
+classified under a per-sender key, the chat bash command (`!`, `/bash`) is
+refused, and automation scripts of a child of a required session do not run.
+This is not a restriction on every execution path available to the role.
 
 By default, the agent's managed GitHub identity is not injected into sandboxed
 execution: `GH_CONFIG_DIR` is absent, and `GH_TOKEN` and `GITHUB_TOKEN` are blanked.

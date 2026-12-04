@@ -338,6 +338,10 @@ export function resolveSessionMutationTargets(params: {
   if (directTargets.length) {
     return directTargets;
   }
+  if (params.method === "wake") {
+    // A keyless wake runs in the agent's main session; admit that session like a named one.
+    return [{ sessionKey: "main", ...(requestedAgentId ? { agentId: requestedAgentId } : {}) }];
+  }
   if (
     params.method === "board.event" ||
     params.method === "board.action" ||
