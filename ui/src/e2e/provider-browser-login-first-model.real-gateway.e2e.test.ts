@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.ts";
-import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.ts";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -47,7 +47,9 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("sets the agent primary, offers the signed-in model, and the starter chat answers", async () => {
+  it("sets the agent primary, offers the signed-in model, and the starter chat answers", async ({
+    signal,
+  }) => {
     const loginLabel = "Fixture browser sign-in";
     const modelName = "Signed-in fixture model";
     const primary = async () => {
@@ -109,7 +111,7 @@ suite.define(() => {
 
         // The picker may return pending; first-model setup must wait for the same listing.
         try {
-          await withTestTimeout(listingRequested.promise, 15_000, "Sign-in did not request models");
+          await withinTest(listingRequested.promise, signal);
           const pendingListing = await fixture.instance.cli([
             "gateway",
             "call",
