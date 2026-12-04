@@ -551,7 +551,8 @@ You can wait on more than just time/text:
 
 - Wait for URL:
   - `openclaw browser wait --url "**/dash"`
-  - Globs use Playwright's syntax on every profile driver and for `responsebody`: `*` matches within one path segment, `**` matches across `/`, `/**/` also matches zero segments, `{a,b}` matches either alternative, and `\` escapes the next character. A glob must match the whole URL, including any query string. A full URL in a glob or plain pattern is normalized first (scheme and host case, default port, a missing `/` path). A plain pattern without a scheme, such as `/dash`, matches any URL that contains it. A plain full URL such as `https://example.com/dash` matches only that URL on managed and raw CDP profiles; on existing-session profiles and for `responsebody` it also matches longer URLs that contain it.
+  - `*` matches within one path segment, `**` matches across `/`, and `/**/` also matches zero segments. A glob must match the whole URL, including any query string, and a full URL in a glob is normalized first (scheme and host case, default port, a missing `/` path). A pattern without `*` and without a scheme, such as `/dash`, matches any URL that contains it.
+  - Managed and raw CDP profiles follow Playwright's URL glob rules: `{a,b}` matches either alternative, `\` escapes the next character, and a full URL without `*`, such as `https://example.com/dash`, matches only that URL. On existing-session profiles and for `responsebody`, braces and `\` are plain characters, any pattern without `*` (a full URL included) matches as a substring, and `*` alone matches any URL.
 - Wait for load state:
   - `openclaw browser wait --load networkidle`
   - Supported on managed `openclaw` and raw/remote CDP profiles. Profiles using the `existing-session` driver (including the default `user` profile) reject `networkidle`. Use `--url`, `--text`, a selector, or `--fn` waits there.

@@ -25,15 +25,17 @@ function pushLiteral(tokens: GlobToken[], text: string): void {
   }
 }
 
-// Mirrors Playwright's globToRegexPattern. Malformed `{}` groups, which
-// Playwright refuses, return undefined so the caller can read braces literally.
-function tokenizeGlob(glob: string, braces: boolean): GlobToken[] | undefined {
+// Mirrors Playwright's globToRegexPattern. `{a,b}` groups and `\` escapes are
+// Playwright syntax only; other callers have always read them literally.
+// Malformed groups, which Playwright refuses, return undefined so the caller
+// can read braces literally.
+function tokenizeGlob(glob: string, playwright: boolean): GlobToken[] | undefined {
   const tokens: GlobToken[] = [];
   let group: GlobToken[][] | undefined;
   let current = tokens;
   for (let i = 0; i < glob.length; i += 1) {
     const char = glob.charAt(i);
-    if (char === "\\" && i + 1 < glob.length) {
+    if (playwright && char === "\\" && i + 1 < glob.length) {
       i += 1;
       pushLiteral(current, glob.charAt(i));
       continue;
@@ -60,7 +62,7 @@ function tokenizeGlob(glob: string, braces: boolean): GlobToken[] | undefined {
       }
       continue;
     }
-    if (braces && char === "{") {
+    if (playwright && char === "{") {
       if (group) {
         return undefined;
       }
@@ -68,7 +70,7 @@ function tokenizeGlob(glob: string, braces: boolean): GlobToken[] | undefined {
       group = [current];
       continue;
     }
-    if (braces && char === "}") {
+    if (playwright && char === "}") {
       if (!group) {
         return undefined;
       }
@@ -191,25 +193,27 @@ function stepTokens(tokens: readonly GlobToken[], url: string, reach: Uint8Array
   return current;
 }
 
-// `exactFullUrl` keeps Playwright's rule for managed waits: a full URL without
-// glob syntax matches only that URL, never a longer URL that contains it, so a
+// `playwright` keeps the rules of Playwright's string patterns for managed
+// waits: `{a,b}` groups and `\` escapes, a lone `*` that stays within one
+// segment, and a full URL without glob syntax that matches only that URL, so a
 // wait for `https://host/` does not return at once on `https://host/login`.
-// Existing-session waits and responsebody match any plain string as a
-// substring, as they always have.
+// Existing-session waits and responsebody keep their own rules: a pattern
+// without `*` matches as a substring, and `*` alone matches any URL.
 export function matchBrowserUrlPattern(
   pattern: string,
   url: string,
-  options: { exactFullUrl?: boolean } = {},
+  options: { playwright?: boolean } = {},
 ): boolean {
+  const playwright = options.playwright === true;
   const trimmedPattern = pattern.trim();
   if (!trimmedPattern) {
     return false;
   }
-  if (trimmedPattern === url || trimmedPattern === "*") {
+  if (trimmedPattern === url || (!playwright && trimmedPattern === "*")) {
     return true;
   }
   const glob = normalizeGlobBase(trimmedPattern);
-  const tokens = tokenizeGlob(glob, true) ?? tokenizeGlob(glob, false) ?? [];
+  const tokens = tokenizeGlob(glob, playwright) ?? tokenizeGlob(glob, false) ?? [];
   const first = tokens[0];
   if (tokens.length <= 1 && (first === undefined || first.kind === "literal")) {
     if (first?.text === url) {
@@ -217,7 +221,7 @@ export function matchBrowserUrlPattern(
     }
     // A fragment such as `/dash` or `example.com` matches as a substring.
     return (
-      !(options.exactFullUrl && /^[a-z][a-z\d+.-]*:\/\//i.test(trimmedPattern)) &&
+      !(playwright && /^[a-z][a-z\d+.-]*:\/\//i.test(trimmedPattern)) &&
       url.includes(trimmedPattern)
     );
   }

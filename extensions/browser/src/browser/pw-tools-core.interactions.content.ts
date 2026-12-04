@@ -156,7 +156,7 @@ export async function waitForViaPlaywright(
       // on this event loop against a URL the page chooses.
       await waitFor(
         page.waitForURL(
-          (url) => matchBrowserUrlPattern(urlPattern, url.href, { exactFullUrl: true }),
+          (url) => matchBrowserUrlPattern(urlPattern, url.href, { playwright: true }),
           { timeout },
         ),
       );
