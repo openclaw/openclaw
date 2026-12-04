@@ -161,6 +161,7 @@ describe("monitorDiscordProvider", () => {
 
   function runProvider(overrides: Partial<Parameters<typeof monitorDiscordProvider>[0]> = {}) {
     return monitorDiscordProvider({
+      channelRuntime: createPluginRuntimeMock().channel,
       scheduler: createTestPluginServiceScheduler(),
       config: baseConfig(),
       runtime: baseRuntime(),

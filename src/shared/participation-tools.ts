@@ -9,6 +9,7 @@ export const DEFAULT_PARTICIPATION_TOOLS: readonly string[] = Object.freeze([
   "process",
   "sessions_spawn",
   "sessions_yield",
+  "session_project",
   "github_publish",
   "skills_search",
   "skills_read",

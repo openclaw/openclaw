@@ -7,6 +7,7 @@ import {
   CatalogDiscoverySection,
   CatalogDiscoverySearch,
 } from "../../components/solid/catalog-discovery.tsx";
+import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentinel.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registryCategoryIcon } from "../../components/solid/registry-category-icon.tsx";
@@ -398,7 +399,7 @@ export function SkillDiscovery(props: SkillsProps) {
                   type="button"
                   class="btn btn--sm"
                   onClick={() => {
-                    if (props.hasNextPage) {
+                    if (props.nextPage) {
                       props.onLoadMore();
                     } else {
                       props.onClawHubQueryChange(query());
@@ -538,25 +539,34 @@ export function SkillDiscovery(props: SkillsProps) {
               </CatalogDiscoverySection>
             </Show>
           </Show>
-          <Show when={scope() === "all" && props.hasNextPage && sections()}>
-            <div class="plugin-catalog-load-more">
-              <button
-                type="button"
-                class="btn btn--sm oc-action oc-action-secondary"
-                disabled={pending()}
-                onClick={() => props.onLoadMore()}
+          <Errored fallback={() => null}>
+            <Loading on={props.nextPage} fallback={null}>
+              <Show
+                when={
+                  connected() &&
+                  scope() === "all" &&
+                  sections() &&
+                  props.readClawHubSearch() &&
+                  props.nextPage
+                }
+                keyed
               >
-                {t(pending() ? "skillsPage.loadingMore" : "skillsPage.loadMore")}
-              </button>
-            </div>
-          </Show>
+                {(page) => (
+                  <CatalogPageSentinel
+                    initialCount={page.initial ? sections()?.ungrouped.length : undefined}
+                    onLoadMore={() => props.onLoadMore()}
+                  />
+                )}
+              </Show>
+            </Loading>
+          </Errored>
         </div>
       </Show>
       <Errored fallback={() => null}>
         <Loading on={[query(), category(), connected(), epoch()]} fallback={null}>
           {props.readClawHubSearch() &&
             (category() || inventoryReady()) &&
-            !props.hasNextPage &&
+            !props.nextPage &&
             installedSection().length + remoteRows().length === 0 &&
             !shelf() &&
             props.state.connected && (

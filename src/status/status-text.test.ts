@@ -6,7 +6,10 @@ import {
 } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { prepareProviderPrompt } from "../agents/embedded-agent-runner/provider-prompt-serialization.js";
 import * as profileSelection from "../agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
+import {
+  prepareProfileOwnedThinkingRow,
+  prepareThinkingProfileFixture,
+} from "../agents/model-profile-thinking.test-support.js";
 import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
@@ -59,6 +62,19 @@ import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.
 import { buildStatusText, buildStatusReplyParts } from "./status-text.js";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), usage: vi.fn() }));
+vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/catalog-default",
+      pluginId: "fixture",
+      providerCatalogEntry: "catalog.ts",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "medium",
+    },
+  ],
+}));
 vi.mock(import("../infra/session-cost-usage.js"), async (original) => ({
   ...(await original()),
   loadSessionCostSummariesFromCache: mocks.cost,
@@ -166,6 +182,44 @@ describe("prepared status", () => {
     vi.restoreAllMocks();
     clearRuntimeConfigSnapshot();
     await state.cleanup();
+  });
+
+  it.each([
+    { marked: true, expected: "medium (requested high; clamped)" },
+    { marked: false, expected: "medium" },
+    { marked: true, explicit: true, expected: "low" },
+    { marked: true, configured: true, expected: "low" },
+    { marked: true, session: true, expected: "low" },
+  ])("renders the selected row's profile default and explicit precedence: %j", async (fixture) => {
+    const original = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+    const row = fixture.marked ? original : structuredClone(original);
+    const preparedModelProfile = prepareThinkingProfileFixture({
+      provider: row.provider,
+      modelId: row.id,
+      wireModelId: row.id,
+      level: "high",
+    });
+    vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockReturnValue(true);
+    const prepare = vi
+      .spyOn(profileSelection, "prepareCandidateModelProfile")
+      .mockReturnValue(preparedModelProfile);
+    const result = await prepared({
+      provider: row.provider,
+      model: row.id,
+      thinkingCatalog: [row],
+      thinkingExplicit: fixture.explicit ?? false,
+      resolvedThinkLevel:
+        fixture.explicit || fixture.configured || fixture.session ? "low" : "medium",
+      cfg: fixture.configured ? { agents: { defaults: { thinkingDefault: "low" } } } : {},
+      ...(fixture.session ? { sessionEntry: entry({ thinkingLevel: "low" }) } : {}),
+    });
+    expect(result.text).toContain(`think ${fixture.expected}`);
+    if (!fixture.marked) {
+      expect(result.text).not.toContain("requested high");
+    }
+    expect(prepare).toHaveBeenCalledTimes(
+      fixture.explicit || fixture.configured || fixture.session ? 0 : 1,
+    );
   });
 
   it.each([

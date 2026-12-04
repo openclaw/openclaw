@@ -64,7 +64,7 @@ import type {
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
 import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
 import {
-  formatCatalogInputError,
+  createCatalogInputError,
   formatCatalogOutputError,
   formatUnknownToolIdError,
   type ToolLookupErrorOptions,
@@ -171,10 +171,7 @@ async function assertCatalogInputMatchesSchema(
 ): Promise<void> {
   const validation = await validateCatalogSchemaValue(entry, "inputSchema", value);
   if (validation && !validation.ok) {
-    throw markToolContractFailure(
-      new ToolInputError(formatCatalogInputError(entry, validation.errors, value, recoverySurface)),
-      "input_contract",
-    );
+    throw createCatalogInputError(entry, validation.errors, value, recoverySurface);
   }
 }
 
