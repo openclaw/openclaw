@@ -3,6 +3,7 @@ import path from "node:path";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
+import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
@@ -13,8 +14,8 @@ export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
 // A reported healthy host needed 496 seconds for agent preparation before ready.
 const POST_UPGRADE_BUDGET_MS = 10 * 60 * 1000;
 
-// Frozen source: no release dependency can prevent recovery. The sole exception is the
-// best-effort Windows console binding, imported from the selected release with a timeout.
+// Frozen source: the config resolver is embedded so a failed release cannot block recovery.
+// Only the best-effort Windows console binding imports from the selected release.
 const LAUNCHER_SOURCE = String.raw`#!/usr/bin/env node
 // OpenClaw launcher format: ${LAUNCHER_FORMAT}
 import fs from "node:fs";
@@ -109,9 +110,7 @@ function rollback(trial, reason) {
   console.error("openclaw: " + trial.outcome.reason + "; switched back to " + trial.previous);
   return trial;
 }
-function startRule() {
-  finishSwitch();
-  let trial = readTrial();
+function startRule(trial) {
   if (trial?.phase === "pending") {
     switchLink(trial.target);
     trial.phase = "trial";
@@ -164,8 +163,19 @@ if (!gatewayRun) {
   }
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
 
+  let resolveConfig;
+  function readOwnTrial() {
+    const trial = readTrial();
+    if (!trial?.config) return trial;
+    return trial.config === resolveConfig() ? trial : null;
+  }
+
   async function start() {
-    const trial = startRule();
+    finishSwitch();
+    if (!resolveConfig) {
+      ({ run: resolveConfig } = await import(${JSON.stringify(LAUNCHER_CONFIG_URL)}));
+    }
+    const trial = startRule(readOwnTrial());
     if (trial?.phase === "trial" && stderrTarget !== trial.target) {
       stderrTarget = trial.target;
       stderrTail = Buffer.alloc(0);
@@ -188,6 +198,14 @@ if (!gatewayRun) {
       }
     }
     if (stopping) return;
+    // A child that did not start this trial cannot settle it via later IPC or exit.
+    function readChildTrial() {
+      const current = readOwnTrial();
+      if (current?.phase === "trial" && (trial?.phase !== "trial" || current.runId !== trial.runId)) {
+        return null;
+      }
+      return current;
+    }
     const startedAt = Date.now();
     let deadline = trial?.phase === "trial" ? trial.createdAt + budget : 0;
     let budgetReason = "new build did not become ready in " + budget / 60000 + " min";
@@ -201,6 +219,7 @@ if (!gatewayRun) {
     });
     child.stderr.on("data", (chunk) => {
       process.stderr.write(chunk);
+      if (trial?.phase !== "trial") return;
       stderrTail = chunk.length >= 8192
         ? Buffer.from(chunk.subarray(-8192))
         : Buffer.concat([stderrTail.subarray(Math.max(0, stderrTail.length + chunk.length - 8192)), chunk]);
@@ -212,7 +231,7 @@ if (!gatewayRun) {
         return;
       }
       if (message?.type !== "openclaw.ready" && message?.type !== "openclaw.trial") return;
-      const current = readTrial();
+      const current = readChildTrial();
       if (current?.phase === "trial" && Date.now() >= deadline) {
         expireBudget();
         return;
@@ -242,7 +261,7 @@ if (!gatewayRun) {
       child = undefined;
       const exitCode = code ?? (signal ? 1 : 0);
       if (stopping) process.exit(exitCode);
-      const current = readTrial();
+      const current = readChildTrial();
       if (current?.phase !== "trial" && code !== null && code > 0 && code === usageExitCode) process.exit(code);
       if (exitCode === 78 && current?.phase === "trial") rollback(current, "new build refused the configuration (exit 78)");
       if (budgetExpired && current?.phase === "trial") rollback(current, budgetReason);
