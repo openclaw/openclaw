@@ -1193,6 +1193,38 @@ describe("ollama plugin", () => {
 
 describe("Ollama runtime context discovery", () => {
   it.each([
+    { name: "listed model", listed: true, window: 16_384, expected: 16_384 },
+    { name: "show-only model", listed: false, window: 16_384, expected: 16_384 },
+    {
+      name: "show-only model with a larger window",
+      listed: false,
+      window: 65_536,
+      expected: 32_768,
+    },
+  ])("bounds discovered context by the configured window: $name", async (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    const model = createModel("qwen-tool", "Qwen Tool", { contextWindow: 131_072 });
+    mockDiscovery(testCase.listed ? [{ ...model, contextTokens: 32_768 }] : []);
+    if (!testCase.listed) {
+      mockShow(["completion"], 131_072);
+    }
+    const context = dynamicContext(
+      model.id,
+      ollamaConfig({
+        api: "ollama",
+        baseUrl: localBaseUrl,
+        apiKey: "ollama-local",
+        models: [{ ...model, contextWindow: testCase.window, params: { keep_alive: "15m" } }],
+      }),
+    );
+    expect(provider.preferRuntimeResolvedModel?.(context)).toBe(true);
+    await expect(provider.prepareDynamicModel?.(context)).resolves.toMatchObject({
+      contextWindow: 131_072,
+      contextTokens: testCase.expected,
+    });
+  });
+
+  it.each([
     { name: "only keep_alive", model: {}, expected: true },
     { name: "explicit contextTokens", model: { contextTokens: 8_192 }, expected: false },
     { name: "explicit num_ctx", model: { params: { num_ctx: 6_144 } }, expected: false },

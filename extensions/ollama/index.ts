@@ -912,17 +912,11 @@ export default definePluginEntry({
         const discoveredModel = dynamicProvider.models?.find((model) => model.id === ctx.modelId);
         const configuredModel = providerConfig?.models?.find((model) => model.id === ctx.modelId);
         const configuredWindow = configuredModel?.contextWindow;
-        const preparedModel = discoveredModel
+        const resolvedModel = discoveredModel
           ? toDynamicOllamaModel({
               provider: ctx.provider,
               providerConfig: dynamicProvider,
-              model:
-                configuredWindow !== undefined && discoveredModel.contextTokens !== undefined
-                  ? {
-                      ...discoveredModel,
-                      contextTokens: Math.min(discoveredModel.contextTokens, configuredWindow),
-                    }
-                  : discoveredModel,
+              model: discoveredModel,
             })
           : await resolveRequestedDynamicOllamaModel({
               provider: ctx.provider,
@@ -931,6 +925,14 @@ export default definePluginEntry({
               showApiKey: discoveryApiKey,
               capContextTokens: true,
             });
+        // Apply the authored window to the discovered cap regardless of how discovery found the model.
+        const preparedModel =
+          resolvedModel?.contextTokens !== undefined && configuredWindow !== undefined
+            ? {
+                ...resolvedModel,
+                contextTokens: Math.min(resolvedModel.contextTokens, configuredWindow),
+              }
+            : resolvedModel;
         // Dynamic metadata fills gaps; an explicit map on this native route still wins.
         return preparedModel?.api === "ollama" &&
           configuredModel?.thinkingLevelMap !== undefined &&
