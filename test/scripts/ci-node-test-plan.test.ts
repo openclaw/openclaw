@@ -3739,7 +3739,6 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
       "test/scripts/write-unified-entry-dts.test.ts",
     ];
     const fixtureTimings = Object.fromEntries([
-      ...anchors.map(({ name }): [string, number] => [name, 210]),
       ...Array.from({ length: 16 }, (_, index): [string, number] => [
         `core-tooling-${index + 1}`,
         200,
@@ -3755,24 +3754,27 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
       [EXTRA_LARGE_NODE_TEST_RUNNER, 2],
     ]);
     const measuredFixtureFiles = new Set(fixtureFiles);
-    const shorterFixtureFiles = new Set(fixtureFiles.slice(0, 64));
+    const variableCostFixtureFiles = new Set(fixtureFiles.slice(0, 64));
     const createPlanWithInventory = async (
       includeGrowthFile: boolean,
       compactNodeJobCap?: number,
-      shortFileSeconds = 23,
+      costs = { variableFileSeconds: 23, anchorSeconds: 210 },
     ) => {
       return createToolingFixturePlan({
         files: [...fixtureFiles, ...(includeGrowthFile ? [inventoryGrowthFile] : [])],
         shards: fixtureShards,
-        timings: fixtureTimings,
+        timings: {
+          ...fixtureTimings,
+          ...Object.fromEntries(anchors.map(({ name }) => [name, costs.anchorSeconds])),
+        },
         // Mixed costs keep the 300s tooling budget under the same 90-row pressure.
         // One tail donation still makes the tighter cap feasible.
         // New files retain the cold fallback.
         fileSeconds: (file) =>
           file === "test/scripts/write-unified-entry-dts.test.ts"
             ? 74
-            : shorterFixtureFiles.has(file)
-              ? shortFileSeconds
+            : variableCostFixtureFiles.has(file)
+              ? costs.variableFileSeconds
               : measuredFixtureFiles.has(file)
                 ? 25
                 : shardMetadata.estimateVitestToolingFileSeconds(file),
@@ -3803,11 +3805,12 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
       toolingFiles,
     );
 
-    // Eleven 300s tooling rows cannot hold 160 ordinary 25s files plus the
-    // compiler at the hosted worker price. Preserve that infeasible-case refusal.
-    await expect(createPlanWithInventory(true, 89, 25)).rejects.toThrow(
-      "compact github node test plan exceeds 89 jobs",
-    );
+    // The capacity retry may merge short anchors. Pin this refusal to anchors
+    // that cannot share even a whole-config deadline, and to tooling whose
+    // two-worker floor (3456s) exceeds the eleven remaining 300s rows.
+    await expect(
+      createPlanWithInventory(true, 89, { variableFileSeconds: 30, anchorSeconds: 4000 }),
+    ).rejects.toThrow("compact github node test plan exceeds 89 jobs");
 
     for (const job of grown) {
       const hostedToolingGroups = job.groups.filter(isHostedToolingGroup);
