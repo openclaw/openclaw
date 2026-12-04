@@ -144,7 +144,12 @@ function ChatFooterContent(
         />
       </Show>
       <For
-        each={input.props.githubPublicationTasks ?? []}
+        each={[
+          ...(input.props.githubPublication?.result?.status === "needs_confirmation"
+            ? [input.props.githubPublication]
+            : []),
+          ...(input.props.githubPublicationTasks ?? []),
+        ]}
         keyed={(view) => view.result?.requestId ?? view.readiness.retired}
       >
         {(publication) => (
