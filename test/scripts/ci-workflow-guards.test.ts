@@ -2042,14 +2042,25 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     });
     expect(job.steps.indexOf(baseline)).toBeLessThan(job.steps.indexOf(run));
     const previousReader = requiredWorkflowStep(job.steps, "Pin previous schema reader source");
-    expect(previousReader.if).toBe(
-      "github.event_name == 'pull_request' && contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' release-update-survivor ')",
+    expect(previousReader.env.GH_TOKEN).toBe("${{ github.token }}");
+    const readerContext = {
+      eventName: "workflow_dispatch" as const,
+      inputs: { pull_request_merge_sha: "merge" },
+      sha: "approved-head",
+      preflightOutputs: {
+        docker_seed_lanes: "release-update-survivor",
+        diff_base_revision: "first-parent",
+      },
+    };
+    const selected = "${{ " + previousReader.if + " }}";
+    expect(evaluateWorkflowExpression(selected, readerContext)).toBe(true);
+    expect(evaluateWorkflowExpression(selected, { ...readerContext, inputs: {} })).toBeFalsy();
+    expect(evaluateWorkflowExpression(previousReader.env.PR_BASE, readerContext)).toBe(
+      "first-parent",
     );
-    expect(previousReader.env).toEqual({
-      GH_TOKEN: "${{ github.token }}",
-      PR_BASE: "${{ github.event.pull_request.base.sha }}",
-      PR_HEAD: "${{ github.event.pull_request.head.sha }}",
-    });
+    expect(evaluateWorkflowExpression(previousReader.env.PR_HEAD, readerContext)).toBe(
+      "approved-head",
+    );
     expect(previousReader.run).toContain("--jq .merge_base_commit.sha");
     expect(previousReader.run).toContain(
       'git -c credential.helper= fetch --no-tags --depth=1 origin "$fork"',

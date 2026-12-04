@@ -44,8 +44,8 @@ const localGitEnvironment = {
 const localGitCommand = "GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0";
 const neuteredScanner = "process.exit(0);\n";
 
-const securitySteps: WorkflowStep[] = readWorkflow(".github/workflows/ci.yml").jobs["security-fast"]
-  .steps;
+const securityJob = readWorkflow(".github/workflows/ci.yml").jobs["security-fast"];
+const securitySteps: WorkflowStep[] = securityJob.steps;
 const securityStep = (name: string) => requiredWorkflowStep(securitySteps, name);
 const securityStepIndex = (name: string) => securitySteps.indexOf(securityStep(name));
 
@@ -294,17 +294,46 @@ it.each(["same revision", "different revision", "manual target", "missing HEAD",
   },
 );
 
-it.each([false, true])(
-  "installs workflow scanners only for changed workflow files: %s",
-  (changed) => {
+it.each([
+  [false, "pull_request"],
+  [true, "pull_request"],
+  [true, "workflow_dispatch"],
+] as const)(
+  "installs workflow scanners only for changed workflow files: %s on %s",
+  (changed, eventName) => {
     const fixture = createFixture();
     if (changed) {
       fixture.write({ ".github/workflows/example.yml": "name: fixture\n" });
       fixture.commit("workflow input");
     }
     const output = join(fixture.runnerTemp, "output");
+    const context = {
+      eventName,
+      repository: "openclaw/openclaw",
+      runAttempt: 1,
+      inputs: {
+        pull_request_merge_sha:
+          eventName === "workflow_dispatch" ? fixture.git("rev-parse", "HEAD") : "",
+      },
+      preflightOutputs: { diff_base_revision: fixture.baseSha },
+    };
+    const resolve = securityStep("Resolve security diff base");
+    const resolved = fixture.run(resolve, {
+      GITHUB_EVENT_NAME: eventName,
+      EVENT_BASE_SHA: eventName === "pull_request" ? fixture.baseSha : "",
+      PR_MERGE_SHA: evaluateWorkflowExpression(securityJob.env.PR_MERGE_SHA, context),
+      PR_MERGE_BASE: evaluateWorkflowExpression(resolve.env?.PR_MERGE_BASE, context),
+      GITHUB_OUTPUT: output,
+    });
+    expect(resolved.status, resolved.stderr).toBe(0);
+    expect(
+      evaluateWorkflowCondition(
+        expectDefined(securityStep("Ensure security base commit").if, "base condition"),
+        context,
+      ),
+    ).toBeTruthy();
     const result = fixture.run("Detect changed GitHub workflows", {
-      BASE_SHA: fixture.baseSha,
+      BASE_SHA: readGitHubEnvironment(output).sha,
       GITHUB_OUTPUT: output,
     });
     expect(result.status, result.stderr).toBe(0);
@@ -318,9 +347,7 @@ it.each([false, true])(
     ]) {
       expect(
         evaluateWorkflowCondition(expectDefined(securityStep(name).if, "scanner condition"), {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...context,
           failed: true,
           steps: {
             workflow_scope: { outputs: { changed: String(changed) } },

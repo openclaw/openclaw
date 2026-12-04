@@ -299,7 +299,7 @@ it.each([
   ["main", "2026.11.5", "2026.11.5", "true", "2026.11.4"],
 ])(
   "resolves published upgrade coverage for context %j and candidate %s",
-  (targetContextRef, candidateVersion, driverVersion, postgres, callerVersion) => {
+  (targetContextRef, candidateVersion, driverVersion, postgres, callerVersion?: string) => {
     const driver = readWorkflow(
       ".github/workflows/ci-published-driver-update.yml",
     ).jobs.update.steps.find((step: WorkflowStep) => step.id === "driver");

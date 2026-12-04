@@ -1441,7 +1441,7 @@ jobs:
         uses: ./.ci-harness/.github/actions/ensure-base-commit
         with:
           base-sha: *diff_base
-          fetch-ref: &base_fetch_ref ${{ github.event_name == 'push' && github.ref_name || github.event.pull_request.base.ref }}
+          fetch-ref: &base_fetch_ref ${{ inputs.pull_request_merge_sha && 'main' || github.event_name == 'push' && github.ref_name || github.event.pull_request.base.ref }}
 
       - name: Detect docs-only changes
         id: docs_scope
@@ -1606,6 +1606,7 @@ jobs:
     timeout-minutes: 20
     env:
       PRE_COMMIT_HOME: .cache/pre-commit-security-fast
+      PR_MERGE_SHA: *pr_merge_sha
     steps:
       - name: Checkout
         if: github.event_name != 'workflow_dispatch' || inputs.target_ref == ''
@@ -1646,6 +1647,7 @@ jobs:
         id: diff_base
         env:
           EVENT_BASE_SHA: *event_base_sha
+          PR_MERGE_BASE: ${{ needs.preflight.outputs.diff_base_revision }}
         run: |
           set -euo pipefail
           base_sha="$EVENT_BASE_SHA"
@@ -1653,7 +1655,9 @@ jobs:
             echo "::error title=ambiguous main push::github.event.before is zero; refusing to infer a diff base for a created or recreated main branch." >&2
             exit 1
           fi
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [[ -n "${PR_MERGE_SHA:-}" ]]; then
+            base_sha="${PR_MERGE_BASE:?Pinned workflow audit requires the verified first parent}"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             # Do not execute a helper from the untrusted PR tree before trusted
             # pre-commit configuration is selected.
             read -r head_sha first_parent second_parent extra <<< \
@@ -1670,7 +1674,7 @@ jobs:
           echo "sha=$base_sha" >> "$GITHUB_OUTPUT"
 
       - name: Ensure security base commit
-        if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+        if: inputs.pull_request_merge_sha || (github.event_name != 'workflow_dispatch' && github.event_name != 'schedule')
         uses: ./.ci-harness/.github/actions/ensure-base-commit
         with:
           base-sha: *diff_base
@@ -1683,24 +1687,19 @@ jobs:
         run: |
           set -euo pipefail
           trusted_policy="$RUNNER_TEMP/zizmor.yml"
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          trusted_scanner="$RUNNER_TEMP/detect-private-keys.mts"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" || -n "${PR_MERGE_SHA:-}" ]]; then
             if ! git show "${BASE_SHA}:.github/zizmor.yml" > "$trusted_policy" 2>/dev/null; then
               echo "::error title=trusted zizmor policy unavailable::Could not read .github/zizmor.yml from exact base ${BASE_SHA}."
               exit 1
             fi
-          else
-            cp .ci-harness/.github/zizmor.yml "$trusted_policy"
-          fi
-          # The key scanner is repo code, so pull requests run the exact-base
-          # copy: a candidate must not be able to neuter the guard that scans it.
-          trusted_scanner="$RUNNER_TEMP/detect-private-keys.mts"
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             if ! git show "${BASE_SHA}:scripts/detect-private-keys.mts" > "$trusted_scanner" 2>/dev/null; then
               rm -f "$trusted_scanner"
               echo "::error title=trusted private-key scanner unavailable::Could not read scripts/detect-private-keys.mts from exact base ${BASE_SHA}; land the scanner on the base branch first."
               exit 1
             fi
           else
+            cp .ci-harness/.github/zizmor.yml "$trusted_policy"
             cp .ci-harness/scripts/detect-private-keys.mts "$trusted_scanner"
           fi
           echo "PRIVATE_KEY_SCANNER_PATH=$trusted_scanner" >> "$GITHUB_ENV"
@@ -6989,11 +6988,11 @@ jobs:
           NODE
 
       - name: Pin previous schema reader source
-        if: github.event_name == 'pull_request' && contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' release-update-survivor ')
+        if: (github.event_name == 'pull_request' || inputs.pull_request_merge_sha) && contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' release-update-survivor ')
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ inputs.pull_request_merge_sha && needs.preflight.outputs.diff_base_revision || github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ inputs.pull_request_merge_sha && github.sha || github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           fork="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PR_BASE}...${PR_HEAD}" --jq .merge_base_commit.sha)"
