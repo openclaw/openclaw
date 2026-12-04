@@ -44,9 +44,6 @@ const COLOR_WORD_RADIUS = 80;
 const COLOR_WORD_RE = /\b(?:colou?rs?|palettes?|hex(?:adecimal)?)\b/i;
 const COLOR_FUNCTION_RE = /\b(?:rgba?|hsla?)\([^()\n]*\)/i;
 
-// Before tokenization, formatting may touch either end of a color or its cue.
-export const POSSIBLE_COLOR_CONTEXT_RE = /#[\da-f]{6}|colou?r|palette|hex|(?:rgba?|hsla?)\(/i;
-
 const DISALLOWED_LINK_SCHEME_RE = /^(?!(?:https?|mailto):)[a-z][a-z0-9+.-]*:/i;
 // Raw CJK suffixes delimit autolinks; percent-encoded URL content stays intact.
 const CJK_CHARACTER_RE =
@@ -686,13 +683,25 @@ export function createMarkdownParser(): MarkdownItParser {
   };
   // Link owners run first; preserve reference metadata before text tokens are joined.
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
-    if (state.env.mode !== "message" || !state.src.includes("#")) {
+    const env = state.env as MarkdownRenderEnv;
+    if (
+      env.mode !== "message" ||
+      ((!env.streamingPrefix || env.colorContext?.hasColor) && !state.src.includes("#"))
+    ) {
       return;
     }
-    const numeric: { token: Token; offset: number }[] = [];
-    let prose = "";
-    let hasColor = false;
-    for (const children of markdownInlineChildren(state.tokens)) {
+    const numeric: { token: Token; offset: number; line: number }[] = [];
+    let prose = env.colorContext?.proseTail ?? "";
+    let hasColor = env.colorContext?.hasColor ?? false;
+    let blockLine = 0;
+    for (const block of state.tokens) {
+      if (block.level === 0 && block.map) {
+        blockLine = block.map[0];
+      }
+      const children = block.children;
+      if (block.type !== "inline" || !children) {
+        continue;
+      }
       let linkDepth = 0;
       for (let index = 0; index < children.length; index += 1) {
         const token = children[index]!;
@@ -703,7 +712,9 @@ export function createMarkdownParser(): MarkdownItParser {
           continue;
         }
         const offset = prose.length;
-        prose += token.content + " ";
+        if (!hasColor) {
+          prose += token.content + " ";
+        }
         hasColor ||= COLOR_FUNCTION_RE.test(token.content);
         if (!token.content.includes("#")) {
           continue;
@@ -720,15 +731,15 @@ export function createMarkdownParser(): MarkdownItParser {
           color.content = match[0];
           if (/[a-f]/i.test(color.content)) {
             hasColor = true;
-          } else {
-            numeric.push({ token: color, offset: offset + match.index });
+          } else if (!hasColor) {
+            numeric.push({ token: color, offset: offset + match.index, line: blockLine });
           }
           return [color];
         });
       }
     }
     // A palette may confirm an earlier number. A word alone only describes nearby prose.
-    for (const { token, offset } of numeric) {
+    for (const { token, offset, line } of numeric) {
       if (
         !hasColor &&
         !COLOR_WORD_RE.test(
@@ -739,7 +750,13 @@ export function createMarkdownParser(): MarkdownItParser {
         )
       ) {
         token.type = "text";
+        if (env.streamingPrefix) {
+          env.unresolvedColorLine ??= line;
+        }
       }
+    }
+    if (env.streamingPrefix) {
+      env.colorContext = { hasColor, proseTail: hasColor ? "" : prose.slice(-COLOR_WORD_RADIUS) };
     }
   });
   markdownParser.renderer.rules.hex_color = (tokens, index) => {

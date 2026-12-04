@@ -1,4 +1,5 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
+import type { MarkdownColorContext } from "./markdown-render-options.ts";
 
 export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
 const STREAMING_CACHE_LIMIT = 8;
@@ -20,6 +21,15 @@ export type StreamingMarkdownCursor = {
   openFence: FenceMarker | null;
 };
 
+export type RenderedMarkdownPrefix = {
+  options: string;
+  candidate: string;
+  markdown: string;
+  html: string;
+  hasHtml: boolean;
+  colorContext?: MarkdownColorContext;
+};
+
 type StreamingMarkdownState = {
   input?: { source: string; normalized: string };
   split?: {
@@ -28,7 +38,7 @@ type StreamingMarkdownState = {
     rawTail: boolean;
     result: StreamingMarkdownSplit;
   };
-  rendered?: { options: string; markdown: string; html: string; hasHtml: boolean };
+  rendered?: RenderedMarkdownPrefix;
 };
 const streamingCache = new Map<string, StreamingMarkdownState>();
 
