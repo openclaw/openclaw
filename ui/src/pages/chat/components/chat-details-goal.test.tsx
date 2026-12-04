@@ -124,7 +124,7 @@ it("offers review instead of retry when a saved goal request is invalid", () => 
   const onCheck = vi.fn(async () => true);
   const view = createGoalView({ recovery: { pending: false, retired: "invalid", onCheck } });
   expect(view.getByRole("status").textContent).toContain(
-    "OpenClaw couldn’t restore the saved goal request. Review the current goal before making a new change.",
+    "Couldn’t restore the saved goal request. Review the current goal before a new edit.",
   );
   expect(view.queryByRole("button", { name: "Check outcome" })).toBeNull();
   view.getByRole("button", { name: "Review current goal" }).click();

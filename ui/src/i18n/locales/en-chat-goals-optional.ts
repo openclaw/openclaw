@@ -16,7 +16,7 @@ const enChatGoalsOptional = {
       recoveryExpired:
         "This request expired after 24 hours. Review the current goal before changing it.",
       recoveryInvalid:
-        "OpenClaw couldn’t restore the saved goal request. Review the current goal before making a new change.",
+        "Couldn’t restore the saved goal request. Review the current goal before a new edit.",
       replaceTitle: "Replace goal objective?",
       replaceCompletedMessage: "Do you want to replace the current goal with the new goal?",
       replaceMessage: "Update the objective without changing the goal’s status.",
