@@ -27,6 +27,7 @@ type ProviderMonitorTestMocks = {
     }) => { getApprovers: () => string[]; resolveApproval: () => Promise<boolean> }
   >;
   createExecApprovalButtonMock: Mock<(ctx?: unknown) => unknown>;
+  createAgentComponentControlMock: Mock<(ctx?: unknown) => unknown>;
   createDiscordNativeCommandMock: Mock<(params?: { command?: { name?: string } }) => unknown>;
   createDiscordMessageHandlerMock: Mock<() => unknown>;
   createNoopThreadBindingManagerMock: Mock<() => { stop: ReturnType<typeof vi.fn> }>;
@@ -92,6 +93,7 @@ const providerMonitorTestMocks: ProviderMonitorTestMocks = vi.hoisted(() => {
       resolveApproval: async () => false,
     })),
     createExecApprovalButtonMock: vi.fn(() => ({ id: "exec-approval" })),
+    createAgentComponentControlMock: vi.fn(() => ({ id: "agent-control" })),
     createDiscordNativeCommandMock: vi.fn((params?: { command?: { name?: string } }) => ({
       name: params?.command?.name ?? "mock-command",
     })),
@@ -448,15 +450,9 @@ vi.mock(buildDiscordSourceModuleId("voice/command.js"), () => ({
 }));
 
 vi.mock(buildDiscordSourceModuleId("monitor/agent-components.js"), () => ({
-  createAgentComponentButton: () => ({ id: "btn" }),
-  createAgentSelectMenu: () => ({ id: "menu" }),
-  createDiscordComponentButton: () => ({ id: "btn2" }),
-  createDiscordComponentChannelSelect: () => ({ id: "channel" }),
-  createDiscordComponentMentionableSelect: () => ({ id: "mentionable" }),
+  createAgentComponentControls: [providerMonitorTestMocks.createAgentComponentControlMock],
+  createDiscordComponentControls: [],
   createDiscordComponentModal: () => ({ id: "modal" }),
-  createDiscordComponentRoleSelect: () => ({ id: "role" }),
-  createDiscordComponentStringSelect: () => ({ id: "string" }),
-  createDiscordComponentUserSelect: () => ({ id: "user" }),
 }));
 
 vi.mock(buildDiscordSourceModuleId("monitor/auto-presence.js"), () => ({

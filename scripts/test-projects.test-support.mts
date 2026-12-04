@@ -682,6 +682,10 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
     ],
   ],
   [
+    "extensions/line/src/gateway.ts",
+    ["extensions/line/src/gateway.test.ts", "test/line-question-gateway.test.ts"],
+  ],
+  [
     "extensions/slack/src/monitor/enterprise-install.ts",
     [
       "extensions/slack/src/monitor/enterprise-install.test.ts",

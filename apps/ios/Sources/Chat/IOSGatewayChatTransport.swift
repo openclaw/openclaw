@@ -17,6 +17,26 @@ ChatPRReaderTransport {
         }
     }
 
+    func canReadPullRequest(url: String) async -> Bool {
+        let method = URL(string: url)?.host?.lowercased() != "github.com" ? "github.sessionDetail" : "github.detail"
+        guard let route = await self.currentSessionMutationRoute() else { return false }
+        return await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true
+    }
+
+    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data? {
+        let scoped = URL(string: url)?.host?.lowercased() != "github.com"
+        let method = scoped ? "github.sessionDetail" : "github.detail"
+        guard let route = await self.currentSessionMutationRoute(),
+              await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
+        var params: [String: AnyCodable] = ["url": .init(url), "section": .init("checks")]
+        if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
+            .chatGatewayAgentID { params["agentId"] = .init(agent) }
+        if scoped { params["sessionKey"] = .init(sessionKey) }
+        return try await self.gateway.request(
+            .init(method: method, params: params, timeoutMs: 12000),
+            ifCurrentRoute: route)
+    }
+
     func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data? {
         let scoped = URL(string: url)?.host?.lowercased() != "github.com"
         let method = scoped ? "github.sessionDetail" : "github.detail"

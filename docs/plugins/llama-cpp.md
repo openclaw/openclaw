@@ -459,13 +459,10 @@ Setting it to `false` disables private-network and configured-origin trust
 for both discovery and inference. Discovery has no separate retry or redirect
 exception.
 
-Reasoning output and reasoning-effort controls are separate capabilities.
-Automatic discovery advertises effort selection only when the server reports
-chat-template support for reasoning effort. A missing or false value does not
-establish that the model cannot produce reasoning output. Automatic
-thinking-control metadata still uses that effort capability; this integration
-does not add independent reasoning detection. Explicit configured reasoning and
-compatibility overrides remain authoritative, without model-name inference.
+Discovery offers scalar thinking levels only when the server reports effort
+support. Without it, a discovered template that directly switches a thinking
+marker with `enable_thinking` offers `off` (the default) and `low` (on).
+Configured model rows keep their existing controls and defaults.
 
 When both limits are reported, OpenClaw keeps the model's native capacity in
 `contextWindow` and the effective serving limit in `contextTokens`.

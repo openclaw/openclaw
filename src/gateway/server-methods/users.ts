@@ -72,7 +72,6 @@ import {
   ModelAccountConnectAuthorityError,
   ModelAccountConnectInputError,
 } from "../model-account-connect-errors.js";
-import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
 import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -573,7 +572,10 @@ export const usersHandlers: GatewayRequestHandlers = {
       const assertCurrent = await prepareUserProfileAdministration(options);
       const { profile } = await linkCanonicalUserProfileEmail(email, targetProfileId, {
         assertCurrent,
-        onProfilesRetired: retirement.onProfilesRetired,
+        onProfilesRetired: (profileIds) => {
+          retirement.onProfilesRetired(profileIds);
+          retirement.disconnectProfiles(profileIds);
+        },
       });
       await retirement.settle();
       let canPublish = true;
@@ -604,12 +606,7 @@ export const usersHandlers: GatewayRequestHandlers = {
       const pending = mergeCanonicalUserProfiles(params.sourceProfileId, params.targetProfileId, {
         assertCurrent,
         onProfilesRetired: retirement.onProfilesRetired,
-        onCommitted: (profileIds) => {
-          for (const profileId of profileIds) {
-            invalidateOperatorRolePolicy(profileId);
-            context.disconnectClientsForUserProfile?.(profileId);
-          }
-        },
+        onCommitted: retirement.disconnectProfiles,
       });
       let result: Awaited<typeof pending>;
       try {

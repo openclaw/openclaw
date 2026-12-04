@@ -801,7 +801,7 @@ describe("image tool implicit imageModel config", () => {
           agents: { defaults: { imageModel: { primary: `ollama/${model}` } } },
           tools: {
             media: {
-              image: { timeoutSeconds: 180 },
+              image: { baseUrl: "https://vision.example", timeoutSeconds: 180 },
               ...(modelTimeout === undefined
                 ? {}
                 : {
@@ -810,6 +810,7 @@ describe("image tool implicit imageModel config", () => {
                         provider: "ollama",
                         model,
                         timeoutSeconds: modelTimeout,
+                        baseUrl: "https://model.example",
                         capabilities: ["image"],
                       },
                     ],
@@ -819,7 +820,13 @@ describe("image tool implicit imageModel config", () => {
         };
         const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
         await expectImageToolExecOk(tool, imagePath);
-        expect(firstImageRequest(describeImage).timeoutMs).toBe(expected);
+        expect(firstImageRequest(describeImage)).toMatchObject({
+          timeoutMs: expected,
+          requestEndpoint: {
+            baseUrl:
+              modelTimeout === undefined ? "https://vision.example" : "https://model.example",
+          },
+        });
       });
     });
   });
@@ -858,7 +865,7 @@ describe("image tool implicit imageModel config", () => {
             [`${provider}:default`]: { type: "api_key", provider, key: "sk-test" },
           }),
         });
-        expect(requests).toEqual([`${provider}/${model}`]);
+        expect(requests).toEqual([`${provider}/${prefixed ? `${provider}/${model}` : model}`]);
         if (checkTool) {
           // Direct image factories retain their shipped directory-backed auth contract.
           expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");

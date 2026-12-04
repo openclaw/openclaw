@@ -39,9 +39,10 @@ export function resolveChannelOperatorAdminAuthority(
   stateOptions: OpenClawStateDatabaseOptions = {},
 ) {
   const prepared = resolveChannelOperatorIdentityFacts(cfg, identity, stateOptions);
-  return (
-    prepared && captureLinkedOperatorAdmin(cfg, prepared.linked, prepared.isCurrent)?.authority
-  );
+  const captured = prepared
+    ? captureLinkedOperatorAdmin(cfg, prepared.linked, prepared.isCurrent)
+    : undefined;
+  return typeof captured === "object" ? captured.authority : undefined;
 }
 
 /** The update owner must prove accepted native custody before using identity-only checks. */
@@ -192,7 +193,11 @@ function captureLinkedOperatorAdmin(
       : undefined;
   } catch (error) {
     if (error instanceof GatewayOperatorAccessDeniedError) {
-      return undefined;
+      // A required access-policy plugin that is missing or still starting refuses this turn,
+      // but the person can retry: it is not a decision about them.
+      return error.accessCause === "policy-unavailable"
+        ? ("access-check-unavailable" as const)
+        : undefined;
     }
     throw error;
   }
@@ -206,7 +211,10 @@ export type ResolvedChannelOperatorIdentity = {
 /** A linked sender whose role or access refuses them; their turn never starts. */
 export type ChannelOperatorDenial = Readonly<{
   state: "denied";
-  refusal: Extract<OperatorRefusalCause, "access-ended" | "role-denies">;
+  refusal: Extract<
+    OperatorRefusalCause,
+    "access-ended" | "access-check-unavailable" | "role-denies"
+  >;
 }>;
 
 /** No operator profile binds this sender: roles are off, or the sender has no link. */
@@ -249,17 +257,22 @@ async function prepareChannelOperatorIdentity(
   // An admin query answers only "admin or not". For the turn's ceiling, a role that applies to
   // this link and refuses it is a decision, never the absence of a link.
   if (requireAdmin) {
-    if (!captured) {
+    if (!captured || typeof captured === "string") {
       return UNLINKED;
     }
-  } else if (!captured || role?.modelPolicy?.allow?.length === 0) {
+  } else if (!captured || typeof captured === "string" || role?.modelPolicy?.allow?.length === 0) {
     // No role applies and no identity grant: the link carries no ceiling, as before.
     if (!role && !scopes.length) {
       return UNLINKED;
     }
     return {
       state: "denied",
-      refusal: captured || !scopes.length ? "role-denies" : "access-ended",
+      refusal:
+        typeof captured === "string"
+          ? captured
+          : captured || !scopes.length
+            ? "role-denies"
+            : "access-ended",
     } satisfies ChannelOperatorDenial;
   }
   const original = prepared.linked.authorization;

@@ -32,6 +32,79 @@ const testBashExecPath = process.platform === "darwin" ? "/bin/bash" : "bash";
 
 const ASSERTIONS_PATH = "scripts/e2e/lib/upgrade-survivor/assertions.mjs";
 
+it("requires durable legacy delivery recovery when the resident launcher bypasses the service shim", () => {
+  const root = mkdtempSync(join(tmpdir(), "openclaw-resident-delivery-"));
+  try {
+    const env = {
+      ...process.env,
+      OPENCLAW_STATE_DIR: root,
+      OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: root,
+      OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+    };
+    const run = (...args: string[]) =>
+      spawnSync(testNodeExecPath, [ASSERTIONS_PATH, ...args], { env, encoding: "utf8" });
+    const sessionId = "legacy-pending-delivery";
+    const sessionKey = "agent:ops:legacy-pending-delivery";
+    mkdirSync(join(root, "agents/ops/sessions"), { recursive: true });
+    const seed = run("seed-legacy-operator-pending-delivery");
+    expect(seed.status, seed.stderr).toBe(0);
+    const storePath = join(root, "agents/ops/sessions/sessions.json");
+    const archivePath = join(root, "archived-sessions.json");
+    writeFileSync(archivePath, readFileSync(storePath));
+    mkdirSync(join(root, "session-sqlite-migration-runs"));
+    writeFileSync(
+      join(root, "session-sqlite-migration-runs/completed.json"),
+      JSON.stringify({
+        completedAt: new Date().toISOString(),
+        targets: [
+          {
+            validationBeforeArchive: "passed",
+            completedMoves: [{ kind: "legacy-store", sourcePath: storePath, archivePath }],
+          },
+        ],
+      }),
+    );
+    const database = join(root, "agents/ops/agent/openclaw-agent.sqlite");
+    mkdirSync(join(database, ".."), { recursive: true });
+    using db = new DatabaseSync(database);
+    db.exec(
+      "CREATE TABLE session_nodes (session_key TEXT, current_session_id TEXT, entry_json TEXT); CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT)",
+    );
+    db.prepare("INSERT INTO session_nodes VALUES (?, ?, ?)").run(
+      sessionKey,
+      sessionId,
+      JSON.stringify({ sessionId }),
+    );
+    const output = join(root, "update.log");
+    writeFileSync(output, "");
+    const verify = (...route: string[]) =>
+      run("assert-legacy-operator-pending-delivery", output, output, ...route);
+
+    expect(verify("resident").stderr).toContain(
+      "without retaining its saved reply in recovery input",
+    );
+    db.prepare("INSERT INTO transcript_events VALUES (?, 1, ?)").run(
+      sessionId,
+      JSON.stringify({
+        message: {
+          role: "user",
+          content: 'The interrupted final reply was captured: "Saved July reply"',
+          provenance: {
+            kind: "internal_system",
+            sourceTool: "main_session_restart_recovery",
+            sourceSessionKey: sessionKey,
+          },
+        },
+      }),
+    );
+    const result = verify("resident");
+    expect(result.status, result.stderr).toBe(0);
+    expect(verify().stderr).toContain("legacy-operator-pending-delivery-before-start.json");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it.each(["(params) {", "(e) {", "(e){"])(
   "injects the upgrade deadline into a built plugin owner %s",
   (signature) => {

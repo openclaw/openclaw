@@ -13,8 +13,8 @@ export type CodexSandboxPolicy =
 /** Bounded, sandboxed argv execution over the existing app-server connection. */
 export type CodexCommandExecParams = {
   command: string[];
-  cwd?: string;
-  sandboxPolicy?: CodexSandboxPolicy;
+  cwd?: string | null;
+  sandboxPolicy?: CodexSandboxPolicy | null;
   env?: Partial<Record<string, string | null>> | null;
   outputBytesCap?: number | null;
   timeoutMs?: number | null;
