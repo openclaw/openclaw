@@ -2,6 +2,7 @@ import { X509Certificate } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { rootCertificates } from "node:tls";
 import type * as Durability from "@openclaw/fs-safe/durability";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -152,6 +153,15 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(handles.length).toBeGreaterThan(0);
   expect(handles.every((handle) => handle.fd === -1)).toBe(true);
   expect(exec).not.toHaveBeenCalled();
+});
+
+it("rejects a server certificate bundle with an unrelated issuer", async () => {
+  const issuer = expectDefined(rootCertificates[0], "expected a built-in root CA");
+  const config = await createConfig(CERT_PEM + "\n" + issuer);
+  await expect(loadTls({ ...config, autoGenerate: false })).resolves.toMatchObject({
+    enabled: false,
+    error: expect.stringContaining("next certificate is not the issuing CA"),
+  });
 });
 
 it.each([

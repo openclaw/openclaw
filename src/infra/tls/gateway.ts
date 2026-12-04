@@ -250,7 +250,21 @@ export async function loadGatewayTlsServerRuntime(
     const cert = await readTlsLeafFile(certPath);
     const key = await readTlsLeafFile(keyPath);
     const ca = caPath ? await fs.readFile(caPath, "utf8") : undefined;
-    const x509 = new X509Certificate(cert);
+    const [, leaf, ...issuers] = cert
+      .replace(/^\uFEFF/u, "")
+      .split(/^-----BEGIN (?=(?:TRUSTED |X509 )?CERTIFICATE-----)/mu);
+    if (!leaf) {
+      throw new Error("server certificate bundle contains no certificates");
+    }
+    const x509 = new X509Certificate(`-----BEGIN ${leaf}`);
+    let child = x509;
+    for (const pem of issuers) {
+      const issuer = new X509Certificate(`-----BEGIN ${pem}`);
+      if (!issuer.ca || !child.checkIssued(issuer) || !child.verify(issuer.publicKey)) {
+        throw new Error("server certificate chain: next certificate is not the issuing CA");
+      }
+      child = issuer;
+    }
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
 
     if (!fingerprintSha256) {
