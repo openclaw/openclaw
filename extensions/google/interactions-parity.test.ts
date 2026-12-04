@@ -48,9 +48,9 @@ describe("Google Interactions provider parity", () => {
   ] as const)("owns native turn-context projection for %s", async (id, native) => {
     const requestModel = { ...model, id };
     const provider = buildGoogleProvider();
-    const selected = await select(requestModel);
+    const selected = select(requestModel);
     assert(selected, "Google must own the Interactions stream");
-    const wrapped = await provider.wrapStreamFn?.({
+    const wrapped = provider.wrapStreamFn?.({
       provider: "google",
       modelId: id,
       streamFn: selected,
