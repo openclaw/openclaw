@@ -389,7 +389,7 @@ export function registerLogsCli(program: Command) {
         }
       }
       const level = sanitizeTerminalText(parsed.level ?? "");
-      let message = sanitizeTerminalText(parsed.message);
+      let message = parsed.message;
       if (message === "") {
         // When every positional log argument is empty (for example a blank console line), show an empty
         // message. Records without positional arguments (for example single-object logger records) keep
@@ -399,8 +399,10 @@ export function registerLogsCli(program: Command) {
         );
         const blank =
           positional.length > 0 && positional.every(([, value]) => value === "" || value === null);
-        message = blank ? "" : sanitizeTerminalText(raw);
+        message = blank ? "" : raw;
       }
+      // Decide the raw fallback on the original text, then render the selected text inertly.
+      message = sanitizeTerminalText(message);
       if (!pretty) {
         return [time, level, label, message].filter(Boolean).join(" ").trim();
       }

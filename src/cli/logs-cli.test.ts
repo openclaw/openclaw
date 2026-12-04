@@ -222,7 +222,32 @@ it.each([
       const { stdout } = await run(args);
       expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
       expectText(stdout, ["Log file: /tmp/openclaw.log", "ok", "raw line"], [esc]);
-      expect(stdout).not.toContain("owned\u0007");
+    });
+  },
+);
+
+it.each([
+  { mode: "plain", args: ["--plain", "--no-color"], line: "info gateway" },
+  { mode: "pretty", args: ["--no-color"], line: "info gateway" },
+])(
+  "keeps a control-only positional message blank in $mode output instead of printing the raw record",
+  async ({ args, line }) => {
+    await withTty(process.stdout, async () => {
+      callGatewayFromCli.mockResolvedValueOnce(
+        logPage([
+          JSON.stringify({
+            0: "\u001b[0m",
+            _meta: {
+              logLevelName: "INFO",
+              name: JSON.stringify({ subsystem: "gateway" }),
+              hostname: "example-host",
+            },
+          }),
+        ]),
+      );
+      const { stdout } = await run(args);
+      expect(stdout.trim().split("\n")).toEqual(["Log file: /tmp/openclaw.log", line]);
+      expect(stdout).not.toContain("example-host");
     });
   },
 );
