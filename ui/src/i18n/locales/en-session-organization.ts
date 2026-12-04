@@ -423,6 +423,28 @@ const enSessionOrganization = {
     accessSaveFailed: "Couldn’t save access for {role}. Try again.",
     accessRoleMissing: "The role {role} is no longer configured.",
     accessAllProjects: "The role {role} already uses all projects.",
+    actionErrors: {
+      adminRequired: "The Gateway denied access. Ask a Gateway admin to make this change.",
+      projectMissing:
+        "The Gateway couldn’t find this project. Reload this page to see the current list.",
+      checkoutInUse:
+        "A session, worktree, or agent workspace still uses this checkout. Choose Remove to keep it on disk, or remove the references before deleting it.",
+      renameRejected: "Couldn’t rename {name}.",
+      removeRejected: "Couldn’t remove {name}.",
+      deleteCheckoutRejected: "Couldn’t delete the checkout for {name}.",
+      writeUnconfirmed: "Couldn’t confirm changes to {name}.",
+      checkProject: "Reload this page and check the project before trying again.",
+      checkCheckout: "Check the project and its checkout on the Gateway before trying again.",
+      refreshFailed: "Change saved, but the project list didn’t refresh.",
+      reloadList: "Reload this page to see the current project list.",
+      dialogFailed: "Couldn’t open the project dialog.",
+      reloadDialog: "Reload this page, then open the dialog again.",
+      accessUnconfirmed: "Couldn’t confirm project access for {role}.",
+      checkAccess: "Check the role’s access in Settings before trying again.",
+      accessConflict:
+        "Reload this page to get the latest Gateway settings, then check the role’s access before trying again.",
+      accessDeferred: "Project access for {role} was saved but hasn’t taken effect yet.",
+    },
   },
 } satisfies TranslationMap;
 
