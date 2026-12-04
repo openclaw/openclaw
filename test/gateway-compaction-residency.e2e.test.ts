@@ -192,6 +192,12 @@ if (gateway) {
   }: typeof import("../scripts/lib/gateway-bench-diagnostics.ts") = await source(
     "scripts/lib/gateway-bench-diagnostics.ts",
   );
+  const { startGatewayServer }: typeof import("../src/gateway/server.ts") =
+    await source("src/gateway/server.ts");
+  // A connected Gateway can still be importing background modules. Sample before startup so
+  // neither process subtracts a partially loaded module graph (or an early transcript leak).
+  await inspector.post("HeapProfiler.collectGarbage");
+  const preStartupHeapBytes = (await inspector.post("Runtime.getHeapUsage")).usedSize;
   let finishDiagnostics: (() => unknown) | undefined;
   let timer: NodeJS.Timeout | undefined;
   const diagnostics = createServer((request, response) => {
@@ -219,6 +225,7 @@ if (gateway) {
       response.end(
         JSON.stringify({
           pid: process.pid,
+          preStartupHeapBytes,
           heap: await inspector.post("Runtime.getHeapUsage"),
           peakObservedHeapBytes,
           mainRemovedPayloadHydrationBytes,
@@ -237,8 +244,6 @@ if (gateway) {
   const address = diagnostics.address();
   assert(address && typeof address !== "string");
   console.log(`RESIDENCY_DIAGNOSTICS http://127.0.0.1:${address.port}`);
-  const { startGatewayServer }: typeof import("../src/gateway/server.ts") =
-    await source("src/gateway/server.ts");
   const server = await startGatewayServer(
     Number(process.argv[process.argv.indexOf("--port") + 1]),
     { bind: "loopback", controlUiEnabled: false },
@@ -550,8 +555,10 @@ if (gateway) {
             fixtureRows,
             requestBytes,
             requests,
+            preStartupHeapBytes: before.preStartupHeapBytes,
+            preCompactHeapBytes: before.heap.usedSize,
             heldPostGcHeapBytes: during.heap.usedSize,
-            heldDeltaBytes: during.heap.usedSize - before.heap.usedSize,
+            heldDeltaBytes: during.heap.usedSize - before.preStartupHeapBytes,
             peakObservedHeapBytes: during.peakObservedHeapBytes,
             mainRemovedPayloadHydrationBytes: after.mainRemovedPayloadHydrationBytes,
             reads: after.reads,
@@ -598,11 +605,15 @@ if (gateway) {
           removedPayloadHydrationBytes: 0,
         },
       };
-      console.log(JSON.stringify(report));
+      const reportJson = JSON.stringify(report);
+      console.log(reportJson);
       if (process.env.COMPACTION_RESIDENCY_OUTPUT) {
         writeFileSync(process.env.COMPACTION_RESIDENCY_OUTPUT, JSON.stringify(report, null, 2));
       }
-      assert(slope < 0.25, `Main-thread held heap scales with removed history: ${slope}`);
+      assert(
+        slope < 0.25,
+        `Main-thread held heap scales with removed history: ${slope}\n${reportJson}`,
+      );
       for (const row of results) {
         assert.equal(
           row.mainRemovedPayloadHydrationBytes,
