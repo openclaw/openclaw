@@ -199,24 +199,20 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   get newAutomationResults(): ReadonlySet<string> {
     return new Set(
       [...this.#automationResults]
-        .filter(
-          ([id, atMs]) =>
-            !isSidebarAttentionDismissed(this.#dismissed, {
-              kind: "automationResult",
-              signature: automationResultSignature(id, atMs),
-            }),
-        )
+        .filter(([id, atMs]) => !this.isAutomationResultRead(id, atMs))
         .map(([id]) => id),
     );
   }
 
+  isAutomationResultRead(jobId: string, atMs: number): boolean {
+    return isSidebarAttentionDismissed(this.#dismissed, {
+      kind: "automationResult",
+      signature: automationResultSignature(jobId, atMs),
+    });
+  }
+
   markAutomationResultRead(jobId: string, atMs: number): void {
-    if (
-      isSidebarAttentionDismissed(this.#dismissed, {
-        kind: "automationResult",
-        signature: automationResultSignature(jobId, atMs),
-      })
-    ) {
+    if (this.isAutomationResultRead(jobId, atMs)) {
       return;
     }
     this.#dismissed = markAutomationResultRead(this.#dismissalKey, jobId, atMs);

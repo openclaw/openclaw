@@ -195,11 +195,13 @@ export function SidebarAutomations(props: {
     job.autoDisabled || job.lastRunStatus === "error";
   const failing = (job: CronCompactJob) =>
     failedOrStopped(job) || (job.enabled && hasMissedDelivery(job));
-  const newResults = projectOwner(
-    app.sidebarAttention,
-    (attention) => attention.newAutomationResults,
-    (previous, next) => previous.size === next.size && [...next].every((id) => previous.has(id)),
-  );
+  // Read marks come from the attention owner; the rows are this sidebar's own, whatever agent
+  // its filter shows.
+  const attention = projectOwner(app.sidebarAttention, (owner) => owner);
+  const unread = (job: CronCompactJob) =>
+    !failing(job) &&
+    job.lastMeaningfulResult !== undefined &&
+    !attention.read().isAutomationResultRead(job.id, job.lastMeaningfulResult.atMs);
   const groups = createMemo(() => {
     const rows: Record<SidebarGroup, CronCompactJob[]> = {
       attention: [],
@@ -209,12 +211,11 @@ export function SidebarAutomations(props: {
       history: [],
     };
     const status = automationsFilter().status;
-    const unread = newResults.read();
     for (const job of shown()) {
       const group = job.enabled ? "active" : job.oneShotEnded ? "history" : "paused";
       if (status === "all" || status === group) {
         rows[
-          group !== "history" && failing(job) ? "attention" : unread.has(job.id) ? "results" : group
+          group !== "history" && failing(job) ? "attention" : unread(job) ? "results" : group
         ].push(job);
       }
     }

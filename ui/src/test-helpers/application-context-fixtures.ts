@@ -32,6 +32,7 @@ const emptySidebarAttentionStore = {
   refreshOpenClawId: () => undefined,
   activate: () => unavailableMentionsCapability,
   dismiss: () => undefined,
+  isAutomationResultRead: () => true,
   markAutomationResultRead: () => undefined,
   subscribe: () => () => undefined,
   dispose: () => undefined,
