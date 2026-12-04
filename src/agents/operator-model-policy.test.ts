@@ -140,7 +140,7 @@ it("reuses role policies within a publication and retires them on config or meta
       { provider: "vendor", model: "fallback" },
     ]);
     expect(readOperatorModelPolicyMembership(first)).toBe(
-      '[[],["vendor/*"],[],["vendor/restricted-*"]]',
+      '[[],["vendor/*"],[],["vendor/restricted-*"],"allow"]',
     );
     role.deny = ["vendor/primary"];
     setRuntimeConfigSnapshot(config);
@@ -215,6 +215,21 @@ it("admits configured models of every kind under a policy without an allow list,
     const composed = intersectOperatorModelPolicy(policy, current);
     expect(requests.map((ref) => composed?.allows(ref) ?? true)).toEqual(expected);
   }
+
+  // An allow list equal to the source models still refuses configured defaults after the role
+  // drops it: accepted work keeps its original ceiling.
+  const single: OpenClawConfig = { agents: { defaults: { model: "vendor/only" } } };
+  const source = prepareOperatorModelPolicy({
+    cfg: single,
+    policy: { allow: ["vendor/only"] },
+    manifestPlugins: [],
+  });
+  const relaxed = prepareOperatorModelPolicy({ cfg: single, policy: {}, manifestPlugins: [] });
+  expect(captureOperatorModelPolicySnapshot(relaxed)).toEqual(
+    captureOperatorModelPolicySnapshot(source),
+  );
+  expect(relaxed?.allows(requests[0]!)).toBe(true);
+  expect(intersectOperatorModelPolicy(source, relaxed)?.allows(requests[0]!)).toBe(false);
 });
 
 it("replaces a denied default with an existing automatic fallback without granting a manual override", () => {

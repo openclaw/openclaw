@@ -55,15 +55,19 @@ export function restoreOperatorModelPolicySnapshot(
 function recordPreparedPolicy(
   captured: OperatorModelPolicySnapshot,
   allows: PreparedOperatorModelPolicy["allows"],
+  allowList = false,
 ): PreparedOperatorModelPolicy {
   const policy = Object.freeze({ models: captured.models, allows });
   modelPolicySnapshots.set(policy, {
     snapshot: captured,
+    // An explicit allow list refuses configured defaults that a policy without one admits.
+    // Restored snapshots do not record it and compare like a policy without an allow list.
     membership: JSON.stringify([
       captured.allowed.exact,
       captured.allowed.wildcards,
       captured.denied.exact,
       captured.denied.wildcards,
+      ...(allowList ? ["allow"] : []),
     ]),
   });
   return policy;
@@ -263,6 +267,7 @@ export function prepareOperatorModelPolicy(
       denied: { exact: [...denied.exact.keys()].toSorted(), wildcards: denied.wildcards },
     }),
     allows,
+    policy.allow !== undefined,
   );
   if (cached?.byPolicy.has(policy)) {
     cached.byPolicy.set(policy, result);
