@@ -336,12 +336,18 @@ export function AgentFiles(
                           </button>
                           <AgentPanelAction
                             label={t("common.reset")}
-                            disabled={!params.canWrite || !hasBase() || !isDirty()}
+                            disabled={!params.canWrite || loading() || !hasBase() || !isDirty()}
                             onClick={() => params.onFileReset(entry().name)}
                           />
                           <button
                             class="btn btn--sm primary"
-                            disabled={!params.canWrite || !hasContent() || saving() || !isDirty()}
+                            disabled={
+                              !params.canWrite ||
+                              loading() ||
+                              !hasContent() ||
+                              saving() ||
+                              !isDirty()
+                            }
                             onClick={() => save(entry().name)}
                           >
                             {saving() ? t("common.saving") : t("common.save")}
