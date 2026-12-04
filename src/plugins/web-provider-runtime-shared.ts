@@ -1,11 +1,16 @@
 import { hasSetupAutoEnableRelevantConfig } from "../config/plugin-auto-enable.shared.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withActivatedPluginIds } from "./activation-context.js";
-import { registryContainsRuntimePluginIds } from "./active-runtime-registry.js";
+import {
+  createRuntimePluginManifestLookup,
+  registryContainsRuntimePluginIds,
+} from "./active-runtime-registry.js";
 import { normalizePluginId } from "./config-state.js";
+import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
 import type { PluginLoadOptions } from "./loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
+import { hasCompletedPluginRuntimeRegistration } from "./plugin-runtime-artifact-binding.js";
 import { hasExplicitPluginIdScope, normalizePluginIdScope } from "./plugin-scope.js";
 import { withPreparedPluginSetupRead } from "./plugin-setup-module.js";
 import type { PluginRegistry } from "./registry.js";
@@ -14,6 +19,8 @@ import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-s
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 import {
   buildPluginRuntimeLoadOptions,
+  getPluginRuntimeLoadContext,
+  getReusablePluginRuntimeActivation,
   pluginRuntimeLoaderLogger,
 } from "./runtime/load-context.js";
 import { getCurrentPluginToolInspection, samePluginToolSource } from "./tool-inspection-state.js";
@@ -188,16 +195,44 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   // when it holds every declared candidate. Secrets preparation can see a newer config first.
   const generationRegistry = getPluginRuntimeGenerationRegistry();
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const ownerRegistry =
-    generationRegistry ??
-    (requestRegistry &&
-    candidatePluginIds &&
-    registryContainsRuntimePluginIds(requestRegistry, candidatePluginIds)
-      ? requestRegistry
-      : undefined);
   const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
-  if (ownerRegistry && !current) {
-    return deps.mapRegistryProviders({ registry: ownerRegistry, onlyPluginIds });
+  if (!current && generationRegistry) {
+    return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });
+  }
+  if (!current && requestRegistry) {
+    if (candidatePluginIds) {
+      if (registryContainsRuntimePluginIds(requestRegistry, candidatePluginIds)) {
+        return deps.mapRegistryProviders({ registry: requestRegistry, onlyPluginIds });
+      }
+    } else if (params.config && manifestRecords) {
+      // An undeclared provider may belong to any enabled plugin in this inventory.
+      const snapshot = getPluginRuntimeLoadContext(requestRegistry)?.metadataSnapshot;
+      if (
+        snapshot &&
+        snapshot.plugins === manifestRecords &&
+        getReusablePluginRuntimeActivation(requestRegistry, {
+          config: params.config,
+          env,
+          workspaceDir,
+          metadataSnapshot: snapshot,
+        })
+      ) {
+        const isEnabled = createInstalledPluginEnabledPredicate(
+          snapshot.index.plugins,
+          config,
+          env,
+        );
+        const ids = manifestRecords.map(({ id }) => id).filter(isEnabled);
+        const findOwner = createRuntimePluginManifestLookup(requestRegistry, manifestRecords);
+        const complete = ids.every((id) => {
+          const owner = findOwner(id);
+          return owner && hasCompletedPluginRuntimeRegistration(owner);
+        });
+        if (complete) {
+          return deps.mapRegistryProviders({ registry: requestRegistry, onlyPluginIds: ids });
+        }
+      }
+    }
   }
   // Hosts without a Gateway owner (CLI, Doctor, secrets preparation) load the candidates.
   const loadOptions = buildPluginRuntimeLoadOptions(
