@@ -15,6 +15,7 @@ import {
 import {
   SESSION_DRAG_MIME,
   captureSessionAccessibilityProof,
+  captureUiProof,
   chatSessionListResponse,
   controlUiSessionPath,
   createChatFlowE2eSuite,
@@ -78,6 +79,45 @@ suite.define(() => {
     expect(await page.evaluate(() => document.activeElement?.closest(".chat-thread") == null)).toBe(
       true,
     );
+  });
+
+  it("drops a sidebar session into the current message without opening it", async () => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(
+      suite,
+      {
+        sessionKey: current,
+        sessions: [sessionRow(current, "Release review", 2), sessionRow(source, "Design notes", 1)],
+        sessionTranscripts: {
+          [current]: { messages: [timedText("assistant", "What should we check before release?")] },
+          [source]: { messages: [timedText("assistant", "Use the amber cover.")] },
+        },
+      },
+      { viewport: { height: 820, width: 1280 } },
+    );
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    const question = "Which cover did we choose?";
+    await field.fill(question);
+    const row = page.locator(`.sidebar-recent-session[data-session-key="${source}"]`);
+    await row.hover();
+    await page.mouse.down();
+    await field.hover();
+    await field.hover({ position: { x: 12, y: 10 } });
+    await page.getByText("Add to message", { exact: true }).waitFor();
+    await captureUiProof(suite, page, "session-reference", "hover.png");
+    await page.mouse.up();
+    await captureUiProof(suite, page, "session-reference", "dropped.png");
+    expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(current));
+    await expectCount(page.locator("openclaw-chat-pane:visible"), 1);
+    expect((await field.inputValue()).trim()).toBe(`${question} ${source}`);
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+      sessionKey: current,
+      message: `${question} ${source}`,
+    });
   });
 
   it("opens the conversation named by a released session link in a reply", async () => {

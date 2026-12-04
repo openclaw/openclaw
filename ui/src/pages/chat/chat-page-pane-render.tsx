@@ -407,7 +407,11 @@ export function ChatPageBody(props: {
               <div
                 class={[
                   "chat-split-view__drop-indicator",
-                  { "chat-split-view__drop-indicator--center": indicator().zone.kind === "center" },
+                  {
+                    "chat-split-view__drop-indicator--center": indicator().zone.kind === "center",
+                    "chat-split-view__drop-indicator--reference":
+                      indicator().zone.kind === "reference",
+                  },
                 ]}
                 style={{
                   left: `${indicator().rect.left}px`,
@@ -417,9 +421,11 @@ export function ChatPageBody(props: {
                 }}
               >
                 <span class="chat-split-view__drop-indicator-label">
-                  {indicator().zone.kind === "center"
-                    ? t("chat.splitView.dropOpenHere")
-                    : t("chat.splitView.dropSplit")}
+                  {indicator().zone.kind === "reference"
+                    ? t("chat.splitView.dropReference")
+                    : indicator().zone.kind === "center"
+                      ? t("chat.splitView.dropOpenHere")
+                      : t("chat.splitView.dropSplit")}
                 </span>
               </div>
             )}

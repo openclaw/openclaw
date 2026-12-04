@@ -97,6 +97,10 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
+.chat-split-view__drop-indicator--reference {
+  border-radius: var(--composer-radius);
+}
+
 .chat-split-view__drop-indicator-label {
   position: absolute;
   top: 50%;
