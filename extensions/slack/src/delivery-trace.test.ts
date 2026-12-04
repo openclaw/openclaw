@@ -15,6 +15,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { mergeSlackAccountConfig } from "./accounts.js";
+import { createSlackClarificationIngress } from "./delivery-trace-clarification.test-support.js";
 import {
   BLOCKS_FINAL_PRESENTATION,
   BLOCKS_FINAL_TEXT,
@@ -25,6 +26,7 @@ import {
   assertSlackProgressMentionHttpTrace,
 } from "./delivery-trace.test-support.js";
 import { noteSlackDraftConversationMessage } from "./draft-message-boundaries.js";
+import { createSlackSessionStoreFixture } from "./monitor/message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./monitor/message-handler/types.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { markSlackStreamsStopped } from "./streaming.js";
@@ -40,6 +42,7 @@ type CapturedTurn = Parameters<
   typeof import("openclaw/plugin-sdk/channel-inbound").dispatchChannelInboundTurn
 >[0];
 type TurnCounts = Record<ReplyDispatchKind, number>;
+type TurnOutcome = { queuedFinal: boolean; counts: TurnCounts };
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void };
 
@@ -48,7 +51,8 @@ type SlackTraceState = {
   client: Record<string, unknown> | null;
   turn: CapturedTurn | null;
   turnStarted: Deferred<void> | null;
-  turnOutcome: Deferred<{ queuedFinal: boolean; counts: TurnCounts }> | null;
+  turnOutcome: Deferred<TurnOutcome> | null;
+  scriptTurn?: (turn: CapturedTurn) => Promise<TurnOutcome>;
   dispatchDone: Promise<void> | null;
   tsCounter: number;
   /** Scripted benign rejection for the next chat.startStream call (scenario-owned). */
@@ -77,7 +81,8 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
     dispatchChannelInboundTurn: async (params: CapturedTurn) => {
       traceState.turn = params;
       traceState.turnStarted?.resolve();
-      if (!traceState.turnOutcome) {
+      const outcome = traceState.scriptTurn?.(params) ?? traceState.turnOutcome?.promise;
+      if (!outcome) {
         throw new Error("trace turn outcome gate not initialized");
       }
       return {
@@ -85,7 +90,7 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
         dispatched: true,
         ctxPayload: params.ctxPayload,
         routeSessionKey: params.route.sessionKey,
-        dispatchResult: await traceState.turnOutcome.promise,
+        dispatchResult: await outcome,
       };
     },
   };
@@ -128,6 +133,7 @@ afterEach(async () => {
   traceState.turn = null;
   traceState.turnStarted = null;
   traceState.turnOutcome = null;
+  traceState.scriptTurn = undefined;
   traceState.dispatchDone = null;
   traceState.rejectStartStreamCode = undefined;
   traceState.rejectStreamCode = undefined;
@@ -607,6 +613,66 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 }
 
 describe("slack delivery trace goldens", () => {
+  const store = createSlackSessionStoreFixture("slack-compact-clarification-");
+
+  it("keeps a human reply to active top-level compact progress in the originating session", async () => {
+    const { client, requests, send } = createSlackClarificationIngress({
+      storePath: store.makeTmpStorePath().storePath,
+      channelId: CHANNEL_ID,
+      userId: USER_ID,
+      runtimeError: traceRuntimeError.mockClear(),
+    });
+    traceState.client = client as unknown as Record<string, unknown>;
+    const sessions: Array<string | undefined> = [];
+    let rootTs: string | undefined;
+    traceState.scriptTurn = async (turn) => {
+      sessions.push(turn.ctxPayload.SessionKey);
+      const original = sessions.length === 1;
+      if (original) {
+        await turn.replyOptions?.onItemEvent?.({
+          kind: "preamble",
+          itemId: "progress",
+          phase: "end",
+          progressText: COMPACT_COMMENTARY_TEXT,
+        });
+        // A preamble alone does not open compact progress: the tool starts the grace period.
+        await turn.replyOptions?.onItemEvent?.(
+          projectAgentToolActivity({ name: "read", toolCallId: "read-1", phase: "start" }),
+        );
+        await vi.advanceTimersByTimeAsync(2000);
+        const root = requests.find(
+          (r) =>
+            r.method === "chat.postMessage" &&
+            r.body.get("text")?.includes(COMPACT_COMMENTARY_TEXT),
+        );
+        expect(root, "the held turn must post its progress before the clarification").toBeDefined();
+        expect(root!.body.get("thread_ts")).toBeNull();
+        rootTs = root!.ts;
+        await send("One clarification", "1767225602.000001", rootTs);
+        await turn.delivery.deliver({ text: COMPACT_FINAL_TEXT }, { kind: "final" });
+      }
+      return { queuedFinal: original, counts: { tool: 0, block: 0, final: Number(original) } };
+    };
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    try {
+      await send("Start work", INBOUND_TS);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(traceRuntimeError).not.toHaveBeenCalled();
+    const channelSession = "agent:main:slack:channel:c0trace";
+    expect.soft(sessions).toEqual([channelSession, channelSession]);
+    expect
+      .soft(requests.some((r) => r.method === "chat.delete" && r.body.get("ts") === rootTs))
+      .toBe(false);
+    const final = requests.find(
+      (r) => r.method === "chat.postMessage" && r.body.get("text") === COMPACT_FINAL_TEXT,
+    );
+    expect(final?.body.get("thread_ts")).toBeNull();
+  });
+
   it.each(["compact", "inferred-compact", "partial", "card"] as const)(
     "keeps native mention policy through serialized %s posts and edits",
     async (mode) => {
