@@ -105,7 +105,7 @@ export async function loadGatewayWorkerEnvironmentStartupState() {
     ]);
   const store = await createWorkerEnvironmentStore();
   const placementStore = createWorkerSessionPlacementStore();
-  const records = store.list();
+  const records = store.listForDisplay().environments;
   const durableProviderIds = uniqueStrings(
     records.flatMap((record) =>
       record.state === "destroyed" || record.state === "failed" || record.state === "orphaned"

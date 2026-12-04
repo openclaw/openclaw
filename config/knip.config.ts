@@ -308,6 +308,7 @@ const repositoryScriptEntries = [
   "scripts/perf/github-detail-retention.ts!",
   "scripts/perf/tool-result-lifecycle-measure.ts!",
   "scripts/perf/tool-search-retention.ts!",
+  "scripts/perf/code-mode-mcp-catalog-measure.ts!",
   "scripts/perf/tool-catalog-rewrap-measure.ts!",
   "scripts/perf/workspace-reconciliation-measure.ts!",
   "scripts/perf/workspace-snapshot-read-measure.ts!",

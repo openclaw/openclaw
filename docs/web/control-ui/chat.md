@@ -885,6 +885,10 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 
 ## Chat behavior
 
+Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
+If a match is inside a closed Markdown section, Find opens it to show the matching
+line. A match in the section heading alone leaves the section closed.
+
 Active-run progress stays in the transcript rather than repeating a **Working…**
 row inside the composer. The composer keeps its **Stop** control and
 screen-reader run announcements; subagent-wait details remain above it.

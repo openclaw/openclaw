@@ -226,12 +226,13 @@ it("uses newly registered linked worktrees for host file tools and observes unre
   await execute("write", { path: target, content: "created\n" });
   await execute("edit", { path: target, edits: [{ oldText: "created", newText: "edited" }] });
   using syncRead = vi.spyOn(syncFs, "readFileSync");
+  using syncMetadata = vi.spyOn(syncFs, "lstatSync");
   const read = await execute("read", { path: target });
   expect(read.content).toEqual(
     expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("edited") })]),
   );
   expect(
-    syncRead.mock.calls.some(
+    [...syncRead.mock.calls, ...syncMetadata.mock.calls].some(
       ([file]) => typeof file === "string" && path.basename(file) === ".git",
     ),
   ).toBe(false);
