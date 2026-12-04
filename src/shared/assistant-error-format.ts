@@ -45,6 +45,15 @@ export function formatRoleOrderingError(raw: string): string | undefined {
 
 export const CONTEXT_OVERFLOW_ERROR_MESSAGE =
   "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
+/** Keep actionable serving-limit guidance beside the generic overflow copy. */
+export function formatContextOverflowLimitGuidance(provider: string, tokens: number): string {
+  return (
+    `The server's context limit is ${tokens.toLocaleString("en-US")} tokens. ` +
+    `Set models.providers.${provider}.models[].contextWindow (or contextTokens) to that limit or lower. ` +
+    "Reduce the prompt or use a larger-context model if it still cannot fit."
+  );
+}
+
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 
