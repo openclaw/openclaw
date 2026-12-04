@@ -393,6 +393,7 @@ export function abortSessionControllerInput(
   reason: unknown,
   assertCurrent: () => void = () => {},
   stopDuringWithdrawal = false,
+  beforeCommit?: () => void,
 ): boolean {
   assertCurrent();
   if (
@@ -415,6 +416,7 @@ export function abortSessionControllerInput(
   // The requester authorizes new cancellation effects. The original execution
   // authority may already be revoked; it cannot veto its own cleanup.
   assertCurrent();
+  beforeCommit?.();
   const wasRetiring = input.retirementRequested;
   input.retirementRequested = true;
   input.cancelling = true;
