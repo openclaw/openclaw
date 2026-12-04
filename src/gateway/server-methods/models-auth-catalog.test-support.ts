@@ -48,7 +48,8 @@ export function observeCatalogWorkerTasks() {
   const record = (message: unknown) => {
     if (
       isRecord(message) &&
-      message.worker === "prepared-model-catalog.worker.js" &&
+      (message.worker === "prepared-model-catalog.worker.js" ||
+        message.worker === "prepared-model-catalog.worker.ts") &&
       message.outcome === "ok"
     ) {
       completedTasks++;
