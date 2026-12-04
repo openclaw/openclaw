@@ -257,7 +257,7 @@ function buildOpenAICompatibleLiveModel(
     | undefined,
   otherKindInChatListing: boolean,
   unknownModelChatEvidence: "unlikely" | undefined,
-  metadataPolicy: "account" | undefined,
+  metadataPolicy: "account" | "configured" | undefined,
 ): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
   const id = readOpenAICompatibleLiveModelId(record);
@@ -320,10 +320,9 @@ function buildOpenAICompatibleLiveModel(
   ) {
     return undefined;
   }
-  // Other ids are not evidence of account limits or feature support.
+  // Account metadata and authored overrides apply only to the exact model ID.
   const template =
-    exact ??
-    (metadataPolicy === "account" ? undefined : findLiveModelTemplate(id, fallback.models));
+    exact ?? (metadataPolicy ? undefined : findLiveModelTemplate(id, fallback.models));
   const inputModalities = readLiveModelStringArray(
     [record, architecture, capabilities, modelInfo],
     ["input_modalities", "inputModalities", "input"],
@@ -414,8 +413,8 @@ export function buildOpenAICompatibleLiveModels(
   acceptUnknownModel?: (params: { id: string; record: Record<string, unknown> }) => boolean,
   /** Provider prior for uncatalogued rows without capability evidence. */
   unknownModelChatEvidence?: "unlikely",
-  /** Use accepted account metadata first and only exact published fallback rows. */
-  metadataPolicy?: "account",
+  /** Account metadata wins over exact fallbacks; configured overrides never template other IDs. */
+  metadataPolicy?: "account" | "configured",
 ): ModelDefinitionConfig[] {
   // The listing is closed-world for kinds: once a row names a chat kind in a field, rows that
   // carry that field with another, unfamiliar value are unlikely chat (Together `language`).
