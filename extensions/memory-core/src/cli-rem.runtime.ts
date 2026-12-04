@@ -18,8 +18,11 @@ import { seedHistoricalDailyMemorySignals } from "./dreaming-phases.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 import { previewGroundedRemMarkdown } from "./rem-evidence.js";
 import { previewRemHarness } from "./rem-harness.js";
-import { assertSessionBackfillRollbackOptions } from "./session-backfill-contract.js";
-import { runSessionBackfill, type MemorySessionBackfillOptions } from "./session-backfill.js";
+import {
+  assertSessionBackfillRollbackOptions,
+  type MemorySessionBackfillOptions,
+} from "./session-backfill-contract.js";
+import { runSessionBackfill } from "./session-backfill.js";
 import {
   recordShortTermRecalls,
   removeGroundedShortTermCandidates,

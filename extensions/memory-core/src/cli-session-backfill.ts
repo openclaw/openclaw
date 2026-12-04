@@ -2,10 +2,10 @@ import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 import {
   assertSessionBackfillRollbackOptions,
+  type MemorySessionBackfillOptions,
   type SessionBackfillExecution,
 } from "./session-backfill-contract.js";
 import { drainSessionBackfill } from "./session-backfill-drain.js";
-import type { MemorySessionBackfillOptions } from "./session-backfill.js";
 
 type RoutedBackfill = { execution: SessionBackfillExecution; ownerId: string };
 
