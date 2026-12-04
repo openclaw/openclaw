@@ -294,6 +294,66 @@ it.each([
   },
 );
 
+it("continues a reopened chat when saved tool arguments exceed the Responses field limit", async () => {
+  const limit = 1_048_576;
+  const compact = String.raw`{"n":9007199254740993,"text":"keep  \"this\"  space"}`;
+  const raw = compact.replace(",", "," + " \r\n\t".repeat(limit / 4));
+  const call = wireCall("large", "record_value", raw);
+  const server = await createResponsesLoopbackServer((turn) => {
+    if (turn === 1) {
+      const thought = { type: "reasoning", id: "rs_large", summary: [] };
+      return [outputItem("done", thought), completedResponse("resp_large", [thought, call])];
+    }
+    const input = server.requests.at(-1)?.input;
+    assert(Array.isArray(input));
+    const replay = input.find((item) => item.type === "function_call");
+    if (replay.arguments.length > limit) {
+      return { status: 400, body: { error: { message: "input.arguments: string too long" } } };
+    }
+    return [completedResponse("resp_next", [wireMessage("msg_next", "Continued.")])];
+  });
+  onTestFinished(() => server.close());
+  const respond = async (messages: Context["messages"]) =>
+    (
+      await createOpenAIResponsesTransportStreamFn()(
+        responsesLoopbackModel,
+        { messages },
+        { apiKey: "synthetic-replay-key", transport: "sse" },
+      )
+    ).result();
+  const messages: Context["messages"] = [userMessage("Record a value.")];
+  const first = await respond(messages);
+  const tool = first.content.find((block) => block.type === "toolCall");
+  assert(tool);
+  expect(tool.argumentsSignature?.raw.length).toBe(raw.length);
+  messages.push(first, makeTextToolResult(tool.id, tool.name, "recorded", false, 2));
+  const stored = JSON.stringify(messages);
+  for (const followup of ["Continue.", "Continue again."]) {
+    cleanupSessionResources();
+    const reopened: Context["messages"] = JSON.parse(JSON.stringify(messages));
+    reopened.push(userMessage(followup));
+    const reply = await respond(reopened);
+    expect(reply.errorMessage).toBeUndefined();
+    expect(reply.stopReason).toBe("stop");
+    const input = server.requests.at(-1)?.input;
+    assert(Array.isArray(input));
+    expect(input.find((item) => item.type === "function_call")).toEqual({
+      type: "function_call",
+      call_id: call.call_id,
+      name: call.name,
+      arguments: compact,
+    });
+    expect(input).toContainEqual({
+      type: "function_call_output",
+      call_id: call.call_id,
+      output: "recorded",
+    });
+    expect(JSON.stringify(reopened.slice(0, 3)) === stored).toBe(true);
+    messages.push(userMessage(followup), reply);
+  }
+  expect(server.requests).toHaveLength(3);
+});
+
 it.each(["sse", "websocket-cached"] as const)(
   "stops after one failed self-heal over %s and records the outcome",
   async (transport) => {

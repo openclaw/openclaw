@@ -21,21 +21,74 @@ export function normalizeOpenAIResponsesReasoningReplayItem(
   };
 }
 
+const OPENAI_TOOL_ARGUMENT_MAX_CHARS = 1_048_576;
+
+function fitsOpenAIToolArgumentLimit(text: string): boolean {
+  if (text.length <= OPENAI_TOOL_ARGUMENT_MAX_CHARS) {
+    return true;
+  }
+  // Responses counts Unicode code points. JavaScript's length counts UTF-16 code units.
+  let count = 0;
+  for (const _ of text) {
+    if (++count > OPENAI_TOOL_ARGUMENT_MAX_CHARS) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Compact JSON strings individually. Reserializing the whole object would lose numeric
+// lexemes, duplicate keys and their order. Escaped quotes stay inside their string.
+function compactSavedToolArguments(raw: string): string {
+  try {
+    // A corrupt saved signature must never become a different, valid tool call.
+    JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+  const parts: string[] = [];
+  const whitespace = /[ \t\r\n]+/g;
+  let start = 0;
+  let inString = false;
+  for (const match of raw.matchAll(/\\[\s\S]|"/g)) {
+    if (match[0] !== '"') {
+      continue;
+    }
+    if (inString) {
+      const literal = raw.slice(start - 1, match.index + 1);
+      parts.push(literal.includes("\\") ? JSON.stringify(JSON.parse(literal)) : literal);
+    } else {
+      parts.push(raw.slice(start, match.index).replace(whitespace, ""));
+    }
+    start = match.index + 1;
+    inString = !inString;
+  }
+  parts.push(raw.slice(start).replace(whitespace, ""));
+  return parts.join("");
+}
+
 /** Replay original bytes only while the normalized arguments still match the saved call. */
 export function replayOpenAIResponsesToolArguments(
   block: ToolCall,
-  providerStyle: boolean,
-  sameModel: boolean,
-): string {
-  const value = providerStyle
+  options: { providerStyle: boolean; sameModel: boolean; provider: string },
+): { value: string; compacted?: true } {
+  const value = options.providerStyle
     ? JSON.stringify(block.arguments)
     : typeof block.arguments === "string"
       ? block.arguments
       : JSON.stringify(block.arguments ?? {});
-  const signature = sameModel && block.argumentsSignature;
-  return signature && signature.value === value && typeof signature.raw === "string"
-    ? signature.raw
-    : value;
+  const signature = options.sameModel && block.argumentsSignature;
+  if (!signature || signature.value !== value || typeof signature.raw !== "string") {
+    return { value };
+  }
+  const raw = signature.raw;
+  if (options.provider === "openai" && !fitsOpenAIToolArgumentLimit(raw)) {
+    const compact = compactSavedToolArguments(raw);
+    if (fitsOpenAIToolArgumentLimit(compact)) {
+      return { value: compact, compacted: true };
+    }
+  }
+  return { value: raw };
 }
 
 /** New transcripts retain exact bytes; legacy callers may still replay normalized values. */

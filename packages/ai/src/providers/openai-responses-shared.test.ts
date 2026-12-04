@@ -438,6 +438,60 @@ describe("convertResponsesMessages", () => {
   });
 
   it.each([
+    { provider: "openai", extra: -1, compact: false },
+    { provider: "openai", extra: 0, compact: false },
+    { provider: "openai", extra: 1, compact: true },
+    { provider: "openai", extra: 5, compact: false },
+    { provider: "opencode", extra: 1, compact: false },
+  ])(
+    "replays $provider tool arguments at the character limit ($extra) with matching item identity",
+    ({ provider, extra, compact }) => {
+      // Even the just-under-limit case exceeds the limit in UTF-16 code units.
+      const fixedChars = '{"text":    ""}'.length + 2;
+      const targetLength = 1_048_576 + extra;
+      const args = { text: "🦞🦞" + "x".repeat(targetLength - fixedChars) };
+      const value = JSON.stringify(args);
+      const raw = value.replace(":", ":    ");
+      const model = { ...nativeOpenAIModel, provider };
+      const call = {
+        ...toolCall("saved", "record", args),
+        argumentsSignature: { raw, value },
+      };
+      const input = replayMessages(
+        [
+          assistant([thinking("", wireReasoning("rs_saved")), call], {
+            provider,
+            stopReason: "toolUse",
+          }),
+          makeTextToolResult(call.id, call.name, "ok", false, 2),
+        ],
+        { replayResponsesItemIds: true },
+        model,
+      );
+      const item = input.find((entry) => entry.type === "function_call");
+      expect(item?.arguments === (compact ? value : raw)).toBe(true);
+      expect(item?.id).toBe(compact ? undefined : "fc_saved");
+    },
+  );
+
+  it("fits escaped string arguments while retaining duplicate keys and number spellings", () => {
+    const prefix = '{"n":1e-2,"n":-0,"text":';
+    const args = { n: -0, text: '🦞/"' + "x".repeat(1_048_576 - prefix.length - 10) };
+    const expected = prefix + JSON.stringify(args.text) + "}";
+    const raw = expected.replace("🦞/", String.raw`\ud83e\udd9e\/`);
+    const call = {
+      ...toolCall("escaped", "record", args),
+      argumentsSignature: { value: JSON.stringify(args), raw },
+    };
+    const input = replayMessages([
+      assistant([call], { stopReason: "toolUse" }),
+      makeTextToolResult(call.id, call.name, "ok", false, 2),
+    ]);
+    const item = input.find((entry) => entry.type === "function_call");
+    expect(item?.arguments === expected).toBe(true);
+  });
+
+  it.each([
     [
       "image",
       "aW1n",

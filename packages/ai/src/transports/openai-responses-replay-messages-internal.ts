@@ -560,17 +560,20 @@ function convertResponsesMessagesWithStyle(
             (!itemIdRaw?.startsWith("fc_") || (seenReplayableReasoning && !isDifferentModel))
               ? itemIdRaw
               : undefined;
+          const args = replayOpenAIResponsesToolArguments(block, {
+            providerStyle,
+            sameModel:
+              msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
+            provider: model.provider,
+          });
           output.push({
             type: "function_call",
-            ...(itemId ? { id: itemId } : {}),
+            // A stored item ID cannot be reused with different argument bytes.
+            ...(itemId && !args.compacted ? { id: itemId } : {}),
             call_id: replayCallId(callId),
             name: block.name,
             ...(block.async ? { async: true } : {}),
-            arguments: replayOpenAIResponsesToolArguments(
-              block,
-              providerStyle,
-              msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
-            ),
+            arguments: args.value,
           });
           previousReasoningHasId = false;
         }
