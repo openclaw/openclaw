@@ -2,8 +2,8 @@ import type { ReplyOperation } from "../../sessions/session-controller.js";
 import type { FollowupRun } from "./queue/types.js";
 import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
-const STALLED_TURN_NOTICE_TEXT =
-  "⚠️ This turn was interrupted because it stopped making progress. Please try again.";
+export const STALLED_TURN_SUMMARY = "This turn was interrupted because it stopped making progress.";
+const STALLED_TURN_NOTICE_TEXT = `⚠️ ${STALLED_TURN_SUMMARY} Please try again.`;
 const RATE_LIMITED_TURN_NOTICE_TEXT =
   "⚠️ This turn was stopped while the model provider was rate-limiting requests. Please try again in a few minutes.";
 

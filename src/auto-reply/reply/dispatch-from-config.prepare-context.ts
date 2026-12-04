@@ -51,6 +51,7 @@ import {
 import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
+  STALLED_TURN_SUMMARY,
 } from "./stalled-turn-recovery.js";
 
 export async function prepareDispatchOperationContext(state: PrepareDispatchDeliveryReadyState) {
@@ -486,6 +487,10 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
           agentRunOutcome,
           operation?.result?.kind === "failed" ? "failed" : "aborted",
         ),
+        operation?.staleExpiryReason === "no_activity" &&
+          operation.recoveryClassification !== "execution_deadline"
+          ? STALLED_TURN_SUMMARY
+          : undefined,
       );
     }
     return result;
