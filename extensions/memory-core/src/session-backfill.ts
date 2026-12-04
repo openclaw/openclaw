@@ -59,8 +59,6 @@ import {
 
 const SESSION_BACKFILL_QUERY_PREFIX = "__dreaming_session_backfill__";
 
-export type { MemorySessionBackfillOptions } from "./session-backfill-contract.js";
-
 type SessionBackfillScan = {
   stateKey: string;
   revision: string;

@@ -22,7 +22,7 @@ export const chatReply = {
   dedup: "You MUST NOT repeat a reply already delivered here.",
   other: "Sending elsewhere does not answer this chat.",
   omission:
-    "For sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`.",
+    "For solo sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`.",
   explicitTarget: "Specify `target` on every send this turn.",
   unknownTarget:
     "Specify `target` if there is no default destination or you are sending somewhere else.",

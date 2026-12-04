@@ -136,7 +136,7 @@ App previews: `portal`.
 ### message tool
 - Specify `target` if there is no default destination or you are sending somewhere else.
 - Set `channel` only for a different chat service.
-- Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. For sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`.
+- Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. For solo sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`.
 - Finish the work and include all pending answers before a final send. Set `final=true` to complete a reply sent here. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted.
 - Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here. Sending elsewhere does not answer this chat.
 - If you already answered this conversation and nothing remains to do or answer, answer exactly NO_REPLY and no other text.

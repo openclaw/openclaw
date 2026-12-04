@@ -72,7 +72,7 @@ describe("buildHarnessVisibleReplyGuidance", () => {
       );
       expect(guidance.includes("Omit `target` to send here")).toBe(required === false);
       expect(guidance.includes("Specify `target` on every send this turn")).toBe(required === true);
-      expect(guidance.includes("or omit it")).toBe(final !== false);
+      expect(guidance.includes("or omit it on a solo send")).toBe(final !== false);
       expect(guidance.includes("omitting `final` means `final=false`")).toBe(final === false);
       expect(guidance).not.toMatch(/commentary|progress_card|for progress/i);
     },

@@ -16,7 +16,17 @@ describe("message schema variants", () => {
     expect(schema).toHaveProperty(
       "properties.final.description",
       expect.stringContaining(
-        "omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`",
+        "For solo sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`",
+      ),
+    );
+  });
+
+  it("explains the embedded batch exception to the solo send default", () => {
+    const schema = buildMessageToolSchemaFromActions(["send"], options);
+    expect(schema).toHaveProperty(
+      "properties.final.description",
+      expect.stringContaining(
+        "a direct send batched with a non-message tool defaults to `final=false`",
       ),
     );
   });

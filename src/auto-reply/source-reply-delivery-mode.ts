@@ -69,7 +69,7 @@ export function buildHarnessVisibleReplyGuidance(params: {
   return [
     toolOnly ? `${chatReply.toolOnly} ${chatReply.send}` : chatReply.automatic,
     `${chatReply.update} Do not rely on intermediate narration being delivered.`,
-    `${chatReply.finish} Set \`final=true\`${omittedFinalCompletes ? ", or omit it," : ""} to complete a reply sent here. ${chatReply.reaction} ${chatReply.after} ${chatReply.dedup} ${chatReply.other}`,
+    `${chatReply.finish} Set \`final=true\`${omittedFinalCompletes ? ", or omit it on a solo send," : ""} to complete a reply sent here. ${chatReply.reaction} ${chatReply.after} ${chatReply.dedup} ${chatReply.other}`,
     params.requireExplicitMessageTarget !== undefined
       ? buildMessageToolTargetGuidance(params.requireExplicitMessageTarget)
       : undefined,

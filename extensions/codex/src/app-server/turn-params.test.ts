@@ -159,7 +159,7 @@ it("carries explicit current policy without changing native turn input", async (
   expect(values[1]).toContain(
     "`message(action=send, final=false)` for chat updates and mid-task answers",
   );
-  expect(values[1]).toContain("Set `final=true`, or omit it,");
+  expect(values[1]).toContain("Set `final=true`, or omit it on a solo send,");
   expect(values[1]).toContain("Omit `target` to send here");
   expect(values[2]).toBe(values[0]);
   const deliveryOnly = await build({ messageToolFinalByDefault: false });

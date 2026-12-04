@@ -158,7 +158,7 @@
     },
     "openclaw_source_delivery": {
       "kind": "application",
-      "value": "How to reply this turn (replaces earlier delivery instructions):\nOpenClaw does not post your final response to this chat automatically. To post a text reply here, you MUST use `message(action=send)`.\n\nUse `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.\n\nFinish the work and include all pending answers before a final send. Set `final=true`, or omit it, to complete a reply sent here. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here. Sending elsewhere does not answer this chat.\n\nOmit `target` to send here; set it to send somewhere else."
+      "value": "How to reply this turn (replaces earlier delivery instructions):\nOpenClaw does not post your final response to this chat automatically. To post a text reply here, you MUST use `message(action=send)`.\n\nUse `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.\n\nFinish the work and include all pending answers before a final send. Set `final=true`, or omit it on a solo send, to complete a reply sent here. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here. Sending elsewhere does not answer this chat.\n\nOmit `target` to send here; set it to send somewhere else."
     },
     "openclaw_temporal_context": {
       "kind": "application",
@@ -231,8 +231,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```json
 {
   "additionalContext": {
-    "chars": 1329,
-    "roughTokens": 333
+    "chars": 1344,
+    "roughTokens": 336
   },
   "codexCollaborationModeDeveloperInstructions": {
     "chars": 0,
@@ -247,8 +247,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 108502,
-    "roughTokens": 27126
+    "chars": 108604,
+    "roughTokens": 27151
   },
   "openClawBaseInstructions": {
     "chars": 6267,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11797,
-    "roughTokens": 2950
+    "chars": 11812,
+    "roughTokens": 2953
   },
   "totalWithDynamicToolsJson": {
-    "chars": 120301,
-    "roughTokens": 30076
+    "chars": 120418,
+    "roughTokens": 30105
   },
   "userInputText": {
     "chars": 879,
@@ -436,7 +436,7 @@ OpenClaw does not post your final response to this chat automatically. To post a
 
 Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.
 
-Finish the work and include all pending answers before a final send. Set `final=true`, or omit it, to complete a reply sent here. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here. Sending elsewhere does not answer this chat.
+Finish the work and include all pending answers before a final send. Set `final=true`, or omit it on a solo send, to complete a reply sent here. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here. Sending elsewhere does not answer this chat.
 
 Omit `target` to send here; set it to send somewhere else.</openclaw_source_delivery>
 ```

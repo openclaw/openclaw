@@ -543,6 +543,7 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
       Type.Boolean({
         description: [
           chatReply.omission,
+          "In the embedded runner, a direct send batched with a non-message tool defaults to `final=false`.",
           chatReply.update,
           chatReply.finish,
           chatReply.reaction,
