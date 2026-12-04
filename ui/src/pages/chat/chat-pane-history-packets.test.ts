@@ -962,16 +962,18 @@ it.each(["older", "newer"] as const)(
 
 it.each(
   (["older", "newer"] as const).flatMap((direction) =>
-    (["historical", undefined] as const).map((historyOrigin) => ({ direction, historyOrigin })),
+    (["historical", undefined] as const).flatMap((historyOrigin) =>
+      [false, true].map((empty) => ({ direction, historyOrigin, empty })),
+    ),
   ),
 )(
-  "rejects non-current $direction boundary history (origin=$historyOrigin)",
-  async ({ direction, historyOrigin }) => {
+  "rejects non-current $direction boundary history (origin=$historyOrigin, empty=$empty)",
+  async ({ direction, historyOrigin, empty }) => {
     const message = Object.assign(nativeHistoryMessage(2), {
       __openclaw: { id: "source-2", seq: 2 },
     });
     const request = vi.fn(async () => ({
-      messages: [message],
+      messages: empty ? [] : [message],
       sessionId: "current",
       ...(historyOrigin ? { historyOrigin } : {}),
       hasMore: false,
@@ -1007,5 +1009,45 @@ it.each(
       expect.objectContaining({ messageId: "source-2", sessionId: "current", limit: 1 }),
       { signal: expect.any(AbortSignal) },
     );
+  },
+);
+
+it.each(
+  (["older", "newer"] as const).flatMap((direction) =>
+    (["reset", "session", "current"] as const).map((reason) => ({ direction, reason })),
+  ),
+)(
+  "preserves explicit $reason recovery for a missing $direction boundary",
+  async ({ direction, reason }) => {
+    const held = Object.assign(nativeHistoryMessage(2), { __openclaw: { id: "source-2", seq: 2 } });
+    const current = Object.assign(nativeHistoryMessage(9), {
+      __openclaw: { id: "source-9", seq: 9 },
+    });
+    const sessionId = reason === "session" ? "replacement" : "current";
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({
+        messages: [],
+        sessionId,
+        ...(reason === "reset" ? { windowReset: true } : {}),
+        ...(reason === "current" ? { historyOrigin: "current" } : {}),
+      })
+      .mockResolvedValueOnce({ messages: [current], sessionId, hasMore: false });
+    const { pane, state } = createStagedPrefetchPane(request);
+    state.currentSessionId = "current";
+    admitChatHistoryPages(state, [{ messages: [held], sessionId: "current" }], "around");
+    state.chatHistoryPagination =
+      direction === "older"
+        ? { hasMore: true, needsBoundary: true }
+        : { hasMore: false, hasNewer: true, needsNewerBoundary: true };
+    await expect(
+      direction === "older" ? pane.loadOlderMessages() : pane.loadNewerMessages(),
+    ).resolves.toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[0]?.[1]).toMatchObject({ messageId: "source-2", limit: 1 });
+    expect(request.mock.calls[1]?.[1]).not.toHaveProperty("messageId");
+    expect(request.mock.calls[1]?.[1]).not.toHaveProperty("cursor");
+    expect(state.chatMessages).toEqual([current]);
+    expect(state.currentSessionId).toBe(sessionId);
   },
 );

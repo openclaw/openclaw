@@ -476,6 +476,9 @@ export async function loadPreparedChatHistoryPackets(
         throw new Error(t("chat.thread.earlierInterrupted"));
       }
       smallOnly ||= result.smallOnly === true;
+      if (!requiresChatHistoryReload(result, sessionId)) {
+        assertCurrentChatHistoryAnchor(result, selector);
+      }
       if (requiresChatHistoryReload(result, sessionId, boundary)) {
         operation.replaceOwner();
         try {
@@ -490,7 +493,6 @@ export async function loadPreparedChatHistoryPackets(
         }
         return true;
       }
-      assertCurrentChatHistoryAnchor(result, selector);
       if (recoveryMessageId) {
         if (
           !result.messages?.some(
