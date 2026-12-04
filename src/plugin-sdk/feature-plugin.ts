@@ -117,7 +117,9 @@ export function defineFeaturePlugin<C extends FeatureContract>(
   definition: DefineFeaturePluginOptions<C>,
 ) {
   const { contract } = definition;
-  const operations = Object.entries(contract.operations);
+  const operations = Object.entries(contract.operations).toSorted(([left], [right]) =>
+    left.localeCompare(right),
+  );
   const entry = definePluginEntry({
     id: contract.pluginId,
     name: definition.name,

@@ -475,9 +475,9 @@ describe("applyAgentToolSurfaceCatalog", () => {
   });
 
   it("shares the always-loaded budget across plugins and keeps the rest searchable", () => {
-    const pluginTool = (pluginId: string, name: string, descriptionChars: number) => {
+    const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
       const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
-      setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoaded: true });
+      setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
       return tool;
     };
     const config: OpenClawConfig = {};
@@ -491,9 +491,9 @@ describe("applyAgentToolSurfaceCatalog", () => {
       tools: [
         ...createToolSearchTools({ config, catalogRef, executeTool }),
         pluginTool("gamma", "gamma_big", 10_000),
-        pluginTool("alpha", "alpha_big", 10_000),
-        pluginTool("alpha", "alpha_second", 10_000),
-        pluginTool("alpha", "alpha_small", 100),
+        pluginTool("alpha", "alpha_small", 100, 2),
+        pluginTool("alpha", "alpha_second", 10_000, 1),
+        pluginTool("alpha", "alpha_big", 10_000, 0),
         pluginTool("beta", "beta_big", 10_000),
         createStubTool("plugin_default"),
       ],
@@ -506,8 +506,8 @@ describe("applyAgentToolSurfaceCatalog", () => {
       "tool_search",
       "tool_describe",
       "dispatch_action",
-      "alpha_big",
       "alpha_small",
+      "alpha_big",
       "beta_big",
     ]);
     expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(

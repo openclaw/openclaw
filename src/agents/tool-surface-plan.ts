@@ -179,18 +179,22 @@ const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 
 /**
- * Plugins take turns in plugin-id order, each offering its next requested tool in registration
- * order, so one plugin cannot use the whole budget. A tool that does not fit stays deferred.
+ * Plugins take turns in plugin-id order, each offering its next requested tool in the order its
+ * manifest lists them in `contracts.tools`, so one plugin cannot use the whole budget. A tool that
+ * does not fit stays deferred.
  */
 function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
-  const requests = new Map<string, AnyAgentTool[]>();
+  const requests = new Map<string, { tool: AnyAgentTool; rank: number }[]>();
   for (const tool of tools) {
     const meta = getPluginToolMeta(tool);
-    if (meta?.alwaysLoaded) {
-      requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), tool]);
+    if (meta?.alwaysLoadedRank !== undefined) {
+      const request = { tool, rank: meta.alwaysLoadedRank };
+      requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), request]);
     }
   }
-  const queues = [...requests].toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([, queue]) => queue);
+  const queues = [...requests]
+    .toSorted(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, queue]) => queue.toSorted((a, b) => a.rank - b.rank).map(({ tool }) => tool));
   const loaded: string[] = [];
   const deferred: string[] = [];
   let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;

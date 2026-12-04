@@ -195,101 +195,6 @@ const receipt = Type.Union([LeanReceipt, Receipt]);
 export const contract = defineFeatureContract({
   pluginId: "knowledge",
   operations: {
-    grep: {
-      kind: "query",
-      description:
-        "Find authorized records by title, alias, or body (SQLite FTS5; no embeddings). Default: active records, all words; on a miss, any non-stopword (queryMode=any). Stopwords alone give no default hits. English inflections match. Explicit all/any/phrase never retry; phrase requires adjacent words in order. No raw FTS or regex. Saved pages need no approval. lifecycle=superseded/all includes history, never withdrawn records. Active searches list replacements matched by superseded wording after direct hits; via identifies the earlier revision. Filters apply before ranking. Compact hits: id, page title, type, revision, 16-character hash, snippet; default limit 10. index and total=null mean retrieval failed, not zero hits. Restart pagination if the snapshot changes. For exhaustive inventory, use knowledge_records.",
-      input: SearchInput,
-      output: Type.Union([LeanSearchOutput, SearchOutput]),
-      tool: { name: "knowledge_grep", label: "Search knowledge" },
-    },
-    record: {
-      kind: "query",
-      description:
-        "Read one saved record by stable ID: id, revision, full hash; pages add title, type, aliases, tags, dependencies, non-empty domain fields and body; claims add kind, date, due date, owner, linked pages, source, attribution and text; partial identity, supersession and merge redirects appear when present. maxChars (default 12,000) bounds the whole response by shortening the text, never identity or metadata; follow nextOffset with offset and compare hashes. includeEvidence=true adds citation locators and short excerpts (follow nextEvidenceOffset with evidenceOffset); read full passages with knowledge_evidence_read. Use knowledge_verify for structural and link checks and knowledge_connections for neighbors. Missing/duplicate IDs return null. For edits, read every authored window starting at offset 0.",
-      input: AgentRecordInput,
-      output: LeanRecordOutput,
-      tool: { name: "knowledge_record", label: "Inspect knowledge" },
-    },
-    remember: {
-      kind: "action",
-      description:
-        "Cheapest durable save: 1–20 claims (decision, preference, commitment, fact, event, belief) in one call, no search or readback needed. Give short attribution and the supporting conversation excerpt; it is retained as their evidence. Optional subject (exact page ID, title or alias) links each claim to a uniquely matching page; otherwise it is saved unlinked and reported. Never creates pages. Exact repeats return duplicate with the saved claim. One claim per item; never agent inference. Save outcomes, not progress toward them, and prefer the user's words over your observations. Commitments are not scheduled. Use knowledge-capture to revise page prose.",
-      input: RememberInput,
-      output: Type.Union([LeanRememberOutput, RememberOutput]),
-      tool: { name: "knowledge_remember", label: "Remember knowledge" },
-    },
-    lookup: {
-      kind: "query",
-      description:
-        "Resolve a known exact ID, full title or alias. This is not keyword search; use knowledge_grep for discovery and after a missing result. No keyword-search fallback. Resolve that exact identity in the trusted scope; returns found, ambiguous or missing without choosing an ambiguous identity. Names/aliases normalize Unicode, case and whitespace; IDs are case-sensitive. Active records by default, with no approval step; historical filters are explicit. Invalid, withdrawn and unavailable dependencies are excluded. Independent of keyword indexing. Agents get id, title, type, revision and 16-character hash per hit. Use knowledge_record for full inspection and knowledge_records for exhaustive listing.",
-      input: LookupInput,
-      output: Type.Union([LeanLookupOutput, LookupOutput]),
-      tool: { name: "knowledge_lookup", label: "Resolve knowledge identity" },
-    },
-    source_check: {
-      kind: "query",
-      description:
-        "Check a provider/source key plus exact retained-byte SHA-256 before repeat ingestion. Returns missing, unchanged or changed and the latest scoped batch receipt, even if publication needs recovery. Does not search legacy individual publications, infer semantic equivalence, or prove outputs remain current. Verify returned IDs; never resurrect inactive records. Changed bytes require explicit reconciliation against the prior requestId.",
-      input: SourceCheckInput,
-      output: Type.Union([LeanSourceCheckOutput, SourceCheckOutput]),
-      tool: { name: "knowledge_source_check", label: "Check ingested source" },
-    },
-    status: {
-      kind: "query",
-      description:
-        "Read availability and counts for the authorized scope of this agent's knowledge store: vault, agent, store state, writesEnabled, record count and the ontology fingerprint writes need (scope only when not private, issues only when present). Write receipts also return the fingerprint.",
-      input: empty,
-      output: Type.Union([LeanStatusOutput, StatusOutput]),
-      tool: { name: "knowledge_status", label: "Knowledge status" },
-    },
-    mutation: {
-      kind: "query",
-      description:
-        "Inspect publication recovery, not source uploads or record content. Use includeFiles=false for receipt-only checks; retained before/proposed/displaced files default to 3/page with nextOffset for batches. Each file has bounded before/proposed/displaced windows with content nextOffset/totalChars. Keep the file offset fixed and use contentField (default proposed) plus charOffset to continue one text field. Compare its content hash across pages; restart on change. A null receipt means no accepted page/assertion mutation was found in this scope; it is not an upload receipt. After an uncertain result, replay the original payload/ID, not a replacement request. Does not resolve or overwrite a conflict.",
-      input: Type.Object(
-        {
-          requestId,
-          contentField: Type.Optional(
-            Type.Union([
-              Type.Literal("before"),
-              Type.Literal("proposed"),
-              Type.Literal("displaced"),
-            ]),
-          ),
-          charOffset: TextWindowInput.offset,
-          maxChars: TextWindowInput.maxChars,
-          includeFiles: Type.Optional(Type.Boolean()),
-          offset: Type.Optional(Type.Integer({ minimum: 0 })),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 3 })),
-        },
-        { additionalProperties: false },
-      ),
-      output: Type.Object({
-        totalFiles: Type.Optional(Type.Integer()),
-        nextOffset: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
-        receipt: Type.Union([Receipt, Type.Null()]),
-        files: Type.Array(
-          Type.Object({
-            path: text(500),
-            before: Type.Union([text(65536), Type.Null()]),
-            proposed: text(65536),
-            displaced: Type.Union([text(65536), Type.Null()]),
-            content: RecoveryContent,
-          }),
-          { maxItems: 3 },
-        ),
-      }),
-      tool: { name: "knowledge_mutation", label: "Inspect knowledge publication" },
-    },
-    ontology: {
-      kind: "query",
-      description:
-        "Inspect authorized ontology with progressive detail. Default catalog lists types with kind and description (50/page) plus the full fingerprint writes need. Use view=definitions with name for structured authoring fields, endpoint constraints and provenance (10/page); no serialized duplicate. includeRecords adds up to 20 examples/type; use knowledge_records for exhaustive records. view=sources lists source paths; add sourcePath for YAML only when debugging/editing a source, bounded by maxChars (12,000 default). view=diagnostics pages issues. Follow nextOffset using the same view/filters; source offsets are characters, other offsets are items. Behavior flags describe definitions, not implemented workflows.",
-      input: OntologyInput,
-      output: Type.Union([LeanOntologyOutput, OntologyOutput]),
-      tool: { name: "knowledge_ontology", label: "Inspect ontology" },
-    },
     timeline: {
       kind: "query",
       description:
@@ -322,6 +227,7 @@ export const contract = defineFeatureContract({
       output: Type.Union([LeanLastSeenOutput, LastSeenOutput]),
       tool: { name: "knowledge_chronicle_last_seen", label: "Latest dated entity context" },
     },
+
     session_activity: {
       kind: "query",
       description:
@@ -336,6 +242,14 @@ export const contract = defineFeatureContract({
       input: VerifyInput,
       output: Type.Union([LeanVerifyOutput, VerifyOutput]),
       tool: { name: "knowledge_verify", label: "Verify knowledge publication" },
+    },
+    source_check: {
+      kind: "query",
+      description:
+        "Check a provider/source key plus exact retained-byte SHA-256 before repeat ingestion. Returns missing, unchanged or changed and the latest scoped batch receipt, even if publication needs recovery. Does not search legacy individual publications, infer semantic equivalence, or prove outputs remain current. Verify returned IDs; never resurrect inactive records. Changed bytes require explicit reconciliation against the prior requestId.",
+      input: SourceCheckInput,
+      output: Type.Union([LeanSourceCheckOutput, SourceCheckOutput]),
+      tool: { name: "knowledge_source_check", label: "Check ingested source" },
     },
     publish_batch: {
       kind: "action",
@@ -439,6 +353,14 @@ export const contract = defineFeatureContract({
         label: "Save or check Memory import progress",
       },
     },
+    remember: {
+      kind: "action",
+      description:
+        "Cheapest durable save: 1–20 claims (decision, preference, commitment, fact, event, belief) in one call, no search or readback needed. Give short attribution and the supporting conversation excerpt; it is retained as their evidence. Optional subject (exact page ID, title or alias) links each claim to a uniquely matching page; otherwise it is saved unlinked and reported. Never creates pages. Exact repeats return duplicate with the saved claim. One claim per item; never agent inference. Save outcomes, not progress toward them, and prefer the user's words over your observations. Commitments are not scheduled. Use knowledge-capture to revise page prose.",
+      input: RememberInput,
+      output: Type.Union([LeanRememberOutput, RememberOutput]),
+      tool: { name: "knowledge_remember", label: "Remember knowledge" },
+    },
     relink: {
       kind: "action",
       description:
@@ -526,6 +448,7 @@ export const contract = defineFeatureContract({
       input: ConnectionsInput,
       output: ConnectionsOutput,
     },
+
     resume: {
       kind: "action",
       description:
@@ -548,6 +471,45 @@ export const contract = defineFeatureContract({
       }),
       tool: { name: "knowledge_revision", label: "Inspect knowledge revision" },
     },
+    mutation: {
+      kind: "query",
+      description:
+        "Inspect publication recovery, not source uploads or record content. Use includeFiles=false for receipt-only checks; retained before/proposed/displaced files default to 3/page with nextOffset for batches. Each file has bounded before/proposed/displaced windows with content nextOffset/totalChars. Keep the file offset fixed and use contentField (default proposed) plus charOffset to continue one text field. Compare its content hash across pages; restart on change. A null receipt means no accepted page/assertion mutation was found in this scope; it is not an upload receipt. After an uncertain result, replay the original payload/ID, not a replacement request. Does not resolve or overwrite a conflict.",
+      input: Type.Object(
+        {
+          requestId,
+          contentField: Type.Optional(
+            Type.Union([
+              Type.Literal("before"),
+              Type.Literal("proposed"),
+              Type.Literal("displaced"),
+            ]),
+          ),
+          charOffset: TextWindowInput.offset,
+          maxChars: TextWindowInput.maxChars,
+          includeFiles: Type.Optional(Type.Boolean()),
+          offset: Type.Optional(Type.Integer({ minimum: 0 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 3 })),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({
+        totalFiles: Type.Optional(Type.Integer()),
+        nextOffset: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+        receipt: Type.Union([Receipt, Type.Null()]),
+        files: Type.Array(
+          Type.Object({
+            path: text(500),
+            before: Type.Union([text(65536), Type.Null()]),
+            proposed: text(65536),
+            displaced: Type.Union([text(65536), Type.Null()]),
+            content: RecoveryContent,
+          }),
+          { maxItems: 3 },
+        ),
+      }),
+      tool: { name: "knowledge_mutation", label: "Inspect knowledge publication" },
+    },
     history: {
       kind: "query",
       description:
@@ -568,6 +530,30 @@ export const contract = defineFeatureContract({
       }),
       tool: { name: "knowledge_history", label: "Knowledge history" },
     },
+    status: {
+      kind: "query",
+      description:
+        "Read availability and counts for the authorized scope of this agent's knowledge store: vault, agent, store state, writesEnabled, record count and the ontology fingerprint writes need (scope only when not private, issues only when present). Write receipts also return the fingerprint.",
+      input: empty,
+      output: Type.Union([LeanStatusOutput, StatusOutput]),
+      tool: { name: "knowledge_status", label: "Knowledge status" },
+    },
+    grep: {
+      kind: "query",
+      description:
+        "Find authorized records by title, alias, or body (SQLite FTS5; no embeddings). Default: active records, all words; on a miss, any non-stopword (queryMode=any). Stopwords alone give no default hits. English inflections match. Explicit all/any/phrase never retry; phrase requires adjacent words in order. No raw FTS or regex. Saved pages need no approval. lifecycle=superseded/all includes history, never withdrawn records. Active searches list replacements matched by superseded wording after direct hits; via identifies the earlier revision. Filters apply before ranking. Compact hits: id, page title, type, revision, 16-character hash, snippet; default limit 10. index and total=null mean retrieval failed, not zero hits. Restart pagination if the snapshot changes. For exhaustive inventory, use knowledge_records.",
+      input: SearchInput,
+      output: Type.Union([LeanSearchOutput, SearchOutput]),
+      tool: { name: "knowledge_grep", label: "Search knowledge" },
+    },
+    lookup: {
+      kind: "query",
+      description:
+        "Resolve a known exact ID, full title or alias. This is not keyword search; use knowledge_grep for discovery and after a missing result. No keyword-search fallback. Resolve that exact identity in the trusted scope; returns found, ambiguous or missing without choosing an ambiguous identity. Names/aliases normalize Unicode, case and whitespace; IDs are case-sensitive. Active records by default, with no approval step; historical filters are explicit. Invalid, withdrawn and unavailable dependencies are excluded. Independent of keyword indexing. Agents get id, title, type, revision and 16-character hash per hit. Use knowledge_record for full inspection and knowledge_records for exhaustive listing.",
+      input: LookupInput,
+      output: Type.Union([LeanLookupOutput, LookupOutput]),
+      tool: { name: "knowledge_lookup", label: "Resolve knowledge identity" },
+    },
     records: {
       kind: "query",
       description:
@@ -583,12 +569,30 @@ export const contract = defineFeatureContract({
       input: RecordsInput,
       output: RecordsOutput,
     },
+
+    record: {
+      kind: "query",
+      description:
+        "Read one saved record by stable ID: id, revision, full hash; pages add title, type, aliases, tags, dependencies, non-empty domain fields and body; claims add kind, date, due date, owner, linked pages, source, attribution and text; partial identity, supersession and merge redirects appear when present. maxChars (default 12,000) bounds the whole response by shortening the text, never identity or metadata; follow nextOffset with offset and compare hashes. includeEvidence=true adds citation locators and short excerpts (follow nextEvidenceOffset with evidenceOffset); read full passages with knowledge_evidence_read. Use knowledge_verify for structural and link checks and knowledge_connections for neighbors. Missing/duplicate IDs return null. For edits, read every authored window starting at offset 0.",
+      input: AgentRecordInput,
+      output: LeanRecordOutput,
+      tool: { name: "knowledge_record", label: "Inspect knowledge" },
+    },
     record_detail: {
       kind: "query",
       description:
         "Control UI record read: the complete record with selectable view (content/summary/raw), metadata (compact/full/none), verified evidence, connected summaries and resolved links, each paged and byte-bounded.",
       input: RecordInput,
       output: RecordOutput,
+    },
+
+    ontology: {
+      kind: "query",
+      description:
+        "Inspect authorized ontology with progressive detail. Default catalog lists types with kind and description (50/page) plus the full fingerprint writes need. Use view=definitions with name for structured authoring fields, endpoint constraints and provenance (10/page); no serialized duplicate. includeRecords adds up to 20 examples/type; use knowledge_records for exhaustive records. view=sources lists source paths; add sourcePath for YAML only when debugging/editing a source, bounded by maxChars (12,000 default). view=diagnostics pages issues. Follow nextOffset using the same view/filters; source offsets are characters, other offsets are items. Behavior flags describe definitions, not implemented workflows.",
+      input: OntologyInput,
+      output: Type.Union([LeanOntologyOutput, OntologyOutput]),
+      tool: { name: "knowledge_ontology", label: "Inspect ontology" },
     },
     diagnostics: {
       kind: "query",
