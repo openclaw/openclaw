@@ -155,7 +155,10 @@ export async function waitForViaPlaywright(
       // A string would reach Playwright's backtracking glob RegExp, which runs
       // on this event loop against a URL the page chooses.
       await waitFor(
-        page.waitForURL((url) => matchBrowserUrlPattern(urlPattern, url.href), { timeout }),
+        page.waitForURL(
+          (url) => matchBrowserUrlPattern(urlPattern, url.href, { exactFullUrl: true }),
+          { timeout },
+        ),
       );
     }
     if (opts.loadState) {

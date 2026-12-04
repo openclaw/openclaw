@@ -169,8 +169,10 @@ function stepToken(token: GlobToken, url: string, reach: Uint8Array): Uint8Array
   let seen = false;
   for (let pos = 0; pos <= url.length; pos += 1) {
     if (token.kind === "segments") {
-      // At least one character, then `/`, after a reachable cursor.
-      seen ||= pos >= 2 && reach[pos - 2] === 1;
+      // Any run that ends in `/`, after a reachable cursor. Playwright's
+      // `((.+/)|)` also needs one character first; accepting `//` keeps
+      // existing-session matches for empty path segments.
+      seen ||= pos >= 1 && reach[pos - 1] === 1;
       next[pos] = reach[pos] === 1 || (seen && url[pos - 1] === "/") ? 1 : 0;
     } else {
       const carried =
@@ -189,7 +191,16 @@ function stepTokens(tokens: readonly GlobToken[], url: string, reach: Uint8Array
   return current;
 }
 
-export function matchBrowserUrlPattern(pattern: string, url: string): boolean {
+// `exactFullUrl` keeps Playwright's rule for managed waits: a full URL without
+// glob syntax matches only that URL, never a longer URL that contains it, so a
+// wait for `https://host/` does not return at once on `https://host/login`.
+// Existing-session waits and responsebody match any plain string as a
+// substring, as they always have.
+export function matchBrowserUrlPattern(
+  pattern: string,
+  url: string,
+  options: { exactFullUrl?: boolean } = {},
+): boolean {
   const trimmedPattern = pattern.trim();
   if (!trimmedPattern) {
     return false;
@@ -204,9 +215,11 @@ export function matchBrowserUrlPattern(pattern: string, url: string): boolean {
     if (first?.text === url) {
       return true;
     }
-    // A full URL without glob syntax matches exactly, as Playwright does; a
-    // fragment such as `/dash` or `example.com` matches as a substring.
-    return !/^[a-z][a-z\d+.-]*:\/\//i.test(trimmedPattern) && url.includes(trimmedPattern);
+    // A fragment such as `/dash` or `example.com` matches as a substring.
+    return (
+      !(options.exactFullUrl && /^[a-z][a-z\d+.-]*:\/\//i.test(trimmedPattern)) &&
+      url.includes(trimmedPattern)
+    );
   }
   const start = new Uint8Array(url.length + 1);
   start[0] = 1;
