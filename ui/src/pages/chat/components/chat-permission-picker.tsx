@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createUniqueId, Errored, lazy, Loading, onSettled } from "solid-js";
+import { createUniqueId, Errored, lazy, Loading, onSettled, Show } from "solid-js";
 import type { SessionPermissionMode } from "../../../../../packages/gateway-protocol/src/index.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
@@ -35,6 +35,8 @@ export type ChatPermissionPickerProps = {
   defaultMode?: SessionPermissionMode;
   onSelect: (mode: PermissionSelection) => unknown;
   pending?: boolean;
+  /** The active run keeps its mode; a change here starts with the next turn. */
+  appliesNextTurn?: boolean;
 };
 
 export function modeLabel(
@@ -149,6 +151,17 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
             />
           </Loading>
         </Errored>
+      ),
+    },
+    {
+      kind: "content",
+      id: "permission-next-turn",
+      content: (
+        <Show when={props.appliesNextTurn}>
+          <p class="chat-controls__permission-next-turn" data-chat-permission-next-turn="true">
+            {t("chat.permissionControls.appliesNextTurn")}
+          </p>
+        </Show>
       ),
     },
   ];
