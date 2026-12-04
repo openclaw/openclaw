@@ -726,7 +726,7 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
 }
 
-function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
+function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
   const stateDir = requireEnv("OPENCLAW_STATE_DIR");
   const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   const fixture = readJson(path.join(artifactRoot, "legacy-operator-pending-delivery.json"));
@@ -753,7 +753,8 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     }
   });
   let row = liveRow;
-  if (process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
+  const resident = restartRoute === "resident";
+  if (!resident && process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
     const witness = readJson(
       path.join(artifactRoot, "legacy-operator-pending-delivery-before-start.json"),
     );
@@ -764,17 +765,23 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
   assertStrict.equal(row.current_session_id, "legacy-pending-delivery");
   const entry = JSON.parse(row.entry_json);
   assertStrict.equal(entry.sessionId, "legacy-pending-delivery");
-  assertStrict.deepEqual(entry.pendingFinalDelivery, {
+  const expectedDelivery = {
     kind: "replayable",
     text: "Saved July reply",
     createdAt: 1710000000000,
     context: { channel: "telegram", to: "synthetic-recipient" },
     intentId: "legacy-pending-intent",
-  });
-  assertStrict.deepEqual(
-    Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
-    ["pendingFinalDelivery"],
-  );
+  };
+  // Resident activation replaces the child behind the launcher, not the service
+  // behind the shim. If startup already consumed the pending delivery, the
+  // durable recovery input below is the witness instead of the shim's receipt.
+  if (!resident || entry.pendingFinalDelivery !== undefined) {
+    assertStrict.deepEqual(entry.pendingFinalDelivery, expectedDelivery);
+    assertStrict.deepEqual(
+      Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
+      ["pendingFinalDelivery"],
+    );
+  }
   const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
   const archived = fs
     .readdirSync(runsDir)
@@ -804,7 +811,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     [],
   );
   if (liveEntry.pendingFinalDelivery?.intentId === "legacy-pending-intent") {
-    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, entry.pendingFinalDelivery);
+    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, expectedDelivery);
   } else {
     assert(
       recoveredInputs.some((message) => {
