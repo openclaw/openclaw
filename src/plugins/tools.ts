@@ -728,6 +728,7 @@ function* resolvePluginToolsFromRegistry(
           workspaceAccess: entry.workspaceAccess ?? true,
           replaySafe: metadata?.replaySafe === true,
           sideEffecting: metadata?.sideEffecting === true,
+          ...(metadata?.loading === "always" ? { alwaysLoaded: true as const } : {}),
           trustedLocalMedia:
             manifestPlugin?.origin === "bundled" &&
             (trustedLocalMediaNames ??= new Set(manifestPlugin.contracts?.tools)).has(name),

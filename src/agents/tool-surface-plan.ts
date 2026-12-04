@@ -1,6 +1,8 @@
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import {
   applyCodeModeCatalog,
@@ -20,6 +22,7 @@ import {
 } from "./tool-search-config.js";
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
+import type { AnyAgentTool } from "./tools/common.js";
 
 const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
 
@@ -168,6 +171,49 @@ export function prepareAgentToolSurfacePresentation(
   };
 }
 
+// Compact JSON of name, description and parameters, as sent to the model. Sized from Team server
+// usage (2026-12-04): Knowledge's eight most-used tools (12.4 KB) plus GitHub, Crabbox and Auto
+// Review's (5.6 KB), with room for a few more. Tune it from usage data; tools past it stay deferred.
+const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 24_000;
+const log = createSubsystemLogger("agents/tool-surface");
+let lastOverBudgetWarning: string | undefined;
+
+/**
+ * Plugins take turns in plugin-id order, each offering its next requested tool in registration
+ * order, so one plugin cannot use the whole budget. A tool that does not fit stays deferred.
+ */
+function selectAlwaysLoadedPluginToolNames(tools: readonly AnyAgentTool[]): string[] {
+  const requests = new Map<string, AnyAgentTool[]>();
+  for (const tool of tools) {
+    const meta = getPluginToolMeta(tool);
+    if (meta?.alwaysLoaded) {
+      requests.set(meta.pluginId, [...(requests.get(meta.pluginId) ?? []), tool]);
+    }
+  }
+  const queues = [...requests].toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([, queue]) => queue);
+  const loaded: string[] = [];
+  const deferred: string[] = [];
+  let remaining = PLUGIN_ALWAYS_LOADED_TOOL_BYTES;
+  for (let round = 0; queues.some((queue) => round < queue.length); round++) {
+    for (const tool of queues.flatMap((queue) => queue[round] ?? [])) {
+      const { name, description, parameters } = tool;
+      const bytes = Buffer.byteLength(JSON.stringify({ name, description, parameters }));
+      if (bytes <= remaining) {
+        remaining -= bytes;
+        loaded.push(tool.name);
+      } else {
+        deferred.push(tool.name);
+      }
+    }
+  }
+  const warning = deferred.join(", ");
+  if (warning && warning !== lastOverBudgetWarning) {
+    lastOverBudgetWarning = warning;
+    log.warn(`Plugin tools over the always-loaded budget stay deferred and searchable: ${warning}`);
+  }
+  return loaded;
+}
+
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
 type ApplyAgentToolSurfaceCatalogParams = Omit<CodeModeCatalogParams, "directToolNames"> & {
   model?: AgentToolSurfacePlanParams["model"];
@@ -199,6 +245,10 @@ export function applyAgentToolSurfaceCatalog({
     model.toolSearchMode === "tools"
   ) {
     directToolNames.push("web_search", "web_fetch", "memory_search", "memory_get");
+  }
+  // Operator include/exclude selectors already decide placement; Code Mode ignores them.
+  if (codeModeControlsEnabled || (!toolSearchConfig.include && !toolSearchConfig.exclude)) {
+    directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }
   return applyCatalog({
     ...catalogParams,
