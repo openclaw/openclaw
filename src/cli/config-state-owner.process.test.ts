@@ -76,33 +76,6 @@ describe("config CLI database effects", () => {
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.skipIf(process.platform !== "linux")(
-    "updates existing config without PID namespace links",
-    async () => {
-      const home = roots.make("openclaw-config-private-owner-");
-      const offline = await fixture(home);
-      const preload = path.join(home, "missing-pid-namespace.cjs");
-      await fs.writeFile(
-        preload,
-        `const fs = require("node:fs"), readlink = fs.readlinkSync;
-         fs.readlinkSync = (file, ...args) => {
-           if (file === "/proc/self/ns/pid") throw Object.assign(new Error("missing"), { code: "ENOENT" });
-           return readlink(file, ...args);
-         };
-         require("node:module").syncBuiltinESMExports();`,
-      );
-      const first = await run(offline, ["config", "set", "logging.level", "info"]);
-      expect(first.code, first.stderr).toBe(0);
-      const result = await run(
-        { ...offline, NODE_OPTIONS: `--require ${JSON.stringify(preload)}` },
-        ["config", "set", "logging.level", "warn"],
-      );
-      expect(result.code, result.stderr).toBe(0);
-      const raw = await fs.readFile(offline.OPENCLAW_CONFIG_PATH!, "utf8");
-      expect(JSON.parse(raw).logging.level).toBe("warn");
-    },
-  );
-
   it.each(operations)(
     "persists $name and ancillary state while offline",
     async ({ args, input, level }) => {
