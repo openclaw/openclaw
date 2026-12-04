@@ -171,6 +171,15 @@ function supportsNativeOllamaMax(
   return sendsToOllamaCloud && supportsOllamaCloudFullThinkingEffort(model.id);
 }
 
+function shouldForwardNativeOllamaThink(
+  model: ProviderRuntimeModel | undefined,
+  think: OllamaThinkValue,
+): boolean {
+  // Ollama accepts top-level `think` as the native chat contract, but rejects
+  // truthy values for models known not to expose thinking support.
+  return think === false || model?.reasoning !== false;
+}
+
 export function resolveOllamaThink(
   model: ProviderRuntimeModel,
   baseUrl: string | undefined,
@@ -184,12 +193,11 @@ export function resolveOllamaThink(
     model,
   );
   const requested = normalizeOllamaThinkValue(level, nativeMax, model);
-  // Models without thinking support reject truthy values, but still accept false.
-  if (!model.reasoning) {
-    return requested === false || configured === false ? false : undefined;
-  }
   // Off is also the implicit agent default; keep the configured value in that case.
-  return level === "off" ? (configured ?? false) : (requested ?? configured);
+  const candidates = level === "off" ? [configured, requested] : [requested, configured];
+  return candidates.find(
+    (think) => think !== undefined && shouldForwardNativeOllamaThink(model, think),
+  );
 }
 
 export function resolveOllamaConfiguredNumCtx(model: ProviderRuntimeModel): number | undefined {
