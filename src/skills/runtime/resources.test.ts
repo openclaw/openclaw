@@ -7,12 +7,17 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
-import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
+import {
+  createSyntheticSourceInfo,
+  escapeSkillXml,
+  formatSkillsCompactForPrompt,
+} from "../loading/skill-contract.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
+  readSkillResourceFiles,
 } from "./resources.js";
 
 const releases: (() => void | Promise<void>)[] = [];
@@ -463,6 +468,39 @@ it
     );
   },
 );
+
+it.runIf(process.platform !== "win32").each([
+  ["bundled", "openclaw-bundled"],
+  ["bundled-plugin", "openclaw-extra"],
+] as const)("reads package-manager hardlinks in a %s skill tree", async (kind, source) => {
+  // npm and pnpm hardlink shipped files into their store; workspace trees keep rejecting them.
+  const packageDir = await fs.realpath(temps.make("skill-package-"));
+  const directory = path.join(packageDir, "skills", "shipped");
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(path.join(packageDir, "store-copy.md"), markdown);
+  await fs.link(path.join(packageDir, "store-copy.md"), path.join(directory, "SKILL.md"));
+  let baseDir = directory;
+  if (kind === "bundled-plugin") {
+    vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", packageDir);
+    baseDir = path.join(workspace, "plugin-skills", "shipped");
+    await fs.mkdir(path.dirname(baseDir), { recursive: true });
+    await fs.symlink(directory, baseDir);
+  }
+  const filePath = path.join(baseDir, "SKILL.md");
+  const files = await readSkillResourceFiles(
+    {
+      name: "shipped",
+      description: "Workspace procedure",
+      filePath,
+      baseDir,
+      source,
+      sourceInfo: createSyntheticSourceInfo(filePath, { source, baseDir }),
+      disableModelInvocation: false,
+    },
+    { allowMissingRoot: false },
+  );
+  expect(files?.map((file) => file.path)).toEqual(["SKILL.md"]);
+});
 
 it.runIf(process.platform !== "win32")(
   "rejects a file moved into an excluded tree while its alias is opening",

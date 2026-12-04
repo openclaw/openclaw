@@ -396,6 +396,8 @@ export async function readSkillBundleTree(
   includePath?: (filePath: string) => boolean,
   options?: {
     symlinks?: "reject" | "follow-within-root";
+    /** Decides hardlink admission from the real path of the root this read opens. */
+    allowHardlinks?: (rootRealPath: string) => boolean;
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[]> {
@@ -422,6 +424,7 @@ export async function readSkillBundleTree(
   const safeRoot = await root(directory).catch((error: unknown) => {
     throw new SkillTreeDirectoryError(directory, directory, error);
   });
+  const hardlinks = options?.allowHardlinks?.(safeRoot.rootReal) ? "allow" : "reject";
   const includedFiles = new Set(
     walked.entries.filter((entry) => entry.kind === "file").map((entry) => entry.relativePath),
   );
@@ -442,7 +445,7 @@ export async function readSkillBundleTree(
     validateSkillBundlePath(portablePath);
     const read = await safeRoot
       .read(entry.relativePath, {
-        hardlinks: "reject",
+        hardlinks,
         symlinks,
         maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
       })
