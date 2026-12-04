@@ -453,7 +453,9 @@ signature-verified HTTP delivery authenticate that sender; relay delivery does
 not. Discord's verified native senders use the same profile resolution. X uses
 `channelId: "x"`, the configured account ID, and the immutable API `author_id`;
 its authenticated polling and Activity streams establish the native sender, not
-a matching handle or allowlist entry.
+a matching handle or allowlist entry. Feishu uses `channelId: "feishu"`, the
+configured account ID, and the sender's `open_id` for that bot app (for example,
+`senderId: "ou_0123456789abcdef"`); a `user_id` or `union_id` does not match.
 
 The next verified message turn includes the primary profile ID and current display
 label as host-generated fields in the per-turn conversation info. The system
