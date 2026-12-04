@@ -1512,7 +1512,6 @@ src/commands/gateway-health-auth-diagnostic.ts	1
 src/commands/gateway-presence.ts	1
 src/commands/gateway-status/helpers.ts	11
 src/commands/message-format.ts	12
-src/commands/onboard-agent.ts	1
 src/commands/onboard-config.ts	2
 src/commands/onboard-helpers.ts	2
 src/commands/onboard-non-interactive/local.ts	1
@@ -2243,7 +2242,6 @@ src/wizard/setup.migration-snapshot.ts	3
 src/wizard/setup.migration-stage.ts	7
 src/wizard/setup.plugin-config.ts	4
 src/wizard/setup.post-install-migration.ts	1
-src/wizard/setup.shared.ts	1
 src/wizard/setup.ts	1
 src/worker/inference-stream.runtime.ts	1
 src/worker/launch-descriptor.ts	1
