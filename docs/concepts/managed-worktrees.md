@@ -155,7 +155,11 @@ commit is building. This applies to both managed and sandbox templates and keeps
 the session’s HEAD, index, and dependencies on its accepted base. Linux Git and native clone
 children use idle I/O priority, and macOS children use background task policy.
 Restarting the Gateway clears these recipes; the next successful create registers
-the repository again. Background work does not extend the 24-hour window.
+the repository again. A create that falls back to a cached default after its fetch
+fails does not register a recipe. If an idle default-branch discovery later fails,
+the Gateway drops that repository's recent recipes instead of retrying the same
+transfer every two minutes; another successful accelerated create can register it
+again. Background work does not extend the 24-hour window.
 
 On Btrfs, APFS, and ReFS, new private checkouts with a committed `pnpm-lock.yaml`
 can reuse installed dependencies. OpenClaw prepares the dependencies once in a
