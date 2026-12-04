@@ -254,8 +254,8 @@ describe("secret egress proxy", () => {
       (await requestThroughProxy({ proxyEnv: wrong.env, headers: { authorization } })).status,
     ).toBe(403);
     const expired = proxy.registerProcess([], undefined, { ...job, expiresAt: Date.now() - 1 });
+    grant.revoke();
     for (const owner of [expired, grant]) {
-      if (owner === grant) owner.revoke();
       expect(
         (await rawConnect({ auth: basicProxyAuth(registeredPassword(owner.env)) })).response,
       ).toContain("407 Proxy Authentication Required");
