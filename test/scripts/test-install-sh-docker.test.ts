@@ -346,7 +346,6 @@ function runUpdateJson(
     before: { version: string; buildId?: string };
     after?: { version: string; buildId?: string };
     steps: readonly Record<string, unknown>[];
-    target?: Record<string, unknown>;
     run?: unknown;
   },
   env: NodeJS.ProcessEnv = {},
