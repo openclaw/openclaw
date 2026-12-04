@@ -109,7 +109,11 @@ it("declares an app-guided API-key choice and local pricing", () => {
 
 it("registers one provider whose API-key method matches the manifest choice", () => {
   const registered = provider();
-  expect(registered).toMatchObject({ id: "llmman", label: "llmman", envVars: ["LLMMAN_API_KEY"] });
+  expect(registered).toMatchObject({
+    id: "llmman",
+    label: "llmman server",
+    envVars: ["LLMMAN_API_KEY"],
+  });
   expect(registered.auth.map((method) => method.id)).toEqual(["api-key"]);
   expect(registered.catalog?.order).toBe("late");
 });

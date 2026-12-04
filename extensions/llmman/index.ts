@@ -15,7 +15,7 @@ export default defineSingleProviderPluginEntry({
   description: "Bundled llmman provider plugin",
   manifest,
   provider: {
-    label: PROVIDER_ID,
+    label: manifest.providerNames.llmman,
     docsPath: "/providers/llmman",
     manifestAuth: {
       promptMessage: "Enter llmman API key (llmman-local for a local server)",

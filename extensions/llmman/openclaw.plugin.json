@@ -7,7 +7,7 @@
   "enabledByDefault": true,
   "providers": ["llmman"],
   "providerNames": {
-    "llmman": "llmman"
+    "llmman": "llmman server"
   },
   "modelCatalog": {
     "discovery": {
