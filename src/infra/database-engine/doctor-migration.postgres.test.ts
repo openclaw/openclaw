@@ -5,6 +5,7 @@ import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { inspectSharedAuthLegacyRowsReadOnlyAsync } from "../../agents/auth-profiles/shared-store-bootstrap.js";
 import { recordUpdateDatabaseWrites } from "../../cli/update-cli/update-command-database-receipts.js";
 import { prepareDoctorDatabaseMigrations } from "../../commands/doctor-schema-migrations.js";
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
@@ -824,6 +825,13 @@ describe.skipIf(!connection)("Doctor PostgreSQL version migration", () => {
       );
       const beforeNavigation = await readNavigationFunction();
       if (sourceVersion === 32) {
+        await client.query(
+          `INSERT INTO "${agentNamespace}".auth_profile_state (state_key, state_json, updated_at) VALUES ('primary', '{}', 1)`,
+        );
+        await expect(inspectSharedAuthLegacyRowsReadOnlyAsync(agentPath)).resolves.toEqual({
+          store: null,
+          state: { state_json: "{}", updated_at: 1 },
+        });
         expect(() =>
           withOpenClawAgentDatabaseReadOnly(() => {}, {
             agentId: "main",

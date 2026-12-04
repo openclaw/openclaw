@@ -341,9 +341,6 @@ importers:
       dotenv:
         specifier: 18.0.10
         version: 18.0.10
-      entities:
-        specifier: 9.0.0
-        version: 9.0.0
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -425,9 +422,6 @@ importers:
       proxy-from-env:
         specifier: 2.1.0
         version: 2.1.0
-      qrcode:
-        specifier: 1.5.4
-        version: 1.5.4
       rastermill:
         specifier: 0.4.1
         version: 0.4.1
@@ -546,6 +540,9 @@ importers:
       baileys:
         specifier: 7.0.0-rc14
         version: 7.0.0-rc14(patch_hash=c3c4601486630c689ffd1a0e7a34f4b8cf8e7231e41c312ad33afdf4487d8ded)(audio-decode@3.12.0)(supports-color@10.2.2)
+      entities:
+        specifier: 9.0.0
+        version: 9.0.0
       highlight.js:
         specifier: 11.12.0
         version: 11.12.0
@@ -594,6 +591,9 @@ importers:
       postcss-selector-parser:
         specifier: 7.2.1
         version: 7.2.1
+      qrcode:
+        specifier: 1.5.4
+        version: 1.5.4
       shiki:
         specifier: 4.6.0
         version: 4.6.0
