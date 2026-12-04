@@ -11,6 +11,11 @@ per-turn runtime context. When `agents.defaults.userTimezone` is unset, those su
 host timezone. Provider timestamps are preserved so tools keep their native semantics.
 When the agent needs the exact current time and `session_status` is available, it runs that tool.
 
+When a sending browser or Microsoft Teams message reports a named time zone, the agent also
+gets that message's arrival time in the sender's zone. In a shared chat, “tomorrow at nine”
+uses the day and zone of the person asking, not the session owner. If the sender's zone is
+unknown, the agent asks before scheduling a local-time reminder. No setting is required.
+
 ## Message envelopes (local by default)
 
 Inbound messages are wrapped with a weekday plus second-precision timestamp:

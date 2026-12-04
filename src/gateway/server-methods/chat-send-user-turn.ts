@@ -258,6 +258,12 @@ export function prepareChatSendUserTurn(params: {
   // with identical bare text. Stamping this live turn would bust the prompt cache.
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
+    ...(userTurn.baseInput.transport?.senderTimeZone
+      ? {
+          SenderTimeZone: userTurn.baseInput.transport.senderTimeZone,
+          Timestamp: userTurn.baseInput.timestamp,
+        }
+      : {}),
     InputProvenance: request.systemInputProvenance,
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }

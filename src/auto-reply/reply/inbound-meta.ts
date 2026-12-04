@@ -7,6 +7,7 @@ import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-prompt.js";
 import { readUserProfileGitHubIdentity } from "../../state/user-profile-list.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
@@ -324,7 +325,11 @@ export function buildInboundUserContext(
   const messageId = normalizePromptMetadataString(ctx.MessageSid);
   const messageIdFull = normalizePromptMetadataString(ctx.MessageSidFull);
   const resolvedMessageId = messageId ?? messageIdFull;
-  const timestampStr = formatConversationTimestamp(ctx.Timestamp, envelope);
+  const senderTimeZone = resolveReportedTimeZone(ctx.SenderTimeZone);
+  const timestampStr = formatConversationTimestamp(
+    ctx.Timestamp,
+    senderTimeZone ? { ...envelope, timezone: senderTimeZone } : envelope,
+  );
   const { boundedHistory, historyLabel, truncated } = selectInboundHistoryContext(ctx);
   const replyChainPayload =
     ctx.ReplyChain?.flatMap((entry) => {
@@ -428,6 +433,7 @@ export function buildInboundUserContext(
         ? senderIdentity
         : undefined,
     timestamp: timestampStr,
+    sender_time_zone: senderTimeZone,
     source_modality: resolveInboundSourceModality(ctx),
     group_subject: normalizePromptMetadataString(ctx.GroupSubject),
     group_channel: normalizePromptMetadataString(ctx.GroupChannel),

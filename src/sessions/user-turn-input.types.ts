@@ -102,6 +102,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   transport?: {
     /** Reported client sources retained through collection; never sender authority. */
     clients?: readonly MessageClientSource[];
+    senderTimeZone?: string;
     channel?: string;
     conversationRef?: string;
     messageId?: string;

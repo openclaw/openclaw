@@ -69,6 +69,7 @@ ADD: First call {action:"plan",names:["Morning brief"]} (or ALL requested names 
 ${watcherSetup}
 
 SCHEDULE:
+For local reminders, use the requested zone or the current sender's timestamp and sender_time_zone. If their zone is unknown, ask. Use an explicit offset for one-shots and a named tz for recurring jobs.
 - {kind:"at",at:"ISO-8601"}: one-shot; missing timezone=UTC. Auto-deletes after successful completion unless an explicit session continuation calls next_check; failed/unknown required delivery retains it disabled.
 - {kind:"every",everyMs}.
 - {kind:"cron",expr,tz?:"IANA"}: wall time in tz, never UTC-convert; omitted tz=Gateway host local.${streamScheduleLine}${eventScheduleLine}
