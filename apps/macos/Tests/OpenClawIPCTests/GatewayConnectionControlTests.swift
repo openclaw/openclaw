@@ -1497,6 +1497,7 @@ extension GatewayConnectionControlTests {
             expectedSessionRoutingContract: nil,
             expectedSessionSettings: nil)
         target.replyToId = "msg-1"
+        _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
         _ = try await MacGatewayChatTransport(connection: connection).sendMessage(
             sessionKey: "agent:main:main",
             target: target,
