@@ -214,7 +214,11 @@ automation `toolsAllow` lists.
 ## Large tool results
 
 Every tool result has a size limit before the model sees it. This applies to core
-tools, MCP tools, and plugin tools. The limit depends on the model's context
+tools, MCP tools, and plugin tools, and also to errors the tool never produced
+(invalid arguments, a blocked call), to text that a result hook adds or
+replaces (including `tool_result_persist` and `before_message_write`, which
+change the saved transcript), and to the result OpenClaw records for a call
+that got none. The limit depends on the model's context
 window: 16,000 characters below 100,000 tokens, 32,000 from 100,000 tokens, and
 64,000 from 200,000 tokens. It is never more than 30% of the window.
 
@@ -228,7 +232,8 @@ When a result is longer than the limit:
   agent can read the file in parts with `read` (`offset`, `limit`, and `cursor`
   within a long line), also after a Gateway restart and with
   `tools.fs.workspaceOnly`. Only that conversation's `read` can open it.
-- The OS temp-directory cleanup removes the file. A tool that already saved its
+- Deleting the conversation with its transcript removes the folder (`/reset` keeps it); the OS temp-directory cleanup
+  removes any file left behind. A tool that already saved its
   own output file, such as `exec` or `web_fetch`, keeps that file in the same
   folder, and the notice names it.
 

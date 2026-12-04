@@ -271,6 +271,22 @@ describe("Gateway service readiness", () => {
     },
   );
 
+  it("checks readiness on the installed port when it differs from the configured port", async () => {
+    readCliConfig.mockResolvedValue({ gateway: { port: 18789 } });
+    service.readCommand.mockResolvedValue({
+      programArguments: ["openclaw", "gateway", "--port", "19789"],
+    });
+    runServiceStart.mockImplementation(({ postStartCheck }) =>
+      postStartCheck({ warnings: [], fail: vi.fn() }),
+    );
+
+    await runDaemonStart({ json: true });
+
+    for (const probe of [waitForGatewayHealthyRestart, waitForGatewayHttpReadiness]) {
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ port: 19789 }));
+    }
+  });
+
   it("gives Windows start and restart the same cold-boot readiness allowance", async () => {
     mockProcessPlatform("win32");
     runServiceStart.mockImplementation(async ({ postStartCheck }) => {

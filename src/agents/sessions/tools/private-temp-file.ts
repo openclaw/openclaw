@@ -5,28 +5,28 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream, lstatSync, mkdirSync } from "node:fs";
-import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { lstat, open, realpath, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
+import { resolveStateDir } from "../../../config/state-dir.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 
 /** The chat whose full tool outputs a spill holds. */
 export type SpillOwner = { agentId: string; sessionId: string };
 
-/**
- * One temp directory per chat, so a footer stays readable after a Gateway restart; the OS temp
- * cleanup still removes it. The ids are hashed, never used as path segments.
- */
-function resolveSpillDir(owner: SpillOwner): string {
+const durableLogRoot = () => join(resolveStateDir(), "processes");
+
+/** One private directory per transcript, stable across restarts. Neither id is a path segment. */
+function resolveSpillDir(owner: SpillOwner, parent?: string): string {
   const id = createHash("sha256")
     .update(JSON.stringify([owner.agentId, owner.sessionId]))
     .digest("hex")
     .slice(0, 32);
   // Each OS user gets its own parent, since a shared /tmp parent is not traversable by others.
   const user = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
-  return join(tmpdir(), `openclaw-tool-output${user}`, id);
+  return join(parent ?? join(tmpdir(), `openclaw-tool-output${user}`), id);
 }
 
 /** Throws unless `path` itself is a directory only this user owns and can open. */
@@ -51,18 +51,44 @@ function ensurePrivateDir(dir: string): string {
   return dir;
 }
 
-/** Admits exactly a file directly inside the owner's spill directory. */
+/** Durable logs keep the process registry's lifetime, not the OS temp directory's. */
+export function ensureDurableLogDir(owner?: SpillOwner): string {
+  const root = durableLogRoot();
+  if (owner) {
+    return ensurePrivateDir(resolveSpillDir(owner, root));
+  }
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  return root;
+}
+
+/** Removes a deleted chat's full outputs. Only a private per-user parent is entered. */
+export async function removeSpillFiles(owner: SpillOwner): Promise<void> {
+  const dir = resolveSpillDir(owner);
+  try {
+    assertPrivateDir(dirname(dir));
+  } catch {
+    return;
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** Admits only direct children of the transcript's private output directories. */
 export async function resolveOwnSpillFile(
   owner: SpillOwner,
   filePath: string,
 ): Promise<string | undefined> {
   try {
+    const resolved = await realpath(filePath);
+    const dir = dirname(resolved);
+    const durable = basename(dirname(dir)) === "processes" && resolved.endsWith(".log");
+    const spillDir = resolveSpillDir(owner, durable ? durableLogRoot() : undefined);
+    if (basename(dir) !== basename(spillDir)) {
+      return undefined;
+    }
     // Neither folder may be a link or another user's: realpath below must not redirect them.
-    const spillDir = resolveSpillDir(owner);
     assertPrivateDir(dirname(spillDir));
     assertPrivateDir(spillDir);
-    const [resolved, dir] = await Promise.all([realpath(filePath), realpath(spillDir)]);
-    if (dirname(resolved) !== dir) {
+    if (dir !== (await realpath(spillDir))) {
       return undefined;
     }
     const stat = await lstat(resolved);

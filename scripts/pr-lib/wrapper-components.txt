@@ -341,6 +341,7 @@ src/agents/mcp-startup-backoff.ts
 src/agents/model-auth-policy.ts
 src/agents/model-catalog-entry.ts
 src/agents/model-catalog-lookup.ts
+src/agents/model-catalog-manifest.ts
 src/agents/model-catalog-metadata.ts
 src/agents/model-compat-catalog.ts
 src/agents/model-cost-normalization.ts
@@ -1205,6 +1206,7 @@ src/infra/native-error-response.ts
 src/infra/native-module-format.ts
 src/infra/net/configured-local-origin-bypass.ts
 src/infra/net/fetch-guard.ts
+src/infra/net/fetch-policy-dispatcher.ts
 src/infra/net/fetch-request-authority.ts
 src/infra/net/form-data.ts
 src/infra/net/guarded-body-stream.ts
@@ -1734,6 +1736,8 @@ src/plugins/doctor-contract-module.ts
 src/plugins/doctor-contract-preparation.ts
 src/plugins/doctor-contract-registry.ts
 src/plugins/doctor-contract-relevance.ts
+src/plugins/doctor-migration-applicability.ts
+src/plugins/doctor-migration-resources.ts
 src/plugins/loader-channel-setup.ts
 src/plugins/doctor-session-route-state-owner-types.ts
 src/plugins/enable.ts
@@ -1784,6 +1788,7 @@ src/plugins/manifest-command-aliases.ts
 src/plugins/manifest-config-groups.ts
 src/plugins/manifest-contract-eligibility.ts
 src/plugins/manifest-contract-keys.ts
+src/plugins/manifest-control-plane-policy.ts
 src/plugins/manifest-control-ui.ts
 src/plugins/manifest-install-owner.ts
 src/plugins/manifest-metadata-scan.ts
@@ -1931,6 +1936,7 @@ src/plugins/plugin-source-verification.ts
 src/plugins/portable-icon-paths.ts
 src/plugins/prepared-message-tool-catalog.ts
 src/plugins/provider-availability-policy.ts
+src/plugins/provider-catalog.ts
 src/plugins/provider-config-owner.ts
 src/plugins/provider-model-routes.ts
 src/plugins/provider-owner-index.ts
@@ -2257,6 +2263,7 @@ src/state/openclaw-agent-outbox-sequence-migration.ts
 src/state/openclaw-agent-participants-migration.ts
 src/state/openclaw-agent-pending-input-endings-schema.ts
 src/state/openclaw-agent-pending-inputs-schema.ts
+src/state/openclaw-agent-postgres-migrations.ts
 src/state/openclaw-agent-progress-card-schema.ts
 src/state/openclaw-agent-schema-inspection-response.ts
 src/state/openclaw-agent-schema-inspection-worker.ts
@@ -2269,6 +2276,7 @@ src/state/openclaw-agent-session-sharing-schema.ts
 src/state/openclaw-agent-session-snapshots-migration.ts
 src/state/openclaw-agent-session-snapshots-schema.ts
 src/state/openclaw-agent-session-transcript-archive-schema.ts
+src/state/openclaw-agent-session-usage-schema.ts
 src/state/openclaw-agent-standing-intents-schema.ts
 src/state/openclaw-agent-storage-migration.ts
 src/state/openclaw-agent-storage-schema.ts
@@ -2917,6 +2925,7 @@ src/config/sessions/session-transcript-report-policy.ts
 src/config/sessions/session-transcript-replay.types.ts
 src/config/sessions/session-transcript-rewrite-effects.ts
 src/config/sessions/session-transcript-search-policy.ts
+src/config/sessions/session-transcript-search-tokens.ts
 src/config/sessions/session-transcript-turn-state.ts
 src/config/sessions/session-window-created-at.ts
 src/config/sessions/session-work-start.ts

@@ -58,12 +58,6 @@ type TelegramInboundContextPayload = BuiltChannelInboundEventContext & {
   ReplyToQuoteSourceEntities?: TelegramReplyTarget["quoteSourceEntities"];
 };
 
-export async function loadTelegramMessageContextSessionRuntime(
-  runtime: TelegramMessageContextSessionRuntime | undefined,
-): Promise<TelegramMessageContextSessionRuntime> {
-  return runtime ?? import("./bot-message-context.session.runtime.js");
-}
-
 function replyTargetToChainEntry(
   replyTarget: TelegramReplyTarget,
   media?: TelegramMediaRef,
@@ -371,7 +365,7 @@ export async function buildTelegramInboundContextPayload(
   const conversationLabel = isGroup
     ? buildGroupLabel(msg, chatId, resolvedThreadId)
     : buildSenderLabel(msg, senderId || chatId);
-  const sessionRuntime = await loadTelegramMessageContextSessionRuntime(sessionRuntimeOverride);
+  const sessionRuntime = sessionRuntimeOverride;
   const storePath = sessionRuntime.resolveStorePath(cfg.session?.store, {
     agentId: route.agentId,
   });

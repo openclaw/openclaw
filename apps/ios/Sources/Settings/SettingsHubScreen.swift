@@ -75,6 +75,7 @@ struct SettingsHubScreen: View {
             Section {
                 NativePersonalSettingsRow(agentID: self.agentID, agentName: self.appModel.chatAgentName)
                 self.link("Chat", icon: "bubble.left", route: .chatPreferences)
+                self.link("Coding", icon: "chevron.left.forwardslash.chevron.right", route: .coding)
                 self.link("Sidebar", icon: "sidebar.left", route: .sidebarPages)
             } header: {
                 SettingsSectionTitle("App")
@@ -335,6 +336,8 @@ struct SettingsHubScreen: View {
             .navigationBarTitleDisplayMode(.inline)
         case .chatPreferences:
             NativeChatSettingsScreen()
+        case .coding:
+            NativeCodingSettingsScreen()
         case .storage:
             NativeStorageSettingsScreen()
         case .sidebarPages:

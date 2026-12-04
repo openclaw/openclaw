@@ -91,6 +91,42 @@ async function renderCatalog(props: Partial<PluginCatalogResultsProps>) {
   await nextFrame();
 }
 
+it("keeps a pinned community tool ahead of official and more-downloaded community tools", async () => {
+  const pin = plugin("pinned-tool", {
+    catalog: {
+      name: "Notebook",
+      author: "notebook-labs",
+      official: false,
+      downloads: 120,
+      categoryRanks: { tools: 0 },
+      summary: "Save notes from a conversation.",
+    },
+    local: { present: true, installed: true, enabled: false, state: "disabled", action: "manage" },
+  });
+  const official = plugin("official-tool", {
+    catalog: { name: "Calendar", downloads: 900, summary: "Read and manage calendar events." },
+  });
+  const community = plugin("community-tool", {
+    catalog: {
+      name: "Task Board",
+      author: "taskboard-labs",
+      official: false,
+      downloads: 42_000,
+      summary: "Track tasks on a shared board.",
+    },
+  });
+  await renderCatalog(
+    baseProps({ featured: [], trending: [], result: { items: [community, official, pin] } }),
+  );
+  const shelf = find('[data-catalog-section="tools"]');
+  expect(
+    [...shelf.querySelectorAll<HTMLElement>("[data-plugin-id]")].map(
+      (card) => card.dataset.pluginId,
+    ),
+  ).toEqual([pin.id, official.id, community.id]);
+  expect(find("[data-plugin-state]", shelf).textContent).toBe("Installed");
+});
+
 it("windows large catalogs without losing keyboard traversal, reordered cards, or resized rows", async () => {
   container.className = "content";
   Object.assign(container.style, { height: "500px", width: "1100px", overflow: "auto" });
