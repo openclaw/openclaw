@@ -1,5 +1,5 @@
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type {
   WebSearchStatusResult,
@@ -13,6 +13,7 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import "../../lib/toast-host.tsx";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -856,6 +857,9 @@ describe("Search configuration lifecycle", () => {
     { label: "Search endpoint", phase: "pending reverted" },
     { label: "Example API key", phase: "rejected" },
   ])("blocks tests for a $phase $label save while allowing repair", async ({ label, phase }) => {
+    const toastHost = document.createElement("openclaw-toast-host");
+    document.body.append(toastHost);
+    onTestFinished(() => toastHost.remove());
     const page = await mount();
     const field = page.edit(label, "synthetic-replacement");
     const committed = page.runtime.flushFormChanges();
@@ -884,6 +888,7 @@ describe("Search configuration lifecycle", () => {
         });
         page.expectText("Synthetic save rejected");
         expect(page.button("Retry")).toBeDefined();
+        expect(toastHost.toasts).toHaveLength(0);
       }
     } finally {
       if (phase !== "rejected") {

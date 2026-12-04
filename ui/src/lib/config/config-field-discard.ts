@@ -1,6 +1,6 @@
 import { t } from "../../i18n/index.ts";
 import { discardConfigFormValue } from "./config-draft-model.ts";
-import type { ConfigFieldFailureReporter } from "./config-gateway-operations.ts";
+import type { ConfigFieldUnconfirmedReporter } from "./config-gateway-operations.ts";
 import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
@@ -34,7 +34,7 @@ export function createConfigFieldDiscard(options: {
     },
     discard: async (
       path: Array<string | number>,
-      reportFailure?: ConfigFieldFailureReporter,
+      reportUnconfirmed?: ConfigFieldUnconfirmedReporter,
     ): Promise<boolean> => {
       const client = state.client;
       const epoch = currentConfigConnectionEpoch(state);
@@ -49,28 +49,18 @@ export function createConfigFieldDiscard(options: {
         intent.current && !options.isDisposed() && isCurrentConfigConnection(state, client, epoch);
       try {
         discarded = await options.serialize(async () => {
-          if (!current()) {
-            return false;
-          }
-          const loaded = await options.readSnapshot();
-          if (!current()) {
-            return false;
-          }
-          if (!loaded) {
-            reportFailure?.("shared");
+          if (!current() || !(await options.readSnapshot()) || !current()) {
             return false;
           }
           if (state.configRecoveryError !== null) {
-            reportFailure?.("shared");
             return false;
           }
           if (options.hasUnacknowledgedDraftWrite()) {
-            if (state.configAutoSaveStatus === "unconfirmed" && reportFailure?.("unconfirmed")) {
+            if (state.configAutoSaveStatus === "unconfirmed" && reportUnconfirmed?.()) {
               return false;
             }
             state.lastError = t("configView.discardUnconfirmed");
             state.configAutoSaveStatus = "error";
-            reportFailure?.("shared");
             return false;
           }
           // The fresh snapshot includes confirmed writes; removing only the

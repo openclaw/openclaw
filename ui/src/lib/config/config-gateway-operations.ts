@@ -119,8 +119,8 @@ export type ConfigMethod =
   | "config.openFile"
   | "config.schema";
 
-/** An editor can report its unconfirmed operation, but not shared config failures. */
-export type ConfigFieldFailureReporter = (kind: "unconfirmed" | "shared") => boolean;
+/** Returns whether the field editor took ownership of this unconfirmed write notice. */
+export type ConfigFieldUnconfirmedReporter = () => boolean;
 
 export type ConfigWriteCoordinator = {
   hasUnacknowledgedDraftWrite: () => boolean;
@@ -131,11 +131,11 @@ export type ConfigWriteCoordinator = {
   discardDraft: (options?: { reloadOnly?: boolean }) => Promise<void>;
   discardFormValue: (
     path: Array<string | number>,
-    reportFailure?: ConfigFieldFailureReporter,
+    reportUnconfirmed?: ConfigFieldUnconfirmedReporter,
   ) => Promise<boolean>;
   setWritesSuspended: (suspended: boolean, refreshAdmission?: () => Promise<void>) => void;
   waitForPendingWrites: () => Promise<void>;
-  flushFormChanges: (reportFailure?: ConfigFieldFailureReporter) => Promise<boolean>;
+  flushFormChanges: (reportUnconfirmed?: ConfigFieldUnconfirmedReporter) => Promise<boolean>;
   save: (options?: { canDispatch?: () => boolean }) => Promise<boolean>;
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
@@ -395,7 +395,7 @@ export async function submitConfigDraft(
   mode: "auto" | "save" | "apply",
   onSubmitted: ConfigSubmissionObserver | undefined,
   canDispatch: () => boolean,
-  reportFailure?: ConfigFieldFailureReporter,
+  reportUnconfirmed?: ConfigFieldUnconfirmedReporter,
 ): Promise<boolean> {
   const client = state.client;
   const canSubmitDraft = () =>
@@ -435,7 +435,6 @@ export async function submitConfigDraft(
     if (!baseHash) {
       state.lastError = "Config hash missing; reload and retry.";
       state.configAutoSaveStatus = "error";
-      reportFailure?.("shared");
       return false;
     }
     if (!canDispatch()) {
@@ -503,14 +502,13 @@ export async function submitConfigDraft(
         !persisted &&
         outcome.status === "error" &&
         state.configRecoveryError === null;
-      if (unconfirmed && reportFailure?.("unconfirmed")) {
+      if (unconfirmed && reportUnconfirmed?.()) {
         // Keep the reconciliation receipt, but don't feed a second notice to Settings.
         state.lastError = null;
         state.configAutoSaveStatus = "unconfirmed";
       } else {
         state.lastError = outcome.message;
         state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
-        reportFailure?.("shared");
       }
     }
     return false;

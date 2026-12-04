@@ -33,7 +33,7 @@ import "../../components/modal-dialog.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
-import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
+import type { ConfigFieldUnconfirmedReporter } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
   type RuntimeConfigState,
@@ -66,9 +66,9 @@ export type PluginCredentialEditorContext = {
   onCommit: (
     path: Array<string | number>,
     value: unknown,
-    reportFailure: ConfigFieldFailureReporter,
+    reportUnconfirmed: ConfigFieldUnconfirmedReporter,
   ) => Promise<boolean>;
-  onDiscard: (reportFailure: ConfigFieldFailureReporter) => Promise<boolean>;
+  onDiscard: (reportUnconfirmed: ConfigFieldUnconfirmedReporter) => Promise<boolean>;
 };
 type CredentialField = Pick<ConfigNodeRenderParams, "path" | "value" | "disabled"> & {
   descriptionId?: string;
@@ -312,22 +312,18 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     if (value !== undefined) {
       referenceSubmitted ||= dialogOpen();
     }
-    let failurePresented = false;
-    const reportFailure: ConfigFieldFailureReporter = (kind) => {
+    const reportUnconfirmed: ConfigFieldUnconfirmedReporter = () => {
       if (!current()) {
         return false;
       }
-      if (!failurePresented && kind === "unconfirmed") {
-        showToast({
-          severity: "error",
-          message: t(
-            value === undefined
-              ? "configView.discardUnconfirmed"
-              : "pluginsPage.credentials.saveFailed",
-          ),
-        });
-      }
-      failurePresented = true;
+      showToast({
+        severity: "error",
+        message: t(
+          value === undefined
+            ? "configView.discardUnconfirmed"
+            : "pluginsPage.credentials.saveFailed",
+        ),
+      });
       return true;
     };
     // Start the authoritative write before holding the presentation transaction.
@@ -335,19 +331,13 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       let acknowledged: boolean;
       try {
         acknowledged = await (value === undefined
-          ? props.context.onDiscard(reportFailure)
-          : props.context.onCommit(props.field.path, value, reportFailure));
+          ? props.context.onDiscard(reportUnconfirmed)
+          : props.context.onCommit(props.field.path, value, reportUnconfirmed));
       } catch {
-        // A rejected response may not prove what was persisted, and may echo submitted values.
-        acknowledged = false;
-      }
-      if (!current()) {
+        // Only the config owner knows if anything was sent. Never echo adapter errors.
         return;
       }
-      if (!acknowledged) {
-        if (!failurePresented) {
-          reportFailure("unconfirmed");
-        }
+      if (!current() || !acknowledged) {
         return;
       }
       referenceSubmitted = false;

@@ -19,7 +19,7 @@ import {
   refreshConfigAfterMutation,
   submitConfigDraft,
   type ConfigSubmissionObserver,
-  type ConfigFieldFailureReporter,
+  type ConfigFieldUnconfirmedReporter,
   type ConfigWriteCoordinator,
   type ConfigMethod,
   type ConfigWriteCoordinatorContext,
@@ -199,7 +199,7 @@ export function createConfigWriteCoordinator({
     inFlight = flight;
     return submit;
   };
-  const runAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
+  const runAutoSave = (reportUnconfirmed?: ConfigFieldUnconfirmedReporter) => {
     if (
       isDisposed() ||
       suppressAutoSave ||
@@ -229,15 +229,15 @@ export function createConfigWriteCoordinator({
               patches.clear();
               return true;
             },
-            reportFailure,
+            reportUnconfirmed,
           ),
         ),
       true,
     ).catch(() => undefined);
   };
-  const flushScheduledAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
+  const flushScheduledAutoSave = (reportUnconfirmed?: ConfigFieldUnconfirmedReporter) => {
     if (autoSave.stopTimer()) {
-      runAutoSave(reportFailure);
+      runAutoSave(reportUnconfirmed);
     }
   };
   const scheduleAutoSave = () => {
@@ -534,9 +534,9 @@ export function createConfigWriteCoordinator({
     removeFormValue: (path) => mutateDraft(() => removeConfigFormValue(state, path), path),
     setRaw: (value) =>
       mutateDraft(() => updateConfigRawValue(state, value, hasUnacknowledgedDraftWrite())),
-    discardFormValue: (path, reportFailure) => {
+    discardFormValue: (path, reportUnconfirmed) => {
       draftRevision++;
-      return fieldDiscard.discard(path, reportFailure);
+      return fieldDiscard.discard(path, reportUnconfirmed);
     },
     discardDraft: createConfigDraftDiscard({
       state,
@@ -574,7 +574,7 @@ export function createConfigWriteCoordinator({
       }
     },
     waitForPendingWrites: () => drainPendingWrites(true),
-    flushFormChanges: async (reportFailure) => {
+    flushFormChanges: async (reportUnconfirmed) => {
       const client = state.client;
       const epoch = currentConfigConnectionEpoch(state);
       if (!client || !canCallConfigMethod("config.set") || state.configFormMode !== "form") {
@@ -583,8 +583,8 @@ export function createConfigWriteCoordinator({
       // Field commits skip the debounce, but never rebind a retained draft as
       // manual Save does. A new revision alone cannot acknowledge this draft.
       // Only this dispatch may borrow the field's notice, never a preceding flight.
-      if (reportFailure && !inFlight) {
-        flushScheduledAutoSave(reportFailure);
+      if (reportUnconfirmed && !inFlight) {
+        flushScheduledAutoSave(reportUnconfirmed);
       }
       await drainPendingWrites(true);
       return (

@@ -160,9 +160,9 @@ export function createPluginsPage(options: {
       return false;
     }
     pluginConfigEditPending = true;
-    const reportFailure = credentialFeedback;
     const ownDraft =
       !runtime.state.configFormDirty || runtime.state.configAutoSaveStatus === "unconfirmed";
+    const reportUnconfirmed = ownDraft ? credentialFeedback : undefined;
     if (value === undefined) {
       runtime.removeFormValue(path);
     } else {
@@ -170,11 +170,7 @@ export function createPluginsPage(options: {
     }
     if (state.detail && state.installedDetailTab === "configuration") {
       // A flush containing somebody else's existing draft keeps ordinary Settings feedback.
-      write = runtime.flushFormChanges(
-        reportFailure && !ownDraft
-          ? (kind) => kind === "shared" && reportFailure(kind)
-          : reportFailure,
-      );
+      write = runtime.flushFormChanges(reportUnconfirmed);
     }
     return true;
   };
@@ -199,10 +195,10 @@ export function createPluginsPage(options: {
         gateway,
         canInspect: hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
         getPresentationLifetime: () => credentialPresentation.lifetime,
-        onDiscard: (reportFailure) => runtime.discardFormValue(field.path, reportFailure),
-        onCommit: async (path, value, reportFailure) => {
+        onDiscard: (reportUnconfirmed) => runtime.discardFormValue(field.path, reportUnconfirmed),
+        onCommit: async (path, value, reportUnconfirmed) => {
           const previous = write;
-          credentialFeedback = reportFailure;
+          credentialFeedback = reportUnconfirmed;
           let accepted: ReturnType<typeof field.onPatch>;
           try {
             accepted = field.onPatch(path, value);

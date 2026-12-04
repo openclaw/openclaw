@@ -3,8 +3,13 @@ import { expect, it, vi } from "vitest";
 import type { PluginCredentialInspection } from "../../../../packages/gateway-protocol/src/schema/plugin-credentials.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import "../../lib/toast-host.tsx";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
+import {
+  createConfigCapabilityHarness,
+  createDeferredSetServerMock,
+} from "../../lib/config/config-test-harness.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { domProbe } from "../../test-helpers/dom-probe.ts";
 import { nextFrame } from "../../test-helpers/modal-dialog.ts";
@@ -437,7 +442,12 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
   const { editor, context, toastHost, update, click } = await mount(
     reference("env", "ORIGINAL_KEY", "default", true),
   );
-  vi.mocked(context.onCommit).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  vi.mocked(context.onCommit)
+    .mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
+      reportUnconfirmed();
+      return false;
+    })
+    .mockResolvedValueOnce(true);
   await open(editor);
   const id = identifierInput(editor);
   editInput(id, "CHANGED_KEY");
@@ -469,9 +479,15 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
 it("toasts an unconfirmed discard without losing the reference draft", async () => {
   const { editor, context, toastHost } = await mount(reference());
   const retried = createDeferred<boolean>();
-  vi.mocked(context.onCommit).mockResolvedValueOnce(false);
+  vi.mocked(context.onCommit).mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
+    reportUnconfirmed();
+    return false;
+  });
   vi.mocked(context.onDiscard)
-    .mockRejectedValueOnce(new Error("Synthetic private identifier from a rejected request"))
+    .mockImplementationOnce(async (reportUnconfirmed) => {
+      reportUnconfirmed();
+      return false;
+    })
     .mockReturnValueOnce(retried.promise);
   await open(editor);
   const id = identifierInput(editor);
@@ -483,7 +499,6 @@ it("toasts an unconfirmed discard without losing the reference draft", async () 
   );
   button(editor, "Cancel").click();
   await vi.waitFor(() => expect(toastHost.textContent).toContain("Your draft is kept."));
-  expect(toastHost.textContent).not.toContain("Synthetic private identifier");
 
   button(editor, "Cancel").click();
   await vi.waitFor(() => expect(button(editor, "Cancel").disabled).toBe(true));
@@ -533,10 +548,13 @@ it("keeps an invalid saved value in the field description, not a toast", async (
   expect(toastHost.toasts).toHaveLength(0);
 });
 
-it("toasts once on a rejected literal save without exposing the draft or adding a Retry button", async () => {
+it("toasts once on a reported unconfirmed literal save without exposing the draft or adding Retry", async () => {
   const { editor, input, context, toastHost } = await mount();
   const draft = "synthetic-unconfirmed-literal";
-  vi.mocked(context.onCommit).mockRejectedValueOnce(new Error(draft));
+  vi.mocked(context.onCommit).mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
+    reportUnconfirmed();
+    return false;
+  });
   editInput(input, draft);
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await vi.waitFor(() => expect(toastHost.toasts).toHaveLength(1));
@@ -548,6 +566,39 @@ it("toasts once on a rejected literal save without exposing the draft or adding 
   expect(input.value).toBe(draft);
   expect(editor.textContent).not.toContain("Retry");
   expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(path, draft, expect.any(Function));
+});
+
+it("keeps the earlier Settings failure without toasting a queued credential that never sent", async () => {
+  const { request, submissions, firstSet } = createDeferredSetServerMock();
+  const { runtimeConfig } = createConfigCapabilityHarness(request);
+  const { input, context, toastHost } = await mount();
+  await runtimeConfig.ensureLoaded();
+  vi.mocked(context.onCommit).mockImplementation((fieldPath, value, reportUnconfirmed) => {
+    runtimeConfig.patchForm(fieldPath, value);
+    return runtimeConfig.flushFormChanges(reportUnconfirmed);
+  });
+  runtimeConfig.patchForm(["count"], 2);
+  const first = runtimeConfig.flushFormChanges();
+  const draft = "synthetic-queued-credential";
+  try {
+    editInput(input, draft);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(input.disabled).toBe(true));
+    firstSet.reject(
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "Earlier Settings write timed out" }),
+    );
+    await expect(first).resolves.toBe(false);
+    await vi.waitFor(() => expect(input.disabled).toBe(false));
+    expect(runtimeConfig.state.lastError).toContain("Earlier Settings write timed out");
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]?.raw).not.toContain(draft);
+    expect(input.value).toBe(draft);
+    expect(toastHost.toasts).toHaveLength(0);
+  } finally {
+    firstSet.resolve({});
+    await first;
+    runtimeConfig.dispose();
+  }
 });
 
 it("rejects stale reference edits after config changes and clears on Gateway retirement", async () => {

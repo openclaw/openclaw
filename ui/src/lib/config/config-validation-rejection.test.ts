@@ -60,7 +60,7 @@ it("keeps a field flush's validation rejection in Settings feedback", async () =
   const report = vi.fn(() => true);
   runtimeConfig.patchForm(["count"], "invalid");
   await expect(runtimeConfig.flushFormChanges(report)).resolves.toBe(false);
-  expect(report).toHaveBeenCalledExactlyOnceWith("shared");
+  expect(report).not.toHaveBeenCalled();
   expectFeedback(state, "rejected", expect.stringContaining("count: Expected number"));
   expect(state.configForm).toEqual({ count: "invalid" });
 });
