@@ -171,11 +171,14 @@ describe("immutable activation service", () => {
     }));
     const read = fsSync.readFileSync;
     vi.spyOn(fsSync, "readFileSync").mockImplementation((file, ...args) => {
-      if ([pid, currentPid].some((candidate) => String(file) === `/proc/${candidate}/stat`)) {
+      const statPid = [pid, currentPid].find(
+        (candidate) => String(file) === `/proc/${candidate}/stat`,
+      );
+      if (statPid !== undefined) {
         if (!alive) {
           throw Object.assign(new Error("exited"), { code: "ENOENT" });
         }
-        return `${pid} (openclaw-gateway) S ${"0 ".repeat(18)}${ticks}`;
+        return `${statPid} (openclaw-gateway) S ${"0 ".repeat(18)}${ticks}`;
       }
       if ([pid, currentPid].some((candidate) => String(file) === `/proc/${candidate}/cgroup`)) {
         return `0::${controlGroup}\n`;
