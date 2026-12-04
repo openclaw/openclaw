@@ -77,6 +77,9 @@ requiring a Gateway restart, including when the newer edit does not change model
 If that successor is invalid or fails preparation, the affected model owners can stay
 unavailable until a valid config is applied. Correct the rejected config and reapply
 it; even an unchanged valid config completes the pending model preparation.
+A replaced model publication without a newer config observation is a reload
+failure, not a handoff. The Gateway requests its normal work-draining recovery
+restart rather than waiting for a successor that has not been observed.
 
 If a busy state store temporarily refuses the reload's lifecycle lease, the
 Gateway keeps the change pending and retries automatically with increasing backoff,
