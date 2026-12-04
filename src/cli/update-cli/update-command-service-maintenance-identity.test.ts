@@ -423,9 +423,16 @@ describe("service fingerprint", () => {
   it.each([
     { scenario: "the selected Gateway", startupPid: 4242, accepted: true },
     { scenario: "another live Gateway", startupPid: 5151, accepted: false },
+    { scenario: "a different profile", startupPid: 4242, profile: "other", accepted: false },
+    {
+      scenario: "the selected Gateway without a stop",
+      startupPid: 4242,
+      shouldRestart: false,
+      accepted: false,
+    },
   ])(
     "treats a leftover Startup entry observing $scenario before the Task stop",
-    ({ startupPid, accepted }) =>
+    ({ startupPid, profile, shouldRestart = true, accepted }) =>
       withServiceHome(async (home) => {
         mockProcessPlatform("win32");
         const taskEnv = { HOME: home, OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway" };
@@ -436,11 +443,11 @@ describe("service fingerprint", () => {
           environment: taskEnv,
           sourcePath: "C:\\Users\\dev\\.openclaw\\gateway.cmd",
         };
-        const live = (pid: number): GatewayServiceState => ({
+        const live = (pid: number, observedProfile?: string): GatewayServiceState => ({
           installed: true,
           loadState: { status: "loaded" },
           running: true,
-          env: taskEnv,
+          env: observedProfile ? { ...taskEnv, OPENCLAW_PROFILE: observedProfile } : taskEnv,
           command,
           runtime: { status: "running", pid },
         });
@@ -449,10 +456,12 @@ describe("service fingerprint", () => {
           { env: { HOME: home }, scope: "user", windowsStartupEntry: startup },
         ]);
         vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation(
-          async (_service, args) => live(args?.windowsStartupEntry ? startupPid : 4242),
+          async (_service, args) =>
+            args?.windowsStartupEntry ? live(startupPid, profile) : live(4242),
         );
         const admission = publish(taskEnv, {
           phase: "before-stop",
+          shouldRestart,
           selected: selected(command, false, { servicePid: 4242 }),
         });
         if (accepted) {
