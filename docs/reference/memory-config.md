@@ -442,7 +442,9 @@ again to avoid reusing vectors from the previous model.
 
     OpenClaw checks every returned vector against the requested size. When an endpoint returns a different size, the request fails with `expected <requested> dimensions, got <returned>` instead of storing those vectors under the requested size. The failure is not retried or split into smaller batches. Some servers ignore `dimensions` and always return the model's native size; for those, remove `outputDimensionality` or use a runtime that honors it. The managed `local` and native `ollama` providers instead truncate the native vector to the requested size and L2-normalize it locally. Use a model that supports this projection; requesting more dimensions than the model returns fails.
 
-    `outputDimensionality` is part of the index identity. After changing or removing it, rebuild with `openclaw memory index --force --agent <id>`. Also rebuild existing managed-local indexes if they were created with `outputDimensionality` but still contain native-size vectors.
+    LM Studio does not document `dimensions` support, so the `lmstudio` provider warns once when initializing embeddings for an index run and ignores `outputDimensionality`, keeping native-size vectors and the existing index identity (changing or removing this ignored setting does not require a rebuild).
+
+    For providers that apply it, `outputDimensionality` is part of the index identity. After changing or removing it, rebuild with `openclaw memory index --force --agent <id>`. Also rebuild existing managed-local indexes if they were created with `outputDimensionality` but still contain native-size vectors.
 
   </Accordion>
   <Accordion title="Bedrock">
