@@ -16,6 +16,16 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import * as stateContext from "../state/openclaw-state-worker-context.js";
 import { warmGatewayDatabasePageCache } from "./server-database-page-cache.js";
 
+// Use the fixture's libuv readings, not the host's live cgroup controller.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) =>
+      args[0] === "/proc/self/cgroup" ? "" : fs.readFileSync(...args),
+  };
+});
+
 // mock-isolation: Test family routing without launching the native page-cache reader.
 vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/sqlite-readonly-worker.js")>()),
