@@ -185,6 +185,29 @@ export function admitSources(ctx: PassContext): Generations {
     }
   }
   const eligible = new Map<string, Generation>();
+  const retainUnavailableGeneration = (
+    record: Environment,
+    preparation: WorkerProjectPreparationIdentity,
+    demandAtMs: number,
+    key: string,
+    error: unknown,
+  ): void => {
+    const expiresAtMs = rows.reduce((latest, reserved) => {
+      const reservedPreparation = reserved.preparation;
+      return reservedPreparation?.consumedAtMs === null &&
+        reservedPreparation.key === preparation.key &&
+        groupKey(reserved) === key &&
+        reserved.destroyRequestedAtMs === null &&
+        !["failed", "destroyed"].includes(reserved.state)
+        ? Math.max(latest, reservedPreparation.expiresAtMs)
+        : latest;
+    }, 0);
+    const generation = { source: record, preparation, demandAtMs, expiresAtMs };
+    deferGeneration(ctx, generation, error);
+    if (expiresAtMs > now()) {
+      eligible.set(key, generation);
+    }
+  };
   for (const [key, { record, preparation, demandAtMs }] of sources) {
     const limits = poolPolicy(options, record.profileId, record.providerId);
     if (
@@ -246,27 +269,23 @@ export function admitSources(ctx: PassContext): Generations {
             Boolean(presenceOwned && deferred && !activationEligible),
           activationEligible,
         });
+      } else if (ctx.demandUnavailable) {
+        // Demand could not be read (not "no demand"): keep this generation's inventory
+        // until its original expiry, never authorizing refill.
+        retainUnavailableGeneration(
+          record,
+          preparation,
+          demandAtMs,
+          key,
+          new Error("Prepared capacity demand is unavailable"),
+        );
       } else {
         skipRefill(ctx, record, "activation demand expired or provider idle policy is ineligible");
       }
     } catch (error) {
       signal.throwIfAborted();
       // Unknown provider policy cannot renew demand or invalidate an already owned lease.
-      const expiresAtMs = rows.reduce((latest, reserved) => {
-        const reservedPreparation = reserved.preparation;
-        return reservedPreparation?.consumedAtMs === null &&
-          reservedPreparation.key === preparationKey &&
-          groupKey(reserved) === key &&
-          reserved.destroyRequestedAtMs === null &&
-          !["failed", "destroyed"].includes(reserved.state)
-          ? Math.max(latest, reservedPreparation.expiresAtMs)
-          : latest;
-      }, 0);
-      const generation = { source: record, preparation, demandAtMs, expiresAtMs };
-      deferGeneration(ctx, generation, error);
-      if (expiresAtMs > now()) {
-        eligible.set(key, generation);
-      }
+      retainUnavailableGeneration(record, preparation, demandAtMs, key, error);
     }
   }
   return eligible;

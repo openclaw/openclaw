@@ -413,3 +413,80 @@ it.each(["load-error", "disabled"] as const)(
     ).toEqual(readyIds);
   },
 );
+
+it("keeps ready standing reserves when only image-intent validation is unavailable, still destroying expired and cancelled ones", async () => {
+  installStandingPolicy(f.config);
+  f.developmentProfile.readyWorkers = 2;
+  const effects = lifecycle();
+  const service = effects.service();
+  await service.setHumanPresence(false);
+  const readyIds = f
+    .reserves()
+    .filter((record) => record.state === "ready")
+    .map((record) => record.environmentId)
+    .toSorted();
+  expect(readyIds).toHaveLength(2);
+  expect(f.reserves().every((record) => record.lastActivatedAtMs === null)).toBe(true);
+  const intent = await service.prepareProjectIntent("development", {
+    imageReserve: true,
+    executionMode: "worker-turn",
+  });
+  for (const [environmentId, expiresAtMs] of [
+    ["expired", f.nowMs + 1],
+    ["cancelled", f.nowMs + 10_000],
+  ] as const) {
+    await f.ready(
+      await f.store.createIntent({
+        environmentId,
+        provisionOperationId: "operation:" + environmentId,
+        providerId: intent.providerId,
+        profileId: "development",
+        profileSnapshot: intent.profileSnapshot,
+        preparation: {
+          purpose: "reserve",
+          key: intent.profileSnapshot.runtimePreparation!.key,
+          demandAtMs: f.nowMs,
+          expiresAtMs,
+        },
+      }),
+    );
+  }
+  const cancelled = f.store.get("cancelled")!;
+  await f.store.requestPreparedDestroy({
+    environmentId: cancelled.environmentId,
+    ownerEpoch: cancelled.ownerEpoch,
+    preparationKey: cancelled.preparation!.key,
+    reason: "invalidated",
+    assertCurrent: () => {},
+  });
+  // Integration, provider resolution and idle-timeout lookup stay healthy; only the
+  // provider's image-intent target resolution throws.
+  const healthyTarget = f.provider.resolvePreparationTarget;
+  f.provider.resolvePreparationTarget = () => {
+    throw new Error("target resolution unavailable");
+  };
+  f.nowMs += 2;
+  await service.setHumanPresence(false).catch(() => {});
+  expect(
+    f
+      .reserves()
+      .filter((record) => record.state === "ready" && record.destroyRequestedAtMs === null)
+      .map((record) => record.environmentId)
+      .toSorted(),
+  ).toEqual(readyIds);
+  expect(effects.destroy.mock.calls.map(([lease]) => lease.leaseId).toSorted()).toEqual([
+    "lease:cancelled",
+    "lease:expired",
+  ]);
+  expect(effects.allocate).toHaveBeenCalledTimes(2);
+  f.provider.resolvePreparationTarget = healthyTarget;
+  await service.setHumanPresence(false);
+  expect(
+    f
+      .reserves()
+      .filter((record) => record.state === "ready")
+      .map((record) => record.environmentId)
+      .toSorted(),
+  ).toEqual(readyIds);
+  expect(effects.allocate).toHaveBeenCalledTimes(2);
+});
