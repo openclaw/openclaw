@@ -317,12 +317,12 @@ it.each([
       },
       preflightOutputs: { diff_base_revision: fixture.baseSha },
     };
-    const resolve = securityStep("Resolve security diff base");
-    const resolved = fixture.run(resolve, {
+    const diffBaseStep = securityStep("Resolve security diff base");
+    const resolved = fixture.run(diffBaseStep, {
       GITHUB_EVENT_NAME: eventName,
       EVENT_BASE_SHA: eventName === "pull_request" ? fixture.baseSha : "",
       PR_MERGE_SHA: evaluateWorkflowExpression(securityJob.env.PR_MERGE_SHA, context),
-      PR_MERGE_BASE: evaluateWorkflowExpression(resolve.env?.PR_MERGE_BASE, context),
+      PR_MERGE_BASE: evaluateWorkflowExpression(diffBaseStep.env?.PR_MERGE_BASE, context),
       GITHUB_OUTPUT: output,
     });
     expect(resolved.status, resolved.stderr).toBe(0);
