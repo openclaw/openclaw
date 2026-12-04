@@ -31,7 +31,7 @@ export function frozenStableBaseline(tag: string, record: string) {
     .toSorted((a, b) => compareReleaseVersions(b.slice(1), a.slice(1)) ?? 0)[0];
 }
 
-export function recordedReleaseDecisions(record: string, scope: string) {
+function recordedReleaseDecisions(record: string, scope: string) {
   return new Map(
     [...record.matchAll(/^(.*?) (#[1-9]\d*|[a-f0-9]{40}|set-[a-f0-9]{64}): (\S[^\r\n]*)$/gmu)]
       .filter((match) => match[1] === scope)
@@ -39,7 +39,7 @@ export function recordedReleaseDecisions(record: string, scope: string) {
   );
 }
 
-export function isShippedStablePath(path: string, packaged: ReadonlySet<string>) {
+function isShippedStablePath(path: string, packaged: ReadonlySet<string>) {
   const facts = getChangedPathFacts(path);
   return (
     !facts.isTestOnly &&

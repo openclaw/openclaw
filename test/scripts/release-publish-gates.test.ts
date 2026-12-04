@@ -205,8 +205,9 @@ it("refuses promotion when the record predates the observed npm latest", () => {
       resolve("scripts/check-release-stable-carry.mts"),
       manifestPath,
       "v2099.1.3",
-      git("rev-parse", "HEAD"),
+      base,
       "v2099.1.2",
+      git("rev-parse", "HEAD"),
     ],
     { cwd: root, encoding: "utf8" },
   );

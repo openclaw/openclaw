@@ -417,33 +417,39 @@ export function loadReleaseNotesForTag({
   throw new Error(`changelog does not contain release notes for ${tag}`);
 }
 
-// Publication may repair the notes for immutable bytes from the pinned publisher
-// checkout. Require that the separate audited record names the exact candidate.
-export function loadPublicationReleaseNotes({
+// Regular stable publication reads only the pinned publisher's notes. Other
+// trains still publish the notes frozen with their source.
+export function loadReleaseNotesForPublication({
   rootDir,
+  publisherRoot = rootDir,
+  publisherSha,
   targetSha,
   tag,
-  toolingRoot,
   version,
 }: {
   rootDir: string;
+  publisherRoot?: string;
+  publisherSha: string;
   targetSha: string;
   tag: string;
-  toolingRoot?: string;
   version?: string;
 }): ReturnType<typeof loadReleaseNotesForTag> & { contributionRecordCommit?: string } {
   const release = parseReleaseVersion(tag.slice(1));
-  if (toolingRoot && release && classifyReleaseTrain(release) === "stable") {
-    const notes = findReleaseChangelog({
-      rootDir: toolingRoot,
-      ref: "HEAD",
-      version: releaseNotesVersionForTag(tag),
-    });
-    if (notes?.record && parseContributionRecordProvenance(notes.record)?.target === targetSha) {
-      return { ...notes, contributionRecordCommit: notes.ref };
-    }
+  if (!release || classifyReleaseTrain(release) !== "stable") {
+    return loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
   }
-  return loadReleaseNotesForTag({ rootDir, ref: targetSha, tag, version });
+  const sha = /^[a-f0-9]{40}$/u;
+  if (!sha.test(publisherSha) || !sha.test(targetSha)) {
+    fail("Stable publication notes require exact publisher and release commit SHAs.");
+  }
+  const notes = loadReleaseNotesForTag({ rootDir: publisherRoot, ref: publisherSha, tag, version });
+  const auditedTarget = notes.record && parseContributionRecordProvenance(notes.record)?.target;
+  if (auditedTarget !== targetSha) {
+    fail(
+      `Stable publication notes at ${publisherSha} must audit the exact release SHA ${targetSha} (found ${auditedTarget || "no audited target"}). Refresh the notes on main and pin a new publisher SHA; keep the release tag unchanged.`,
+    );
+  }
+  return { ...notes, contributionRecordCommit: publisherSha };
 }
 
 export function renderGithubReleaseNotes({
@@ -544,7 +550,7 @@ function usage() {
     [--version <version>] [--regular-stable-version <version>] \\
     [--verification-file <path>] [--validation-manifest <path>] [--output <path>] \\
     [--metadata-output <path>] [--main-package-version <version>] [--notice-body <path>]
-    [--publication-tooling-root <pinned-tooling-checkout>]
+    [--publisher-sha <commit> [--publisher-root <repository-path>]]
   Verification uses the same target arguments with --verify-body <path>.
 `;
 }
@@ -554,7 +560,8 @@ function parseArgs(argv: string[]) {
     ["--changelog", "changelog"],
     ["--root", "rootDir"],
     ["--ref", "ref"],
-    ["--publication-tooling-root", "publicationToolingRoot"],
+    ["--publisher-sha", "publisherSha"],
+    ["--publisher-root", "publisherRoot"],
     ["--version", "version"],
     ["--tag", "tag"],
     ["--repository", "repository"],
@@ -590,8 +597,11 @@ function parseArgs(argv: string[]) {
     if (Boolean(options.changelog) === Boolean(options.rootDir)) {
       fail("exactly one of --root or --changelog is required");
     }
-    if (options.publicationToolingRoot && (!options.rootDir || !options.ref)) {
-      fail("--publication-tooling-root requires --root and --ref");
+    if (options.publisherRoot && !options.publisherSha) {
+      fail("--publisher-root requires --publisher-sha");
+    }
+    if (options.publisherSha && (!options.rootDir || !options.ref)) {
+      fail("--publisher-sha requires --root and --ref");
     }
     if (options.ref && !options.rootDir) {
       fail("--ref requires --root");
@@ -625,12 +635,13 @@ function main() {
         contributionRecordCommit?: string;
       })
     | undefined = options.rootDir
-    ? options.publicationToolingRoot && options.ref
-      ? loadPublicationReleaseNotes({
+    ? options.publisherSha && options.ref
+      ? loadReleaseNotesForPublication({
           rootDir: options.rootDir,
+          publisherRoot: options.publisherRoot,
+          publisherSha: options.publisherSha,
           targetSha: options.ref,
           tag,
-          toolingRoot: options.publicationToolingRoot,
           version,
         })
       : loadReleaseNotesForTag({ rootDir: options.rootDir, ref: options.ref, tag, version })
