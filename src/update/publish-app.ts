@@ -7,15 +7,9 @@ import { resolveGatewayService } from "../daemon/service.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
-import { settleTrialHistory } from "../infra/update-run-trial.js";
-import {
-  createUpdateRunAsync,
-  finishUpdateRunAsync,
-  recordUpdateRunPhaseAsync,
-} from "../infra/update-run-write.async.js";
 import { VERSION } from "../version.js";
 import { attachLauncher } from "./attach-launcher.js";
-import { finishInterruptedUpdateRuns, PREPARE_DEADLINE_MS, runCheckRelease } from "./run.js";
+import { PREPARE_DEADLINE_MS, runCheckRelease } from "./run.js";
 import {
   acquireUpdateLock,
   allocateStaging,
@@ -25,11 +19,7 @@ import {
   resolvePrefix,
 } from "./store.js";
 
-/**
- * The desktop app seeds a release while the old Gateway serves. Publication uses the shared
- * preparation lock and update ledger; the Gateway settles the run after the launcher trial.
- * Full runtime state migration stays at boot, after the old Gateway stops.
- */
+// Publication writes no update ledger: a newer build must not write schema or repair rows in a store an older Gateway has open.
 export async function publishAppRelease(
   env: NodeJS.ProcessEnv = process.env,
   /** The app's stable service executable, which replaces an older per-build one. */
@@ -63,55 +53,26 @@ export async function publishAppRelease(
       if (inFlight.target !== target) {
         throw new Error(`Update ${inFlight.runId} is already running.`);
       }
-      // An interrupted handoff resumes its own trial, including an older app's missing row.
-      await createUpdateRunAsync(
-        { runId: inFlight.runId, trigger: "cli", target: { kind: "package", version: VERSION } },
-        { env },
-      );
+      // An interrupted handoff resumes its own trial; the app restarts the service again.
       return inFlight;
     }
-    await settleTrialHistory(inFlight, undefined, env);
-    await finishInterruptedUpdateRuns(runId, env);
-    await createUpdateRunAsync(
-      { runId, trigger: "cli", target: { kind: "package", version: VERSION } },
-      { env },
-    );
-    let previous: string;
-    try {
-      await recordUpdateRunPhaseAsync(runId, "staging", {}, { env });
-      // A retry reuses the identical build it already published.
-      if (!(await fs.stat(release).catch(() => null))) {
-        const staging = await allocateStaging({ kind: "package", id: buildId }, prefix);
-        const mode = fsConstants.COPYFILE_FICLONE;
-        await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
-        release = await publishStaging(staging);
-      }
-      await recordUpdateRunPhaseAsync(runId, "validating", {}, { env });
-      const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
-      if (!verdict.ok) {
-        throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
-      }
-      ({ previous } = await attachLauncher({
-        prefix,
-        runningRoot: serving,
-        serviceRuntime,
-        env,
-      }));
-      await recordUpdateRunPhaseAsync(
-        runId,
-        "activating",
-        { after: { version: VERSION, buildId } },
-        { env },
-      );
-    } catch (error) {
-      await finishUpdateRunAsync(
-        runId,
-        { status: "failed", reason: error instanceof Error ? error.message : String(error) },
-        { env },
-      );
-      throw error;
+    // A retry reuses the identical build it already published.
+    if (!(await fs.stat(release).catch(() => null))) {
+      const staging = await allocateStaging({ kind: "package", id: buildId }, prefix);
+      const mode = fsConstants.COPYFILE_FICLONE;
+      await fs.cp(root, staging.releaseRoot, { recursive: true, mode, verbatimSymlinks: true });
+      release = await publishStaging(staging);
     }
-    // A receipt write can fail after rename. The launcher or ordinary preparation settles the row.
+    const verdict = await runCheckRelease(release, process.execPath, env, PREPARE_DEADLINE_MS);
+    if (!verdict.ok) {
+      throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
+    }
+    const { previous } = await attachLauncher({
+      prefix,
+      runningRoot: serving,
+      serviceRuntime,
+      env,
+    });
     return await createTrialPending({ runId, target, previous, buildId, version: VERSION }, prefix);
   } finally {
     await lock.release();

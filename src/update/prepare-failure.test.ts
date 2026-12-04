@@ -43,7 +43,7 @@ import * as targets from "./target.js";
 
 const exec = promisify(execFile);
 
-it("settles a receipt-free interrupted run before a service-staging failure", async () => {
+it("removes a published package when staging its service fails", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { source } = await repository(false, ">=1", true);
   const runningRoot = path.join(root, "global-package");
@@ -67,10 +67,6 @@ it("settles a receipt-free interrupted run before a service-staging failure", as
   });
   try {
     openOpenClawStateDatabase({ env: process.env });
-    const interrupted = await createUpdateRunAsync({ trigger: "cli" });
-    await updateWrites.recordUpdateRunPhaseAsync(interrupted.runId, "activating");
-    expect((await getUpdateRunAsync(interrupted.runId))?.status).toBe("running");
-    expect(await readTrial()).toBeNull();
     const run = await createUpdateRunAsync({ trigger: "cli" });
     const outcome = await prepareUpdate({
       runId: run.runId,
@@ -80,10 +76,6 @@ it("settles a receipt-free interrupted run before a service-staging failure", as
       node,
     });
     const record = await getUpdateRunAsync(run.runId);
-    expect(await getUpdateRunAsync(interrupted.runId)).toMatchObject({
-      status: "failed",
-      reason: "interrupted",
-    });
     expect(record).toMatchObject({ status: "failed", phase: "finished", reason: "update-failed" });
     expect(record?.steps.find((step) => step.step === "outcome")?.detail).toContain(
       "fixture service staging failed",
