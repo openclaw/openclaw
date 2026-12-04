@@ -201,10 +201,12 @@ export function resolveLlamaCppMemoryBudget(
       ? Math.max(
           0,
           ...hardware.accelerator.devices.map((device) =>
-            Math.min(
-              device.availableMemoryBytes,
-              device.totalMemoryBytes - Math.max(GIB, device.totalMemoryBytes * 0.1),
-            ),
+            device.unifiedMemory
+              ? systemBudget
+              : Math.min(
+                  device.availableMemoryBytes,
+                  device.totalMemoryBytes - Math.max(GIB, device.totalMemoryBytes * 0.1),
+                ),
           ),
         )
       : 0;

@@ -426,6 +426,25 @@ export async function runLlamaCppSetup(ctx: LlamaCppSetupContext): Promise<Provi
     return { profiles: [] };
   }
 
+  if (
+    asset.platform === "linux" &&
+    asset.backend === "cuda" &&
+    (await safeStat(resolveManagedLlamaServerPaths(asset).command))?.isFile() !== true
+  ) {
+    const downloadBytes =
+      (asset.sizeBytes ?? 0) +
+      (asset.dependencies ?? []).reduce(
+        (total, dependency) =>
+          total +
+          (dependency.archive === "vc-redist" ? dependency.size : (dependency.sizeBytes ?? 0)),
+        0,
+      );
+    await ctx.prompter.note(
+      `The verified CUDA runtime and libraries require a ${(downloadBytes / BYTES_PER_GB).toFixed(2)} GB download on Gateway host ${os.hostname()}.`,
+      "Managed llama.cpp runtime",
+    );
+  }
+
   const progress = ctx.prompter.progress(
     `${ctx.embeddingOnly && runtimeNote ? `${runtimeNote}\n` : ""}Preparing managed llama.cpp server…`,
   );
