@@ -4,6 +4,9 @@ scenario:
   id: subagent-stale-child-links
   surface: subagents
   runtimePairLane: core
+  runtimeParityUsage:
+    expectation: not-applicable
+    reason: The restarted gateway lists persisted child sessions without running an assistant turn.
   coverage:
     primary:
       - gateway.session-apis-subagents

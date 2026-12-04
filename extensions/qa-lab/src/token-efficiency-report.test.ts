@@ -235,6 +235,43 @@ describe("token efficiency report", () => {
     expect(report.failures.join("\n")).toContain("image codex");
   });
 
+  it("excludes a yield missing its own usage without discarding the billed control", () => {
+    const codex = makeCell(usage(130), [makeToolCall("sessions_yield")]);
+    const scenario = (name: string, billedTurn: string) => {
+      const transcriptBytes = [
+        {
+          id: "first:tool:y:call",
+          content: [{ type: "toolCall", id: "y", name: "sessions_yield" }],
+          total: 0,
+        },
+        { id: `${billedTurn}:assistant`, content: [{ type: "text", text: "done" }], total: 130 },
+      ]
+        .map(({ id, content, total }) =>
+          JSON.stringify({
+            type: "message",
+            message: {
+              role: "assistant",
+              __openclaw: { mirrorOrigin: "codex-app-server", mirrorIdentity: id },
+              content,
+              usage: { totalTokens: total },
+            },
+          }),
+        )
+        .join("\n");
+      return makeRuntimeParity(name, makeCell(usage(100)), { ...codex, transcriptBytes });
+    };
+    const report = buildTokenEfficiencyReport({
+      summary: makeSummary([scenario("partial", "resumed"), scenario("complete", "first")]),
+    });
+
+    expect(report.rows.map((row) => row.scenarioId)).toEqual(["complete"]);
+    expect(report.aggregate.codex.processedTokens).toBe(130);
+    expect(report.aggregate.flaggedScenarios).toEqual(["complete"]);
+    expect(report.failures).toContainEqual(
+      expect.stringMatching(/partial codex: missing billed assistant usage.*already \+30\.0%/),
+    );
+  });
+
   it("keeps completed measurements but fails a live report with an incomplete pair", () => {
     const cell = makeCell(usage(100, 20, 120, 0, 0));
     const summary = makeSummary([makeRuntimeParity("completed", cell, cell)]);

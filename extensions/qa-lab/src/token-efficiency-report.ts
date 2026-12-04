@@ -5,7 +5,11 @@ import {
 import type { QaParitySuiteSummary } from "./agentic-parity-report.js";
 import { pushQaReportListSection } from "./report.js";
 import type { RuntimeId } from "./runtime-id.js";
-import { normalizeRuntimePair, resolveRuntimeParityUsagePolicy } from "./runtime-parity.js";
+import {
+  hasCompleteCodexYieldUsage,
+  normalizeRuntimePair,
+  resolveRuntimeParityUsagePolicy,
+} from "./runtime-parity.js";
 import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 
 type ProcessedTokenEvidence = "measured" | "derived" | "unavailable";
@@ -322,7 +326,7 @@ export function buildTokenEfficiencyReport(params: {
     } as const;
   }
 
-  const selectionFailures: string[] = [];
+  const captureFailures: string[] = [];
   const measuredResults = usageApplicableResults.filter((result) => {
     if (!liveUsage) {
       return true;
@@ -337,7 +341,13 @@ export function buildTokenEfficiencyReport(params: {
             `${result.scenarioId} ${runtime}: expected configured ${runtime} usage, selection=${runtimeSelection ?? "unknown"}, observed=${usageRuntimes?.join(",") || "unknown"}`,
           ];
     });
-    selectionFailures.push(...failures);
+    if (!failures.length && !hasCompleteCodexYieldUsage(result.cells.codex)) {
+      const captured = buildRow({ result, usageSource });
+      failures.push(
+        `${result.scenarioId} codex: missing billed assistant usage for a sessions_yield turn; pair excluded. Captured processed tokens: openclaw=${formatProcessedCount(captured.openclaw)}, codex=${formatProcessedCount(captured.codex)}${captured.flagged ? ` (already ${formatPercent(captured.deltaPercent)} vs OpenClaw, above the ${DEFAULT_THRESHOLD_PERCENT}% threshold)` : ""}.`,
+      );
+    }
+    captureFailures.push(...failures);
     return failures.length === 0;
   });
   const rows = measuredResults.map((result) =>
@@ -364,7 +374,7 @@ export function buildTokenEfficiencyReport(params: {
     }
     return rowFailures;
   });
-  failures.push(...missingCaptures, ...selectionFailures);
+  failures.push(...missingCaptures, ...captureFailures);
 
   return {
     status: liveUsage ? "evaluated" : "estimated",
