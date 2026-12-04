@@ -1,0 +1,35 @@
+.page-error-alert__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+}
+.page-error-alert__title > svg {
+  flex: none;
+  width: 1em;
+  height: 1em;
+}
+.page-error-panel {
+  --openclaw-modal-width: 380px;
+}
+.page-error-panel > .oc-modal-dialog {
+  margin-inline-end: var(--space-3);
+}
+.page-error-panel__fields {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.page-error-panel__fields dt {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+.page-error-panel__fields dd {
+  margin: 0 0 var(--space-3);
+}
+.page-error-panel__fields dd:last-child {
+  margin-bottom: 0;
+}
+@media (max-width: 560px) {
+  .page-error-panel > .oc-modal-dialog {
+    margin: auto auto var(--space-2);
+  }
+}

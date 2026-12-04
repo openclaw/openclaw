@@ -551,15 +551,30 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     await failure
       .getByText("Calendar Plus was saved but couldn’t start", { exact: true })
       .waitFor();
-    await failure.getByText("Calendar service failed to start", { exact: true }).waitFor();
+    expect(await failure.textContent()).not.toContain("Calendar service failed to start");
     const statusIcon = failure.locator('.callout__title svg[aria-hidden="true"]');
     expect(await statusIcon.isVisible()).toBe(true);
     expect(await failure.locator("svg").count()).toBe(1);
-    expect(await failure.locator("button, a").count()).toBe(0);
+    const viewDetails = failure.getByRole("button", { name: "View details", exact: true });
+    expect(await viewDetails.locator("svg").count()).toBe(0);
     expect(await page.getByRole("alert").count()).toBe(1);
     expect(await failure.textContent()).not.toMatch(/activate|generation|openclaw plugins/i);
     expect(await page.getByRole("button", { name: "Install", exact: true }).count()).toBe(0);
     await captureScreenshot(page, "saved-install-runtime-failure.png");
+    await viewDetails.focus();
+    await page.keyboard.press("Enter");
+    const panel = page.getByRole("dialog", { name: "Error details" });
+    const close = panel.getByRole("button", { name: "Close" });
+    await panel.getByText("Calendar service failed to start", { exact: true }).waitFor();
+    expect(await panel.getByText("Calendar Plus", { exact: true }).count()).toBe(1);
+    expect(await panel.textContent()).not.toMatch(/generation|openclaw plugins/i);
+    await expect.poll(() => close.evaluate((el) => el === document.activeElement)).toBe(true);
+    await captureScreenshot(page, "saved-install-details.png", "viewport");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => viewDetails.evaluate((el) => el === document.activeElement)).toBe(true);
+    await viewDetails.click();
+    await close.click();
+    await panel.waitFor({ state: "hidden" });
     await gateway.deferNext("plugins.setEnabled");
     await page.getByRole("switch", { name: "Calendar Plus", checked: false, exact: true }).click();
     await gateway.waitForRequest("plugins.setEnabled");

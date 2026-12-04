@@ -283,7 +283,7 @@ it("blocks repeat install when saved-state reads fail, then reconciles aliases",
   const alias = "clawhub:community-calendar";
   await consent.install(installRequest, alias);
   expect(message(rowKey)?.text).toContain("Plugin startup failed");
-  expect(message(rowKey)?.text).toContain("Config refresh unavailable");
+  expect(message(rowKey)?.refreshFailure).toContain("Config refresh unavailable");
   expect(message(alias)?.savedInstall).toBe(available.id);
   expect(message(alias)?.installPolicyWarning).toBeUndefined();
   await consent.install(installRequest, alias);

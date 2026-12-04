@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
-import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { PageErrorAlert } from "../../components/solid/page-error-alert.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginInstallRequest } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -11,7 +11,8 @@ export type PluginRowMessage = {
   kind: "error" | "warning" | "info";
   text: string;
   title?: string;
-  activationFailure?: { cause: string; generation?: number };
+  activationFailure?: { name?: string; cause: string; detail?: string; generation?: number };
+  refreshFailure?: string;
   link?: { href: string; text: string };
   details?: JSX.Element;
   savedInstall?: string;
@@ -31,6 +32,25 @@ export function renderPluginRowMessage(
 ): JSX.Element {
   if (!message) {
     return undefined;
+  }
+  if (message.activationFailure && message.title) {
+    const { name, detail } = message.activationFailure;
+    return (
+      <>
+        <PageErrorAlert
+          class="plugins-row-message plugins-row-message--error"
+          outcome={message.title}
+          cause={detail}
+          context={[
+            ...(name ? [{ label: t("tabs.plugin"), value: name }] : []),
+            { label: t("common.whenItHappened"), value: t("pluginsPage.savedInstallContext") },
+          ]}
+        />
+        {message.refreshFailure && (
+          <InlineAlert tone="danger">{message.refreshFailure}</InlineAlert>
+        )}
+      </>
+    );
   }
   const body = (
     <div>
@@ -93,16 +113,7 @@ export function renderPluginRowMessage(
     </div>
   ) : (
     <InlineAlert
-      title={
-        message.activationFailure ? (
-          <span class="plugins-activation-failure-title">
-            <Icon name="circleAlert" />
-            {message.title}
-          </span>
-        ) : (
-          message.title
-        )
-      }
+      title={message.title}
       tone={message.kind === "error" ? "danger" : "warning"}
       role={message.kind === "error" || message.installPolicyWarning ? "alert" : "status"}
       class={["plugins-row-message", `plugins-row-message--${message.kind}`]}

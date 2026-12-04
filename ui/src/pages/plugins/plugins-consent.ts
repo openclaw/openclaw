@@ -283,9 +283,14 @@ export function createPluginsConsent(host: {
     if (isCurrent() && configRefresh.status === "rejected") {
       for (const key of new Set(keys)) {
         if (host.getMessages()[key] === message) {
+          const refreshFailure = t("pluginsPage.configRefreshFailed", {
+            error: formatUiError(configRefresh.reason),
+          });
           host.setMessage(key, {
             ...message,
-            text: `${message.text}\n${t("pluginsPage.configRefreshFailed", { error: formatUiError(configRefresh.reason) })}`,
+            ...(message.activationFailure
+              ? { refreshFailure }
+              : { text: `${message.text}\n${refreshFailure}` }),
           });
         }
       }
@@ -460,7 +465,13 @@ export function createPluginsConsent(host: {
                     ? t("pluginsPage.installSavedNotApplied", { name })
                     : t("pluginsPage.installProgress.saved.title"),
                   activationFailure: {
+                    name,
                     cause,
+                    detail:
+                      typeof runtime.failureCause === "string" &&
+                      runtime.failureCause.trim() === cause
+                        ? cause
+                        : undefined,
                     generation:
                       typeof runtime.generation === "number" ? runtime.generation : undefined,
                   },

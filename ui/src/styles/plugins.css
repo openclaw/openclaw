@@ -576,19 +576,6 @@
   margin-bottom: var(--space-4);
 }
 
-.plugins-activation-failure-title {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 0.4em;
-}
-
-.plugins-activation-failure-title > svg {
-  width: 1em;
-  height: 1em;
-  flex: none;
-  align-self: center;
-}
-
 .plugins-row-message--info {
   display: block;
   padding: var(--space-2) 0;

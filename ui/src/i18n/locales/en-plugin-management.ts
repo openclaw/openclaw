@@ -479,6 +479,7 @@ const enPluginManagement = {
     chooseAnotherModel: "Choose another model",
     cancel: "Cancel",
     installSaved: "Installation of {name} was saved. {error}",
+    savedInstallContext: "While starting the saved plugin.",
     installSavedNotApplied: "{name} was saved but couldn’t start",
     runtimeFailurePhase: "Runtime phase: {phase}.",
     working: "Working…",
