@@ -511,6 +511,8 @@ export function authorizePreparedSessionMutation(
     policy: GatewayOperatorRoleDefinition | undefined;
     aliases: ReadonlySet<string>;
     authorizesAgentRun?: boolean;
+    /** Exact sealed route from an admitted turn, never a wire-supplied flag. */
+    retainedReply?: "admitted-source" | "owned-child";
   },
 ): ErrorShape | null {
   const authorizesAgentRun = prepared.authorizesAgentRun !== false;
@@ -555,6 +557,14 @@ export function authorizePreparedSessionMutation(
     (id) => facts.membership.has(id),
     (id) => facts.memberAccess?.[id],
   );
+  if (
+    prepared.retainedReply !== undefined &&
+    member.access === undefined &&
+    (!("access" in target.entry) || target.entry.access === undefined) &&
+    resolveSessionVisibility(target.entry) === "shared"
+  ) {
+    return null;
+  }
   const role = resolveSessionSharingRole(
     { ...sharing, isMember: member.present },
     cap,

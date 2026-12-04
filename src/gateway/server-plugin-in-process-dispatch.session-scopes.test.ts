@@ -29,6 +29,7 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareCronRunAdmission } from "../cron/run-admission.js";
@@ -44,12 +45,14 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { bindInProcessSessionRun } from "./in-process-session-run.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "./methods/registry.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { sessionCreateHandlers } from "./server-methods/sessions-create.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
@@ -299,11 +302,17 @@ async function createHostedCreation(
     options.sessionMutationAuthorization?.assertCurrent();
     options.respond(true, { status: "started" });
   });
+  const agentHandler = vi.fn(async (options: GatewayRequestHandlerOptions) => {
+    options.sessionMutationAuthorization?.assertCurrent();
+    expect(options.client?.connect.scopes).not.toContain("operator.admin");
+    options.respond(true, { status: "accepted" });
+  });
   context.getGatewayMethodRegistry = () =>
     createGatewayMethodRegistry(
       createCoreGatewayMethodDescriptors({
         "sessions.create": handler,
         "chat.send": chatHandler,
+        agent: agentHandler,
       }),
     );
   const withCaller = <T>(run: () => T) => withGatewayToolCallerIdentity(caller, run);
@@ -413,6 +422,66 @@ async function createHostedCreation(
         }),
       ),
     beforeCreate,
+    followup: async (kind: "controlled" | "peer" | "private" | "read-only" | "unrelated") => {
+      const authority = expectDefined(caller.operatorAuthority, "original non-admin authority");
+      const isChild = kind !== "peer";
+      await upsertSessionEntryCore(childScope, {
+        sessionId: "scope-followup-target",
+        updatedAt: 1,
+        sandbox: "required",
+        visibility: "shared",
+        ...(isChild
+          ? {
+              createdActor: { type: "agent", id: "main" },
+              spawnedBy: kind === "unrelated" ? "agent:main:unrelated" : parentKey,
+            }
+          : { createdActor: person }),
+        ...(kind === "private" && { visibility: "draft" }),
+      });
+      if (kind === "read-only") {
+        await addSessionMember(childScope, {
+          identityId: profileId,
+          addedBy: "owner",
+          access: "read",
+        });
+      }
+      const target = expectDefined(loadSessionEntry(childScope), "stored followup target");
+      const runId = "scope-followup-" + kind;
+      const requestParams = bindInProcessSessionRun(
+        { sessionKey: childKey, agentId: "main", idempotencyKey: runId, message: "Follow up" },
+        {
+          sessionKey: childKey,
+          sessionId: target.sessionId,
+          lifecycleRevision: target.lifecycleRevision ?? null,
+          runId,
+          ...(isChild && { continuation: { kind: "child", sessionKey: parentKey, authority } }),
+        },
+      );
+      const admission = await authorizeGatewayRequestPreDispatch({
+        method: "agent",
+        requestParams,
+        client: {
+          ...client,
+          internal: {
+            ...client.internal,
+            syntheticClient: true,
+            operatorRoleActor: { kind: "operator", profileId },
+            operatorRunAuthority: authority,
+          },
+        },
+        context,
+        methodRegistry: context.getGatewayMethodRegistry!(),
+      });
+      try {
+        if (!admission.error) {
+          admission.sessionMutationAuthorization?.assertCurrent();
+        }
+        return admission.error;
+      } finally {
+        admission.sessionMutationAuthorization?.release?.();
+        admission.sessionAccessAuthority?.release();
+      }
+    },
     revoke: () => sourceController.abort(new Error("original native source revoked")),
     profileId,
     retireChannel: () => channelHost?.retire(),
@@ -441,6 +510,26 @@ async function withHostedCreation(
     }
   });
 }
+
+describe("admitted followup routes", () => {
+  it.each(["controlled", "peer"] as const)(
+    "runs the %s followup with only session-scoped write",
+    async (kind) =>
+      withHostedCreation(async (fixture) => {
+        await expect(fixture.followup(kind)).resolves.toBeNull();
+      }),
+  );
+
+  it.each(["private", "read-only", "unrelated"] as const)(
+    "refuses the %s followup before starting an agent",
+    async (kind) =>
+      withHostedCreation(async (fixture) => {
+        await expect(fixture.followup(kind)).resolves.toMatchObject({
+          code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u),
+        });
+      }),
+  );
+});
 
 describe("hosted session tool narrow scope projection", () => {
   it("creates through the real router with the original narrow operator source", () =>

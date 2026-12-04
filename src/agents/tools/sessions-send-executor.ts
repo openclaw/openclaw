@@ -507,6 +507,10 @@ export async function executeSessionsSend(
             requesterOwned: visibleSession.requesterOwned,
             authorizationTargetSessionKey: authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
+            nativeParentLineage:
+              persistentChildAccess &&
+              !targetAcpMeta &&
+              isSubagentSessionFromEntry(targetSession.canonicalKey, targetSessionEntry),
             expectedSessionId,
           },
           assertSourceCurrent: opts?.assertSourceCurrent,
