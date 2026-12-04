@@ -1,9 +1,7 @@
 // The one URL-pattern matcher of the browser tool: `wait --url` on every
-// driver and `responsebody`. Globs follow Playwright's URL glob syntax so that
-// patterns written for managed profiles keep their meaning, but the URL is
-// matched by a left-to-right sweep over reachable cursor positions instead of
-// a backtracking RegExp: the page chooses its own URL, and each pattern token
-// costs one pass over it.
+// driver and `responsebody`. The URL is matched by a left-to-right sweep over
+// reachable cursor positions instead of a backtracking RegExp: the page
+// chooses its own URL, and each pattern token costs one pass over it.
 
 type GlobToken =
   | { kind: "literal"; text: string }
@@ -11,7 +9,7 @@ type GlobToken =
   | { kind: "star" }
   // `**`: any run of characters.
   | { kind: "globstar" }
-  // `/**/`: zero or more whole path segments (`((.+/)|)` in Playwright).
+  // `/**/` (Playwright only): zero or more whole path segments, `((.+/)|)`.
   | { kind: "segments" }
   // `{a,b}`: one of the alternatives.
   | { kind: "group"; alternatives: GlobToken[][] };
@@ -25,8 +23,9 @@ function pushLiteral(tokens: GlobToken[], text: string): void {
   }
 }
 
-// Mirrors Playwright's globToRegexPattern. `{a,b}` groups and `\` escapes are
-// Playwright syntax only; other callers have always read them literally.
+// Mirrors Playwright's globToRegexPattern. `{a,b}` groups, `\` escapes and
+// zero-segment `/**/` are Playwright syntax only; other callers have always
+// read braces and `\` literally and required both slashes around `**`.
 // Malformed groups, which Playwright refuses, return undefined so the caller
 // can read braces literally.
 function tokenizeGlob(glob: string, playwright: boolean): GlobToken[] | undefined {
@@ -53,7 +52,7 @@ function tokenizeGlob(glob: string, playwright: boolean): GlobToken[] | undefine
         current.push({ kind: "globstar" });
       } else {
         i += 1;
-        if (charBefore === "/") {
+        if (playwright && charBefore === "/") {
           current.push({ kind: "segments" });
         } else {
           current.push({ kind: "globstar" });
@@ -171,10 +170,8 @@ function stepToken(token: GlobToken, url: string, reach: Uint8Array): Uint8Array
   let seen = false;
   for (let pos = 0; pos <= url.length; pos += 1) {
     if (token.kind === "segments") {
-      // Any run that ends in `/`, after a reachable cursor. Playwright's
-      // `((.+/)|)` also needs one character first; accepting `//` keeps
-      // existing-session matches for empty path segments.
-      seen ||= pos >= 1 && reach[pos - 1] === 1;
+      // At least one character, then `/`, after a reachable cursor.
+      seen ||= pos >= 2 && reach[pos - 2] === 1;
       next[pos] = reach[pos] === 1 || (seen && url[pos - 1] === "/") ? 1 : 0;
     } else {
       const carried =
@@ -194,11 +191,12 @@ function stepTokens(tokens: readonly GlobToken[], url: string, reach: Uint8Array
 }
 
 // `playwright` keeps the rules of Playwright's string patterns for managed
-// waits: `{a,b}` groups and `\` escapes, a lone `*` that stays within one
-// segment, and a full URL without glob syntax that matches only that URL, so a
-// wait for `https://host/` does not return at once on `https://host/login`.
-// Existing-session waits and responsebody keep their own rules: a pattern
-// without `*` matches as a substring, and `*` alone matches any URL.
+// waits: `{a,b}` groups, `\` escapes, zero-segment `/**/`, URL normalization
+// of the pattern, and a pattern without glob syntax that must equal the whole
+// URL, so a wait for `https://host/` does not return at once on
+// `https://host/login`. Existing-session waits and responsebody keep their own
+// rules: `*` and `**` only, a pattern without `*` matches as a substring, and
+// `*` alone matches any URL.
 export function matchBrowserUrlPattern(
   pattern: string,
   url: string,
@@ -209,22 +207,16 @@ export function matchBrowserUrlPattern(
   if (!trimmedPattern) {
     return false;
   }
-  if (trimmedPattern === url || (!playwright && trimmedPattern === "*")) {
-    return true;
-  }
-  const glob = normalizeGlobBase(trimmedPattern);
-  const tokens = tokenizeGlob(glob, playwright) ?? tokenizeGlob(glob, false) ?? [];
-  const first = tokens[0];
-  if (tokens.length <= 1 && (first === undefined || first.kind === "literal")) {
-    if (first?.text === url) {
+  if (!playwright) {
+    if (trimmedPattern === "*") {
       return true;
     }
-    // A fragment such as `/dash` or `example.com` matches as a substring.
-    return (
-      !(playwright && /^[a-z][a-z\d+.-]*:\/\//i.test(trimmedPattern)) &&
-      url.includes(trimmedPattern)
-    );
+    if (!trimmedPattern.includes("*")) {
+      return url.includes(trimmedPattern);
+    }
   }
+  const glob = playwright ? normalizeGlobBase(trimmedPattern) : trimmedPattern;
+  const tokens = tokenizeGlob(glob, playwright) ?? tokenizeGlob(glob, false) ?? [];
   const start = new Uint8Array(url.length + 1);
   start[0] = 1;
   return stepTokens(tokens, url, start)[url.length] === 1;

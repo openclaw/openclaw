@@ -42,18 +42,20 @@ describe("browser url pattern matching", () => {
     ["**/{dash,home}", "http://host/other", true, false],
     ["**/a\\*b", "http://host/a*b", true, true],
     ["**/a\\*b", "http://host/axb", true, false],
+    ["http://host/**/dash", "http://host/dash", true, true],
     // Existing-session waits and responsebody: plain strings match as substrings.
     ["https://example.com/api", "https://example.com/api?cursor=1", false, true],
     ["/api?filter={active}", "https://example.com/api?filter={active}&cursor=1", false, true],
     ["*", "http://host/dash", false, true],
-    ["/dash", "http://host/app/dash?tab=1", true, true],
+    ["http://host/**/dash", "http://host/dash", false, false],
+    ["http://host/**/dash", "http://host//dash", false, true],
+    ["/dash", "http://host/app/dash?tab=1", false, true],
+    ["/dash", "http://host/app/dash?tab=1", true, false],
     // Shared glob rules.
     ["**/dash", "http://host/app/dash", false, true],
-    ["**/dash", "http://host/app/dash?tab=1", false, false],
-    ["http://host/**/dash", "http://host/dash", false, true],
+    ["**/dash", "http://host/app/dash?tab=1", true, false],
     ["http://host/**/dash", "http://host/a/b/dash", true, true],
-    ["http://host/**/dash", "http://host//dash", false, true],
-    ["http://host/*/dash", "http://host/a/b/dash", true, false],
+    ["http://host/*/dash", "http://host/a/b/dash", false, false],
   ])("matches %s against %s (playwright %s) as %s", (pattern, url, playwright, expected) => {
     expect(matchBrowserUrlPattern(pattern, url, { playwright })).toBe(expected);
   });
