@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   capturePluginRegistration,
@@ -8,6 +7,7 @@ import {
   runProviderCatalog,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { acquireTestPortBlock } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import plugin, { formatLlmmanModelName } from "./index.js";
 
@@ -16,26 +16,54 @@ const manifest = JSON.parse(
   fs.readFileSync(new URL("./openclaw.plugin.json", import.meta.url), "utf8"),
 );
 
-type StubServer = { baseUrl: string; requests: http.IncomingHttpHeaders[]; close: () => void };
+type StubServer = {
+  baseUrl: string;
+  requests: http.IncomingHttpHeaders[];
+  respond: (status: number, body: string) => void;
+  close: () => Promise<void>;
+  release: () => Promise<void>;
+};
 
 async function startStubServer(models: string[]): Promise<StubServer> {
   const requests: http.IncomingHttpHeaders[] = [];
+  let status = 200;
+  let body = JSON.stringify({
+    object: "list",
+    data: models.map((id) => ({ id, object: "model" })),
+  });
   const server = http.createServer((req, res) => {
     requests.push(req.headers);
     if (req.url !== "/v1/models") {
       res.writeHead(404).end();
       return;
     }
-    res.setHeader("content-type", "application/json");
-    res.end(
-      JSON.stringify({ object: "list", data: models.map((id) => ({ id, object: "model" })) }),
-    );
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(body);
   });
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const { port } = server.address() as AddressInfo;
-  return { baseUrl: `http://127.0.0.1:${port}/v1`, requests, close: () => server.close() };
+  const claim = await acquireTestPortBlock({ offsets: [0] });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(claim.port, "127.0.0.1", resolve);
+    });
+  } catch (error) {
+    await claim.release();
+    throw error;
+  }
+  return {
+    baseUrl: `http://127.0.0.1:${claim.port}/v1`,
+    requests,
+    respond: (nextStatus, nextBody) => {
+      status = nextStatus;
+      body = nextBody;
+    },
+    close: async () => {
+      if (server.listening) {
+        await server[Symbol.asyncDispose]();
+      }
+    },
+    release: claim.release,
+  };
 }
 
 const provider = () =>
@@ -46,7 +74,11 @@ function catalog(config: OpenClawConfig, key: string | undefined, env: NodeJS.Pr
     provider: provider(),
     config,
     env,
-    resolveProviderApiKey: () => ({ apiKey: key, discoveryApiKey: key }),
+    resolveProviderApiKey: () => ({
+      apiKey: key,
+      discoveryApiKey: key,
+      ...(key ? { profileId: "llmman:manual" } : {}),
+    }),
     resolveProviderAuth: () => ({ apiKey: key, mode: "api_key", source: "profile" }),
   });
 }
@@ -77,11 +109,15 @@ beforeEach(async () => {
     await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
   clearLiveCatalogCacheForTests();
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   for (const server of servers.splice(0)) {
-    server.close();
+    try {
+      await server.close();
+    } finally {
+      await server.release();
+    }
   }
 });
 
@@ -215,12 +251,45 @@ it("leaves a documented manual config alone: no discovery, nothing merged", asyn
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-it("returns no models, and does not throw, when no llmman server is running", async () => {
-  const server = await startStubServer([]);
-  const { baseUrl } = server;
-  server.close();
-  await expect(catalog(wildcardConfig(baseUrl), "llmman-local")).resolves.toMatchObject({
-    provider: { baseUrl, api: "openai-completions", models: [] },
+it("distinguishes failed refreshes from successful empty listings and recovers", async () => {
+  const server = await stub(["docker.io/ai/gemma4:latest"]);
+  const config = wildcardConfig(server.baseUrl);
+  const identity = { provider: "llmman", profileId: "llmman:manual" };
+  const refresh = () => catalog(config, "llmman-local");
+  await expect(refresh()).resolves.toMatchObject({
+    provider: { models: [{ id: "docker.io/ai/gemma4:latest", name: "gemma4" }] },
+    outcomes: [{ ...identity, status: "ready" }],
+  });
+
+  for (const [status, body, outcome] of [
+    [503, "{}", { status: "unavailable" }],
+    [401, "{}", { status: "auth-rejected", rejectionScope: "catalog" }],
+    [403, "{}", { status: "auth-rejected", rejectionScope: "catalog" }],
+    [200, "not JSON", { status: "unavailable" }],
+    [200, "{}", { status: "unavailable" }],
+  ] as const) {
+    server.respond(status, body);
+    await expect(refresh()).resolves.toEqual({
+      providers: {},
+      outcomes: [{ ...identity, ...outcome }],
+    });
+  }
+
+  server.respond(200, '{"data":[]}');
+  await expect(refresh()).resolves.toMatchObject({
+    provider: { models: [] },
+    outcomes: [{ ...identity, status: "ready" }],
+  });
+  server.respond(200, '{"data":[{"id":"qwen3.8"}]}');
+  await expect(refresh()).resolves.toMatchObject({
+    provider: { models: [{ id: "qwen3.8" }] },
+    outcomes: [{ ...identity, status: "ready" }],
+  });
+
+  await server.close();
+  await expect(refresh()).resolves.toEqual({
+    providers: {},
+    outcomes: [{ ...identity, status: "unavailable" }],
   });
 });
 

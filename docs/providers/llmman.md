@@ -162,6 +162,8 @@ Qwen3.8 on a local llmman server:
 
 With a saved key (**Add provider**, or `LLMMAN_API_KEY` in the Gateway environment) and no `models.providers.llmman` entry, OpenClaw discovers models from `http://127.0.0.1:17434/v1/models` on the Gateway host. Display names drop `docker.io/ai/` and `:latest` (`docker.io/ai/qwen3.8:latest` shows as `qwen3.8`); ids are unchanged. A `models.providers.llmman` entry takes precedence: only the models you declare are used, at its `baseUrl`, unless `agents.defaults.models` also has `"llmman/*": {}`, which adds every model that server reports. Declare models under `models.providers.llmman.models` with a provider-local `id` (no `llmman/` prefix).
 
+If discovery fails, OpenClaw keeps the last successful model list and reports that llmman is unavailable. A rejected key appears as an authentication problem. A successful empty response clears the discovered models.
+
 | Behavior     | Detail                                                                                                                                                                   |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Model ids    | Short (`qwen3.8`, `qwen3.5:9b`), Hugging Face (`unsloth/Qwen3.5-0.8B-GGUF`), or fully qualified (`docker.io/ai/qwen3.8:latest`) all work                                 |

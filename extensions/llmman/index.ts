@@ -33,27 +33,53 @@ export default defineSingleProviderPluginEntry({
         // Lazy import keeps setup code out of the discovery deadline.
         const { discoverOpenAICompatibleLocalModels, discoverOpenAICompatibleSelfHostedProvider } =
           await import("openclaw/plugin-sdk/provider-setup");
-        return await discoverOpenAICompatibleSelfHostedProvider({
-          ctx,
+        const {
+          buildOpenAICompatibleLiveModels,
+          LiveModelCatalogHttpError,
+          runLiveProviderCatalog,
+        } = await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
+        const auth = ctx.resolveProviderApiKey(PROVIDER_ID);
+        return await runLiveProviderCatalog({
           providerId: PROVIDER_ID,
-          buildProvider: async (params) => {
-            const baseUrl = (params.baseUrl?.trim() || LLMMAN_DEFAULT_BASE_URL).replace(/\/+$/, "");
-            const models = await discoverOpenAICompatibleLocalModels({
-              baseUrl,
-              apiKey: params.apiKey,
-              configuredProvider: { config: ctx.config, id: PROVIDER_ID },
-              env: ctx.env,
-              signal: ctx.signal,
-              label: PROVIDER_ID,
-              discoverRuntimeContext: false,
-            });
-            for (const model of models) {
-              if (model.name === model.id) {
-                model.name = formatLlmmanModelName(model.id);
-              }
-            }
-            return { baseUrl, api: "openai-completions" as const, models };
-          },
+          profileId: auth.profileId,
+          run: () =>
+            discoverOpenAICompatibleSelfHostedProvider({
+              ctx: { ...ctx, resolveProviderApiKey: () => auth },
+              providerId: PROVIDER_ID,
+              buildProvider: async (params) => {
+                const baseUrl = (params.baseUrl?.trim() || LLMMAN_DEFAULT_BASE_URL).replace(
+                  /\/+$/,
+                  "",
+                );
+                const result = await discoverOpenAICompatibleLocalModels({
+                  baseUrl,
+                  apiKey: params.apiKey,
+                  configuredProvider: { config: ctx.config, id: PROVIDER_ID },
+                  env: ctx.env,
+                  signal: ctx.signal,
+                  label: PROVIDER_ID,
+                  discoverRuntimeContext: false,
+                  rawResult: true,
+                  captureServingLimits: true,
+                });
+                if (result.kind === "http-error") {
+                  throw new LiveModelCatalogHttpError(PROVIDER_ID, result.status);
+                }
+                if (result.kind !== "success") {
+                  throw result.error;
+                }
+                const models = buildOpenAICompatibleLiveModels(
+                  result.rows.map(({ model }) => model),
+                  { baseUrl, api: "openai-completions", models: [] },
+                );
+                for (const model of models) {
+                  if (model.name === model.id) {
+                    model.name = formatLlmmanModelName(model.id);
+                  }
+                }
+                return { baseUrl, api: "openai-completions" as const, models };
+              },
+            }),
         });
       },
     },
