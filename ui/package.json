@@ -68,7 +68,7 @@
     "openclaw": "workspace:*",
     "pako": "3.0.3",
     "playwright": "1.64.1",
-    "postcss": "8.5.33",
+    "postcss": "8.5.34",
     "vite": "8.3.5",
     "vitest": "5.0.5"
   }
