@@ -123,10 +123,12 @@ async function findCompatibleGatewayCli(env: NodeJS.ProcessEnv, database: string
   if (profile.profile) {
     applyCliProfileEnv({ profile: profile.profile, env: serviceEnv });
   }
-  // Runtime flags and relative env selectors can redirect service state. Only use
-  // a direct, absolute invocation and keep secrets and other service env out of the child.
+  // The installer adds a heap cap before the script. It does not select state
+  // and need not be forwarded. Other runtime flags can load env files or preloads.
   if (
-    entryIndex !== 1 ||
+    !command.programArguments
+      .slice(1, entryIndex)
+      .every((arg) => /^--max-old-space-size=\d+$/u.test(arg)) ||
     !path.isAbsolute(command.programArguments[entryIndex] ?? "") ||
     ["HOME", "OPENCLAW_HOME", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"].some((key) => {
       const value = command.environment?.[key];

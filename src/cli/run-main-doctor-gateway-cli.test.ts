@@ -71,7 +71,7 @@ if (args.includes("--lint")) {
   process.exitCode = 7;
 }`,
     );
-    programArguments = [process.execPath, entry, "gateway", "run"];
+    programArguments = [process.execPath, "--max-old-space-size=24576", entry, "gateway", "run"];
     vi.stubEnv("OPENCLAW_HOME", root);
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "operator.json"));
@@ -136,6 +136,23 @@ if (args.includes("--lint")) {
     });
     expect(process.exitCode).toBe(7);
     expect(await fs.readFile(database)).toEqual(before);
+  });
+
+  it("keeps the original refusal when a service runtime flag can redirect state", async () => {
+    vi.mocked(readCorrespondingLaunchAgentCommand).mockResolvedValue({
+      environment: {
+        OPENCLAW_PROFILE: "test-handoff",
+        OPENCLAW_STATE_DIR: process.env.OPENCLAW_STATE_DIR!,
+        OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH!,
+      },
+      programArguments: [
+        programArguments[0]!,
+        "--env-file=/unverified.env",
+        ...programArguments.slice(1),
+      ],
+    });
+    await expect(run()).rejects.toThrow("uses schema 42; this build supports 41");
+    await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("keeps the original refusal when the Gateway owns a different profile", async () => {
