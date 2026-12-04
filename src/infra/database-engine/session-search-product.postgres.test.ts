@@ -329,7 +329,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await append(
       "filename",
       "filename-hit",
-      `Opening notes for the deploy review. ${"Routine context keeps going here. ".repeat(80)}The fix to server.py landed after review.`,
+      `Opening notes for the deploy review. ${`server ${"a".repeat(64)}\n`.repeat(60)}The fix to server.py landed after review.`,
     );
     const { hits } = await search("server.py", { sessionId: "filename" });
     expect(hits.map((hit) => hit.messageId)).toEqual(["filename-hit"]);

@@ -100,7 +100,8 @@ truncated. The caller's requested URL is preserved.
   </Step>
   <Step title="Cache">
     Results are cached for 15 minutes (configurable) to reduce repeated
-    fetches of the same URL.
+    fetches of the same URL. A result is reused only if it was fetched with the
+    same effective `maxResponseBytes` limit.
   </Step>
 </Steps>
 
