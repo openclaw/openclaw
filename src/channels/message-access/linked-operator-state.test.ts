@@ -124,16 +124,20 @@ it("refuses at turn admission a linked sender whose role leaves the agent no mod
     expect(() => admitOperatorSessionModel(wrongAuthority, { cfg, agentId: "main" })).toThrow(
       new OperatorRefusalError("role-denies"),
     );
-    // A model the session already holds and the role allows is left to model selection.
-    const entry = {
-      sessionId: "retained",
-      updatedAt: 0,
-      providerOverride: "stub",
-      modelOverride: "unlisted-model",
-    };
-    expect(() =>
-      admitOperatorSessionModel(wrongAuthority, { cfg, agentId: "main", entry }),
-    ).not.toThrow();
+    // A model the session already holds and the role allows is left to model selection,
+    // including an automatic pin stored with a redundant provider prefix.
+    for (const modelOverride of ["unlisted-model", "stub/unlisted-model"]) {
+      const entry = {
+        sessionId: "retained",
+        updatedAt: 0,
+        providerOverride: "stub",
+        modelOverride,
+        modelOverrideSource: "auto" as const,
+      };
+      expect(() =>
+        admitOperatorSessionModel(wrongAuthority, { cfg, agentId: "main", entry }),
+      ).not.toThrow();
+    }
     // A role model the agent allows is used instead of the configured default.
     const guestAuthority = prepareInternalGetReplyOptions(
       undefined,

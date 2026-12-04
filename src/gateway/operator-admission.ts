@@ -40,6 +40,7 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { resolveStoredModelOverrideCore } from "../sessions/stored-model-overrides.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -142,12 +143,16 @@ export function admitOperatorSessionModel(
     allowPluginNormalization: false,
   });
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
+  // The stored-model owner normalizes retained identities the way model selection reads them.
+  const retained = resolveStoredModelOverrideCore({
+    sessionEntry: entry,
+    defaultProvider,
+    manifestPlugins,
+    allowPluginNormalization: false,
+  });
   if (
-    entry?.modelOverride &&
-    policy.allows({
-      provider: entry.providerOverride ?? defaultProvider,
-      model: entry.modelOverride,
-    })
+    retained &&
+    policy.allows({ provider: retained.provider ?? defaultProvider, model: retained.model })
   ) {
     return;
   }
