@@ -1,14 +1,23 @@
+import os from "node:os";
 import type { Command } from "commander";
+import { requireTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
+import type { DevicePairSetupCodeResult } from "../../packages/gateway-protocol/src/schema/devices.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasConfiguredSecretInput } from "../config/types.secrets.js";
+import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { trimToUndefined } from "../gateway/credentials.js";
 import { resolveCanonicalRequiredConfiguredSecretRefInputString } from "../gateway/resolve-configured-secret-input-string.js";
 import { inspectGatewayTlsCertificate } from "../infra/tls/gateway.js";
 import { renderQrTerminal } from "../media/qr-terminal.ts";
-import { resolvePairingSetupFromConfig, encodePairingSetupCode } from "../pairing/setup-code.js";
+import {
+  decodePairingSetupCode,
+  resolvePairingGatewayUrl,
+  resolvePairingSetupFromConfig,
+  encodePairingSetupCode,
+} from "../pairing/setup-code.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import {
@@ -61,6 +70,120 @@ function shouldResolveLocalGatewayPasswordSecret(
   return !envToken && !configTokenConfigured;
 }
 
+async function resolveRemoteQrSetup(
+  cfg: OpenClawConfig,
+  publicUrl: string | undefined,
+  opts: QrCliOptions,
+) {
+  const { url, error } = await resolvePairingGatewayUrl(cfg, {
+    env: process.env,
+    preferRemoteUrl: true,
+    networkInterfaces: os.networkInterfaces,
+  });
+  if (!url) {
+    throwExpectedCliError(error ?? "Gateway URL unavailable.");
+  }
+  const remotePin = cfg.gateway?.remote?.tlsFingerprint;
+  const tlsFingerprint = remotePin === undefined ? undefined : requireTlsFingerprint(remotePin);
+  const { callGateway } = await import("../gateway/call.js");
+  const auth = await resolveGatewayCredentialsWithSecretInputs({
+    config: cfg,
+    explicitAuth: { token: opts.token, password: opts.password },
+    modeOverride: "remote",
+    remoteTokenFallback: "remote-only",
+    remotePasswordFallback: "remote-only",
+  });
+  const result = await callGateway<DevicePairSetupCodeResult>({
+    method: "device.pair.setupCode",
+    config: { ...cfg, gateway: { ...cfg.gateway, mode: "remote" } },
+    ignoreEnvUrlOverride: true,
+    skipImplicitAuth: true,
+    token: auth.token,
+    password: auth.token ? undefined : auth.password,
+    clientName: "cli",
+    mode: "cli",
+    scopes: ["operator.admin"],
+    params: {
+      publicUrl: publicUrl ?? url,
+      includeQr: false,
+      bootstrapProfile: opts.voiceNode ? "voice-node" : opts.limited ? "limited" : undefined,
+    },
+  });
+  const payload = decodePairingSetupCode(result.setupCode);
+  if (!publicUrl && url.startsWith("wss://") && tlsFingerprint) {
+    payload.tlsFingerprint = tlsFingerprint;
+  }
+  return {
+    ok: true as const,
+    payload,
+    authLabel: result.auth,
+    urlSource: publicUrl ? result.urlSource : "gateway.remote.url",
+    access: result.access,
+    accessDowngraded: result.accessDowngraded,
+  };
+}
+
+async function printQrSetup(
+  opts: QrCliOptions,
+  resolved: Awaited<
+    ReturnType<typeof resolvePairingSetupFromConfig> | ReturnType<typeof resolveRemoteQrSetup>
+  >,
+) {
+  if (!resolved.ok) {
+    throwExpectedCliError(resolved.error);
+  }
+
+  const setupCode = encodePairingSetupCode(resolved.payload);
+
+  if (opts.json) {
+    defaultRuntime.writeJson({
+      setupCode,
+      gatewayUrl: resolved.payload.url,
+      ...(resolved.payload.urls ? { gatewayUrls: resolved.payload.urls } : {}),
+      auth: resolved.authLabel,
+      urlSource: resolved.urlSource,
+      access: resolved.access,
+      ...(resolved.accessDowngraded ? { accessDowngraded: true } : {}),
+    });
+    return;
+  }
+
+  if (opts.setupCodeOnly) {
+    if (resolved.accessDowngraded) {
+      defaultRuntime.error(theme.warn(LIMITED_TRANSPORT_WARNING));
+    }
+    defaultRuntime.log(setupCode);
+    return;
+  }
+
+  const lines: string[] = [
+    theme.heading("Pairing QR"),
+    "Scan this with the OpenClaw mobile app (Onboarding -> Scan QR).",
+    "",
+  ];
+
+  if (opts.ascii !== false) {
+    const qrAscii = await renderQrTerminal(setupCode, { small: true });
+    lines.push(qrAscii.trimEnd(), "");
+  }
+
+  lines.push(
+    `${theme.muted("Setup code:")} ${setupCode}`,
+    `${theme.muted("Gateway:")} ${resolved.payload.url}`,
+    ...(resolved.payload.urls?.slice(1).map((url) => `${theme.muted("Fallback:")} ${url}`) ?? []),
+    `${theme.muted("Auth:")} ${resolved.authLabel}`,
+    ...(resolved.access ? [`${theme.muted("Access:")} ${resolved.access}`] : []),
+    ...(resolved.accessDowngraded ? [theme.warn(LIMITED_TRANSPORT_WARNING)] : []),
+    `${theme.muted("Source:")} ${resolved.urlSource}`,
+    "",
+    "Approve after scan with:",
+    `  ${theme.command(formatCliCommand("openclaw devices list"))}`,
+    `  ${theme.command(formatCliCommand("openclaw devices approve <requestId>"))}`,
+  );
+
+  defaultRuntime.log(lines.join("\n"));
+}
+
 export function registerQrCli(program: Command) {
   program
     .command("qr")
@@ -94,12 +217,14 @@ export function registerQrCli(program: Command) {
         const wantsRemote = opts.remote === true;
 
         const loadedRaw = await captureRuntimeConfigAsyncReader()();
+        const explicitUrl = trimToUndefined(opts.url) ?? trimToUndefined(opts.publicUrl);
+        if (wantsRemote && trimToUndefined(loadedRaw.gateway?.remote?.url)) {
+          return printQrSetup(opts, await resolveRemoteQrSetup(loadedRaw, explicitUrl, opts));
+        }
         if (wantsRemote && !opts.url && !opts.publicUrl) {
           const tailscaleMode = loadedRaw.gateway?.tailscale?.mode ?? "off";
-          const remoteUrl = loadedRaw.gateway?.remote?.url;
-          const hasRemoteUrl = Boolean(trimToUndefined(remoteUrl));
           const hasTailscaleServe = tailscaleMode === "serve" || tailscaleMode === "funnel";
-          if (!hasRemoteUrl && !hasTailscaleServe) {
+          if (!hasTailscaleServe) {
             throwExpectedCliError(
               "qr --remote requires gateway.remote.url (or gateway.tailscale.mode=serve/funnel).",
             );
@@ -138,7 +263,8 @@ export function registerQrCli(program: Command) {
         const authToken =
           token || (wantsRemote && !password ? trimToUndefined(cfg.gateway.remote?.token) : "");
         const authPassword =
-          password || (wantsRemote && !token ? trimToUndefined(cfg.gateway.remote?.password) : "");
+          password ||
+          (wantsRemote && !authToken ? trimToUndefined(cfg.gateway.remote?.password) : undefined);
         if (authToken) {
           cfg.gateway.auth.mode = "token";
           cfg.gateway.auth.token = authToken;
@@ -165,7 +291,6 @@ export function registerQrCli(program: Command) {
           }
         }
 
-        const explicitUrl = trimToUndefined(opts.url) ?? trimToUndefined(opts.publicUrl);
         const resolved = await resolvePairingSetupFromConfig(cfg, {
           publicUrl: explicitUrl,
           preferRemoteUrl: wantsRemote,
@@ -199,61 +324,7 @@ export function registerQrCli(program: Command) {
             return certificate.ok ? certificate.value.fingerprintSha256 : undefined;
           },
         });
-
-        if (!resolved.ok) {
-          throwExpectedCliError(resolved.error);
-        }
-
-        const setupCode = encodePairingSetupCode(resolved.payload);
-
-        if (opts.json) {
-          defaultRuntime.writeJson({
-            setupCode,
-            gatewayUrl: resolved.payload.url,
-            ...(resolved.payload.urls ? { gatewayUrls: resolved.payload.urls } : {}),
-            auth: resolved.authLabel,
-            urlSource: resolved.urlSource,
-            access: resolved.access,
-            ...(resolved.accessDowngraded ? { accessDowngraded: true } : {}),
-          });
-          return;
-        }
-
-        if (opts.setupCodeOnly) {
-          if (resolved.accessDowngraded) {
-            defaultRuntime.error(theme.warn(LIMITED_TRANSPORT_WARNING));
-          }
-          defaultRuntime.log(setupCode);
-          return;
-        }
-
-        const lines: string[] = [
-          theme.heading("Pairing QR"),
-          "Scan this with the OpenClaw mobile app (Onboarding -> Scan QR).",
-          "",
-        ];
-
-        if (opts.ascii !== false) {
-          const qrAscii = await renderQrTerminal(setupCode, { small: true });
-          lines.push(qrAscii.trimEnd(), "");
-        }
-
-        lines.push(
-          `${theme.muted("Setup code:")} ${setupCode}`,
-          `${theme.muted("Gateway:")} ${resolved.payload.url}`,
-          ...(resolved.payload.urls?.slice(1).map((url) => `${theme.muted("Fallback:")} ${url}`) ??
-            []),
-          `${theme.muted("Auth:")} ${resolved.authLabel}`,
-          `${theme.muted("Access:")} ${resolved.access}`,
-          ...(resolved.accessDowngraded ? [theme.warn(LIMITED_TRANSPORT_WARNING)] : []),
-          `${theme.muted("Source:")} ${resolved.urlSource}`,
-          "",
-          "Approve after scan with:",
-          `  ${theme.command(formatCliCommand("openclaw devices list"))}`,
-          `  ${theme.command(formatCliCommand("openclaw devices approve <requestId>"))}`,
-        );
-
-        defaultRuntime.log(lines.join("\n"));
+        await printQrSetup(opts, resolved);
       });
     });
 }
