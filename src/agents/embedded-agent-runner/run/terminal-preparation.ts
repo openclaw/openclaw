@@ -420,6 +420,7 @@ export function prepareEmbeddedRunTerminal(input: {
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,
     lastToolError: attempt.lastToolError,
+    toolsAllow: runParams.toolsAllow,
   });
   return {
     agentMeta,

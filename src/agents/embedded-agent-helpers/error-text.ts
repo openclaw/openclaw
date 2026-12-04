@@ -1,4 +1,8 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import {
+  formatReasoningDisabledError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -15,6 +19,7 @@ import {
   extractLeadingHttpStatus,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
+  formatRoleOrderingError,
   formatTransportErrorCopy,
   isGenericProviderInternalError,
   isKnownTransportErrorCode,
@@ -229,16 +234,9 @@ export function formatAssistantErrorText(
     return "LLM request failed: provider returned an invalid streaming response. Please try again.";
   }
 
-  // Catch role ordering errors - including JSON-wrapped and "400" prefix variants
-  if (
-    /incorrect role information|roles must alternate|400.*role|"message".*role.*information/i.test(
-      raw,
-    )
-  ) {
-    return (
-      "Message ordering conflict - please try again. " +
-      "If this persists, use /new to start a fresh session."
-    );
+  const roleOrderingError = formatRoleOrderingError(raw);
+  if (roleOrderingError) {
+    return roleOrderingError;
   }
 
   if (raw && (TOOL_CALL_INPUT_MISSING_RE.test(raw) || TOOL_CALL_INPUT_PATH_RE.test(raw))) {
@@ -343,6 +341,9 @@ export function formatUserFacingAssistantError(
   if (localFailure?.error?.message) {
     // Display the bounded host diagnostic, never provider prose under a lookalike code.
     return { text: localFailure.error.message };
+  }
+  if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
+    return { text: formatReasoningDisabledError(msg) };
   }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };

@@ -5,6 +5,7 @@ import {
   validateUpdateRunsListParams,
   validateUpdateStatusParams,
   type UpdateHoldResult,
+  type UpdateRunRecord as PublicUpdateRunRecord,
   type UpdateStatusResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { areDiagnosticsEnabledForProcess } from "../../infra/diagnostic-events.js";
@@ -16,6 +17,7 @@ import {
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
 import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
+import { buildUpdateRunDebugReport } from "../../infra/update-run-debug-report.js";
 import {
   getUpdateRunAsync,
   getUpdateRunWithReconciliationAsync,
@@ -211,6 +213,12 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateUpdateRunsGetParams, "update.runs.get", respond)) {
       return;
     }
+    // The report is redacted here, where the egress redactor knows the host's private paths.
+    const respondRun = (run: PublicUpdateRunRecord | null) =>
+      respond(true, {
+        run,
+        ...(params.debugReport && run ? { debugReport: buildUpdateRunDebugReport(run) } : {}),
+      });
     if (params.runId.startsWith("ocm:")) {
       const manager = await resolveOcmUpdateManager();
       if (!manager) {
@@ -220,7 +228,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      respond(true, { run: await manager.status(params.runId) });
+      respondRun(await manager.status(params.runId));
       return;
     }
     // Lazy handler preparation can outlast an in-process restart. Reacquire
@@ -240,7 +248,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       // Only committed drain is one-way: a reversible signal could roll back
       // while this unrooted read awaits the database worker.
       const run = await getUpdateRunAsync(params.runId);
-      respond(true, { run: run ? toPublicUpdateRun(run) : null });
+      respondRun(run ? toPublicUpdateRun(run) : null);
       return;
     }
     try {
@@ -250,7 +258,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       if (reconciliationError) {
         context?.logGateway?.warn(`update.runs.get reconciliation failed: ${reconciliationError}`);
       }
-      respond(true, { run: run ? toPublicUpdateRun(run) : null });
+      respondRun(run ? toPublicUpdateRun(run) : null);
     } finally {
       admission.release();
     }
