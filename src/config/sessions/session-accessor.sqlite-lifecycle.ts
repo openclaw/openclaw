@@ -628,15 +628,18 @@ export async function deleteSessionEntryLifecycle(
 }
 
 /**
- * Full tool outputs belong to the chat: a committed deletion removes them. Other deletion paths
- * leave them to the OS temp cleanup, as before.
+ * Full tool outputs belong to the chat's transcript: a committed deletion that also removes the
+ * transcript removes them. Removing only a row (a cron continuation alias shares its session id
+ * with the stable row) keeps them. Other deletion paths leave them to the OS temp cleanup.
  */
 async function removeDeletedSessionSpillFiles(
   params: DeleteSessionEntryLifecycleParams,
   result: DeleteSessionEntryLifecycleResult,
 ): Promise<DeleteSessionEntryLifecycleResult> {
   const agentId = parseAgentSessionKey(params.target.canonicalKey)?.agentId ?? params.agentId;
-  if (result.deleted && result.deletedSessionId && agentId) {
+  const transcriptRemoved =
+    params.archiveTranscript || params.deleteTranscriptWithoutArchive === true;
+  if (result.deleted && transcriptRemoved && result.deletedSessionId && agentId) {
     await removeSpillFiles({ agentId, sessionId: result.deletedSessionId }).catch(
       (error: unknown) =>
         createSubsystemLogger("session-sqlite").warn(

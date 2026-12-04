@@ -215,6 +215,26 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(keptFile), { recursive: true, force: true });
   });
 
+  // A row-only removal (a cron continuation alias shares the stable row's session id) keeps the
+  // transcript, so the files its footers name stay too.
+  it("keeps spill files when a deletion keeps the transcript", async () => {
+    await seed(sessionKey, null);
+    const file = await writePrivateTempFile("openclaw-tool-result", "kept output", {
+      owner: { agentId: "main", sessionId },
+    });
+
+    await deleteSessionEntryLifecycle({
+      agentId: "main",
+      storePath,
+      target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+      archiveTranscript: false,
+    });
+
+    expect(read()).toBeUndefined();
+    expect(await fs.readFile(file, "utf8")).toBe("kept output");
+    await fs.rm(path.dirname(file), { recursive: true, force: true });
+  });
+
   it("cleans repository state in the explicit environment and preserves the ambient same-key session", async () => {
     const ambientEnv = { ...process.env };
     const ambientRepositories = createSessionRepositoryWorkspaceStore({ env: ambientEnv });
