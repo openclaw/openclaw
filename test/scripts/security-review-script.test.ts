@@ -54,6 +54,11 @@ const files = [
 ];
 
 const historyPath = `GET /repos/openclaw/openclaw/commits/${head}/statuses`;
+const promptContext = "openclaw/prompt-change-review";
+// The prompt guard clears these fixtures; assertions about withheld approval
+// cover the dependency and sensitive guards plus the combined gate.
+const approvalSuccess = (entry: { body?: { context?: string; state?: string } }) =>
+  entry.body?.state === "success" && entry.body?.context !== promptContext;
 const otherReview = {
   context: "openclaw/ci-gate",
   description: "PR #8: Security review has not completed",
@@ -177,7 +182,10 @@ function evaluate(
     combined: requests
       .filter((entry) => entry.body?.context === "openclaw/ci-gate")
       .map((entry) => entry.body?.state),
-    reviews: requests.filter((entry) => entry.body?.context?.endsWith("-review")),
+    reviews: requests.filter(
+      (entry) => entry.body?.context?.endsWith("-review") && entry.body.context !== promptContext,
+    ),
+    promptReviews: requests.filter((entry) => entry.body?.context === promptContext),
   };
 }
 
@@ -328,7 +336,7 @@ describe("combined security review entry point", () => {
     expectReview(result, "failure", 0, [1_000]);
     const afterWait = afterFirstWait(result);
     expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
-    expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(afterWait.some(approvalSuccess)).toBe(false);
   });
 
   it("recovers a lockfile read deadline before submitting one cleanup commit", () => {
@@ -486,7 +494,7 @@ describe("combined security review entry point", () => {
     expectReview(result, "failure", 0, [30_000, 30_000]);
     const afterWait = afterFirstWait(result);
     expect(afterWait[0]).toMatchObject({ method: "GET", path: pullPath });
-    expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(afterWait.some(approvalSuccess)).toBe(false);
     expect(afterWait.map((entry) => entry.body?.body ?? "").join("\n")).toContain(
       "src/secrets/store.ts",
     );
@@ -661,7 +669,7 @@ describe("combined security review entry point", () => {
     expect(result.waits).toHaveLength(1);
     const afterWait = afterFirstWait(result);
     expect(afterWait[0]?.path).toBe(pullPath);
-    expect(afterWait.some((entry) => entry.body?.state === "success")).toBe(false);
+    expect(afterWait.some(approvalSuccess)).toBe(false);
   });
 
   it("stops after the head changes while recovering a failed success write", () => {
@@ -694,7 +702,7 @@ describe("combined security review entry point", () => {
 
   it("rereads CI after a failed combined-success publication", () => {
     const result = evaluate({
-      [statusPath]: { responses: [{}, {}, {}, {}, {}, { httpError: 500 }, {}] },
+      [statusPath]: { responses: [{}, {}, {}, {}, {}, {}, {}, { httpError: 500 }, {}] },
       [jobsPath]: {
         responses: [jobs, { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "failure" }] }],
       },
@@ -1534,6 +1542,50 @@ describe("combined security review entry point", () => {
     });
     expectReview(approved, "success");
     expect(approved.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
+  });
+
+  it("keeps the combined gate closed for an admin-authored prompt change until a maintainer accepts it", () => {
+    const promptRoutes = {
+      [`GET ${pullPath}`]: { ...pr, changed_files: 1 },
+      [`GET ${pullPath}/files`]: [{ filename: "src/agents/system-prompt.ts", status: "modified" }],
+    };
+    // The harness author has admin access, which clears the other guards but not this one.
+    const blocked = evaluate(promptRoutes);
+    expectReview(blocked, ["pending", "failure"]);
+    expect(blocked.reviews.filter((entry) => entry.body?.state === "success")).toHaveLength(2);
+    expect(blocked.promptReviews.map((entry) => entry.body?.state)).toEqual(["pending", "pending"]);
+    const notice = blocked.requests.find(
+      (entry) =>
+        entry.method === "POST" &&
+        entry.path.endsWith("/comments") &&
+        entry.body?.body?.startsWith("<!-- openclaw:prompt-change-guard -->"),
+    );
+    expect(notice?.body?.body).toContain("/accept-and-approve-prompt-change");
+    const accepted = evaluate({
+      ...promptRoutes,
+      "GET /repos/openclaw/openclaw/collaborators/reviewer/permission": { role_name: "maintain" },
+      "GET /repos/openclaw/openclaw/issues/7/comments": [
+        {
+          id: 1,
+          body: notice?.body?.body,
+          user: { login: "github-actions[bot]", type: "Bot" },
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: 2,
+          user: { id: 2, login: "reviewer", type: "User" },
+          body: "/accept-and-approve-prompt-change",
+          created_at: "2026-01-01T00:01:00Z",
+          updated_at: "2026-01-01T00:01:00Z",
+          html_url: "https://github.com/openclaw/openclaw/pull/7#issuecomment-2",
+        },
+      ],
+    });
+    expectReview(accepted, ["pending", "success"]);
+    expect(accepted.promptReviews.map((entry) => entry.body?.state)).toEqual([
+      "pending",
+      "success",
+    ]);
   });
 
   it("rechecks author authority after CI reads before publishing success", () => {

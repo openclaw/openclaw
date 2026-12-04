@@ -2573,6 +2573,7 @@ scripts/github/dependency-guard.mjs
 scripts/github/dependency-manifests.mjs
 scripts/github/guard-review.mjs
 scripts/github/guard-shared.mjs
+scripts/github/prompt-change-guard.mjs
 scripts/github/security-review-policy.mjs
 scripts/github/security-review.mjs
 scripts/github/security-sensitive-guard.mjs

@@ -128,6 +128,7 @@ export async function withSecurityReviewRecovery(evaluate, { checkCurrent } = {}
 const approvalCommands = new Set([
   "/allow-security-sensitive-change",
   "/allow-dependencies-change",
+  "/accept-and-approve-prompt-change",
 ]);
 
 export function parseApprovalCommands(body) {
@@ -145,6 +146,7 @@ export async function readSecurityReviewHistory(api, owner, repo, head) {
     "openclaw/ci-gate",
     "openclaw/security-sensitive-review",
     "openclaw/dependency-review",
+    "openclaw/prompt-change-review",
   ]);
   const statuses = await api.paginate(`/repos/${owner}/${repo}/commits/${head}/statuses`);
   const numbers = new Set();

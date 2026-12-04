@@ -692,9 +692,11 @@ small set of security policy and enforcement files that require SecOps approval.
 | ------------------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Sensitive product code                     | Informational notice; no extra security approval                           | `/allow-security-sensitive-change` from a user with `maintain` or `admin` access                    |
 | Dependency changes requiring review        | Admin authors exempt; Maintain authors qualify for release alignment below | `/allow-dependencies-change` from a repository admin or active SecOps member; SecOps authors exempt |
+| Model-facing prompt text                   | `/accept-and-approve-prompt-change`; the author may post it                | `/accept-and-approve-prompt-change` from a user with `maintain` or `admin` access                   |
 | SecOps-owned files in `.github/CODEOWNERS` | Independent SecOps code-owner approval                                     | Independent SecOps code-owner approval                                                              |
 
-The **Security Review** workflow runs both guards from trusted repository code.
+The **Security Review** workflow runs the dependency, sensitive-change, and
+prompt-change guards from trusted repository code.
 It publishes a commit status named `openclaw/ci-gate` that requires both the
 applicable approvals and a successful native CI gate from the latest applicable
 CI run for the current PR head. Completed, wholly skipped pull-request runs do
@@ -882,10 +884,36 @@ dependency notice explains how to remove the remaining changes or request
 admin or SecOps approval. These expected access limitations do not fail the Actions
 job or satisfy dependency review. Unexpected cleanup errors remain failures.
 
+The **Prompt Change Guard** publishes `openclaw/prompt-change-review`. Prompt text
+changes agent behavior for every user, so a matching PR needs an explicit
+`/accept-and-approve-prompt-change` command from a user with `maintain` or `admin`
+access on the current head. Unlike the sensitive-change guard, a maintainer author
+is not exempt: the author may post the command on their own PR, but the command is
+always required. The `prompts` section of `.github/security-review-policy.yml`
+lists its triggers:
+
+- Committed rendered prompt and tool-catalog snapshots under
+  `test/fixtures/agents/prompt-snapshots/`. The `check-prompt-snapshots` CI job
+  fails when rendered prompt bytes drift from these files, so any change to the
+  snapshotted prompt layers or tool catalog reaches this guard through the
+  snapshot diff, whichever source file caused it.
+- Prompt source owners whose text is not fully snapshotted: the system prompt
+  section owners, runtime and subagent prompts, shared tool descriptions, model
+  profile prompt overlays, workspace bootstrap templates in
+  `docs/reference/templates/`, and named bundled channel and plugin prompt files.
+
+The guard does not cover tool descriptions written inline in individual tool
+implementations outside the snapshotted catalog, prompt text contributed inline
+by channel plugin entry points, bundled skill files, or prompt text that only
+renders in scenarios the snapshots do not exercise and that lives outside the
+listed source files. Tests and test support are excluded; product exclusions
+such as documentation do not apply to this section.
+
 Edit `.github/security-review-policy.yml` to change path classification. Its
 `categories` group product paths with descriptions and review guidance;
-`exclude` names the product-only exclusions; and `dependencies` lists manifests,
-release manifests, lockfiles, and other dependency files. Paths are quoted, repository-relative
+`exclude` names the product-only exclusions; `dependencies` lists manifests,
+release manifests, lockfiles, and other dependency files; and `prompts` lists the
+prompt-change categories with their own exclusions. Paths are quoted, repository-relative
 globs: `*` stays within a path segment, `**` crosses directories, and `{a,b}`
 matches either alternative. Hidden paths are included. Matching is
 case-sensitive unless an exclusion explicitly sets `case-insensitive: true`.
@@ -921,10 +949,11 @@ commit, then post the command on its own line in a new PR comment:
 ```text
 /allow-security-sensitive-change
 /allow-dependencies-change
+/accept-and-approve-prompt-change
 ```
 
-Each command approves only its own guard. When both guards require approval, both
-commands are required and can appear on separate lines in one comment. Use only
+Each command approves only its own guard. When several guards require approval,
+each applicable command is required and can appear on separate lines in one comment. Use only
 command lines in that comment, without prose, quotes, or code fences. Normal
 GitHub **Approve** reviews and labels do not replace these commands.
 
