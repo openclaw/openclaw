@@ -37,7 +37,7 @@ afterEach(() => {
   clearLiveCatalogCacheForTests();
 });
 
-const id = "MiniMax-M4";
+const modelId = "MiniMax-M4";
 const key = "sk-api-fixture";
 async function discoverM4(provider: ProviderPlugin, rows: object[]) {
   const portal = provider.id === "minimax-portal";
@@ -67,14 +67,14 @@ async function discoverM4(provider: ProviderPlugin, rows: object[]) {
     portal ? [null, "Bearer fixture-oauth"] : [key, null],
   );
   const rowsForModel = buildInlineProviderModels({ [provider.id]: route }).filter(
-    (row) => row.id === id,
+    (row) => row.id === modelId,
   );
   expect(rowsForModel).toHaveLength(1);
   const selected = completeInlineProviderModel(rowsForModel[0]!, route);
   const auth = await provider.prepareRuntimeAuthV2?.({
     capability: "chat",
     provider: provider.id,
-    modelId: id,
+    modelId,
     model: selected,
     apiKey,
     authMode: portal ? "oauth" : "api-key",
@@ -94,7 +94,7 @@ async function discoverM4(provider: ProviderPlugin, rows: object[]) {
   );
   const query = {
     provider: provider.id,
-    model: id,
+    model: modelId,
     catalog: [model],
     providerPolicySource: { providers: [{ provider }] },
   };
@@ -147,43 +147,46 @@ async function captureM4Request(
   return body;
 }
 
-it.each(["minimax", "minimax-portal"])("sends the discovered M4 profile on %s", async (id) => {
-  const provider = id === "minimax" ? apiProvider : portalProvider;
-  const { model, profile, select } = await discoverM4(provider, [{ id: "MiniMax-M4" }]);
-  const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
-  expect(model).toMatchObject({
-    reasoning: true,
-    contextWindow: 1_000_000,
-    maxTokens: 262_144,
-    input: ["text", "image"],
-    compat: { defaultThinkingLevel: "max", thinkingLevels: efforts },
-  });
-  expect(profile.levels.map(({ id }) => id)).toEqual(efforts);
-  expect(profile.defaultLevel).toBe("max");
-  expect(select("off").supported).toBe(false);
-  expect(select().level).toBe("max");
-  expect(await captureM4Request(provider, model)).toMatchObject({
-    thinking: { type: "adaptive" },
-    output_config: { effort: "max" },
-    max_tokens: 131_072,
-  });
-  for (const level of efforts) {
-    expect(select(level)).toMatchObject({ level, supported: true });
-    expect(await captureM4Request(provider, model, level, 300_000)).toMatchObject({
-      thinking: { type: "adaptive" },
-      output_config: { effort: level },
-      max_tokens: 262_144,
+it.each(["minimax", "minimax-portal"])(
+  "sends the discovered M4 profile on %s",
+  async (providerId) => {
+    const provider = providerId === "minimax" ? apiProvider : portalProvider;
+    const { model, profile, select } = await discoverM4(provider, [{ id: "MiniMax-M4" }]);
+    const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
+    expect(model).toMatchObject({
+      reasoning: true,
+      contextWindow: 1_000_000,
+      maxTokens: 262_144,
+      input: ["text", "image"],
+      compat: { defaultThinkingLevel: "max", thinkingLevels: efforts },
     });
-  }
-});
+    expect(profile.levels.map(({ id: levelId }) => levelId)).toEqual(efforts);
+    expect(profile.defaultLevel).toBe("max");
+    expect(select("off").supported).toBe(false);
+    expect(select().level).toBe("max");
+    expect(await captureM4Request(provider, model)).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "max" },
+      max_tokens: 131_072,
+    });
+    for (const level of efforts) {
+      expect(select(level)).toMatchObject({ level, supported: true });
+      expect(await captureM4Request(provider, model, level, 300_000)).toMatchObject({
+        thinking: { type: "adaptive" },
+        output_config: { effort: level },
+        max_tokens: 262_144,
+      });
+    }
+  },
+);
 
 it.each([
   ["minimax", false],
   ["minimax", true],
   ["minimax-portal", false],
   ["minimax-portal", true],
-] as const)("keeps M4 account restrictions on %s (reversed: %s)", async (id, reverse) => {
-  const provider = id === "minimax" ? apiProvider : portalProvider;
+] as const)("keeps M4 account restrictions on %s (reversed: %s)", async (providerId, reverse) => {
+  const provider = providerId === "minimax" ? apiProvider : portalProvider;
   const rows = [
     { id: "MiniMax-M4", context_length: 65_536, max_input_tokens: 32_768 },
     {
@@ -202,10 +205,60 @@ it.each([
     contextTokens: 32_768,
     maxTokens: 2_048,
   });
-  expect(profile.levels.map(({ id }) => id)).toEqual(["off"]);
+  expect(profile.levels.map(({ id: levelId }) => levelId)).toEqual(["off"]);
   expect(profile.defaultLevel).toBe("off");
   const body = await captureM4Request(provider, model, "high", 300_000);
   expect(body).toMatchObject({ max_tokens: 2_048 });
   expect(body).not.toHaveProperty("thinking");
   expect(body).not.toHaveProperty("output_config.effort");
+});
+
+it.each([
+  ["minimax", false],
+  ["minimax", true],
+  ["minimax-portal", false],
+  ["minimax-portal", true],
+] as const)("ignores a retired M4 duplicate on %s (reversed: %s)", async (providerId, reverse) => {
+  const provider = providerId === "minimax" ? apiProvider : portalProvider;
+  const rows = [
+    {
+      id: "MiniMax-M4",
+      context_length: 65_536,
+      max_tokens: 2_048,
+      reasoning: true,
+      input_modalities: ["text", "image"],
+    },
+    {
+      id: "MiniMax-M4",
+      archived: false,
+      deprecated: true,
+      max_input_tokens: 1,
+      max_tokens: 1,
+      capabilities: { thinking: { supported: false }, image_input: { supported: false } },
+    },
+  ];
+  const { model, profile } = await discoverM4(provider, reverse ? rows.toReversed() : rows);
+  expect(model).toMatchObject({
+    reasoning: true,
+    input: ["text", "image"],
+    contextWindow: 65_536,
+    maxTokens: 2_048,
+    compat: {
+      defaultThinkingLevel: "max",
+      thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+    },
+  });
+  expect(profile.levels.map(({ id: levelId }) => levelId)).toEqual([
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]);
+  expect(profile.defaultLevel).toBe("max");
+  expect(await captureM4Request(provider, model, "high", 300_000)).toMatchObject({
+    thinking: { type: "adaptive" },
+    output_config: { effort: "high" },
+    max_tokens: 2_048,
+  });
 });
