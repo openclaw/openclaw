@@ -237,7 +237,7 @@ describe("worker provider node teardown", () => {
         if (owner === "retained") {
           await start();
           await expect(nodeTunnels.stop(environmentId, attached.ownerEpoch)).rejects.toThrow(
-            "not connected",
+            "The device supervisor is unavailable",
           );
         }
         listNodes.mockClear();
@@ -344,7 +344,9 @@ describe("worker provider node teardown", () => {
       const service = nodeService(nodeTunnels, { destroy, supportsCleanupAcceptance: true });
       support.testState.providersEnabled = providersEnabled;
       try {
-        await expect(service[method](environmentId)).rejects.toThrow("not connected");
+        await expect(service[method](environmentId)).rejects.toThrow(
+          "The device supervisor is unavailable",
+        );
         expect(destroy).not.toHaveBeenCalled();
         expect(support.testState.store.get(environmentId)?.state).toBe("attached");
         expect(support.testState.store.getCredential(environmentId)).toBeUndefined();

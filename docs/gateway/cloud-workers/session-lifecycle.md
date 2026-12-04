@@ -70,6 +70,8 @@ Gateway workspace preflight has a ten-minute budget covering both Git enumeratio
 
 Starting a cloud session in the Control UI shows your submitted prompt immediately and keeps it visible while the worker starts. Provisioning and workspace preparation appear beneath it in the chat. The prompt is sent only after placement is active; opening an already-provisioning session also shows its progress in the conversation.
 
+If setup fails, **Retry** starts a fresh elapsed timer and keeps the original prompt timestamp. Reconnecting to the same attempt keeps its elapsed timer.
+
 Session lifecycle admission refreshes its maintenance inventory once if another session's worker placement changes during preparation. A change to the admitting session's placement, or another inventory change during the retry, still rejects admission. This requires only a Gateway update and changes no stored data or worker protocol.
 
 ## Update the Gateway and worker runtime
@@ -211,6 +213,8 @@ Right-click an eligible session in the sidebar or Sessions page, or open its cha
 
 To continue the same session somewhere else, open the **Runs on Cloud** chip and choose **Move session…**. An operator with `operator.write` can select the Gateway or an eligible paired device; selecting a configured cloud profile requires `operator.admin`. Profiles may also offer operating systems and machine classes, with the machine list filtered to the selected system. Moving to the current profile with a different effective operating system or class replaces its worker; it is not an in-place resize, and native size overrides may take precedence over classes. The Gateway closes new admission, interrupts any active turn, reconciles the source workspace, destroys the old environment, and then activates the destination. An interrupted turn is never replayed: partial output may disappear, and you send the next turn again after the move. The exact target, including operating-system and machine overrides, and bounded errors are durable, so the Control UI shows **Moving to…** or the recovery error after a reconnect. If the Gateway restarts before the destination becomes active, request-bound authority is lost: recovery finishes safe source cleanup, marks the placement failed with a retry message, and does not provision the destination. Reconnect, then choose **Move session…** again.
 
+If the source device disconnects during a move, the Control UI shows a failed move with reconnect guidance. Reconnect the original device to the Gateway, update OpenClaw on that device if needed, then choose **Retry move**. The retry keeps the original source and destination. The placement retains `draining` ownership until the move can finish saving the workspace and handing off the source. A failed move does not confirm local execution or release of the cloud machine.
+
 An active paired-device placement stays `active` when its runner disconnects.
 Control UI shows **Device offline** and **Waiting for device to reconnect; retry
 after it returns**. Waiting is the default and keeps the remote owner and
@@ -317,6 +321,8 @@ unsynced-file and in-flight-work loss boundary as the Control UI confirmation.
 ## Recover after an interruption
 
 Placement moves through a durable state machine (`local → requested → provisioning → syncing → starting → active`), with durable resource cleanup so interruption does not justify guessing or leaking a machine. In-flight provisioning is cancelled at graceful shutdown rather than replayed as execution at startup. A failed model turn keeps the active placement available for a retry. In Gateway-source worktrees, workspace path conflicts keep the local version, apply the rest of the cloud result, and preserve the staged cloud ref for inspection; other reconciliation or lifecycle failures retain their durable recovery fence and diagnostic tail until recovery can safely retry or reclaim the environment.
+
+If final workspace verification fails after local files have been applied, OpenClaw keeps the staged result for recovery. Recovery inspects those applied files and accepts the result before releasing the interrupted turn, allowing queued input to proceed.
 
 Recovery requested for one worker inspects that environment and resumes only its associated workspace results and moves, waiting for earlier operations on those sessions. Regular background sweeps reconcile all environments, then recover interrupted or unhealthy sessions one at a time. Healthy active placements without pending workspace results, moves, or journals use their committed placement and environment facts without loading workspace recovery projections. Session identity evidence refreshes after identity, placement, or store/config changes; environment-only diagnostics do not rebuild it. Sweeps skip sessions with an unfinished placement operation and retry them on the next sweep. Orphan workspace cleanup also waits until every session sharing that workspace is idle. A targeted recovery does not wait for an unrelated background sweep. These queues exist only in the running Gateway; updates do not change persisted placement state or configuration.
 

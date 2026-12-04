@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import type { FallbackStatus, ToolStreamEntry } from "./tool-stream-contract.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
@@ -62,4 +62,26 @@ export function agentEvent(
 export function useToolStreamFakeTimers(): void {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(TOOL_STREAM_TEST_NOW);
+}
+
+export function registerToolStreamNodeHooks(): void {
+  const globalWithWindow = globalThis as typeof globalThis & {
+    window?: Window & typeof globalThis;
+  };
+  let installedTestWindow = false;
+
+  beforeAll(() => {
+    if (!globalWithWindow.window) {
+      globalWithWindow.window = globalThis as unknown as Window & typeof globalThis;
+      installedTestWindow = true;
+    }
+  });
+
+  afterAll(() => {
+    if (installedTestWindow) {
+      Reflect.deleteProperty(globalWithWindow, "window");
+    }
+  });
+
+  afterEach(() => vi.useRealTimers());
 }
