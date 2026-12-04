@@ -67,6 +67,38 @@ describe("preflightCronModelProvider", () => {
     },
   );
 
+  it.each(["ollama", "vllm"] as const)(
+    "leaves a stopped %s localService to inference without opening a socket",
+    async (provider) => {
+      mockUnavailableEndpoint(new Error("ECONNREFUSED"));
+      const params = makeLocalPreflightParams(provider);
+      const providerConfig = params.cfg.models.providers[provider]!;
+      const managedParams = {
+        ...params,
+        cfg: {
+          models: {
+            providers: {
+              [provider]: { ...providerConfig, localService: { command: "/test/model-server" } },
+            },
+          },
+        },
+      };
+
+      expect(await preflightCronModelProvider(managedParams)).toEqual({ status: "available" });
+      expect(connectMock).not.toHaveBeenCalled();
+
+      expect(await preflightCronModelProvider(params)).toMatchObject({
+        status: "unavailable",
+        reason: expect.stringContaining("ECONNREFUSED"),
+      });
+      expect(connectMock).toHaveBeenCalledOnce();
+
+      // Enabling on-demand startup must bypass the same endpoint's cached failure.
+      expect(await preflightCronModelProvider(managedParams)).toEqual({ status: "available" });
+      expect(connectMock).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(["127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.0.222", "[::1]", "[::ffff:7f00:1]"])(
     "checks local endpoint host %s without retaining its socket or timer",
     async (host) => {

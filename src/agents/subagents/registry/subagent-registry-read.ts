@@ -3,6 +3,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/sessi
 import { preparePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import { listLiveAgentRunIds } from "../../../infra/agent-run-registry.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
@@ -69,8 +70,16 @@ export async function resolveRootSubagentRequester(
   start: Required<SubagentRootRequester>,
   cfg: OpenClawConfig,
   chatRoots: ReadonlySet<string>,
-): Promise<Required<SubagentRootRequester>> {
-  let root = start;
+): Promise<
+  Required<SubagentRootRequester> & {
+    sourceChildRunId?: string;
+    operatorSource?: QueuedOperatorRecoverySource;
+  }
+> {
+  let root: Required<SubagentRootRequester> & {
+    sourceChildRunId?: string;
+    operatorSource?: QueuedOperatorRecoverySource;
+  } = start;
   const visited = new Set<string>();
   for (;;) {
     const identity = restartSessionOwnerKey(root);
@@ -120,7 +129,18 @@ export async function resolveRootSubagentRequester(
             ? entry.controllerStorePath
             : undefined,
     };
-    root = { ...requester, storePath: await preparePhysicalSessionStorePath(requester, cfg) };
+    root = {
+      ...requester,
+      storePath: await preparePhysicalSessionStorePath(requester, cfg),
+      // Every edge is checked against its exact child incarnation. The leaf's requester
+      // owns the promoted work even when more than one ancestor is traversed.
+      sourceChildRunId: root.sourceChildRunId ?? entry.runId,
+      operatorSource: root.operatorSource ??
+        entry.requesterOperatorSource ?? {
+          kind: "unavailable",
+          reason: "no-source",
+        },
+    };
   }
 }
 
@@ -222,6 +242,22 @@ export function* listYieldWaitingSessions() {
   }
 }
 
+/** Only a yielded execution keeps its current lifecycle after recording an end. */
+export function resolveSessionYieldedRequesterRunId(
+  session: Pick<
+    InternalSessionEntry,
+    "lifecycleRunId" | "activeWriterRunId" | "status" | "endedAt" | "pendingFinalDelivery"
+  >,
+): string | undefined {
+  return session.lifecycleRunId &&
+    session.status === undefined &&
+    Number.isFinite(session.endedAt) &&
+    !session.pendingFinalDelivery &&
+    (!session.activeWriterRunId || session.activeWriterRunId === session.lifecycleRunId)
+    ? session.lifecycleRunId
+    : undefined;
+}
+
 export function resolveSessionYieldWait(
   sessionKey: string,
   session: Pick<
@@ -270,16 +306,11 @@ export function resolveSessionYieldWait(
   }
   // The lifecycle owner records only a yield as an ended execution without a
   // terminal status. A running or replaced turn must not inherit an older wait.
-  if (
-    !session.lifecycleRunId ||
-    session.status !== undefined ||
-    !Number.isFinite(session.endedAt) ||
-    session.pendingFinalDelivery ||
-    (session.activeWriterRunId && session.activeWriterRunId !== session.lifecycleRunId)
-  ) {
+  const requesterRunId = resolveSessionYieldedRequesterRunId(session);
+  if (!requesterRunId) {
     return undefined;
   }
-  const source = resolveYieldWaitingChild(sessionKey, agentId, session.lifecycleRunId, new Set());
+  const source = resolveYieldWaitingChild(sessionKey, agentId, requesterRunId, new Set());
   if (source) {
     return source;
   }
