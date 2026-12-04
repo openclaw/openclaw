@@ -360,8 +360,9 @@ that is cut short.
    only, `Followed from: <date> · not reported` or
    `Followed from: <date> · reported <n> days` (step 3 explains both). Then
    one line per page:
-   `<page id> · edited <time> · <outcome>`. Times are as the script prints
-   them (`YYYY-MM-DDTHH:MMZ`). An outcome is `ingested`, `ingested (recheck)`,
+   `<page id> · edited <time> · <outcome>`. Times are minutes as
+   `candidates` prints them (`YYYY-MM-DDTHH:MMZ`); a page line's time is its
+   candidate's `last_edited_at`, never the longer time `page` prints. An outcome is `ingested`, `ingested (recheck)`,
    `unchanged`, `unchanged (recheck)`, `skipped (<reason>)`, `gone` or
    `failed (<reason>) · tries <n>`. A line is **settled** when its outcome is
    `ingested`, `unchanged`, `skipped`, `gone`, or `failed` with three tries or
