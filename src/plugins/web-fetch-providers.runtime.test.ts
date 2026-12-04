@@ -146,6 +146,7 @@ describe("resolvePluginWebFetchProviders", () => {
   it("discovers an undeclared provider missing from the request registry", () => {
     const providers = withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
       resolvePluginWebFetchProviders({
+        config: {},
         manifestRecords: [createPluginManifestRecordFixture({ id: "firecrawl", origin: "global" })],
       }),
     );
