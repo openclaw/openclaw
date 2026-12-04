@@ -8,7 +8,7 @@ import type { ValidateConfigWithPluginsParams } from "../../config/validation-pl
 import { validateConfigObjectRawWithPlugins } from "../../config/validation.js";
 import {
   readPluginDoctorContracts,
-  planLegacyConfigForUpdateChannel as planWithSynchronousDoctorContracts,
+  planLegacyConfigForUpdateChannelWithTransform as planWithSynchronousDoctorContracts,
   type PluginDoctorConfigContracts,
 } from "../../plugins/doctor-contract-registry.js";
 import {

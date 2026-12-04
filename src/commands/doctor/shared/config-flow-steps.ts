@@ -13,7 +13,7 @@ import { createMergePatch } from "../../../config/merge-patch.js";
 import { cloneConfigWithResolutionFacts } from "../../../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
-  restoreDoctorConfigEnvRefs as restoreConfigEnvRefsWithContracts,
+  restoreDoctorConfigEnvRefsWithTransform as restoreConfigEnvRefsWithContracts,
   type PluginDoctorConfigContracts,
 } from "../../../plugins/doctor-contract-registry.js";
 import { migratePluginConfigId } from "../../../plugins/update-config.js";

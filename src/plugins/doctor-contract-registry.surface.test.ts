@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import * as registry from "./doctor-contract-registry.js";
 
-it("exposes one async contract read and only the two frozen update facades", () => {
-  // restoreDoctorConfigEnvRefs: shipped plugin publication uses a synchronous write callback.
-  // planLegacyConfigForUpdateChannel: shipped first-hop admission expects an immediate plan.
-  // Doctor consumes prepared values instead. Other exports inspect metadata or scope facts.
+it("exposes one async read and only two synchronous loaders for the frozen update facades", () => {
+  // restoreDoctorConfigEnvRefsWithTransform: shipped plugin publication uses a sync write callback.
+  // planLegacyConfigForUpdateChannelWithTransform: shipped first-hop admission needs an immediate plan.
+  // Original facade modules bind their transforms once; Doctor consumes prepared values instead.
   expect(Object.keys(registry).toSorted()).toEqual([
     "PluginDoctorStateMigrationDeclarationError",
     "collectDoctorConfigRepairPluginIds",
@@ -12,12 +12,12 @@ it("exposes one async contract read and only the two frozen update facades", () 
     "declaresPluginDoctorContractSurface",
     "isPluginDoctorMigrationDeferred",
     "isTrustedForDurableStores",
-    "planLegacyConfigForUpdateChannel",
+    "planLegacyConfigForUpdateChannelWithTransform",
     "readPluginDoctorContracts",
     "resolvePluginDoctorManifestRecords",
     "resolvePluginDoctorStateMigrationInventory",
     "resolvePluginDoctorStateMigrationRecords",
-    "restoreDoctorConfigEnvRefs",
+    "restoreDoctorConfigEnvRefsWithTransform",
     "withDeferredPluginDoctorMigrations",
   ]);
   expect(registry.readPluginDoctorContracts.constructor.name).toBe("AsyncFunction");

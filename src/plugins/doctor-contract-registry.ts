@@ -392,7 +392,9 @@ async function prepareDoctorContractRecords(
   }
 }
 
-export function restoreDoctorConfigEnvRefs<Source extends { resolved: OpenClawConfig }>(
+export function restoreDoctorConfigEnvRefsWithTransform<
+  Source extends { resolved: OpenClawConfig },
+>(
   restore: (
     contracts: PluginDoctorConfigContracts,
     candidate: OpenClawConfig,
@@ -416,7 +418,7 @@ export function restoreDoctorConfigEnvRefs<Source extends { resolved: OpenClawCo
     : candidate;
 }
 
-export function planLegacyConfigForUpdateChannel<
+export function planLegacyConfigForUpdateChannelWithTransform<
   Identity,
   Validation,
   Result extends { config: OpenClawConfig; changes: readonly string[] } | undefined,
