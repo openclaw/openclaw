@@ -39,6 +39,7 @@ import {
 } from "./shared-client.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
 export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnection) {
@@ -187,6 +188,17 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
           : {}),
         ...(startupAuthProfileId ? { authProfileId: startupAuthProfileId } : {}),
       };
+  // A materialized native binding can supply the early estimate and the later request.
+  const nativeBinding =
+    usesSupervisionConnection && !mutable.startupBinding?.pendingSupervisionBranch
+      ? mutable.startupBinding
+      : undefined;
+  const nativeModel = nativeBinding?.model?.trim();
+  const nativeProvider = nativeBinding?.modelProvider?.trim();
+  const preparedRuntimePrompt =
+    nativeModel && nativeProvider
+      ? prepareCodexThreadPrompt(runtimeParams, { provider: nativeProvider, modelId: nativeModel })
+      : undefined;
   const startupAuthAccountCacheKey =
     usesSupervisionConnection || connection.workerHostedCloud || connection.nativeCommandAuth
       ? undefined
@@ -402,6 +414,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       clientOptions,
       preparedAuthBinding,
       runtimeParams,
+      preparedRuntimePrompt,
       effectiveContextWindowInfo,
       effectiveContextTokenBudget,
       effectiveRuntimeProviderId,

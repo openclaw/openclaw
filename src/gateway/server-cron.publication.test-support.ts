@@ -1,5 +1,3 @@
-import os from "node:os";
-import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createRequireRecord } from "../../test/helpers/record.js";
@@ -40,50 +38,6 @@ export function registerGatewayCronPublicationTests({
   getCronDeps,
 }: CronPublicationHarness) {
   const requireRecord = createRequireRecord("object", "expected-label");
-
-  it("broadcasts refreshed session rows when cron bindings change", async () => {
-    const cfg = createCronConfig("server-cron-binding-broadcast");
-    const sessionStorePath = path.join(
-      os.tmpdir(),
-      `server-cron-binding-broadcast-sessions-${Date.now()}`,
-      "sessions.json",
-    );
-    (cfg.session as { store?: string }).store = sessionStorePath;
-    const fs = await import("node:fs/promises");
-    await fs.mkdir(path.dirname(sessionStorePath), { recursive: true });
-    await fs.writeFile(
-      sessionStorePath,
-      JSON.stringify({ "agent:main:probe": { sessionId: "sess-probe", updatedAt: Date.now() } }),
-      "utf-8",
-    );
-
-    const broadcast = vi.fn();
-    await withCronService(
-      cfg,
-      async (state) => {
-        // The automation source registers on start (stale-reload safety).
-        await state.cron.start();
-        const sessionsChanged = () =>
-          broadcast.mock.calls.filter((call) => call[0] === "sessions.changed");
-        const job = await addAgentTurnJob(state, "bound schedule", "ping", {
-          schedule: { kind: "at", at: new Date(Date.now() + 3_600_000).toISOString() },
-          sessionTarget: "session:agent:main:probe",
-        });
-        // Shared-process store state varies; session-utils and automation-index tests
-        // own hasAutomation facts while this test pins the publication contract.
-        const added = requireRecord(sessionsChanged().at(-1)?.[1], "added payload");
-        expect(added.sessionKey).toBe("agent:main:probe");
-        expect(added.reason).toBe("cron-binding");
-
-        broadcast.mockClear();
-        await state.cron.update(job.id, { enabled: false });
-        const disabled = requireRecord(sessionsChanged().at(-1)?.[1], "disabled payload");
-        expect(disabled.sessionKey).toBe("agent:main:probe");
-        expect(disabled.reason).toBe("cron-binding");
-      },
-      { broadcast },
-    );
-  });
 
   it("delivers global binding changes only to currently authorized physical-session viewers", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

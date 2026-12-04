@@ -438,7 +438,23 @@ available from `native-command-registry`. Their synchronous compatibility APIs
 remain deprecated through 2026-12-31. See
 [session and command preparation](/plugins/sdk-migration#session-and-command-preparation).
 
-For descriptive metadata, use `listSessionEntriesAsync`. For bounded disclosure
+For descriptive metadata, use `listSessionEntriesAsync`.
+Use `listSessionEntriesByKeyAsync` from `session-store-runtime` or
+`runtime.agent.session` when you can identify sessions by their persisted keys.
+Pass one `keySelection`:
+
+- `{ kind: "exact", keys }` matches persisted keys by equality.
+- `{ kind: "segment", segment }` matches a complete colon-delimited segment after
+  the first colon, ignoring case.
+- `{ kind: "agent-rest", rests }` matches exact strings after the agent prefix
+  across the store's agent namespaces.
+- `{ kind: "agent-namespace", namespace }` matches an agent-key prefix followed
+  by a colon across the store's agent namespaces.
+
+The worker selects keys in the store and returns public metadata in key order
+for SQLite. The read uses the same agent and store selection as the full listing.
+
+For bounded disclosure
 after awaited preparation, use
 `runtime.agent.session.withSessionEntriesAsync` (also exported by
 `session-store-runtime`) with `stores: [{ agentId, storePath, sessionKeys }]`.
@@ -635,3 +651,16 @@ Gateway sources cannot supply original links. Receivers use the advertised catal
 pair for every list/read, and the legacy pair only when the catalog pair is absent.
 These selectors narrow publication, not reader authority.
 See [Session Share](/plugins/session-share) for numbered setup and disclosure.
+
+## Native embedding wire codecs
+
+`openclaw/plugin-sdk/embedding-native-runtime` supplies the pure native wire
+builders and vector readers shared by direct Google, Bedrock and Voyage memory
+providers and credential-scoped router consumers. It does not resolve credentials,
+choose offers, fetch URLs, retry requests or set billing rates.
+
+Google helpers preserve task text, inline parts and native dimension checks.
+Bedrock helpers keep each finite model family, inference-profile identity,
+Cohere version and Marengo version distinct. The caller must validate the selected
+offer, enforce request/response limits and reject unsupported input before dispatch.
+Native synchronous batch results must be staged until every vector is validated.

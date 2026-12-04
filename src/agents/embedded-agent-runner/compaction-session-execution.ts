@@ -10,6 +10,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
 import {
   consumeCompactionSafeguardCancellation,
   getCompactionSafeguardRuntime,
@@ -106,6 +107,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     const accountingRecorder = readCompactionAccountingRecorder(params.contextEngineRuntimeContext);
     const memoryTranscript = accountingRecorder?.memoryTranscript;
     const preparedSession = accountingRecorder?.preparedSession;
+    // Rejected-history recovery reuses the manual `/compact` preparation, not its run lifecycle.
+    const manualPreparation =
+      trigger === "manual" || accountingRecorder?.manualPreparation === true;
     const sessionTarget =
       memoryTranscript?.sessionTarget ??
       preparedSession?.sessionTarget ??
@@ -168,7 +172,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     const initialSummaryOutputPolicy: CompactionSummaryOutputPolicy =
       params.summaryRefusal === "floor"
         ? "deterministic"
-        : trigger === "manual" || resolveEffectiveCompactionMode(params.config) !== "default"
+        : manualPreparation || resolveEffectiveCompactionMode(params.config) !== "default"
           ? "none"
           : "retry-invalid-once";
     const preparedCompaction = needsCompactionSessionAdapter(
@@ -283,7 +287,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       let resetCompactionTimeout: (() => void) | undefined;
       // Request/output progress and fallback preparation share the silence watchdog.
       const refreshCompactionWatchdogs = () => {
-        diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(Date.now() + compactionTimeoutMs);
+        diagnosticOwner?.watchdogAttempt?.setExecutionDeadline(
+          Date.now() + compactionTimeoutMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS,
+        );
         resetCompactionTimeout?.();
         params.compactionTimeoutReset?.();
       };
@@ -473,16 +479,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         const activeSession = session;
         // The resolved session budget can be smaller than the summarizer's model
         // window. Carry it into manual fitting when allowing larger replay artifacts.
-        const manualRequestBudget =
-          trigger === "manual"
-            ? createStandaloneCompactionRequestBudget({
-                maxSummaryChars: settingsManager.getCompactionSettings().maxSummaryChars,
-                contextWindow: contextTokenBudget,
-                reserveTokens: settingsManager.getCompactionReserveTokens(),
-                systemPrompt: systemPromptText,
-                tools: session?.agent.state.tools,
-              })
-            : undefined;
+        const manualRequestBudget = manualPreparation
+          ? createStandaloneCompactionRequestBudget({
+              maxSummaryChars: settingsManager.getCompactionSettings().maxSummaryChars,
+              contextWindow: contextTokenBudget,
+              reserveTokens: settingsManager.getCompactionReserveTokens(),
+              systemPrompt: systemPromptText,
+              tools: session?.agent.state.tools,
+            })
+          : undefined;
         let clientResult: Awaited<ReturnType<AgentSession["compact"]>> | undefined;
         let viewResult:
           | {
@@ -523,8 +528,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                   accountingRecorder?.pendingRequestState ??
                   (trigger === "overflow" ? ("unresolved" as const) : undefined);
                 // Manual /compact owns its summary policy; only the refusal floor overrides it.
-                const manualSummary =
-                  trigger === "manual" && summaryOutputPolicy !== "deterministic";
+                const manualSummary = manualPreparation && summaryOutputPolicy !== "deterministic";
                 if (manualSummary && !manualRequestBudget) {
                   return {
                     status: "completed" as const,
@@ -542,6 +546,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
                     requestFromEntryId: accountingRecorder?.requestFromEntryId,
                     pendingUserEntryId: accountingRecorder?.pendingUserEntryId,
                     requestRequiresCompaction: accountingRecorder?.requestRequiresCompaction,
+                    minimumTail: accountingRecorder?.manualPreparation,
                     onSummaryReady: () => {
                       summaryReady = true;
                     },
@@ -566,8 +571,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             const outcome = await compactClient(
               serverAttempt === "context-overflow" ? "deterministic" : initialSummaryOutputPolicy,
             ).catch(async (error: unknown) => {
-              // Caller Stop, run timeout, and the outer host deadline abort params.abortSignal
-              // (#133260, #159105, #130993); manual /compact reports its own failure.
+              // Caller Stop, run timeout, and the outer host deadline abort params.abortSignal;
+              // manual /compact reports its own failure.
               if (
                 trigger === "manual" ||
                 params.abortSignal?.aborted ||
@@ -585,7 +590,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
               // The timed-out request consumed the delegated window too. Rearm it
               // synchronously, before its same-window timer fires behind the commit.
               refreshCompactionWatchdogs();
-              // The same summary would time out again next turn (#164220): commit the
+              // The same summary would time out again next turn: commit the
               // prepared cut without one.
               log.warn(
                 `[compaction-diag] fallback runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +

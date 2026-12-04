@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeAll, describe as describeSuite, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe as describeSuite,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { createChangedNodeTestShards } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import {
   listNodeTestConfigFiles,
@@ -14,6 +22,7 @@ import {
   type NodeTestVolumeContext,
   type NodeTestShardGroup,
 } from "../../scripts/lib/ci-node-test-plan.mts";
+import { resolveCiTestRuntimeSelections } from "../../scripts/lib/ci-test-runtime.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
 import { createAgentsCoreVitestConfig } from "../vitest/vitest.agents-core.config.ts";
 import { createAgentsSupportVitestConfig } from "../vitest/vitest.agents-support.config.ts";
@@ -25,6 +34,15 @@ import { createUnitFastVitestConfig } from "../vitest/vitest.unit-fast.config.ts
 import { listMatchedTestFiles } from "./ci-node-test-plan.test-support.js";
 
 const prepareNodeTestVolumes = planOwner.prepareNodeTestVolumes;
+
+// Volume policies vary independently of the planner fixture's timing profile.
+function useNodePlanningTimings() {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "node");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", undefined);
+}
+
+beforeEach(useNodePlanningTimings);
+afterEach(() => vi.unstubAllEnvs());
 
 const measuredConfigCases = [
   {
@@ -133,7 +151,14 @@ it.each(["node", "bun-all", "dual-all"] as const)(
     const describe = prepareNodeTestVolumes(volumeContextFor([boundary, mixed], policy));
     for (const group of [boundary, mixed]) {
       const entries = describe(group).entries;
-      expect(entries.length).toBe(group.configs.length * (policy === "dual-all" ? 2 : 1));
+      const executionProfiles = group.configs.flatMap((config) =>
+        resolveCiTestRuntimeSelections({ configs: [config] }, policy).map(
+          ({ runtime }) => `${config}:${runtime}`,
+        ),
+      );
+      expect(entries.map(({ config, runtime }) => `${config}:${runtime}`).toSorted()).toEqual(
+        executionProfiles.toSorted(),
+      );
       for (const entry of entries) {
         expect(entry.full).not.toBeNull();
         expect(entry.full?.count).toBe(entry.selected?.count);
@@ -286,7 +311,7 @@ it("matches runtime-config execution inventory without changing canonical owners
 });
 
 it.each(measuredConfigCases)(
-  "matches $owner execution inventory only for measurement",
+  "matches $owner execution inventory without promoting canonical runtime ownership",
   ({ config, createConfig }) => {
     const files = expectDefined(listNodeTestVolumeConfigFiles(config), "measurement inventory");
     expect(files.toSorted()).toEqual(listMatchedTestFiles(createConfig()).toSorted());
@@ -310,6 +335,7 @@ describeSuite("new inventory measurement", () => {
   let selections: readonly { target: string; selected: NodeTestShardGroup }[];
 
   beforeAll(() => {
+    useNodePlanningTimings();
     const configs = new Set(measuredConfigCases.map(({ config }) => config));
     full = createNodeTestShardBundles({
       compactMode: "pull-request",

@@ -123,6 +123,18 @@ export async function maybeSpawnVisibleSession(
   const group = readToolStringParam(params.raw, "group");
   const projectId = readToolStringParam(checkoutParams, "projectId");
   const projectGitUrl = readToolStringParam(params.raw, "projectGitUrl");
+  // projectGitUrl prepares a Gateway clone for an immediate first turn. A remote
+  // worker checks the repository out itself after dispatch, the same idle
+  // `repository` contract New session uses; the task is sent once placement is active.
+  const remoteRepository =
+    placement && projectGitUrl
+      ? { url: projectGitUrl, ...(worktreeBaseRef ? { ref: worktreeBaseRef } : {}) }
+      : undefined;
+  if (remoteRepository && worktreeName !== undefined) {
+    throw new ToolInputError(
+      "worktreeName is unavailable when placement checks out projectGitUrl on a remote worker. Omit worktreeName; use worktreeBaseRef to choose the branch, tag, or commit.",
+    );
+  }
   if (params.raw.visible !== true) {
     const visibleOnlyParams = [
       ["group", group],
@@ -412,7 +424,7 @@ export async function maybeSpawnVisibleSession(
             requesterSenderIsOwner: params.options?.senderIsOwner === true,
             gitContributorProfileId: params.options?.gitContributorProfileId,
             ...(independent
-              ? {}
+              ? { createdIndependently: true }
               : { completionOwnerSessionKey: ownership.completionRequesterSessionKey }),
             ...(params.options?.sessionPermissionPolicy
               ? { inheritedPermissionMode: params.options.sessionPermissionPolicy.mode }
@@ -420,6 +432,7 @@ export async function maybeSpawnVisibleSession(
             ...(spawnModelAutoSelection ? { spawnModelAutoSelection } : {}),
             inheritedToolPolicy: {
               version: 1,
+              telegramPostingRestrictions: params.options?.telegramPostingRestrictions,
               allow: [...(params.options?.inheritedToolAllowlist ?? [])],
               deny: [...(params.options?.inheritedToolDenylist ?? [])],
               ...(delegation.policy ? { delegatedToolPolicy: delegation.policy } : {}),
@@ -470,10 +483,14 @@ export async function maybeSpawnVisibleSession(
         ...(params.raw.context === "fork" ? { fork: true } : {}),
         ...(spawnedCwd ? { cwd: spawnedCwd } : {}),
         ...(projectId ? { projectId } : {}),
-        ...(projectGitUrl ? { projectGitUrl } : {}),
-        ...(worktree ? { worktree: true } : {}),
-        ...(worktreeName ? { worktreeName } : {}),
-        ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
+        ...(remoteRepository
+          ? { repository: remoteRepository }
+          : {
+              ...(projectGitUrl ? { projectGitUrl } : {}),
+              ...(worktree ? { worktree: true } : {}),
+              ...(worktreeName ? { worktreeName } : {}),
+              ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
+            }),
       };
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         // Placement fences the whole request; independent sessions fence only the commit.
@@ -594,7 +611,14 @@ export async function maybeSpawnVisibleSession(
       // Unsupervised: no run registration or completion route, and a failed
       // opening run leaves the created session available for inspection.
       const runStarted = response.runStarted === true;
-      return { status: "created", childSessionKey, sessionId, runStarted, runId, runError };
+      return {
+        status: "created",
+        childSessionKey,
+        sessionId,
+        runStarted,
+        runId,
+        ...(!runStarted && (response.runError || taskMessage) ? { runError } : {}),
+      };
     }
     const cleanupCreatedSession = () =>
       cleanupVisibleSpawnSession({

@@ -177,12 +177,14 @@ export function registerNativeCancellationCases(
         });
         return { handled: true };
       });
-      const requesterContext = expectDefined(
+      // Another session takes control of the ancestor: a plugin run is controlled by its requester.
+      const takeover = "agent:main:main";
+      const takeoverContext = expectDefined(
         createPluginSubagentRequesterContext({
-          sessionKey: requester,
-          origin: { channel: "telegram", to: "telegram:native-cancellation" },
+          sessionKey: takeover,
+          origin: { channel: "telegram", to: "telegram:native-cancellation-takeover" },
         }),
-        "native cancellation requester",
+        "native cancellation takeover requester",
       );
       const hookRunner = createHookRunner(plugins.registry, { catchErrors: false });
       vi.useFakeTimers({ toFake: ["setTimeout"] });
@@ -217,7 +219,7 @@ export function registerNativeCancellationCases(
           startSessionControllerInterruption({
             scope: bound.storePath,
             identities: [targetKey, getRpcSourceIdentity(target).sessionId],
-            reason: createAgentRunDirectAbortError(),
+            reason: createAgentRunDirectAbortError("rpc"),
           });
         }
         const nativeKillSpy = vi
@@ -267,18 +269,17 @@ export function registerNativeCancellationCases(
           await wait(
             hookRunner.runBeforeDispatch(
               { content: "Change ancestor control" },
-              { sessionKey: requester },
-              requesterContext,
+              { sessionKey: takeover },
+              takeoverContext,
             ),
           );
           const replacement = expectDefined(subagentRuns.get(nextRunId), "new ancestor");
           expect(replacement.generation).toBeGreaterThan(ancestor.generation!);
           expect(replacement).toMatchObject({
-            controllerSessionKey: "agent:main:main",
-            requesterSessionKey: requester,
+            controllerSessionKey: takeover,
+            requesterSessionKey: takeover,
           });
         }
-        const accepted = transition === "after interruption";
         const interrupted = transition !== "before interruption";
         if (interrupted) {
           await vi.advanceTimersByTimeAsync(9);
@@ -326,13 +327,17 @@ export function registerNativeCancellationCases(
           });
           options.assertNoModelExecution();
         } else {
-          // Revocation refuses the caller result even when the native owner already
-          // accepted the stop; the registry assertions below prove that settlement.
-          await wait(expect(pending).rejects.toThrow("Subagent cancellation owner changed"));
+          if (interrupted) {
+            // The kill scope admitted this Stop before control changed; it finishes and reports.
+            expect((await wait(pending)).details).toMatchObject({ found: true, killed: true });
+          } else {
+            // Control changed before the kill scope admitted the Stop, so nothing stops.
+            await wait(expect(pending).rejects.toThrow("Subagent cancellation owner changed"));
+          }
           expect(target.input.abortSignal.aborted).toBe(interrupted);
           expect(onAbort).toHaveBeenCalledTimes(Number(interrupted));
           expect(resolveSubagentSessionStatus(subagentRuns.get(targetRunId))).toBe(
-            accepted ? "killed" : "running",
+            interrupted ? "killed" : "running",
           );
           expect(subagentRuns.get(targetRunId)?.killIntent).toBeUndefined();
           options.assertNoModelExecution();

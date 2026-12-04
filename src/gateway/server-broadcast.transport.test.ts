@@ -292,7 +292,7 @@ describe("broadcast transport retirement", () => {
     peers[0]!.socket.send.mockImplementationOnce(() => {
       revoked = true;
     });
-    broadcast("presence", { presence: visible });
+    broadcast("presence", Object.freeze({ presence: visible }));
 
     const frames = peers.map((peer) => peer.socket.send.mock.lastCall![0]);
     expect(frames[0]).toBeInstanceOf(SerializedGatewayFrame);
@@ -463,14 +463,20 @@ describe("broadcast transport retirement", () => {
     expect(getEventListeners(owner.signal, "abort")).toHaveLength(0);
   });
 
-  it.each(["closing", "invalidated"] as const)(
-    "does not hold healthy terminal viewers paused for a %s peer's stale bytes",
-    (retirement) => {
+  it.each(
+    [WebSocket.OPEN, WebSocket.CLOSING, WebSocket.CLOSED].flatMap((readyState) =>
+      [false, true].map((invalidated) => ({ readyState, invalidated })),
+    ),
+  )(
+    "preserves delivery and terminal pressure for readyState=$readyState invalidated=$invalidated",
+    ({ readyState, invalidated }) => {
       const stale = controlledPeer("stale-pressure");
       const healthy = controlledPeer("healthy-pressure");
       const clients = new GatewayClientRegistry([stale.client, healthy.client]);
-      const { broadcast, getBufferedAmount } = createGatewayBroadcaster({ clients });
-      broadcast("tick", {});
+      const { broadcast, broadcastToConnIds, getBufferedAmount } = createGatewayBroadcaster({
+        clients,
+      });
+      broadcast("tick", { phase: "seed" });
       stale.socket.bufferedAmount = 4 * 1024 * 1024;
       const backend = { pause: vi.fn(), resume: vi.fn() };
       const output = new TerminalOutputController({
@@ -483,15 +489,28 @@ describe("broadcast transport retirement", () => {
       try {
         output.reconcileRecipients();
         expect(backend.pause).toHaveBeenCalledOnce();
-        if (retirement === "closing") {
-          stale.socket.readyState = WebSocket.CLOSING;
-        } else {
-          stale.client.invalidated = true;
-        }
+        stale.socket.readyState = readyState;
+        stale.client.invalidated = invalidated;
+        broadcast("tick", { phase: "global" });
+        broadcastToConnIds(
+          "tick",
+          { phase: "targeted" },
+          new Set([stale.client.connId, healthy.client.connId]),
+        );
+        const expected = ["seed", "global", "targeted"].map((phase, index) => ({
+          type: "event",
+          event: "tick",
+          payload: { phase },
+          seq: index + 1,
+        }));
+        const eligible = readyState === WebSocket.OPEN && !invalidated;
+        expect(healthy.frames).toEqual(expected);
+        expect(stale.frames).toEqual(eligible ? expected : expected.slice(0, 1));
         expect(clients.has(stale.client)).toBe(true);
         output.reconcileRecipients();
-        expect(backend.resume).toHaveBeenCalledOnce();
-        expect(getBufferedAmount(stale.client.connId)).toBeUndefined();
+        expect(backend.pause).toHaveBeenCalledOnce();
+        expect(backend.resume).toHaveBeenCalledTimes(eligible ? 0 : 1);
+        expect(getBufferedAmount(stale.client.connId)).toBe(eligible ? 4 * 1024 * 1024 : undefined);
       } finally {
         output.dispose();
       }

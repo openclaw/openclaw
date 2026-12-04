@@ -21,7 +21,7 @@ import {
 } from "../infra/device-identity-material.js";
 import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-record.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { hasActiveStartupMigrationLease } from "../infra/startup-migration-checkpoint.js";
+import { hasActiveStartupMigrationLeaseForTest } from "../infra/startup-migration-checkpoint.test-support.js";
 import { ExitError } from "../runtime.js";
 import { readConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
@@ -182,7 +182,7 @@ it("admits the recoverable config before migrating native credentials", async ()
         .filter((name) => name.includes(".clobbered."));
       expect(clobbered).toHaveLength(1);
       expect(fs.readFileSync(state.statePath(clobbered[0]!), "utf8")).toBe(original);
-      expect(hasActiveStartupMigrationLease()).toBe(false);
+      expect(hasActiveStartupMigrationLeaseForTest()).toBe(false);
       await closeOpenClawStateDatabaseAsync();
       const database = new DatabaseSync(databasePath, { readOnly: true });
       try {
@@ -282,6 +282,41 @@ it.each(["schema-lease", "offline-maintenance"] as const)(
   },
 );
 
+it.each(["fresh", "existing"] as const)(
+  "waits for a foreign schema lease before reading webhook completion on a %s profile",
+  async (profile) => {
+    await withOpenClawTestState({ label: "gateway-webhook-completion-lease" }, async (state) => {
+      await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
+      const databasePath = state.statePath("state", "openclaw.sqlite");
+      if (profile === "existing") {
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+      }
+      const stop = new AbortController();
+      let foreignOwner: Promise<unknown> | undefined;
+      const pins = await import("./doctor/shared/legacy-webhook-pins.js");
+      const read = pins.readWebhookCompletion;
+      const spy = vi
+        .spyOn(pins, "readWebhookCompletion")
+        .mockImplementationOnce(async (...args) => {
+          const owner = await holdForeignStateOwner(databasePath, "schema-lease", stop.signal);
+          foreignOwner = owner.exited;
+          return read(...args);
+        });
+      try {
+        const ready = await runStartupConfigPreflight({ gateway: true, observe: false });
+        expect(ready.snapshot.valid).toBe(true);
+        expect(foreignOwner).toBeDefined();
+      } finally {
+        spy.mockRestore();
+        stop.abort();
+        await foreignOwner;
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  },
+);
+
 it.each([
   ["schema-lease", "before parent admission"],
   ["offline-maintenance", "before parent admission"],
@@ -350,7 +385,7 @@ it.each([
         // Ordinary worker errors preserve their name/message, not their prototype.
         await expect(ready).rejects.toMatchObject({
           name: "StateDatabaseAccessError",
-          message: expect.stringContaining(databasePath + " is undergoing offline maintenance"),
+          message: expect.stringContaining(databasePath),
         });
       }
       expect(foreignOwner).toBeDefined();

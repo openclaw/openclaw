@@ -448,7 +448,12 @@ export function createConfigWriteCoordinator({
       }
     } else if (pluginsChanged && state.connected && state.configSnapshot) {
       // Plugin activation changes config validation and schema even without a config write.
-      void refreshDraft(state, refreshConnectionState, publish, appliedRefresh.reconcile);
+      void refreshDraft(
+        state,
+        () => refreshConnectionState({ background: true }),
+        publish,
+        appliedRefresh.reconcile,
+      );
     }
     publish();
   });

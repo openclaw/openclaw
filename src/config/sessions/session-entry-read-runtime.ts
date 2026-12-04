@@ -284,10 +284,12 @@ export function createSessionEntryListReader(
 
 /** Read descriptive summaries through the original store selection and reader lifetime. */
 export async function readSessionEntrySummariesInWorker(input: SessionEntrySummaryWorkerRead) {
+  // Capture the borrowed keys before selecting a store or awaiting worker admission.
+  const keySelection = input.keySelection && structuredClone(input.keySelection);
   const memory = captureMemoryExactSessionReader(input);
   if (memory) {
     return memory
-      .entries("list")
+      .entries("list", keySelection)
       .filter(({ sessionKey, entry }) =>
         matchesPluginHostCleanupSession(sessionKey, entry, input.cleanupSession),
       );
@@ -304,6 +306,7 @@ export async function readSessionEntrySummariesInWorker(input: SessionEntrySumma
           env: database.env,
           projection: "list",
           cleanupSession: input.cleanupSession,
+          keySelection,
           hydrateSkillPromptRefs: false,
           readConsistency: input.readConsistency,
         },

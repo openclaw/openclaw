@@ -14,7 +14,7 @@ Every model has a context window: the maximum number of tokens it can process. W
 2. The summary is saved in the session transcript.
 3. Recent messages are kept intact.
 
-In the Control UI, compaction appears as ordinary activity: **Compacting** while running and **Compacted context** when complete. It joins nearby tool activity; the collapsed summary describes the work without showing operation counts. Manual compaction while the agent is idle uses the same standalone activity row. Expand the row to see tokens saved and the percentage reduction when both before and after counts are available.
+In the Control UI, compaction appears as ordinary activity: **Compacting** while running and **Compacted context** when complete. It joins nearby tool activity; the collapsed tool summary describes the work without showing operation counts. If the turn has a **Worked** disclosure, expand it to find the compaction rows. Manual compaction while the agent is idle uses the same standalone activity row. Expand a compaction row to see tokens saved and the percentage reduction when both before and after counts are available.
 
 OpenClaw keeps assistant tool calls paired with their matching `toolResult` entries when it picks a compaction split point. If the point lands inside a tool block, OpenClaw moves the boundary so the pair stays together and the current unsummarized tail is preserved.
 
@@ -63,6 +63,10 @@ and exact identifiers. Failed checks get only the configured number of correctiv
 attempts. If those attempts are exhausted, or required facts cannot fit, OpenClaw
 stores the best available generated summary so the session can continue. A failed
 corrective generation can also reuse an earlier summary.
+
+When a checkpoint only needs to copy recent turns, the safeguard skips the model
+call if those turns fit. If the checkpoint budget would cut that copy, it asks
+the model to summarize the source messages instead.
 
 This fallback is deliberately lossy. It keeps generated facts in a structured body
 and tries to retain the latest request context, exact identifiers, split-turn
@@ -121,6 +125,14 @@ still fit the model window: a single large pending message or tool result can
 consume the remaining headroom before a safe boundary, in which case OpenClaw
 keeps the existing client-side fallback rather than dropping pending content.
 Manual `/compact` and overflow recovery keep their existing behavior.
+
+After a tool batch has fully settled, the request boundary can defer soft
+compaction for one ordinary model call so the agent can answer from the intact
+history. This requires the larger of the outgoing and maintenance input estimates
+plus the full output allowance to fit within the effective context window. There
+is at most one such deferral per turn, including retries. If the model requests
+more tools, compaction is reevaluated at the next boundary. Unfinished tool work,
+hard overflow, and insufficient output headroom do not qualify.
 
 If the provider rejects a request after tool calls have completed, the built-in runtime can compact and continue from their recorded results. It keeps the current model and account, preserves the original request, and does not replay completed actions. This recovery requires settled tool results; pending tools, approvals, cancellation, and a tool that intentionally ended the turn retain their normal handling. If a Gateway restart later interrupts that continuing run, recovery preserves the accepted input even when compaction has summarized it.
 
@@ -189,7 +201,9 @@ than a bounded sample. In safeguard mode this summary is the first attempt; the
 quality audit still applies and its corrective attempts use the bounded
 summarizer. The summary is saved with the usual cut point and retained recent
 messages, then the turn continues from the compacted history. A split turn is
-summarized in the same single request.
+summarized in the same single request. On a later turn that restores a text
+checkpoint, the boundary estimates the current request without counting the
+previous turn’s system prompt a second time.
 
 If the reply calls a tool, stops at the output limit, or has no text, nothing is
 saved and the client compactor runs once instead. Sessions whose compaction
@@ -237,10 +251,11 @@ schemas, pending input, and output reserve when choosing the retained tail.
 It may retain fewer recent messages so the summary and conversation fit together.
 Choosing a larger summarization model does not increase the foreground model's
 context window. The reserve is a preferred target, not a provider token limit.
-When the fixed prompt or pending input consumes that target, OpenClaw can still reclaim older
-history while preserving the unprocessed request. Such a replacement must
-strictly reduce history; unchanged or larger results are rejected. Otherwise,
-automatic compaction requires the complete replacement to fit the estimated target.
+If the preferred headroom cannot fit a complete recent message or tool exchange
+beside the summary, recovery can spend the output reserve. It must shrink the history and fit the
+summary, retained messages, and pending input beside the fixed prompt in the
+estimated input window. Recovery preserves the pending user message and keeps
+each tool call with its result.
 Early required preflight runs before those request facts are available and still
 uses history-based sizing; it does not guarantee this preferred headroom.
 

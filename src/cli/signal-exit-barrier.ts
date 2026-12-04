@@ -250,6 +250,7 @@ const gatewayStartupSignals = resolveGlobalSingleton<{
 export async function withGatewayStartupSignalOwner<T>(run: () => T | Promise<T>): Promise<T> {
   const finished = createDeferredCore();
   const releaseSignals = installCliSignalExitHandlers();
+  process.prependListener("SIGHUP", cliSignalListeners.SIGHUP);
   const releaseGate = registerSignalExitGate(finished.promise, (signal) => {
     gatewayStartupSignals.stop ??= signal;
   });
@@ -260,6 +261,7 @@ export async function withGatewayStartupSignalOwner<T>(run: () => T | Promise<T>
     gatewayStartupSignals.handOff = undefined;
     gatewayStartupSignals.stop = undefined;
     releaseGate();
+    process.off("SIGHUP", cliSignalListeners.SIGHUP);
     releaseSignals();
     finished.resolve();
   };

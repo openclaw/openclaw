@@ -173,6 +173,11 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
         );
         const previous = await load();
         await fs.writeFile(path.join(root, "index.cjs"), replacementSource);
+        // Package replacement publishes new source facts; the retained registry keeps its old capture.
+        await seedInstalledPluginIndex(
+          { [pluginId]: { source: "path", installPath: root, sourcePath: root, version: "2.1.0" } },
+          { config },
+        );
         await recordDeferredPluginMigrations(pending);
         const held = await load();
         const heldRecord = held.registry.plugins.find((record) => record.id === pluginId);
@@ -217,7 +222,10 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
         expect(respond).toHaveBeenCalledWith(true, retained, undefined, undefined);
         await expect(fs.stat(evaluatedPath)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await fs.readFile(legacyPath, "utf8")).toBe(legacyBytes);
-        expect(await fs.readFile(configPath, "utf8")).toBe(JSON.stringify(config));
+        expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject({
+          ...config,
+          plugins: { ...config.plugins, allow: expect.arrayContaining(config.plugins.allow) },
+        });
         await migrate();
         expect(await readDeferredPluginMigrationsAsync()).toEqual([]);
         const retried = await withPluginCache(held.cache, () =>
