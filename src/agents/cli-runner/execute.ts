@@ -187,10 +187,11 @@ export async function executePreparedCliRun(
     prompt = request.prompt;
     promptContext = readCliPromptContext(request);
   }
+  const imageTurn = context.forkReplay
+    ? resumeContext
+    : !cliSessionIdToUse && context.freshForkImageTurn;
   const sentForkHandoff =
-    context.forkReplay &&
-    resumeContext &&
-    composeCliPromptContext(prompt, promptContext).includes(resumeContext);
+    imageTurn && composeCliPromptContext(prompt, promptContext).includes(imageTurn);
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||

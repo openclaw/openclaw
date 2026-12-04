@@ -296,17 +296,17 @@ async function loadCliSessionEntries({
   sessionManager,
   sessionTarget,
   abortSignal,
-}: CliSessionHistoryParams): Promise<SessionEntry[]> {
+}: CliSessionHistoryParams): Promise<{ entries: SessionEntry[]; inheritedThrough?: string[] }> {
   abortSignal?.throwIfAborted();
   if (sessionManager) {
-    return loadCliMemoryEntries(sessionManager);
+    return { entries: loadCliMemoryEntries(sessionManager) };
   }
   if (!sessionTarget) {
-    return [];
+    return { entries: [] };
   }
   const memory = captureSessionActorTranscriptRead(sessionTarget, abortSignal);
   if (memory?.missing) {
-    return [];
+    return { entries: [] };
   }
   const admission = resolveSessionTranscriptReadFence(sessionTarget);
   if (!memory) {
@@ -317,19 +317,21 @@ async function loadCliSessionEntries({
   await waitForSessionTranscriptProjection(sessionTarget, abortSignal);
   // Normalize bounded cuts with opaque ancestry before rebuilding CLI context.
   try {
-    return (
-      await withSessionTranscriptHydrationCaller("cli-context", () =>
-        SessionManager.openBoundedAsync(sessionTarget, {
-          signal: abortSignal,
-          maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
-          maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
-          onTruncated: () =>
-            cliBackendLog.warn(
-              `cli session history truncated to bounded active context: ${sessionTarget.sessionId}`,
-            ),
-        }),
-      )
-    ).getBranch();
+    const manager = await withSessionTranscriptHydrationCaller("cli-context", () =>
+      SessionManager.openBoundedAsync(sessionTarget, {
+        signal: abortSignal,
+        maxBytes: MAX_CLI_SESSION_HISTORY_BYTES,
+        maxEvents: MAX_CLI_SESSION_HISTORY_EVENTS,
+        onTruncated: () =>
+          cliBackendLog.warn(
+            `cli session history truncated to bounded active context: ${sessionTarget.sessionId}`,
+          ),
+      }),
+    );
+    return {
+      entries: manager.getBranch(),
+      inheritedThrough: manager.getHeader()?.inheritedThrough,
+    };
   } catch (error) {
     if (
       error instanceof SessionTranscriptStorageUnavailableError &&
@@ -337,7 +339,7 @@ async function loadCliSessionEntries({
       !admission
     ) {
       // History precedes the approved user-turn writer, which owns first-store creation.
-      return [];
+      return { entries: [] };
     }
     throw error;
   }
@@ -412,7 +414,7 @@ export async function loadCliSessionHistoryMessages({
 export async function loadCliSessionContextEngineMessages(
   params: CliSessionHistoryParams,
 ): Promise<ReturnType<typeof buildSessionContext>["messages"]> {
-  const entries = await loadCliSessionEntries(params);
+  const { entries } = await loadCliSessionEntries(params);
   const messages = buildSessionContext(entries).messages;
   const boundary = entries.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
@@ -480,6 +482,80 @@ function renderCliDurableContext(messages: ReturnType<typeof buildSessionContext
   return selected.length > 0 ? render(selected, false) : undefined;
 }
 
+// Stop at any earlier child turn, even if this attempt also has to start a fresh CLI.
+function findOpeningCliForkRequester(
+  entries: SessionEntry[],
+  inheritedThrough: string[],
+  requesterId: string,
+  currentId?: string,
+) {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    if (inheritedThrough.includes(entry.id)) {
+      return entries.find((copied, index) => index <= i && copied.id === requesterId);
+    }
+    if (
+      entry.type === "reset" ||
+      entry.type === "compaction" ||
+      (entry.type === "message" &&
+        entry.id !== currentId &&
+        (entry.message.role === "user" || entry.message.role === "assistant"))
+    ) {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function readCliRequesterImages(message: SessionMessageEntry["message"]) {
+  if (
+    message.role !== "user" ||
+    isExcludedFromModelReplay(message) ||
+    normalizeInputProvenance("provenance" in message ? message.provenance : undefined)?.kind ===
+      "internal_system"
+  ) {
+    return undefined;
+  }
+  // Never reopen a mutable workspace path or discover attachments in history text.
+  const media = readPersistedMediaFacts(message);
+  const layout = media && readPersistedMediaImageLayout(message);
+  return layout?.slots.flatMap(({ factIndex }) => {
+    const fact =
+      factIndex !== undefined && !layout.suppressedFactIndexes?.includes(factIndex)
+        ? media?.[factIndex]
+        : undefined;
+    return fact &&
+      isImageMediaFact(fact) &&
+      !fact.hydrationSuppressed &&
+      fact.url?.startsWith("media://inbound/")
+      ? [{ kind: "image" as const, url: fact.url }]
+      : [];
+  });
+}
+
+async function loadCliRequesterImages(
+  input: { workspaceDir: string; maxDimensionPx?: number } | undefined,
+  media: ReturnType<typeof readCliRequesterImages>,
+) {
+  if (!input || !media?.length) {
+    return undefined;
+  }
+  const loaded = await detectAndLoadPromptImages({
+    ...input,
+    prompt: "",
+    model: { input: ["image"] },
+    maxBytes: MAX_IMAGE_BYTES,
+    media: media.slice(0, MAX_CLI_FORK_IMAGES),
+  });
+  return {
+    images: loaded.images,
+    notice:
+      loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES
+        ? "[Some requester images could not be included.]"
+        : undefined,
+  };
+}
+
 function renderCliPreservedTurns(
   entries: SessionEntry[],
   replies: CliReply[],
@@ -518,23 +594,8 @@ function renderCliPreservedTurns(
     if (message.role === "user" && provenance?.kind === "internal_system") {
       return undefined;
     }
-    // A pasted image has a saved original even when the requester supplied no caption.
-    // Never reopen a mutable workspace path or discover attachments in history text.
-    const media =
-      params.forkImageInput && requesterInput(entry) ? readPersistedMediaFacts(message) : undefined;
-    const layout = media && readPersistedMediaImageLayout(message);
-    const images = layout?.slots.flatMap(({ factIndex }) => {
-      const fact =
-        factIndex !== undefined && !layout.suppressedFactIndexes?.includes(factIndex)
-          ? media?.[factIndex]
-          : undefined;
-      return fact &&
-        isImageMediaFact(fact) &&
-        !fact.hydrationSuppressed &&
-        fact.url?.startsWith("media://inbound/")
-        ? [{ kind: "image" as const, url: fact.url }]
-        : [];
-    });
+    const images =
+      params.forkImageInput && requesterInput(entry) ? readCliRequesterImages(message) : undefined;
     const content = annotateInterSessionPromptText(
       coerceHistoryText(message.content) || (images?.length ? "[Image attachment]" : ""),
       provenance,
@@ -644,6 +705,7 @@ export async function loadCliSessionPromptContext(
         durableContext: undefined,
         sessionGapContext: undefined,
         resumeContext: undefined,
+        freshForkImageTurn: undefined,
         forkImages: undefined,
         forkReplay: undefined,
         transcriptCursor: undefined,
@@ -651,7 +713,7 @@ export async function loadCliSessionPromptContext(
     }
   }
   assertActive?.();
-  const entries = await loadCliSessionEntries(params);
+  const { entries, inheritedThrough } = await loadCliSessionEntries(params);
   assertActive?.();
   const replies = classifyCliReplies(entries, params.provider);
   const transcriptCursor =
@@ -674,23 +736,12 @@ export async function loadCliSessionPromptContext(
     params.rawTranscriptReseedReason !== "auth-epoch"
       ? renderCliPreservedTurns(entries, replies, params)
       : undefined;
-  const media = handoff?.images ?? [];
   const loaded =
-    params.forkImageInput && handoff?.forkReplay && media.length
-      ? await detectAndLoadPromptImages({
-          ...params.forkImageInput,
-          prompt: "",
-          model: { input: ["image"] },
-          maxBytes: MAX_IMAGE_BYTES,
-          media: media.slice(0, MAX_CLI_FORK_IMAGES),
-        })
-      : undefined;
+    handoff?.forkReplay && (await loadCliRequesterImages(params.forkImageInput, handoff.images));
   const resume = {
-    resumeContext:
-      loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
-        ? handoff?.context + "\n[Some requester images could not be included.]"
-        : handoff?.context,
+    resumeContext: loaded?.notice ? handoff?.context + "\n" + loaded.notice : handoff?.context,
     forkImages: loaded?.images,
+    freshForkImageTurn: undefined,
     forkReplay: handoff?.forkReplay,
     transcriptCursor,
   };
@@ -782,25 +833,63 @@ export async function loadCliSessionPromptContext(
       ...resume,
     };
   }
-  const history = projectPersistedSenderContext(historyMessages).filter(
+  const projected = projectPersistedSenderContext(historyMessages);
+  const history = projected.filter(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
   const selected = hasSummary
     ? [summary, ...history.slice(-(MAX_CLI_SESSION_HISTORY_MESSAGES - 1))]
     : history.slice(-MAX_CLI_SESSION_HISTORY_MESSAGES);
+  const opener =
+    assertActive &&
+    !params.nativeSessionId &&
+    params.provider === "claude-cli" &&
+    params.forkImageInput &&
+    params.forkRequesterUserEntryId &&
+    params.userTurnTranscriptRecorder &&
+    inheritedThrough
+      ? findOpeningCliForkRequester(
+          entries,
+          inheritedThrough,
+          params.forkRequesterUserEntryId,
+          params.userTurnTranscriptRecorder.getAdmissionReceipt()?.entryId,
+        )
+      : undefined;
+  const requester =
+    opener?.type === "message" ? projected[historyMessages.indexOf(opener.message)] : undefined;
+  const fresh =
+    requester?.role === "user" && selected.includes(requester)
+      ? await loadCliRequesterImages(params.forkImageInput, readCliRequesterImages(requester))
+      : undefined;
+  let freshForkImageTurn: string | undefined;
   // Bound the tail before projecting renderer fields; full replay records are unnecessary.
   const reseedMessages = selected.map((message): CliSessionReseedMessage => {
     const timestamp = timestampMsToIsoString(message.timestamp);
-    return message.role === "compactionSummary"
-      ? { role: message.role, summary: message.summary.trim(), timestamp }
-      : {
-          role: message.role,
-          content: message.content,
-          timestamp,
-          toolName: message.role === "toolResult" ? message.toolName : undefined,
-          isError: message.role === "toolResult" ? message.isError : undefined,
-        };
+    if (message.role === "compactionSummary") {
+      return { role: message.role, summary: message.summary.trim(), timestamp };
+    }
+    const row = {
+      role: message.role,
+      content: message.content,
+      timestamp,
+      toolName: message.role === "toolResult" ? message.toolName : undefined,
+      isError: message.role === "toolResult" ? message.isError : undefined,
+    };
+    if (message === requester && fresh) {
+      row.content = [coerceHistoryText(row.content) || "[Image attachment]", fresh.notice]
+        .filter(Boolean)
+        .join("\n");
+      freshForkImageTurn = renderHistoryMessage(row);
+    }
+    return row;
   });
-  return { reseedMessages, durableContext, sessionGapContext, ...resume };
+  return {
+    reseedMessages,
+    durableContext,
+    sessionGapContext,
+    ...resume,
+    freshForkImageTurn,
+    forkImages: fresh?.images ?? resume.forkImages,
+  };
 }

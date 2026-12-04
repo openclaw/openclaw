@@ -1401,7 +1401,9 @@ async function prepareCliRunContextWithinReadFence(
             forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
             liveForkRequester: cliHistoryAdmission?.liveForkRequester,
             forkImageInput:
-              params.forkCliSessionOnResume && executionTarget.kind === "plugin"
+              (params.forkCliSessionOnResume ||
+                (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
+              executionTarget.kind === "plugin"
                 ? { workspaceDir, ...resolveImageSanitizationLimits(runConfig) }
                 : undefined,
             tools: promptTools,
@@ -1577,7 +1579,12 @@ async function prepareCliRunContextWithinReadFence(
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
       forkReplay: sessionPromptContext?.forkReplay,
-      forkImages: sessionPromptContext?.forkImages,
+      freshForkImageTurn: sessionPromptContext?.freshForkImageTurn,
+      forkImages:
+        sessionPromptContext?.freshForkImageTurn &&
+        !openClawHistoryPrompt?.includes(sessionPromptContext.freshForkImageTurn)
+          ? undefined
+          : sessionPromptContext?.forkImages,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,
