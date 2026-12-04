@@ -68,6 +68,7 @@ export const WORKER_PROTOCOL_METHODS = [
 ] as const;
 export const WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE = "worker-transcript-commit-v1";
 export const WORKER_LIVE_EVENT_PROTOCOL_FEATURE = "worker-live-event-v1";
+export const WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE = "worker-tool-attempts-v1";
 export const WORKER_LAUNCH_V2_PROTOCOL_FEATURE = "worker-launch-v2";
 export const WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE = "worker-execution-context-v2";
 export const WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE = "worker-execution-authority-v1";
@@ -76,6 +77,7 @@ export const WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE = "worker-native-proce
 // V1 workers couple an inherited native owner to Linux subreaper ownership.
 export const WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE = "worker-native-process-owner-v2";
 export const NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE = "node-worker-idle-retention-v1";
+export const WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE = "worker-requester-process-stop-v1";
 export const NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE = "node-worker-process-changes-v1";
 // v1 launch parsers reject the optional per-tool question grant.
 export const WORKER_LOCAL_MCP_PROTOCOL_FEATURE = "worker-local-mcp-v2";
@@ -90,6 +92,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_GITHUB_REFRESH_PROTOCOL_FEATURE,
   WORKER_TRANSCRIPT_COMMIT_PROTOCOL_FEATURE,
   WORKER_LIVE_EVENT_PROTOCOL_FEATURE,
+  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
   // Execution context is a build-bound V2 dialect. Do not advertise legacy
   // launch V2: an older gateway would adopt this worker and send the old shape.
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
@@ -99,6 +102,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE,
   NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
   NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
+  WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
@@ -192,6 +196,7 @@ const WorkerHelloOkSchema = closedObject({
   credentialExpiresAtMs: Type.Integer({ minimum: 0 }),
   toolSurface: Type.Optional(WorkerToolSurfaceSchema),
   reportModelCalls: Type.Optional(Type.Literal(true)),
+  observeToolAttempts: Type.Optional(Type.Literal(true)),
   policy: closedObject({
     heartbeatIntervalMs: Type.Integer({ minimum: 1 }),
     maxPayload: Type.Integer({ minimum: 1 }),
@@ -375,6 +380,21 @@ const WorkerLiveToolCommonProperties = {
   hideFromChannelProgress: Type.Optional(Type.Literal(true)),
 };
 
+const WorkerToolAttemptFields = {
+  name: WorkerIdentifierSchema,
+  toolCallId: WorkerIdentifierSchema,
+  attemptId: WorkerIdentifierSchema,
+};
+const WorkerToolAttemptSchema = Type.Union([
+  closedObject({ ...WorkerToolAttemptFields, phase: Type.Literal("attempt_started") }),
+  closedObject({
+    ...WorkerToolAttemptFields,
+    phase: Type.Literal("attempt_completed"),
+    outcome: Type.Enum(["succeeded", "failed", "cancelled", "blocked", "unknown"]),
+  }),
+]);
+export type WorkerToolAttempt = Static<typeof WorkerToolAttemptSchema>;
+
 const WorkerLiveToolPayloadSchema = Type.Union([
   closedObject({
     ...WorkerLiveToolCommonProperties,
@@ -526,6 +546,7 @@ export const WorkerLiveEventSchema = Type.Union([
   closedObject({ kind: Type.Literal("assistant"), payload: WorkerLiveAssistantPayloadSchema }),
   closedObject({ kind: Type.Literal("thinking"), payload: WorkerLiveThinkingPayloadSchema }),
   closedObject({ kind: Type.Literal("tool"), payload: WorkerLiveToolPayloadSchema }),
+  closedObject({ kind: Type.Literal("exec_audit"), payload: WorkerToolAttemptSchema }),
   closedObject({ kind: Type.Literal("approval"), payload: WorkerLiveApprovalPayloadSchema }),
   closedObject({ kind: Type.Literal("lifecycle"), payload: WorkerLiveLifecyclePayloadSchema }),
 ]);

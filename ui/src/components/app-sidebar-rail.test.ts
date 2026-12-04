@@ -734,25 +734,24 @@ describe("personal navigation rail", () => {
     const key = "agent:main:mine";
     const pin = `session:${key}`;
     const shortcut = `session-rail:${key}`;
-    const { sidebar, sessions, publish, dom } = await fixture({
-      sidebarEntries: [pin, shortcut],
-    });
+    const { sidebar, sessions, publish, dom } = await fixture({ sidebarEntries: [pin, shortcut] });
     publish({ category: "Research" }, "agent:main:other");
     await sidebar.updateComplete;
     const target = dom.query('[data-session-section="category:Research"]')!;
+    const assignCategory = vi.spyOn(sidebar.sessionOrganizer, "assignSessionCategory");
     const drop = () => {
       const source = dom.query(`[data-session-section="pinned"] [data-session-key="${key}"]`)!;
       const transfer = createDataTransferStub();
       drag(source, "dragstart", transfer);
       drag(target, "dragover", transfer);
       drag(target, "drop", transfer);
+      // DOM dispatch discards the category assignment promise.
+      return assignCategory.mock.results.findLast((result) => result.type === "return")!.value;
     };
     const patch = vi.spyOn(sessions.sessions, "patch");
     patch.mockRejectedValueOnce(new Error("Move rejected"));
-    drop();
-    await vi.waitFor(() =>
-      expect(sidebar.sessionData.sessionMutationError).toContain("Move rejected"),
-    );
+    await drop();
+    expect(sidebar.sessionData.sessionMutationError).toContain("Move rejected");
     expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
     const receipt = {
       ok: true as const,
@@ -760,19 +759,23 @@ describe("personal navigation rail", () => {
       path: "",
       entry: { sessionId: `session:${key}`, category: "Research" },
     };
+    const requested = createDeferred();
     const confirmation = createDeferred();
     patch.mockImplementationOnce(async (_key, _patch, options) => {
+      requested.resolve();
       await confirmation.promise;
       publish({ category: "Research" }, key);
       options?.onConfirmed?.(receipt);
       return receipt;
     });
-    drop();
-    await vi.waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+    const move = drop();
+    await requested.promise;
+    expect(patch).toHaveBeenCalledTimes(2);
     expect(patch.mock.lastCall?.[1]).toEqual({ category: "Research" });
     expect(sidebar.sidebarEntries).toEqual([pin, shortcut]);
     confirmation.resolve();
-    await vi.waitFor(() => expect(sidebar.sidebarEntries).toEqual([shortcut]));
+    await move;
+    expect(sidebar.sidebarEntries).toEqual([shortcut]);
     await sidebar.updateComplete;
     expect(target.querySelector(`[data-session-key="${key}"]`)).not.toBeNull();
   });

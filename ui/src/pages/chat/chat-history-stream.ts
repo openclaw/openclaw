@@ -231,7 +231,6 @@ export function applyHistoryRun(
     // Their identity fences ABA races where a run starts and finishes while
     // history is pending; the same live run retains its ordered text baseline.
     adoptStartedChatRun(state, inFlightRunId, Date.now());
-    state.chatRunSessionAbortable = run.sessionAbortable === true;
   }
   if (state.chatRunId !== inFlightRunId) {
     return;

@@ -145,7 +145,7 @@ type ResponsesFailedEventSummary = {
   responseId?: string;
   // Structured provider error code (e.g. "server_error") preserved from
   // response.failed so downstream failover classification can route on it
-  // instead of guessing from the prose message (#117609).
+  // instead of guessing from the prose message.
   code?: string;
   observation?: ResponsesFailedNoDetailsObservation;
 };

@@ -82,6 +82,7 @@ type RunWorkerEmbeddedTurnParams = Omit<
   nodeExecution?: NodeExecutionContext;
   sessionId: string;
   sessionKey: string;
+  observeToolAttempts?: boolean;
   inference: { stream: ReturnType<typeof createWorkerInferenceStreamAdapter> };
   nativeInference?: NativeRuntimeResolved;
   observeModel?: WorkerModelObserver;
@@ -344,6 +345,9 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
                 sessionKey: params.sessionKey,
                 sessionId: params.sessionId,
                 runId: params.runId,
+                ...(params.observeToolAttempts
+                  ? { reportToolAttempt: liveRuntime.reportToolAttempt }
+                  : {}),
               }),
               toolSignal,
             ),

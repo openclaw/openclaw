@@ -91,7 +91,7 @@ struct ChatMediaVideoPlayerTests {
         #expect(coordinator.isCurrentIntent(audioIntent))
     }
 
-    @Test func pausedVideoWaitsForPermissionChanges() async throws {
+    @Test func `paused video waits for permission changes`() async throws {
         let permission = VideoPlaybackPermission()
         let url = try self.silentClip(duration: 5)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -106,9 +106,17 @@ struct ChatMediaVideoPlayerTests {
         try await self.waitUntil { video.player.timeControlStatus == .playing }
         video.player.pause()
         try await self.waitUntil { !video.isPlaying && coordinator.isActive(video) }
-        let checksAfterPause = permissionChecks
-        try await Task.sleep(for: .milliseconds(650))
-        #expect(permissionChecks == checksAfterPause)
+        // Let queued AVPlayer pause callbacks drain, then require a quiet interval.
+        // A recurring permission poll cannot settle for the full 650 milliseconds.
+        var checksAfterPause = permissionChecks
+        var quietSince = ContinuousClock.now
+        try await self.waitUntil {
+            if permissionChecks != checksAfterPause {
+                checksAfterPause = permissionChecks
+                quietSince = .now
+            }
+            return quietSince.duration(to: .now) >= .milliseconds(650)
+        }
 
         permission.allowed = false
         try await self.waitUntil { video.isPlaybackBlocked && !coordinator.isActive(video) }

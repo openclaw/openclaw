@@ -919,7 +919,9 @@ describe("startGatewayConfigReloader", () => {
         io,
       });
       if (storage === "root") {
-        expect(write.nextConfig.meta?.lastTouchedVersion).toBeTypeOf("string");
+        // Saving without a primary model leaves an existing unstamped config unstamped.
+        expect(write.nextConfig.meta?.lastTouchedVersion).toBeUndefined();
+        expect(config.agents?.defaults?.modelPolicy?.allow).toBeUndefined();
         expect(write.nextConfig.agents?.defaults?.modelPolicy?.allow).toEqual([
           "openai/gpt-5.6-luna",
         ]);
@@ -3007,4 +3009,3 @@ describe("startGatewayConfigReloader", () => {
 });
 
 registerSkillsRefreshTests(refreshSkillsDiscoveryMock);
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { WORKER_LIVE_EVENT_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOL_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   WORKER_INFERENCE_PROTOCOL_FEATURE,
@@ -12,10 +13,12 @@ import {
   WORKER_TURN_ADMISSION_METHOD,
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { validateWorkerAdmissionResponseFrame } from "../../../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createNoisyPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";
 import { prepareCoreToolPolicy } from "../../../agents/prepared-tool-surface.js";
 import type { SessionPlacementTurnParams } from "../../../agents/session-placement-admission.js";
+import { collectToolAuditEvents } from "../../../agents/tool-attempt-events.test-support.js";
 import { createToolSurfacePresentationForTest } from "../../../agents/tool-surface-plan.test-support.js";
 import {
   beginGatewayRestartSignalAdmission,
@@ -117,6 +120,37 @@ describe("dedicated worker websocket protocol", () => {
     );
     expect(nullParseSpy).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { attached: true, supportsAttempts: true, subscribed: true, observe: true },
+    { attached: true, supportsAttempts: true, subscribed: false, observe: false },
+    { attached: true, supportsAttempts: false, subscribed: true, observe: false },
+    { attached: false, supportsAttempts: true, subscribed: true, observe: false },
+  ])(
+    "negotiates tool attempts in worker hello %j",
+    async ({ attached, supportsAttempts, subscribed, observe }) => {
+      using audit = subscribed ? collectToolAuditEvents() : undefined;
+      const identity = attached ? ATTACHED_IDENTITY : IDENTITY;
+      const harness = attachHarness({
+        identity: {
+          ...identity,
+          protocolFeatures: supportsAttempts
+            ? [...identity.protocolFeatures, WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE]
+            : identity.protocolFeatures,
+        },
+      });
+      await admit(harness);
+      const response = harness.responses[0];
+      expect(validateWorkerAdmissionResponseFrame(response)).toBe(true);
+      expect(response).toMatchObject({ ok: true, payload: { type: "worker-hello-ok" } });
+      if (observe) {
+        expect(response).toHaveProperty("payload.observeToolAttempts", true);
+      } else {
+        expect(response).not.toHaveProperty("payload.observeToolAttempts");
+      }
+      expect(audit?.events ?? []).toHaveLength(0);
+    },
+  );
 
   it.each([
     WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,

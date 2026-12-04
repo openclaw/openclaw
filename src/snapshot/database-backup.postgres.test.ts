@@ -246,10 +246,11 @@ describe.skipIf(!connection)("protected PostgreSQL upgrade carrier", () => {
         },
       };
       const originalBytes = await fs.readFile(sourcePath);
-      expect(await inspectPostgresUpgrade(sourcePath, config)).toMatchObject({
-        family: "state",
-        namespace,
-        storeId,
+      const sourceAnchor = { engine: "postgres", storeId, namespace } as const;
+      await expect(
+        inspectPostgresUpgrade({ ...sourceAnchor, storeId: randomUUID() }, config),
+      ).rejects.toThrow("PostgreSQL anchor does not match its store metadata");
+      expect(await inspectPostgresUpgrade(sourceAnchor, config)).toMatchObject({
         version: sourceVersion,
         appVersion: "2026.11.6",
         retainedAgentIds: ["retained"],

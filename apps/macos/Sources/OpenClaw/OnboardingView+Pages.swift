@@ -599,11 +599,8 @@ extension OnboardingView {
             self.onboardingCard(spacing: 14, padding: 16) {
                 self.installStepRow(
                     title: bundled ? "Prepare OpenClaw" : "Install OpenClaw",
-                    detail: self.cliExecutableReady
-                        ? (self.cliInstallLocation ?? "Installed")
-                        : "A private copy inside your user folder.",
-                    state: self.installStepStates.install,
-                    monospacedDetail: self.cliExecutableReady && self.cliInstallLocation != nil)
+                    detail: "A private copy inside your user folder.",
+                    state: self.installStepStates.install)
                 self.installStepRow(
                     title: bundled ? "Start the Gateway" : "Start the background service",
                     detail: bundled
@@ -733,8 +730,7 @@ extension OnboardingView {
     private func installStepRow(
         title: String,
         detail: String,
-        state: InstallStepState,
-        monospacedDetail: Bool = false) -> some View
+        state: InstallStepState) -> some View
     {
         HStack(alignment: .top, spacing: 12) {
             Group {
@@ -761,11 +757,9 @@ extension OnboardingView {
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(state == .pending ? Color.secondary : Color.primary)
                 Text(detail)
-                    .font(monospacedDetail ? .caption.monospaced() : .caption)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
                     .lineLimit(2)
-                    .truncationMode(.middle)
             }
             Spacer(minLength: 0)
         }

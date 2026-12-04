@@ -42,7 +42,10 @@ export function timeBounds(input: TimeFilter) {
 }
 
 /** Read an authored date, never substituting ingestion time for unknown occurrence. */
-export function recordDate(record: LoadedRecord, field: TimeField): string | undefined {
+export function recordDate(
+  record: Pick<LoadedRecord, "metadata">,
+  field: TimeField,
+): string | undefined {
   const value =
     record.metadata[field] ??
     (field === "occurred_at" ? record.metadata.fields?.occurred_at : undefined);

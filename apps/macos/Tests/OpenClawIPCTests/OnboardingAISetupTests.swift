@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import ConcurrencyExtras
 import CryptoKit
 import Foundation
@@ -886,7 +885,6 @@ private func pressOnboardingEntryButton(_ title: String, in root: NSView) async 
 }
 
 private enum AISetupAccessibilityError: Error {
-    case requestFailed(code: Int32)
     case missingGetter(String)
 }
 
@@ -894,20 +892,10 @@ private enum AISetupAccessibilityError: Error {
 private func inspectAISetupAccessibility(_ root: NSView) async throws
     -> (labels: [String], actions: [String: Bool])
 {
-    // A real client request materializes SwiftUI's lazy AX tree. Keep MainActor free
-    // for AppKit's reply; window metadata is not used to select the retained root.
-    let (requestedOnMainThread, result) = await Task.detached {
-        let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-        var windows: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows)
-        return (pthread_main_np() != 0, result)
-    }.value
-    // Swift Testing runs suites concurrently in this process; a global executor override
-    // would move this request, and every other suite's work, onto main.
-    #expect(!requestedOnMainThread)
-    guard result == .success else {
-        throw AISetupAccessibilityError.requestFailed(code: result.rawValue)
-    }
+    // A process-wide executor override would send other suites' detached work to main.
+    let detachedTaskRanOnMain = await Task.detached { pthread_main_np() != 0 }.value
+    #expect(!detachedTaskRanOnMain)
+    try AppKitTestSupport.primeAccessibility(in: root)
     func required<T>(_ getter: T?, _ name: String) throws -> T {
         guard let getter else { throw AISetupAccessibilityError.missingGetter(name) }
         return getter
@@ -957,7 +945,6 @@ private func inspectAISetupSurface(
     _ content: some View,
     colorScheme: ColorScheme = .light
 ) async -> (labels: [String], actions: [String: Bool]) {
-    // Self-process AX enumerates all windows; keep this fixture isolated through teardown.
     await TestIsolation.withIsolatedState {
         _ = AppKitTestSupport.application
         var appeared = false
@@ -1053,6 +1040,51 @@ struct OnboardingAISetupTests {
         #expect(failure.summary == "Codex CLI is installed, but the login didn’t work. Sign in again, then retry.")
         #expect(failure.detail == "Codex login expired (request 42)")
         #expect(failure.copyText == "Codex login expired (request 42)")
+    }
+
+    @Test func `manual API key rejection tells the user to check the key`() {
+        let failure = OnboardingAISetupModel.failure(
+            label: "Anthropic API key",
+            status: "auth",
+            error: "Invalid API key",
+            kind: "api-key"
+        )
+
+        #expect(failure.summary ==
+            "The provider rejected this API key. Check that you pasted the full key, then try again.")
+        #expect(failure.detail == "Invalid API key")
+    }
+
+    @Test func `claude code sign-in failure shows the gateway's next step`() {
+        let notSignedIn = "Claude Code isn’t signed in. Run claude auth login, then try again."
+        let rejected = OnboardingAISetupError.activationRejected(
+            status: "auth", error: notSignedIn, recovery: "claude-code-sign-in")
+        let failure = OnboardingAISetupModel.activationFailure(rejected, label: "Claude Code", kind: "claude-cli")
+
+        #expect(failure.summary == notSignedIn)
+        #expect(failure.detail == nil)
+        #expect(failure.claudeCodeSignIn)
+        // Other providers and other Claude failures keep the generic summary.
+        #expect(!OnboardingAISetupModel.activationFailure(rejected, label: "Codex CLI", kind: "codex-cli")
+            .claudeCodeSignIn)
+        #expect(!OnboardingAISetupModel.failure(
+            label: "Claude Code", status: "timeout", error: "slow", kind: "claude-cli").claudeCodeSignIn)
+    }
+
+    @Test func `Claude Code API key rejection does not offer interactive sign-in`() {
+        let result = OnboardingAISetupModel.activationWizardResult(
+            done: true, status: "error", error: "Invalid API key", preparedModelRef: nil,
+            modelActivation: nil, activationRejection: [
+                "disposition": AnyCodable("rejected-before-promotion"),
+                "status": AnyCodable("auth"),
+            ])
+        guard case let .failure(error) = result else {
+            Issue.record("Expected the Gateway to reject the key")
+            return
+        }
+        let failure = OnboardingAISetupModel.activationFailure(error, label: "Claude Code", kind: "claude-cli")
+        #expect(!failure.claudeCodeSignIn)
+        #expect(failure.summary == "Invalid API key")
     }
 
     @Test func `candidate failure omits empty detail`() {
@@ -1489,6 +1521,8 @@ struct OnboardingAISetupTests {
             } else if let rejectionStatus {
                 let label = manual ? "OpenAI API key" : "Codex CLI"
                 let summary = switch rejectionStatus {
+                case "auth" where manual:
+                    "The provider rejected this API key. Check that you pasted the full key, then try again."
                 case "auth": "\(label) is installed, but the login didn’t work. Sign in again, then retry."
                 case "billing": "\(label) responded, but the account has a billing problem."
                 case "rate_limit": "\(label) is temporarily rate-limited. Try again in a moment."

@@ -44,8 +44,6 @@ export type WizardRunnerOptions = {
   onChange: (state: ModelSetupWizardState) => void;
   onBackgroundCompletion?: (completion: ModelSetupWizardCompletion) => Promise<void>;
   onSessionMissing?: () => void;
-  /** Settles a failed `wizard.next`, such as a sign-in the Gateway lost; rejects to keep the failure. */
-  readLostSession?: (error: unknown) => Promise<WizardNextResult>;
   onStart?: (
     method: ModelSetupWizardStartMethod,
     activation?: Parameters<FirstRunSetup["beginActivation"]>[0],
@@ -487,18 +485,11 @@ export class ModelSetupWizardRunner {
     let nextAnswer = answer;
     let acceptsFirstResult = acceptResult;
     while (true) {
-      const result = await client
-        .request<WizardNextResult>(
-          "wizard.next",
-          { sessionId, ...(nextAnswer ? { answer: nextAnswer } : {}) },
-          { timeoutMs: MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS, signal },
-        )
-        .catch(async (error: unknown) => {
-          if (!this.options.readLostSession) {
-            throw error;
-          }
-          return await this.options.readLostSession(error);
-        });
+      const result = await client.request<WizardNextResult>(
+        "wizard.next",
+        { sessionId, ...(nextAnswer ? { answer: nextAnswer } : {}) },
+        { timeoutMs: MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS, signal },
+      );
       if (acceptsFirstResult && !acceptsFirstResult() && !result.done) {
         return null;
       }
@@ -566,10 +557,13 @@ export class ModelSetupWizardRunner {
         ? this.options.cancelledMessage()
         : this.options.requestFailedMessage(),
     );
-    // A device-code sign-in falls back to this browser step when its provider has no device code.
+    // A device-code sign-in falls back to this browser step when its provider has no device code;
+    // a native runtime's own sign-in asks for its code the same way during runtime setup.
     if (
       next.phase === "step" &&
-      (session.authKind === "oauth" || session.authKind === "device-code") &&
+      (session.authKind === "oauth" ||
+        session.authKind === "device-code" ||
+        session.startMethod === "openclaw.setup.runtime.start") &&
       next.step.type === "text" &&
       next.step.externalUrl
     ) {

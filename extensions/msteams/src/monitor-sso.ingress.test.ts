@@ -226,6 +226,11 @@ it("authenticates SSO webhooks before real sender authorization, token I/O, and 
     for (const name of ["signin/tokenExchange", "signin/verifyState"] as const) {
       const body = createSigninEvent(name).body;
       body.from = { id: `29:${name}`, aadObjectId: allowedId };
+      policy.mockClear();
+      tokenRequests.length = 0;
+      expect(await post({ ...body, channelId: "directline" }, signedToken)).toBe(403);
+      expect(policy).not.toHaveBeenCalled();
+      expect(tokenRequests).toEqual([]);
       persisted = createDeferred<void>();
       policy.mockClear();
       tokenRequests.length = 0;

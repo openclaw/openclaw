@@ -31,6 +31,10 @@ before the session can continue. Queued messages stay held; review and retry eac
 message separately after continuation is accepted. A session stopped without
 reviewable findings cannot continue.
 
+Chat shows a system notice when it switches to a fallback model or returns to
+the selected model. The notice names both models and shows the reason, if one was
+recorded. It doesn't repeat while chat keeps using the same fallback model.
+
 An existing session with an empty transcript shows **No messages yet** and keeps
 the composer available. The agent welcome and recent sessions appear only on the
 **New session** page. If no model is configured, the existing session's composer
@@ -519,11 +523,9 @@ Clearing pending comments preserves ordinary attachments, the message draft,
 and comments already sent in the conversation.
 Archiving another split pane leaves the current comment editor and keyboard focus in place.
 Saved comments and their source markers follow the composer's existing draft and
-queue recovery behavior. When you send, each comment is attached as a text file
-containing the selection, comment, and source message reference; its draft marker is removed.
-Hover, keyboard-focus, or tap the sent comment count to read its selection and
-comment in a compact, scrollable preview. Sent comments remain read-only.
-Press Escape or tap outside the preview to dismiss it.
+queue recovery behavior. When you send, the selected passage appears as a quote in your message,
+followed by your comment, and its draft marker is removed. Markdown characters
+in the selection are shown literally; your comment can still use Markdown.
 
 The headline owns that run's sidebar subtitle instead of heuristic live activity. It is shared with the official iOS and Android session lists. A final done or failed digest remains visible while the session is unread, then the row returns to its normal work subtitle.
 
@@ -643,7 +645,7 @@ Select **+** beside the chat composer to open attachments and session capabiliti
 - **Web search** enables or disables managed web search plus native OpenAI and Codex search for this session.
 - **Plugins → Manage plugins** opens the Plugins page.
 
-These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When overrides are set, open **+** and select **Reset** at the bottom of the menu to clear all capability overrides for this session and return to inherited settings.
+These controls are sparse session overrides, like the model and thinking settings in the chat header. A capability with no override inherits the current agent or global configuration, and OpenClaw applies the resolved values when the next run materializes its tools and skills. When you customize a tool setting, open **+ → Tools for this session** to see your saved choices. Select **Restore tool defaults** to clear them all for this session.
 
 When `tools.web.search.enabled` is `false`, **Web search** stays off in Chat and New session. The disabled control explains the global setting. If a session has an older enable override, selecting the control clears that override while search stays off. An explicit session disable remains saved.
 
@@ -1032,7 +1034,7 @@ Other chat error banners, including cloud runner startup failures, show short me
 
 When an active run compacts the conversation while your next message is being prepared, OpenClaw follows the verified continuation automatically, even if the earlier run finishes before preparation does. This keeps the original message and send identity without displaying a retry error.
 
-When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control. **Refresh** reloads the conversation without resending a message or replacing your draft; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. Reporting a bug remains available from Help. If the conversation changes before a message can run, OpenClaw does not automatically redirect that message into a replacement conversation.
+When a reply fails and its thread notice is unavailable, the card above the composer shows the redacted error on one line, cut off with an ellipsis when it does not fit. It has no details or expansion control; **X** dismisses the card. Sign-in failures offer **Open Models**, and busy-state failures offer **Check status**. If the conversation changes before your message can run, OpenClaw does not redirect the message to a replacement conversation. Select **Refresh** to load the updated history without replacing your draft, then send the message again. Reporting a bug remains available from Help.
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">
@@ -1135,7 +1137,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     - Type `/steer <message>` to steer explicitly. Once consumed, the message belongs in the transcript, with no separate command chip waiting for the entire run to finish. If the Gateway defers the input, its queued message remains above the composer until consumed or canceled.
     - On desktop, with **Settings → Appearance → Send shortcut** set to **Enter**, **Cmd/Ctrl+Enter** submits the opposite follow-up action while connected to an active run: queue when Enter steers, or steer when Enter queues (including inherited `collect` and `followup` modes). The send button tooltip shows both actions for the current follow-up setting. This affects only that message, not your saved preference. With the **Cmd/Ctrl+Enter** send shortcut selected, modified Enter remains the normal send action and plain Enter inserts a newline. Interrupt mode keeps its normal behavior.
     - Reorder the queue from the handle on the left of a queued message: drag it, or focus it and press the up and down arrow keys. The position is stored with the message, so it survives a reload and decides delivery order, not just what the list looks like. Rows already handed to a run — sending, steering, running a command, awaiting settings, or awaiting acknowledgment — hold their place and split the queue: a message moves only among the rows between two of them, so it can never reach the Gateway ahead of work already handed over.
-    - Edit a queued message with the pencil on its row, or by double-clicking the row. The row becomes its own textarea and stays in place while the main composer remains independent, including any separate draft and attachments. Submit replaces the row in the same slot and preserves its attachments and delivery choice, even when the composer currently defaults to Steer or Interrupt; Cancel or Escape discards the row-local draft and restores the queued message. A normal composer send remains a separate queued item even while a row edit is open. The queue behind an edited row waits rather than delivering a message you are still rewriting, so that row splits the queue for reordering the same way an in-flight row does. Queued slash commands keep the discard-and-retype flow.
+    - Edit a queued message with the pencil on its row, or by double-clicking the row. The row becomes its own textarea and stays in place while the main composer remains independent, including any separate draft and attachments. Saving the edit keeps your place in the conversation. It replaces the row in the same slot and preserves its attachments and delivery choice, even when the composer currently defaults to Steer or Interrupt; Cancel or Escape discards the row-local draft and restores the queued message. A normal composer send remains a separate queued item even while a row edit is open. The queue behind an edited row waits rather than delivering a message you are still rewriting, so that row splits the queue for reordering the same way an in-flight row does. Queued slash commands keep the discard-and-retype flow.
     - **Settings → Appearance → Chat → Follow-ups while the agent is working** can override that server default for the current browser. The page marks an override explicitly and offers **Reset to server default**. `Steer into the active run` sends follow-ups immediately, while `Queue until the run ends` holds them until the run finishes.
     - Type `/stop` (or standalone abort phrases like `stop`, `stop action`, `stop run`, `stop openclaw`, `please stop`) to abort out-of-band. Typed `/stop` stops the whole selected session through `sessions.abort`: it aborts the active run and, for non-global sessions, discards queued follow-ups such as background command and subagent completions, so the agent does not start again right after the stop. The **Stop** button keeps its exact-run scope. While offline, typed `/stop` queues the same exact-run stop as the button.
     - `chat.abort` supports `{ sessionKey }` (no `runId`) to abort authorized active runs for that session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies, and cancels the children of the runs it stops. Children that earlier, finished turns started keep running. The Control UI uses the broader `sessions.abort` path when it has no local run ID.
@@ -1189,12 +1191,27 @@ The agent requests cards through `message` with a capability query:
 }
 ```
 
-`query` is required; `kind` can be `plugin` or `skill`. Omit `kind` to check plugins
+`query` is required; `kind` can be `app`, `plugin`, or `skill`. Omit `kind` to check plugins
 first, then skills if no official plugin matches. Omit `channel` and `target` to
 reply to the current Control UI conversation. ClawHub supplies the official
 designation, and the Gateway checks installation status; the agent cannot assign
 those badges. A search with no official match or an unavailable catalog returns
 an explanation in chat.
+
+For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. An
+official plugin whose title names the app comes first: **Gmail for OpenClaw**
+qualifies, but a mention of Gmail in another plugin's description does not.
+If no such title is found in the search results, ClawHub can identify a
+verified connector. The chat explains which plugin connects the app and shows
+its normal card. If the connector is already installed, the chat says so
+instead of offering to install it again. An incomplete connection lookup is
+reported separately from a search with no matches. The app lookup uses the name
+ClawHub resolves for an alias, such as **Google Calendar** for `gcal`. Its
+outcome appears alongside any message the agent sent with the search.
+
+Only `kind: "app"` selects title matching. A plugin search for a capability
+such as **email automation** still includes matches from descriptions, even if
+the request starts with “install”.
 
 When the agent already knows the exact plugin, for example one that a Template
 declares, it names the ClawHub package instead of searching:

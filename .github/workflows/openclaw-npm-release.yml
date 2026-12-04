@@ -436,6 +436,13 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      - name: Recheck stable picks for direct npm recovery
+        if: ${{ !contains(inputs.tag, '-beta.') && (inputs.release_publish_run_id == '' || github.actor != 'github-actions[bot]') }}
+        run: |
+          source_sha="$(git rev-parse HEAD)"
+          cd trusted-workflow
+          node scripts/release-backport-companions.mjs --candidate "$source_sha" --scan-end refs/remotes/origin/main --check
+
       - name: Setup trusted validation verifier dependencies
         uses: ./trusted-workflow/.github/actions/setup-pnpm-store-cache
         with:
@@ -820,8 +827,18 @@ jobs:
               echo "Prepared Plugin SDK API evidence does not match its immutable artifact." >&2
               exit 1
             fi
+          fi
+          if [[ "$(jq -r '.version' "$MANIFEST_FILE")" != "4" || "$RELEASE_NPM_DIST_TAG" == latest ]]; then
             current_selector_version="$(npm view "openclaw@${RELEASE_NPM_DIST_TAG}" version)"
             current_selector_ref="v${current_selector_version}"
+          fi
+          if [[ "$RELEASE_NPM_DIST_TAG" == latest ]]; then
+            # The trusted checkout owns full history and pinned publisher notes.
+            # The separate candidate checkout already has its frozen changelog blobs.
+            node trusted-workflow/scripts/check-release-stable-carry.mts \
+              full-release-validation/full-release-validation-manifest.json "$RELEASE_TAG" "$EXPECTED_RELEASE_SHA" "$current_selector_ref" trusted-workflow trusted-workflow "$GITHUB_WORKSPACE"
+          fi
+          if [[ "$(jq -r '.version' "$MANIFEST_FILE")" != "4" ]]; then
             current_selector_sha="$(git -C trusted-workflow rev-parse --verify "refs/tags/${current_selector_ref}^{commit}")"
             node trusted-workflow/scripts/plugin-sdk-api-release-evidence.mjs \
               --manifest "$MANIFEST_FILE" \

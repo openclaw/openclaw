@@ -76,12 +76,16 @@ Leaving `agents.defaults.timeoutSeconds` unset gives each model attempt the 48-h
   models are not used to bootstrap setup. Once a primary model is configured, the
   system assistant uses it, while short utility tasks retain their utility route.
   Older configs retain their previous implicit primary, even when it matches the
-  utility model or alias. Doctor and normal config writes preserve that route as
-  an explicit primary before recording the utility-separation migration. Setup
-  uses the config from before provider preparation, so a newly added utility
+  utility model or alias. Doctor, eligible start-up upgrades, and the model setup
+  flows preserve that route as an explicit primary before recording utility-model
+  separation; ordinary config saves never choose a model or record that separation.
+  Setup uses the config from before provider preparation, so a newly added utility
   provider cannot become the preserved primary. After migration, implicit fallback
-  to a configured provider skips the explicit utility model;
-  an explicit primary or fallback selection remains authoritative.
+  to a configured provider skips the explicit utility model; an explicit primary
+  or fallback selection remains authoritative. When a configured provider row supplies
+  the utility model, a generic utility-only config write without the separation marker
+  keeps that model available for chat and counts setup as complete until Doctor or a
+  model setup flow applies separation; without a chat-resolvable row, setup stays pending.
   Dynamic catalog IDs and ambiguous auth-profile suffixes keep their legacy
   routing until you choose an explicit primary; migration does not freeze those values.
   If utility setup encounters an unconverted legacy primary, it asks you to run
@@ -141,7 +145,7 @@ Leaving `agents.defaults.timeoutSeconds` unset gives each model attempt the 48-h
 - `compat.supportedReasoningEfforts`: per-model OpenAI-compatible reasoning effort list. Include `"xhigh"` for custom endpoints that truly accept it; OpenClaw then exposes `/think xhigh` in command menus, Gateway session rows, session patch validation, agent CLI validation, and `llm-task` validation for that configured provider/model. Use `compat.reasoningEffortMap` when the backend wants a provider-specific value for an OpenClaw level.
 - `params.preserveThinking`: Z.AI-only opt-in for preserved thinking. When enabled and thinking is on, OpenClaw sends `thinking.clear_thinking: false` and replays prior `reasoning_content`; see [Z.AI thinking and preserved thinking](/providers/zai#advanced-configuration).
 - `localService`: optional provider-level process manager for local/self-hosted model servers. When the selected model belongs to that provider, OpenClaw checks `healthUrl` (or `baseUrl + "/models"`), starts `command` with `args` if the endpoint is down, waits up to `readyTimeoutMs`, then sends the model request. `command` must be an absolute path. `idleStopMs: 0` keeps the process alive until OpenClaw exits; a positive value stops the OpenClaw-spawned process after that many idle milliseconds. See [Local model services](/gateway/local-model-services).
-- `remote`: optional boolean that controls watchdog timing only. Set `models.providers.<id>.remote: true` for a local relay in front of a hosted API to use the hosted idle and first-event deadlines (120 seconds by default), including the earlier 60-second idle deadline for bounded cron runs. It overrides local `baseUrl`, provider ID, `localService`, and local auth-marker hints. Absent or `false` preserves locality detection; explicit `timeoutSeconds` and run or agent budgets keep their precedence.
+- `remote`: optional boolean that marks a provider as remote. Chat reply details omit generation speed for these providers, even when the relay reports it. Set `models.providers.<id>.remote: true` for a local relay in front of a hosted API to use the hosted idle and first-event deadlines (120 seconds by default), including the earlier 60-second idle deadline for bounded cron runs. It overrides local `baseUrl`, provider ID, `localService`, and local auth-marker hints. Absent or `false` preserves locality detection; explicit `timeoutSeconds` and run or agent budgets keep their precedence.
   Locality detection includes IPv4-mapped IPv6 addresses across the full `127/8`
   loopback range, such as `[::ffff:127.0.0.2]`; this match excludes mapped non-loopback addresses.
 - Runtime policy belongs on providers or models, not on `agents.defaults`. Use `models.providers.<provider>.agentRuntime` for provider-wide rules or `agents.defaults.models["provider/model"].agentRuntime` / `agents.entries.*.models["provider/model"].agentRuntime` for model-specific rules. A provider/model prefix alone never selects a harness. With runtime unset or `auto`, OpenAI may select Codex implicitly only for an exact official HTTPS Platform Responses or ChatGPT Responses route with no authored request override. See [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).

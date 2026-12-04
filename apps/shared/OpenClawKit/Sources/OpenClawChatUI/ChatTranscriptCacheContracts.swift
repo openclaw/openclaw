@@ -325,11 +325,17 @@ public protocol OpenClawChatCommandOutbox: Sendable {
     /// Canonical gateway history may complete the matching attempt, including
     /// a sending row whose request ACK was lost.
     func confirmCommand(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
+    /// The Gateway cancelled this exact input. Remove its local echo in every observing view.
+    func confirmCancellation(id: String, attemptVersion: Int) async -> OpenClawChatOutboxUpdateResult
     /// Cross-view-model invalidation.
     func changes() -> AsyncStream<OpenClawChatOutboxChange>
 }
 
 extension OpenClawChatCommandOutbox {
+    public func confirmCancellation(id _: String, attemptVersion _: Int) async -> OpenClawChatOutboxUpdateResult {
+        .unavailable
+    }
+
     public func parkQueuedCommands(
         in _: OpenClawChatOutboxScope,
         lastError _: String) async -> Bool
