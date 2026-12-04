@@ -15,7 +15,6 @@ import {
 } from "./session-cost-usage-partitions.js";
 import {
   writeSessionUsageRowsInDatabase,
-  readSessionUsageSourceUpdatesInDatabase,
   type SessionUsageRowsWrite,
 } from "./session-cost-usage-partitions.worker.js";
 import {
@@ -24,8 +23,10 @@ import {
 } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollupEnvelope,
+  decodeUsageCostRollupFacts,
   USAGE_COST_ROLLUP_SCOPE,
   type UsageCostRollupEnvelope,
+  type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
@@ -47,7 +48,10 @@ function monthKey(ms: number, fallback: string): string {
 
 export type UsageCostQuarterSnapshotEntry = {
   row: { key: string; valueJson: string; updatedAt: number; bodyBytes: number };
+  /** Absent when the report rows carry the rollup facts; the envelope was not read. */
   envelope?: UsageCostRollupEnvelope;
+  /** Validity and freshness facts: the envelope's, or the ones stored beside report rows. */
+  facts?: UsageCostRollupFacts;
   /** Present only when the caller asked for untimestamped usage. */
   body?: Uint8Array | null;
   /** Expected in-range months, each with its stored quarter row once paired with its partition. */
@@ -55,36 +59,45 @@ export type UsageCostQuarterSnapshotEntry = {
   missingMonths: number;
   /** Report table rows belong to this rollup update; months and body were not read. */
   currentRows?: true;
+  /** The report rows' source id, with `currentRows`. */
+  sourceId?: number;
 };
 
-/** Rollup bodies of the given keys, while each row keeps the observed `updated_at`. */
-export function readUsageCostRollupBodiesInDatabase(
+/** Rollup rows of the given keys, while each row keeps the observed `updated_at`. */
+export function readUsageCostRollupRowsInDatabase(
   db: EngineConnection,
   rows: ReadonlyArray<{ key: string; updatedAt: number }>,
-): Map<string, Uint8Array | null> {
+): Map<string, { valueJson: string; blob: Uint8Array | null }> {
   const kysely = getNodeSqliteKysely<CacheDatabase>(db);
   const observed = new Map(rows.map((row) => [row.key, row.updatedAt]));
-  const bodies = new Map<string, Uint8Array | null>();
+  const found = new Map<string, { valueJson: string; blob: Uint8Array | null }>();
   for (const keys of chunkItems([...observed.keys()], KEY_BATCH_SIZE)) {
     const query = kysely
       .selectFrom("cache_entries")
-      .select(["key", "blob", "updated_at"])
+      .select(["key", "value_json", "blob", "updated_at"])
       .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
       .where("key", "in", keys);
     for (const row of iterateSqliteQuerySync(db, query)) {
-      if (observed.get(row.key) === row.updated_at) {
-        bodies.set(row.key, row.blob);
+      if (observed.get(row.key) === row.updated_at && row.value_json !== null) {
+        found.set(row.key, { valueJson: row.value_json, blob: row.blob });
       }
     }
   }
-  return bodies;
+  return found;
 }
+
+/** Report sources keyed by rollup key, as `readSessionUsageSourcesInDatabase` returns them. */
+type UsageReportSources = ReadonlyMap<
+  string,
+  { sourceId: number; updatedAt: number; facts: string | null }
+>;
 
 /**
  * Read rollup envelopes and their in-range quarter rows inside one read snapshot.
  * A quarter row counts only while its partition has the same `updated_at`.
- * With `usageRows`, a rollup whose report table rows belong to its current update is
- * marked `currentRows` instead; its quarter rows and body stay unread.
+ * With `reportSources`, a rollup whose report table rows belong to its current update is
+ * marked `currentRows` instead; its quarter rows and body stay unread, and its envelope
+ * too when the facts stored beside the rows answer validity and freshness.
  */
 export function readUsageCostQuarterSnapshotInDatabase(
   db: EngineConnection,
@@ -94,7 +107,7 @@ export function readUsageCostQuarterSnapshotInDatabase(
     endMs: number;
     pricingFingerprint: string;
     includeBodies: boolean;
-    usageRows?: boolean;
+    reportSources?: UsageReportSources;
     throwIfCancelled: () => void;
   },
 ): Map<string, UsageCostQuarterSnapshotEntry> {
@@ -111,29 +124,57 @@ export function readUsageCostQuarterSnapshotInDatabase(
   ).rows[0]?.count;
   // Key probes cost several times a sequential read: scan the scopes when the report
   // asks for a large share of the cached sessions (the usual all-sessions overview).
-  const scan = requested.size * 4 >= (stored ?? 0);
+  const scanShare = (count: number) => count * 4 >= (stored ?? 0);
+  const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
+  const { reportSources } = params;
+  if (reportSources?.size) {
+    // Update times come from the index; the rollup values stay unread.
+    for (const keys of scanShare(requested.size)
+      ? [undefined]
+      : chunkItems([...requested], KEY_BATCH_SIZE)) {
+      const query = kysely
+        .selectFrom("cache_entries")
+        .select(["key", "updated_at"])
+        .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
+        .$if(keys !== undefined, (batch) => batch.where("key", "in", keys!));
+      for (const row of iterateSqliteQuerySync(db, query)) {
+        const source = requested.has(row.key) ? reportSources.get(row.key) : undefined;
+        const facts =
+          source?.updatedAt === row.updated_at
+            ? decodeUsageCostRollupFacts(source.facts, source.updatedAt, params.pricingFingerprint)
+            : undefined;
+        if (facts) {
+          entries.set(row.key, {
+            row: { key: row.key, valueJson: "", updatedAt: row.updated_at, bodyBytes: 0 },
+            facts,
+            months: [],
+            missingMonths: 0,
+            currentRows: true,
+            sourceId: source!.sourceId,
+          });
+        }
+      }
+    }
+  }
+  // Rollups answered by report rows never read their envelope or body.
+  const unread = [...requested].filter((key) => !entries.has(key));
+  const scan = scanShare(unread.length);
   const keyBatches = <T>(keys: readonly T[]) =>
     scan ? [undefined] : chunkItems(keys, KEY_BATCH_SIZE);
-  const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
-  const rowUpdates = params.usageRows
-    ? readSessionUsageSourceUpdatesInDatabase(db, scan ? undefined : [...requested])
-    : undefined;
-  // Bodies of rollups read from report rows stay unread; the others follow below.
-  const readBodies = params.includeBodies && !rowUpdates;
   const wanted = new Map<string, { entry: UsageCostQuarterSnapshotEntry; index: number }>();
-  for (const keys of keyBatches([...requested])) {
+  for (const keys of unread.length > 0 ? keyBatches(unread) : []) {
     params.throwIfCancelled();
     const query = kysely
       .selectFrom("cache_entries")
       .select(["key", "value_json", "updated_at"])
       .select((eb) => [
         eb.fn<number>("coalesce", [eb.fn<number>("length", ["blob"]), eb.val(0)]).as("body_bytes"),
-        (readBodies ? eb.ref("blob") : eb.val(null)).as("blob"),
+        (params.includeBodies ? eb.ref("blob") : eb.val(null)).as("blob"),
       ])
       .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
-      .$if(keys !== undefined, (current) => current.where("key", "in", keys!));
+      .$if(keys !== undefined, (batch) => batch.where("key", "in", keys!));
     for (const row of iterateSqliteQuerySync(db, query)) {
-      if (row.value_json === null || !requested.has(row.key)) {
+      if (row.value_json === null || !requested.has(row.key) || entries.has(row.key)) {
         continue;
       }
       const envelope = decodeUsageCostRollupEnvelope(row.value_json, params.pricingFingerprint);
@@ -145,13 +186,16 @@ export function readUsageCostQuarterSnapshotInDatabase(
           bodyBytes: row.body_bytes,
         },
         envelope,
-        ...(readBodies ? { body: row.blob } : {}),
+        facts: envelope,
+        ...(params.includeBodies ? { body: row.blob } : {}),
         months: [],
         missingMonths: 0,
       };
       entries.set(row.key, entry);
-      if (rowUpdates?.get(row.key) === row.updated_at) {
+      const source = reportSources?.get(row.key);
+      if (source?.updatedAt === row.updated_at) {
         entry.currentRows = true;
+        entry.sourceId = source.sourceId;
         continue;
       }
       // Same bytes as usageCostPartitionKey, quoting the session key once.
@@ -163,16 +207,6 @@ export function readUsageCostQuarterSnapshotInDatabase(
         }
       }
       entry.missingMonths = entry.months.length;
-    }
-  }
-  if (params.includeBodies && rowUpdates) {
-    const blobRows = [...entries.values()].filter((entry) => !entry.currentRows);
-    const bodies = readUsageCostRollupBodiesInDatabase(
-      db,
-      blobRows.map((entry) => entry.row),
-    );
-    for (const entry of blobRows) {
-      entry.body = bodies.get(entry.row.key) ?? null;
     }
   }
   for (const keys of wanted.size > 0 ? keyBatches([...wanted.keys()]) : []) {

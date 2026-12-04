@@ -770,7 +770,10 @@ export class ManagedWorktreeService {
     });
   }
 
-  async removeIfLossless(id: string, guard: WorktreeMutationGuard = {}): Promise<boolean> {
+  async removeIfLossless(
+    id: string,
+    guard: WorktreeMutationGuard & Pick<RemoveWorktreeParams, "onRemovalRecorded"> = {},
+  ): Promise<boolean> {
     return withWorktreeRunEnd(this.env, async () => {
       guard.signal?.throwIfAborted();
       guard.commitGuard?.();

@@ -228,6 +228,28 @@ describe("update-startup", () => {
 
   afterAll(closeUpdateFixtureDatabases);
 
+  it("does not campaign or record a run for an unwritable package and rechecks discovery", async () => {
+    // Module reset in beforeEach requires the current mocked module instance.
+    const { canWriteUpdatePackage } = await import("../update/package-write-access.js");
+    const writable = vi.mocked(canWriteUpdatePackage);
+    writable.mockResolvedValueOnce(false).mockResolvedValue(true);
+    mockPackageUpdateStatus("beta", "2.0.0");
+    const run = mockAutoUpdate();
+
+    await checkAutomatically(autoConfig());
+    expect(getUpdateAvailable()?.latestVersion).toBe("2.0.0");
+    expect(getUpdateSchedule()?.campaign).toBeUndefined();
+    await clock.advanceBy(60_000);
+    expect(listUpdateRuns()).toEqual([]);
+    expectNoCalls(run, prepare, triage);
+
+    clock.setTime(Date.parse("2026-01-18T11:00:00Z"));
+    await checkAutomatically(autoConfig());
+    expect(getUpdateSchedule()?.campaign?.state).toBe("countdown");
+    await clock.advanceBy(60_000);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("retries install identity initialization after a failed probe", async () => {
     vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue("/opt/openclaw");
     vi.mocked(checkUpdateStatus).mockRejectedValueOnce(new Error("probe failed"));
