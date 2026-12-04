@@ -565,7 +565,10 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           const stopped = requireLastRespondCall(
             await stop(original.ownerConnId, mode === "retained-exact"),
           );
-          expect(stopped.slice(0, 2)).toEqual([true, { ok: true, aborted: true, runIds: [] }]);
+          expect(stopped.slice(0, 2)).toEqual([
+            true,
+            { ok: true, aborted: true, runIds: mode === "retained-exact" ? [original.runId] : [] },
+          ]);
         }
         if (mode !== "consumed-generation-replaced") {
           expect(runningCommand).toMatchObject({ exited: true, exitReason: "manual-cancel" });
