@@ -337,10 +337,9 @@ ClawHub lifecycle operations; those remain tracked in
 
 ## Agent tool execution availability
 
-Use `isAgentToolExecutionAvailable(tool)` from `openclaw/plugin-sdk/agent-harness-runtime`
-to check the turn's full-tool allowance. A listed tool can retain its definition
-while its executor returns a refusal. Some owner-restricted executors still serve
-scoped reads, so an unavailable marker alone doesn't prove that every call is refused.
+A listed tool can retain its definition while its executor returns a refusal.
+Some owner-restricted executors still serve scoped reads, so an unavailable
+marker alone doesn't prove that every call is refused.
 Don't infer permission from tool presence or remove refused definitions from the model's tool list.
 Only unconditional gates skip tool-call hooks. Partially executable tools keep
 their normal lifecycle, and trusted result receipts determine each call's outcome.
