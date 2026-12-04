@@ -3266,11 +3266,11 @@ gateway_service_refresh_plan() {
     { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
 try {
   const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  const port = gateway?.portSource === "service args" ? ` ${gateway.port}` : "";
+  const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
   if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
-  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log(`restart${port}`);
-  else console.log(state === "inactive" ? `stage${port}` : "unknown");
+  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
 }
