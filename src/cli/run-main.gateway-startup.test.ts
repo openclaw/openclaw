@@ -535,6 +535,15 @@ describe("runCli exit behavior", () => {
       expect(parse).toHaveBeenCalledOnce();
     },
   );
+  it("does not pass the release forwarding guard to commands started by the Gateway", async () => {
+    await withEnvAsync({ OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" }, async () => {
+      commanderParseAsyncMock.mockImplementationOnce(async () => {
+        expect(process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED).toBeUndefined();
+      });
+      await runCli(cliArgs("gateway", "run"));
+      expect(commanderParseAsyncMock).toHaveBeenCalled();
+    });
+  });
 
   it("honors banner suppression on the gateway foreground fast path", async () => {
     process.env.OPENCLAW_HIDE_BANNER = "1";
