@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { anonymize, anonymizeParentRow } from "../../scripts/dev/cron-context-replay.mts";
+import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { replayScheduledContextFixture } from "../../src/cron/execution-context.fixtures.test-support.js";
 import { resolveScheduledRequester } from "../../src/cron/execution-context.js";
 import { resolveCronRunToolsAllow } from "../../src/cron/tools-allow.js";

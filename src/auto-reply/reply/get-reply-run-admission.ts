@@ -14,9 +14,10 @@ import {
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
-  refuseMissingCronPinnedAccount,
+  isMissingCronPinnedAccount,
   resolveCronLegacyPinnedProfileId,
 } from "../../cron/inference-binding.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
@@ -460,7 +461,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       // channel senders read as observations and resolve to undefined here.
       requesterProfileId: readSessionInputProfileId(ctx),
     }).catch((error: unknown) => {
-      throw job ? refuseMissingCronPinnedAccount(job, error) : error;
+      throw job && isMissingCronPinnedAccount(job, error)
+        ? refuseMissingCronPinnedAccount(error)
+        : error;
     });
     return {
       authProfileId: selection?.profileId,

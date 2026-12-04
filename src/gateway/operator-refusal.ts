@@ -160,6 +160,14 @@ export class OperatorRefusalError extends Error {
   }
 }
 
+/** A scheduled run stops once, before inference, when the job's own pinned account is gone. */
+export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
+  return new OperatorRefusalError("automation-account-missing", {
+    action: "run this automation",
+    cause,
+  });
+}
+
 /** The model gets the person's sentence and is told not to retry, so it invents no other reason. */
 export function readOperatorRefusalToolText(error: unknown, toolName: string): string | undefined {
   const refusal = collectNestedErrorCandidates(error).find(

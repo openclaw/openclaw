@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { FailoverError } from "../agents/failover/error.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import type { CronStoredJob } from "./types.js";
 
 /**
@@ -31,25 +30,20 @@ export function resolveCronLegacyPinnedProfileId(
 }
 
 /**
- * The job's own pinned account (`model@profile` or an older explicit selection) that no longer
- * exists refuses the run once, with the next step. Agent-configured pins keep their own error.
+ * Whether `error` says the job's own pinned account (`model@profile` or an older explicit
+ * selection) no longer exists. Agent-configured pins are not the job's and keep their own error.
  */
-export function refuseMissingCronPinnedAccount(
+export function isMissingCronPinnedAccount(
   job: Pick<CronStoredJob, "inferenceBinding" | "payload">,
   error: unknown,
-): unknown {
+): boolean {
   if (!(error instanceof FailoverError) || error.code !== "selected_auth_profile_unavailable") {
-    return error;
+    return false;
   }
   const payloadModel = job.payload.kind === "agentTurn" ? job.payload.model : undefined;
   const jobPins = [
     job.inferenceBinding?.source === "user" ? job.inferenceBinding.profileId : undefined,
     payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined,
   ];
-  return error.profileId && jobPins.includes(error.profileId)
-    ? new OperatorRefusalError("automation-account-missing", {
-        action: "run this automation",
-        cause: error,
-      })
-    : error;
+  return Boolean(error.profileId) && jobPins.includes(error.profileId);
 }

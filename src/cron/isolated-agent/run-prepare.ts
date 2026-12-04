@@ -13,6 +13,7 @@ import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-st
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -30,7 +31,7 @@ import {
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { cronExecutionActor } from "../human-owner.js";
 import {
-  refuseMissingCronPinnedAccount,
+  isMissingCronPinnedAccount,
   resolveCronLegacyPinnedProfileId,
 } from "../inference-binding.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -592,7 +593,9 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
               sessionKey: agentSessionKey,
               isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
             }).catch((error: unknown) => {
-              throw refuseMissingCronPinnedAccount(input.job, error);
+              throw isMissingCronPinnedAccount(input.job, error)
+                ? refuseMissingCronPinnedAccount(error)
+                : error;
             });
         const authProfileId = authSelection?.profileId;
         const liveSelection: LiveSessionModelSelection = {
