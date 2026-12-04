@@ -71,6 +71,7 @@ export function createPlaywrightRouteRegistrar(
           pw,
           profileCtx: operationProfile,
           cdpUrl,
+          cdpPolicy,
           tab,
           signal,
           assertCurrent,
@@ -81,6 +82,7 @@ export function createPlaywrightRouteRegistrar(
             {
               ...(mode === "state" && assertCurrent ? { assertCurrent } : {}),
               cdpUrl,
+              cdpPolicy,
               targetId: tab.targetId,
               ...(mode === "inspection"
                 ? browserNavigationPolicyForProfile(ctx, operationProfile)

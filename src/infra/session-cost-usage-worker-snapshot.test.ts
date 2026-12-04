@@ -131,17 +131,31 @@ function writeRollup(
     ON CONFLICT (scope, key) DO UPDATE SET
       value_json = excluded.value_json, blob = excluded.blob, updated_at = excluded.updated_at`);
   upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, timestamp);
-  // Report rows are not read here; the source row marks them current for this rollup.
-  db.prepare(
-    `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
-     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at`,
-  ).run(key, pricingFingerprint, timestamp);
+  const { source_id: sourceId } = db
+    .prepare(
+      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
+     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at
+     RETURNING source_id`,
+    )
+    .get(key, pricingFingerprint, timestamp) as { source_id: number };
+  for (const table of ["tools", "models", "quarters"]) {
+    db.prepare(`DELETE FROM session_usage_${table} WHERE source_id = ?`).run(sourceId);
+  }
   for (const partition of encoded.partitions ?? []) {
     const dated = usageCostPartitionKey(key, partition.date);
     upsert.run(USAGE_COST_PARTITION_SCOPE, dated, partition.valueJson, partition.blob, timestamp);
     const quarters = partition.quarters;
     if (quarters) {
       upsert.run(USAGE_COST_QUARTER_SCOPE, dated, quarters.valueJson, quarters.blob, timestamp);
+    }
+    for (const [table, rows] of Object.entries(partition.rows ?? {})) {
+      for (const row of rows) {
+        const columns = Object.keys(row);
+        db.prepare(
+          `INSERT INTO session_usage_${table} (source_id, ${columns.join(", ")})
+           VALUES (?, ${columns.map(() => "?").join(", ")})`,
+        ).run(sourceId, ...Object.values(row));
+      }
     }
   }
 }
@@ -492,6 +506,30 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     expect(await execute(summary)).toMatchObject({
       summary: { totals: { totalTokens: 10 }, cacheStatus: { staleFiles: 0 } },
     });
+  } finally {
+    db.close();
+  }
+});
+
+it("adds rollup facts to report tables created before them, again after a rollback", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(`CREATE TABLE session_usage_sources (
+      source_id INTEGER PRIMARY KEY, rollup_key TEXT NOT NULL UNIQUE,
+      pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
+    ) STRICT`);
+    const columns = () =>
+      db
+        .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")
+        .all()
+        .map((column) => column.name);
+    // A usage write that fails after the install rolls the column back with it.
+    db.exec("BEGIN");
+    ensureSessionUsageTables(db);
+    db.exec("ROLLBACK");
+    expect(columns()).not.toContain("rollup_facts");
+    ensureSessionUsageTables(db);
+    expect(columns()).toContain("rollup_facts");
   } finally {
     db.close();
   }

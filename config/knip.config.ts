@@ -133,6 +133,8 @@ const repositoryScriptEntries = [
   // Package scripts execute these maintained generators, whose inputs are production contracts.
   "scripts/generate-runtime-script-assets.mjs!",
   "scripts/generate-static-validators.mts!",
+  // The resident launcher embeds this resolver through generate-runtime-script-assets.mjs.
+  "src/update/launcher-config.ts!",
   // ToolOperationCatalog.swift consumes this CLI's generated wording catalog.
   "scripts/tool-operations.ts!",
   // src/daemon/systemd-directives.ts documents this node regeneration command.
@@ -1659,6 +1661,10 @@ const config = {
       "test/journal-allocation-probe.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
+      // crabbox-apps/SKILL.md has agents run this bundled script by path.
+      "skills/crabbox-apps/scripts/direct-portal.mjs!",
+    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/codex`]: bundledPluginWorkspace([
       // Provider runtime and harness surfaces are reached through plugin
       // registration contracts rather than static imports from the entrypoint.

@@ -358,7 +358,7 @@ describe("Codex app-server approval bridge", () => {
         rawPayload: {
           hook_event_name: "PreToolUse",
           tool_use_id: "cmd",
-          tool_name: "exec_command",
+          tool_name: "Bash",
           openclaw_approval_mode: "report",
           cwd: "/workspace",
           session_id: "thread-1",

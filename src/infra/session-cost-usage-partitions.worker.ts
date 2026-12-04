@@ -6,13 +6,14 @@ import {
   ensureSessionUsageTables,
   SESSION_USAGE_TABLES,
 } from "../state/openclaw-agent-session-usage-schema.js";
-import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "./kysely-sync.js";
 import { boundedUsageCacheColumn, usageCacheJsonText } from "./session-cost-usage-expressions.js";
 import {
@@ -21,9 +22,14 @@ import {
   usageCostPartitionKey,
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
-import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
+import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
-import { UNTIMESTAMPED_USAGE_QUARTER, type SessionUsageRows } from "./session-cost-usage-rows.js";
+import {
+  TOTAL_COLUMNS,
+  UNTIMESTAMPED_USAGE_QUARTER,
+  type SessionUsageRows,
+  type UsageTotalsColumns,
+} from "./session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -35,6 +41,7 @@ type UsageTablesDatabase = CacheDatabase & {
     rollup_key: string;
     pricing_fingerprint: string;
     rollup_updated_at: number;
+    rollup_facts: string | null;
   };
   session_usage_quarters: Owned<SessionUsageRows["quarters"][number]>;
   session_usage_models: Owned<SessionUsageRows["models"][number]>;
@@ -60,6 +67,8 @@ export type SessionUsageRowsWrite = {
   pricingFingerprint: string;
   /** The rollup row's `updated_at`; readers count rows only while both match. */
   updatedAt: number;
+  /** `encodeUsageCostRollupFacts` of this rollup update. */
+  facts: string;
   /** Months to rewrite, or every month when `replace` is set. */
   months: ReadonlyArray<{ date: string; rows: SessionUsageRows }>;
   removedDates?: readonly string[];
@@ -89,11 +98,13 @@ export function writeSessionUsageRowsInDatabase(
           rollup_key: write.rollupId,
           pricing_fingerprint: write.pricingFingerprint,
           rollup_updated_at: write.updatedAt,
+          rollup_facts: write.facts,
         })
         .onConflict((conflict) =>
           conflict.column("rollup_key").doUpdateSet((eb) => ({
             pricing_fingerprint: eb.ref("excluded.pricing_fingerprint"),
             rollup_updated_at: eb.ref("excluded.rollup_updated_at"),
+            rollup_facts: eb.ref("excluded.rollup_facts"),
           })),
         )
         .returning("source_id"),
@@ -150,8 +161,10 @@ function hasSessionUsageTables(db: EngineConnection): boolean {
 }
 
 /**
- * Rollup update each source's report rows belong to; readers compare it with the rollup row.
- * Undefined on PostgreSQL, which keeps no report rows.
+ * Rollup update each source's report rows and rollup facts belong to; the refresh compares it
+ * with the rollup row and backfills the rest from stored partitions. Sources without facts for
+ * their update (rows written before `rollup_facts`, or re-upserted by a build without it) are
+ * absent. Undefined on PostgreSQL, which keeps no report rows.
  */
 export function readSessionUsageSourceUpdatesInDatabase(
   db: EngineConnection,
@@ -161,7 +174,7 @@ export function readSessionUsageSourceUpdatesInDatabase(
     return undefined;
   }
   const updates = new Map<string, number>();
-  if (!hasSessionUsageTables(db)) {
+  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "rollup_facts")) {
     return updates;
   }
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
@@ -169,12 +182,151 @@ export function readSessionUsageSourceUpdatesInDatabase(
     const query = kysely
       .selectFrom("session_usage_sources")
       .select(["rollup_key", "rollup_updated_at"])
+      .where((eb) =>
+        eb(
+          eb.fn<number>("json_extract", ["rollup_facts", eb.val("$.updatedAt")]),
+          "=",
+          eb.ref("rollup_updated_at"),
+        ),
+      )
       .$if(ids !== undefined, (current) => current.where("rollup_key", "in", ids!));
     for (const row of iterateSqliteQuerySync(db, query)) {
       updates.set(row.rollup_key, row.rollup_updated_at);
     }
   }
   return updates;
+}
+
+/**
+ * Every source's report-row id, rollup update and stored rollup facts (`null` until the
+ * source's next write under this build). One read per report; readers match the rollup row.
+ */
+export function readSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+): Map<string, { sourceId: number; updatedAt: number; facts: string | null }> {
+  const sources = new Map<string, { sourceId: number; updatedAt: number; facts: string | null }>();
+  if (!hasSessionUsageTables(db)) {
+    return sources;
+  }
+  const withFacts = tableHasColumn(db, "session_usage_sources", "rollup_facts");
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_sources")
+    .select(["source_id", "rollup_key", "rollup_updated_at"])
+    .select((eb) => (withFacts ? eb.ref("rollup_facts") : eb.val(null)).as("rollup_facts"));
+  for (const row of iterateSqliteQuerySync(db, query)) {
+    sources.set(row.rollup_key, {
+      sourceId: row.source_id,
+      updatedAt: row.rollup_updated_at,
+      facts: row.rollup_facts,
+    });
+  }
+  return sources;
+}
+
+/**
+ * Report rows to sum: the listed sources, or every source except the listed ones. A report
+ * over most sources names the few it leaves out, so the sums scan the range index alone.
+ */
+export type SessionUsageSourceSelection =
+  | { include: readonly number[] }
+  | { exclude: readonly number[] };
+
+/**
+ * The source filter of a selection; `undefined` when it keeps every source. Ids bind as one
+ * JSON text set, so the comparison reads the id as text.
+ */
+function selectionFilter(sources: SessionUsageSourceSelection) {
+  if ("include" in sources) {
+    return { op: "in" as const, ids: sqliteStringSet(sources.include.map(String)) };
+  }
+  return sources.exclude.length > 0
+    ? { op: "not in" as const, ids: sqliteStringSet(sources.exclude.map(String)) }
+    : undefined;
+}
+
+type UsageQuarterTotals = UsageTotalsColumns & { quarter_time: number };
+
+/** Report totals of the selected sources, summed per timed quarter that overlaps the range. */
+export function readSessionUsageQuarterTotalsInDatabase(
+  db: EngineConnection,
+  params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
+): UsageQuarterTotals[] {
+  const filter = selectionFilter(params.sources);
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_quarters")
+    .select("quarter_time")
+    .select((eb) => TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)))
+    .where("quarter_time", ">=", 0)
+    .$if(Number.isFinite(params.startMs), (current) =>
+      current.where("quarter_time", ">", params.startMs - QUARTER_MS),
+    )
+    .$if(Number.isFinite(params.endMs), (current) =>
+      current.where("quarter_time", "<=", params.endMs),
+    )
+    .$if(filter !== undefined, (current) =>
+      current.where((eb) => eb(eb.cast<string>("source_id", "text"), filter!.op, filter!.ids)),
+    )
+    .groupBy("quarter_time");
+  return executeSqliteQuerySync(db, query).rows;
+}
+
+/** Every source's own row for the given quarters, with its activity offsets. */
+export function readSessionUsageSourceQuartersInDatabase(
+  db: EngineConnection,
+  quarterTimes: readonly number[],
+): Array<
+  UsageQuarterTotals & { source_id: number; first_offset_ms: number; last_offset_ms: number }
+> {
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_quarters")
+    .select(["source_id", "quarter_time", "first_offset_ms", "last_offset_ms", ...TOTAL_COLUMNS])
+    .where("quarter_time", "in", quarterTimes);
+  return executeSqliteQuerySync(db, query).rows;
+}
+
+/** Missing-cost entries of the selected sources per timed quarter and model, inside the range. */
+export function readSessionUsageMissingCostInDatabase(
+  db: EngineConnection,
+  params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
+): Array<{ quarter_time: number; provider: string; model: string; missing: number }> {
+  const filter = selectionFilter(params.sources);
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_models")
+    .select(["quarter_time", "provider", "model"])
+    .select((eb) => eb.fn.sum<number>("missing_cost_entries").as("missing"))
+    .where("missing_cost_entries", ">", 0)
+    .where("quarter_time", ">=", 0)
+    .$if(Number.isFinite(params.startMs), (current) =>
+      current.where("quarter_time", ">", params.startMs - QUARTER_MS),
+    )
+    .$if(Number.isFinite(params.endMs), (current) =>
+      current.where("quarter_time", "<=", params.endMs),
+    )
+    .$if(filter !== undefined, (current) =>
+      current.where((eb) => eb(eb.cast<string>("source_id", "text"), filter!.op, filter!.ids)),
+    )
+    .groupBy(["quarter_time", "provider", "model"]);
+  return executeSqliteQuerySync(db, query).rows;
+}
+
+/** Every source's missing-cost entries per model for the given quarters. */
+export function readSessionUsageSourceMissingCostInDatabase(
+  db: EngineConnection,
+  quarterTimes: readonly number[],
+): Array<{
+  source_id: number;
+  quarter_time: number;
+  provider: string;
+  model: string;
+  missing: number;
+}> {
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_models")
+    .select(["source_id", "quarter_time", "provider", "model"])
+    .select("missing_cost_entries as missing")
+    .where("missing_cost_entries", ">", 0)
+    .where("quarter_time", "in", quarterTimes);
+  return executeSqliteQuerySync(db, query).rows;
 }
 
 /** Remove the report rows of rollups whose rows the caller deletes. */

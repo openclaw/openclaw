@@ -13,7 +13,11 @@ import {
   getMediaUnderstandingProvider,
 } from "../../media-understanding/provider-registry.js";
 import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
-import { resolveTimeoutMs } from "../../media-understanding/resolve.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveModelEntries,
+  resolveTimeoutMs,
+} from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -89,7 +93,7 @@ export async function prepareImageCompressionPolicy(params: {
   };
 }
 
-function matchesImageTimeoutEntry(params: {
+function matchesImageModelEntry(params: {
   entry: MediaUnderstandingModelConfig;
   provider: string;
   model: string;
@@ -183,11 +187,19 @@ export async function runImagePrompt(params: {
           providerCfg,
           preparedProviders ?? [],
         );
-        const sharedEntry = providerCfg.tools?.media?.models?.find((entry) =>
-          matchesImageTimeoutEntry({ entry, provider, model: modelId, providerRegistry }),
+        const media = providerCfg.tools?.media;
+        const sharedEntry = media?.models?.find((entry) =>
+          matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
         );
+        // Endpoint and timeout defaults may match a whole provider; credentials belong to an exact model entry.
+        const [selected] = resolveModelEntries({
+          cfg: providerCfg,
+          capability: "image",
+          providerRegistry,
+          modelOverride: { provider, model: modelId },
+        });
         const timeoutMs = resolveTimeoutMs(
-          sharedEntry?.timeoutSeconds ?? providerCfg.tools?.media?.image?.timeoutSeconds,
+          sharedEntry?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
@@ -197,6 +209,9 @@ export async function runImagePrompt(params: {
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
+          requestEndpoint: resolveImageRequestEndpoint(media?.image, sharedEntry),
+          profile: selected?.entry.profile,
+          preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),
           cfg: providerCfg,
           ...(params.agentId ? { agentId: params.agentId } : {}),
