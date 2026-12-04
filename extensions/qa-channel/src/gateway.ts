@@ -13,7 +13,6 @@ export async function startQaGatewayAccount(
 ) {
   const account = ctx.account;
   const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"];
-  const buildContext = channelRuntime.inbound.buildContext;
   if (!account.configured) {
     throw new Error(`QA channel is not configured for account "${account.accountId}"`);
   }
@@ -90,8 +89,8 @@ export async function startQaGatewayAccount(
       account,
       config: ctx.cfg as CoreConfig,
       message,
-      buildContext,
-      ...(channelRuntime ? { channelRuntime } : {}),
+      buildContext: channelRuntime.inbound.buildContext,
+      channelRuntime,
       onFollowupQueued,
       // Keep QA collect batching; core awaits adoption for every collected source.
       turnAdoptionLifecycle: {
