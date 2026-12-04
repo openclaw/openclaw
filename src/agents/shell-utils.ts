@@ -371,9 +371,9 @@ export function sanitizeBinaryOutput(
 
 /** Keep one ANSI parser per process stream so control sequences can span callbacks. */
 export function createStreamingBinaryOutputSanitizer(
-  onCsi?: (sequence: string) => void,
+  onControl?: (sequence: string) => void,
 ): (text: string) => string {
-  const ansiStripper = new AnsiSequenceStripper(onCsi);
+  const ansiStripper = new AnsiSequenceStripper(onControl);
   return (text) => sanitizeStrippedBinaryOutput(ansiStripper.write(text));
 }
 
