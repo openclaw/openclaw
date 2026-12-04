@@ -1,5 +1,5 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
-import type { MarkdownColorContext } from "./markdown-render-options.ts";
+import type { MarkdownColorContext } from "./markdown-hex-colors.ts";
 
 export type FenceMarker = { length: number; marker: "`" | "~"; container: boolean };
 const STREAMING_CACHE_LIMIT = 8;
