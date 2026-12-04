@@ -146,7 +146,7 @@ export function createGatewayChatUserTurnController(params: {
   const senderTimeZone = humanInput
     ? resolveReportedTimeZone(
         recoveredInput
-          ? asOptionalRecord(recoveredInput.target.message.__openclaw?.transport)?.senderTimeZone
+          ? asOptionalRecord(recoveredInput.target.message["__openclaw"]?.transport)?.senderTimeZone
           : request.clientInfo?.timeZone,
       )
     : undefined;
