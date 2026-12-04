@@ -188,7 +188,7 @@ export function createRequestNativeSubagentRuntime(
             ? await source.prepareCurrentCapabilityProfile(currentConfig)
             : undefined;
         assertCurrent();
-        return createOpenClawCodingToolsInternalAsync(
+        const surface = await createOpenClawCodingToolsInternalAsync(
           {
             ...source.options,
             ...(currentConfig
@@ -202,6 +202,8 @@ export function createRequestNativeSubagentRuntime(
           undefined,
           { assertCurrent },
         );
+        // Every facade reader acts on the tools this turn may call, not on every listed definition.
+        return surface.filter(isAgentToolExecutionAvailable);
       });
     const result = await (currentConfig ? prepare() : (preparedTools ??= prepare()));
     assertCurrent();
