@@ -553,7 +553,8 @@ const enSettings = {
     secretReview: "Review",
     renameDuplicateKey: "This key is already in use.",
     renameInvalidKey: "Enter a key this setting allows.",
-    renameChangeRejected: "This setting doesn’t allow that rename. Try a different key.",
+    renameChangeRejected:
+      "This setting doesn’t allow that rename. Check which keys it allows before trying again.",
     renameRedactedBlocked:
       "This entry holds a stored secret. Add the new key with its value, then remove this one.",
     schemaUnavailable: "The form doesn’t have the information it needs to show these settings.",
