@@ -156,7 +156,7 @@ it.each(["minimax", "minimax-portal"])(
     expect(model).toMatchObject({
       reasoning: true,
       contextWindow: 1_000_000,
-      maxTokens: 262_144,
+      maxTokens: 131_072,
       input: ["text", "image"],
       compat: { defaultThinkingLevel: "max", thinkingLevels: efforts },
     });
@@ -174,7 +174,7 @@ it.each(["minimax", "minimax-portal"])(
       expect(await captureM4Request(provider, model, level, 300_000)).toMatchObject({
         thinking: { type: "adaptive" },
         output_config: { effort: level },
-        max_tokens: 262_144,
+        max_tokens: 131_072,
       });
     }
   },

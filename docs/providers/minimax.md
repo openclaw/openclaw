@@ -40,7 +40,7 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 
 Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-portal/<model>` for OAuth setups.
 
-`MiniMax-M4` is available as `minimax/MiniMax-M4` or `minimax-portal/MiniMax-M4`. OpenClaw supports text and image input with a 1,000,000-token context window. MiniMax [recommends 131,072 output tokens and accepts up to 262,144](https://platform.minimax.io/docs/api-reference/text-chat-anthropic); smaller limits or disabled capabilities reported by the account take precedence.
+`MiniMax-M4` is available as `minimax/MiniMax-M4` or `minimax-portal/MiniMax-M4`. OpenClaw supports text and image input with a 1,000,000-token context window. MiniMax documents a [131,072-token max output](https://platform.minimax.io/docs/api-reference/text-chat-anthropic); smaller limits or disabled capabilities reported by the account take precedence.
 
 For international pay-as-you-go requests, OpenClaw estimates M4 usage at [MiniMax's published USD rates](https://platform.minimax.io/docs/pricing/overview): $0.80 input, $3.10 output, and $0.05 cache read per million tokens. A separate cache-write rate is not published. Unknown buckets and routes (including China and subscription credentials) retain token counts without implying a zero-dollar charge.
 

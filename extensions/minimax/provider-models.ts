@@ -27,7 +27,7 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
   [MINIMAX_M4_MODEL_ID]: {
     name: "MiniMax M4",
     ...MINIMAX_MULTIMODAL_PROFILE,
-    maxTokens: 262_144,
+    maxTokens: 131_072,
     compat: {
       ...MINIMAX_MULTIMODAL_PROFILE.compat,
       thinkingLevels: MINIMAX_EFFORT_LEVELS.slice(),
