@@ -301,4 +301,48 @@ describe("finalized tool descriptor snapshots", () => {
       skills: [],
     });
   });
+
+  it("preserves dispatch_action open-record args for native Gemini while keeping CLI stripping", () => {
+    const catalogRef = createToolSearchCatalogRef();
+    try {
+      const tools = createToolSearchTools({
+        catalogRef,
+        config: { tools: { toolSearch: { enabled: true, mode: "directory" } } },
+      });
+      const nativeDispatch = attempt(tools, {
+        modelProvider: "google",
+        modelId: "gemini-4-neon",
+        modelApi: "google-generative-ai",
+      }).tool(2);
+      expect(nativeDispatch.name).toBe("dispatch_action");
+      expect(nativeDispatch.parameters).toMatchObject({
+        type: "object",
+        required: ["id"],
+        properties: {
+          id: { type: "string" },
+          args: { type: "object", additionalProperties: true, description: "Tool input." },
+        },
+      });
+      expect(
+        (nativeDispatch.parameters as { properties?: { args?: Record<string, unknown> } })
+          .properties?.args,
+      ).not.toHaveProperty("patternProperties");
+
+      const cliDispatch = attempt(tools, {
+        modelProvider: "google-gemini-cli",
+        modelId: "gemini-3-flash-preview",
+        modelApi: "google-gemini-cli",
+      }).tool(2);
+      expect(cliDispatch.name).toBe("dispatch_action");
+      expect(
+        (cliDispatch.parameters as { properties?: { args?: Record<string, unknown> } }).properties
+          ?.args,
+      ).toEqual({
+        type: "object",
+        description: "Tool input.",
+      });
+    } finally {
+      clearToolSearchCatalog({ catalogRef });
+    }
+  });
 });

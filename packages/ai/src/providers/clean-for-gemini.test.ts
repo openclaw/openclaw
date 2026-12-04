@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { cleanSchemaForGemini } from "./clean-for-gemini.js";
+import {
+  cleanSchemaForGemini,
+  shouldPreserveGeminiAdditionalProperties,
+} from "./clean-for-gemini.js";
 
 const object = (properties: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
   type: "object",
@@ -142,5 +145,116 @@ describe("cleanSchemaForGemini", () => {
     ).toStrictEqual(
       object({ head: object({ next: object({ next: {} }) }) }, { required: ["head"] }),
     );
+  });
+
+  it("preserves additionalProperties and lowers open-record patternProperties for native Gemini", () => {
+    const dispatchArgs = {
+      type: "object",
+      patternProperties: { "^.*$": {} },
+      description: "Tool input.",
+    };
+    const schema = object(
+      {
+        id: string,
+        args: dispatchArgs,
+        dotStar: {
+          type: "object",
+          patternProperties: { ".*": { type: "string", pattern: "^x$" } },
+        },
+        restrictedPattern: { type: "object", patternProperties: { "^S_": { type: "string" } } },
+        closed: object(
+          { path: { type: "string", pattern: "^src/" } },
+          { additionalProperties: false },
+        ),
+        openEmpty: { type: "object", additionalProperties: {} },
+        openTyped: {
+          type: "object",
+          additionalProperties: { $ref: "#/$defs/Entry" },
+        },
+      },
+      {
+        required: ["id"],
+        $defs: {
+          Entry: object(
+            { value: { type: "string", minLength: 1 } },
+            { additionalProperties: false },
+          ),
+        },
+      },
+    );
+
+    expect(
+      cleanSchemaForGemini(schema, "dispatch_action", { preserveAdditionalProperties: true }),
+    ).toStrictEqual(
+      object(
+        {
+          id: string,
+          args: { type: "object", description: "Tool input.", additionalProperties: true },
+          dotStar: { type: "object", additionalProperties: { type: "string" } },
+          restrictedPattern: { type: "object" },
+          closed: object({ path: string }, { additionalProperties: false }),
+          openEmpty: { type: "object", additionalProperties: true },
+          openTyped: {
+            type: "object",
+            additionalProperties: object({ value: string }, { additionalProperties: false }),
+          },
+        },
+        { required: ["id"] },
+      ),
+    );
+
+    // Default (Cloud Code Assist) mode keeps stripping both additionalProperties and patternProperties.
+    expect(cleanSchemaForGemini(schema, "dispatch_action")).toStrictEqual(
+      object(
+        {
+          id: string,
+          args: { type: "object", description: "Tool input." },
+          dotStar: { type: "object" },
+          restrictedPattern: { type: "object" },
+          closed: object({ path: string }),
+          openEmpty: { type: "object" },
+          openTyped: { type: "object" },
+        },
+        { required: ["id"] },
+      ),
+    );
+  });
+
+  it("classifies native Gemini JSON Schema transports vs Cloud Code Assist", () => {
+    expect(
+      shouldPreserveGeminiAdditionalProperties({
+        provider: "google",
+        modelApi: "google-generative-ai",
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreserveGeminiAdditionalProperties({
+        provider: "google-vertex",
+        modelApi: "google-vertex",
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreserveGeminiAdditionalProperties({
+        provider: "google",
+        modelApi: "google-interactions",
+      }),
+    ).toBe(true);
+    expect(shouldPreserveGeminiAdditionalProperties({ provider: "google" })).toBe(true);
+    expect(
+      shouldPreserveGeminiAdditionalProperties({
+        provider: "google",
+        modelApi: "google-gemini-cli",
+      }),
+    ).toBe(false);
+    expect(shouldPreserveGeminiAdditionalProperties({ provider: "google-gemini-cli" })).toBe(false);
+    expect(shouldPreserveGeminiAdditionalProperties({ provider: "google-antigravity" })).toBe(
+      false,
+    );
+    expect(
+      shouldPreserveGeminiAdditionalProperties({
+        provider: "clawrouter",
+        modelApi: "openai-completions",
+      }),
+    ).toBe(false);
   });
 });

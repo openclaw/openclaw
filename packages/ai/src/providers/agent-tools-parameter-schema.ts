@@ -14,7 +14,10 @@ import {
   uniqueValues,
 } from "@openclaw/normalization-core/string-normalization";
 import type { TSchema } from "typebox";
-import { cleanSchemaForGemini } from "./clean-for-gemini.js";
+import {
+  cleanSchemaForGemini,
+  shouldPreserveGeminiAdditionalProperties,
+} from "./clean-for-gemini.js";
 import { cleanSchemaForLlamacppGbnf } from "./clean-for-llamacpp-gbnf.js";
 import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import {
@@ -86,6 +89,7 @@ export type ToolParameterSchemaOptions = {
   toolName?: string;
   modelProvider?: string;
   modelId?: string;
+  modelApi?: string | null;
   modelCompat?: ToolSchemaModelCompat;
 };
 
@@ -258,6 +262,7 @@ export function normalizeToolParameterSchema(
 ): TSchema {
   const normalizedProvider = normalizeLowercaseStringOrEmpty(options?.modelProvider);
   const normalizedModelId = normalizeLowercaseStringOrEmpty(options?.modelId);
+  const normalizedModelApi = normalizeLowercaseStringOrEmpty(options?.modelApi);
   const normalizedToolSchemaProfile = normalizeLowercaseStringOrEmpty(
     options?.modelCompat?.toolSchemaProfile,
   );
@@ -268,6 +273,7 @@ export function normalizeToolParameterSchema(
     ? JSON.stringify([
         normalizedProvider,
         normalizedModelId,
+        normalizedModelApi,
         normalizedToolSchemaProfile,
         [...unsupportedToolSchemaKeywords].toSorted(),
         omitEmptyArrayItems,
@@ -317,6 +323,11 @@ export function normalizeToolParameterSchema(
     return rememberResult(inlinedSchema as TSchema);
   }
 
+  const preserveGeminiAdditionalProperties = shouldPreserveGeminiAdditionalProperties({
+    provider: normalizedProvider,
+    modelApi: normalizedModelApi,
+  });
+
   function applyProviderCleaning(s: unknown): TSchema {
     let arrayItemsCompatibleSchema = normalizeArraySchemaItems(
       s,
@@ -326,7 +337,11 @@ export function normalizeToolParameterSchema(
       arrayItemsCompatibleSchema = cleanSchemaForLlamacppGbnf(arrayItemsCompatibleSchema);
     }
     if (isGeminiProvider && !isAnthropicProvider) {
-      arrayItemsCompatibleSchema = cleanSchemaForGemini(arrayItemsCompatibleSchema);
+      arrayItemsCompatibleSchema = cleanSchemaForGemini(
+        arrayItemsCompatibleSchema,
+        options?.toolName,
+        { preserveAdditionalProperties: preserveGeminiAdditionalProperties },
+      );
     }
     if (unsupportedToolSchemaKeywords.size > 0) {
       arrayItemsCompatibleSchema = stripUnsupportedSchemaKeywords(

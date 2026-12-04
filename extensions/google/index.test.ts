@@ -256,13 +256,25 @@ describe("google provider plugin hooks", () => {
 
   it("owns Gemini tool schema normalization for direct and CLI providers", async () => {
     const { providers } = await registerGoogleProviders();
-    const providerIds = ["google", "google-gemini-cli"] as const;
+    const cases = [
+      {
+        providerId: "google",
+        modelApi: "google-generative-ai",
+        preservesAdditionalProperties: true,
+      },
+      {
+        providerId: "google-gemini-cli",
+        modelApi: "google-gemini-cli",
+        preservesAdditionalProperties: false,
+      },
+    ] as const;
 
-    for (const providerId of providerIds) {
+    for (const { providerId, modelApi, preservesAdditionalProperties } of cases) {
       const provider = requireRegisteredProvider(providers, providerId);
-      const [tool] =
+      const [writeTool, dispatchTool] =
         provider.normalizeToolSchemas?.({
           provider: providerId,
+          modelApi,
           tools: [
             {
               name: "write_file",
@@ -275,27 +287,61 @@ describe("google provider plugin hooks", () => {
                 },
               },
             },
+            {
+              name: "dispatch_action",
+              description: "Run a deferred tool",
+              parameters: {
+                type: "object",
+                required: ["id"],
+                properties: {
+                  id: { type: "string" },
+                  args: {
+                    type: "object",
+                    patternProperties: { "^.*$": {} },
+                    description: "Tool input.",
+                  },
+                },
+              },
+            },
           ],
         } as never) ?? [];
 
-      expect(tool).toEqual({
+      expect(writeTool).toEqual({
         name: "write_file",
         description: "Write a file",
         parameters: {
           type: "object",
+          ...(preservesAdditionalProperties ? { additionalProperties: false } : {}),
           properties: {
             path: { type: "string" },
           },
         },
       });
-      expect(tool?.parameters).not.toHaveProperty("additionalProperties");
       expect(
-        (tool?.parameters as { properties?: { path?: Record<string, unknown> } })?.properties?.path,
+        (writeTool?.parameters as { properties?: { path?: Record<string, unknown> } })?.properties
+          ?.path,
       ).not.toHaveProperty("pattern");
+      expect(dispatchTool).toEqual({
+        name: "dispatch_action",
+        description: "Run a deferred tool",
+        parameters: {
+          type: "object",
+          required: ["id"],
+          properties: {
+            id: { type: "string" },
+            args: {
+              type: "object",
+              description: "Tool input.",
+              ...(preservesAdditionalProperties ? { additionalProperties: true } : {}),
+            },
+          },
+        },
+      });
       expect(
         provider.inspectToolSchemas?.({
           provider: providerId,
-          tools: [tool],
+          modelApi,
+          tools: [writeTool, dispatchTool],
         } as never),
       ).toEqual([]);
     }
