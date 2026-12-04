@@ -100,13 +100,12 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       expected: "live-state-sqlite",
     },
     {
-      name: "shift: chained cd state keeps the declared reading",
-      // Two `cd`s in one line. The hit does not come from a later `cd` replacing the declared
-      // workdir (the declared reading is always retained); it comes from `cd state` resolving to
-      // <workdir>/state. The cell that proves a target is resolved against the *shifted* workdir
-      // is the `cd .. && cd state` row below.
+      name: "chain: the last cd decides (cd elsewhere && cd state)",
+      // Regel 4: the chain is resolved link by link, so the last `cd` decides it and the
+      // intermediate link's result is not kept as a further reading. The scope's entry reading
+      // stays, which is what keeps the workdir-relative control cell unsafe.
       command: "cd elsewhere && cd state && sqlite3 openclaw.sqlite .tables",
-      expected: "live-state-sqlite",
+      expected: null,
     },
     {
       name: "shift: command substitution holds the same chain",
@@ -395,10 +394,22 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: "time nice cd state && sqlite3 x.sqlite .tables",
       expected: "live-state-sqlite",
     },
-    // A `cd` inside a conditional block is not guaranteed to run either.
+    // A branch is computed, not blocked: every reachable reading is kept, so a `cd` in an
+    // `if` body (which may or may not run) adds its reading to the entry one. Only an
+    // undecidable branch keeps the reference unknown.
     {
-      name: "gated: cd inside an if body && relative target",
+      name: "branch: cd in an if body with a foreign target stays allowed",
       command: "if foo; then cd /tmp; fi; sqlite3 x.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "branch: cd in an if body that reaches the state tree stays unsafe",
+      command: "if foo; then cd state; fi; sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "branch: an unresolvable cd in an if body stays unsafe",
+      command: `if foo; then cd "$DIR"; fi; sqlite3 x.sqlite .tables`,
       expected: "live-state-sqlite",
     },
     // Quoting decides literalness, and the target is never trimmed: `"state "` names a
@@ -435,6 +446,41 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       name: "raw: a quoted cd report beside a long comment is not a chain",
       command: `printf '%s' 'cd sqlite3 x.sqlite' # ${"c".repeat(131_072)}`,
       expected: null,
+    },
+    // Regel 4 as the requester put it: a chain of literal, guaranteed `cd`s is deterministic,
+    // so the last one wins and the candidate is judged in `/tmp` — outside the state tree.
+    {
+      name: "chain: cd state && cd /tmp && relative target stays allowed",
+      command: "cd state && cd /tmp && sqlite3 x.sqlite .tables",
+      expected: null,
+    },
+    // A `cd` moves its own shell scope only. A subshell, a `-c` shell string, and a command
+    // substitution are scopes of their own; the surrounding line is not shifted by them, and
+    // the scope inherits the reading the surrounding line had when it started.
+    {
+      name: "scope: (cd state); relative target stays allowed",
+      command: "(cd state); sqlite3 x.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "scope: ( cd state && relative target ) stays unsafe",
+      command: "( cd state && sqlite3 x.sqlite .tables )",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "scope: sh -c 'cd state && relative target' stays unsafe",
+      command: `sh -c 'cd state && sqlite3 x.sqlite .tables'`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "scope: sh -c 'cd /tmp'; relative target stays allowed",
+      command: `sh -c 'cd /tmp'; sqlite3 x.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "scope: a subshell inherits the shifted reading",
+      command: "cd state; (sqlite3 x.sqlite .tables)",
+      expected: "live-state-sqlite",
     },
   ];
 

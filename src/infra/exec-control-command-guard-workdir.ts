@@ -1,16 +1,24 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveGuardedWrapperPayloadArgv } from "./command-analysis/risks.js";
-import type { CommandOperator, CommandShape, CommandStep } from "./command-explainer/types.js";
+import type { CommandOperator, CommandStep } from "./command-explainer/types.js";
 
 // Working-directory readings for the exec control guard.
 //
-// A relative database target is resolved against the directory the shell is in. That directory
-// is the declared workdir until a `cd` moves it, and the guard may only rely on a move it can
-// prove: a literal target on a guaranteed step. Everything else — a variable, a glob, a
-// wrapper, a conditional block, a `cd` behind a fallible predecessor — keeps the reading
-// unknown, which leaves a relative database candidate unsafe. The declared workdir is always
-// retained, so a verdict can only become stricter, never looser.
+// A relative database target is resolved against the directory the shell is in, so the guard
+// has to know which directory that can be. The answer is read from the command text:
+//
+// - Every shell *scope* keeps the reading it entered with (the declared workdir, or the
+//   reading of the enclosing scope). That reading is always retained, so a verdict can only
+//   become stricter, never looser.
+// - A literal `cd` on a guaranteed step starts (or continues) the scope's chain. The chain is
+//   resolved link by link — each target against the directory the previous link produced — so
+//   the last `cd` decides it and the intermediate results are not kept as further readings.
+// - Anything the guard cannot prove — a variable, a glob, a wrapper, a `cd` behind a fallible
+//   predecessor — keeps the reading unknown, which leaves a relative database candidate
+//   unsafe.
+// - A `cd` only moves its own scope: a subshell, a command substitution, or a `-c` shell
+//   string is a scope of its own and never shifts the surrounding line.
 
 /** One reference directory a shell could be in when it runs a candidate. */
 export type WorkdirReading = { kind: "known"; dir: string } | { kind: "unknown" };
@@ -30,6 +38,68 @@ export function declaredWorkdirReadings(context: { workdir?: string }): WorkdirR
 
 export function workdirReadingsKey(readings: readonly WorkdirReading[]): string {
   return readings.map((reading) => (reading.kind === "known" ? `k:${reading.dir}` : "?")).join("|");
+}
+
+const MAX_WORKDIR_READINGS = 16;
+
+function readingKey(reading: WorkdirReading): string {
+  return reading.kind === "known" ? `k:${reading.dir}` : "?";
+}
+
+/** The readings of one list, with the other list's readings added, and `unknown` kept. */
+function mergeWorkdirReadings(
+  first: readonly WorkdirReading[],
+  second: readonly WorkdirReading[],
+): WorkdirReading[] {
+  const merged: WorkdirReading[] = [];
+  const seen = new Set<string>();
+  for (const reading of [...first, ...second]) {
+    const key = readingKey(reading);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    merged.push(reading);
+  }
+  if (merged.length > MAX_WORKDIR_READINGS) {
+    return [first[0] ?? { kind: "unknown" }, { kind: "unknown" }];
+  }
+  return merged;
+}
+
+/** The same readings with an unknown reference added (the strict direction). */
+function withUnknownReading(readings: readonly WorkdirReading[]): WorkdirReading[] {
+  return mergeWorkdirReadings(readings, [{ kind: "unknown" }]);
+}
+
+// Resolve one `cd` against the readings it applies to: each known directory is moved by the
+// target, an absolute target only names itself, and an unknown reference stays unknown.
+function applyWorkdirShift(
+  from: readonly WorkdirReading[],
+  delta: readonly WorkdirReading[],
+): WorkdirReading[] {
+  const shifted: WorkdirReading[] = [];
+  for (const reading of from) {
+    if (reading.kind === "unknown") {
+      shifted.push(reading);
+      continue;
+    }
+    for (const move of delta) {
+      if (move.kind === "unknown") {
+        shifted.push(move);
+        continue;
+      }
+      shifted.push(
+        path.isAbsolute(move.dir)
+          ? { kind: "known", dir: path.normalize(move.dir) }
+          : { kind: "known", dir: path.resolve(reading.dir, move.dir) },
+      );
+    }
+  }
+  if (from.length === 0) {
+    return [...delta];
+  }
+  return mergeWorkdirReadings([], shifted);
 }
 
 // A `cd` operand the shell would expand at run time cannot pin the workdir. Anything but a
@@ -141,60 +211,89 @@ function resolveCdWorkdirReadings(argv: string[], rawTarget?: string): WorkdirRe
     : [{ kind: "unknown" }];
 }
 
-// A bound on the readings one line may accumulate. More chained `cd`s than this stop being
-// pinned and fall back to `unknown`, which is the strict direction.
-const MAX_WORKDIR_READINGS = 16;
-
-// Apply one `cd` to the current readings. The declared reading is always retained: a `cd`
-// that failed (or was never reached) leaves the shell where it started, so a candidate is
-// unsafe when *any* reading points into the state directory. An absolute target only adds
-// itself, and an unknown target keeps the whole reference unknown.
-function applyCdWorkdirReadings(
-  readings: readonly WorkdirReading[],
-  delta: readonly WorkdirReading[],
-): WorkdirReading[] {
-  const next = [...readings];
-  const seen = new Set(next.map((reading) => workdirReadingsKey([reading])));
-  const push = (reading: WorkdirReading): void => {
-    const key = workdirReadingsKey([reading]);
-    if (seen.has(key)) {
-      return;
-    }
-    seen.add(key);
-    next.push(reading);
-  };
-  for (const reading of delta) {
-    if (reading.kind === "unknown") {
-      push(reading);
-      continue;
-    }
-    const bases = readings.filter((base) => base.kind === "known");
-    if (path.isAbsolute(reading.dir)) {
-      push({ kind: "known", dir: path.normalize(reading.dir) });
-      continue;
-    }
-    for (const base of bases) {
-      push({ kind: "known", dir: path.resolve(base.dir, reading.dir) });
-    }
-  }
-  if (next.length > MAX_WORKDIR_READINGS) {
-    return [readings[0] ?? { kind: "unknown" }, { kind: "unknown" }];
-  }
-  return next;
-}
-
 // Operators that make a step conditional: the step runs only when the shell keeps going past
 // its predecessor. `sequence` and `newline-sequence` always continue, so they are not gates.
 const CONDITIONAL_OPERATOR_KINDS = new Set(["and", "or", "pipe", "stderr-pipe", "background"]);
 
-// Shell shapes whose body runs only when a condition holds. A `cd` inside one of them is not a
-// guaranteed step, so its change stays opaque: the workdir becomes unknown (rule 1) instead of
-// being inferred. The explainer records the shape for the line, not per step, so the line is
-// read as conditional as a whole — strict, never looser.
-const CONDITIONAL_BLOCK_SHAPES = new Set(["if", "for", "while", "case"]);
+/** One shell scope and the working directories its steps can run in. */
+type WorkdirScope = {
+  /** Where the scope entered (the declared workdir or the enclosing scope's readings). */
+  base: WorkdirReading[];
+  /** The scope's `cd` chain result, or null while no literal `cd` has moved it. */
+  chain: WorkdirReading[] | null;
+};
 
-export function lineHasConditionalBlock(shapes: readonly CommandShape[]): boolean {
-  return shapes.some((shape) => CONDITIONAL_BLOCK_SHAPES.has(shape));
+function scopeReadings(scope: WorkdirScope): WorkdirReading[] {
+  return scope.chain ? mergeWorkdirReadings(scope.base, scope.chain) : scope.base;
+}
+
+// The unclosed subshell scopes at a source offset, innermost last. Quoting and escapes are
+// honored so a `(` inside a string never opens a scope.
+function subshellScopeStack(source: string, offset: number): number[] {
+  const stack: number[] = [];
+  let index = 0;
+  const limit = Math.min(offset, source.length);
+  while (index < limit) {
+    const ch = source.charAt(index);
+    if (ch === "\\") {
+      index += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const end = source.indexOf("'", index + 1);
+      index = end < 0 ? limit : end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      index += 1;
+      while (index < limit) {
+        const inner = source.charAt(index);
+        if (inner === "\\") {
+          index += 2;
+          continue;
+        }
+        if (inner === '"') {
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
+    if (ch === "(") {
+      stack.push(index);
+      index += 1;
+      continue;
+    }
+    if (ch === ")") {
+      stack.pop();
+      index += 1;
+      continue;
+    }
+    index += 1;
+  }
+  return stack;
+}
+
+// The scope a step runs in: its own shell string or command substitution, or the subshell it
+// sits in. The enclosing scope is the parent, so a nested scope inherits the readings of the
+// scope it was started from.
+function stepScopeKey(
+  step: CommandStep,
+  source: string,
+): { key: string; parentKey: string | undefined } {
+  if (step.context !== "top-level") {
+    return {
+      key: `${step.context}:${step.parentCommandId ?? ""}`,
+      parentKey: `top:${subshellScopeStack(source, step.span.startIndex).at(-1) ?? -1}`,
+    };
+  }
+  const stack = subshellScopeStack(source, step.span.startIndex);
+  const own = stack.at(-1) ?? -1;
+  return {
+    key: `top:${own}`,
+    parentKey: own === -1 ? undefined : `top:${stack.at(-2) ?? -1}`,
+  };
 }
 
 // The raw spelling of one argv token, from the source span the explainer recorded for it. It
@@ -208,21 +307,16 @@ function rawArgvToken(
   return span ? source.slice(span.startIndex, span.endIndex) : undefined;
 }
 
-// The reading a step runs under, keyed by its index in the step list. `cd` steps are applied
-// in source order, so every later step sees the shifts (or the unknown marker) written before
-// it.
+// The reading a step runs under, keyed by its index in the step list. Steps are read in source
+// order, so every later step sees the `cd` moves written before it — within its own scope.
 //
-// A `cd` may only pin the workdir when it is guaranteed to run: the step is read as pinned
-// when every operator that gates it is a plain sequence or a preceding `cd` (a `cd` that
-// gates the step must have succeeded for the step to run at all, so its shift holds). A `cd`
-// behind any other gated predecessor (`foo && cd state && …`, `foo || cd state && …`) or
-// inside a conditional block is not inferred: the workdir becomes unknown, which keeps a
-// relative database candidate unsafe.
+// A `cd` may only pin the workdir when it is guaranteed to run: a step behind a fallible
+// predecessor (`foo && cd state && …`, `foo || cd state && …`) is not inferred at all, and the
+// reading becomes unknown, which keeps a relative database candidate unsafe.
 export function guardStepWorkdirReadings(
   steps: readonly CommandStep[],
   base: readonly WorkdirReading[],
   operators: readonly CommandOperator[] = [],
-  conditionalBlocks = false,
   source = "",
 ): readonly WorkdirReading[][] {
   const order = steps.map((step, index) => ({ index, startIndex: step.span.startIndex }));
@@ -233,29 +327,46 @@ export function guardStepWorkdirReadings(
     kinds.push(operator.kind);
     kindsByFromId.set(operator.fromCommandId, kinds);
   }
+  const scopes = new Map<string, WorkdirScope>();
   const byIndex: WorkdirReading[][] = steps.map(() => [...base]);
+  // Whether the step's `cd` is guaranteed to run: its predecessor must not gate it through a
+  // fallible operator, unless that predecessor is itself a pinned `cd` (a `cd` that gates the
+  // step must have succeeded for the step to run at all, so the chain holds).
   const pinned: boolean[] = steps.map(() => true);
-  let readings: WorkdirReading[] = [...base];
   let previousIndex: number | undefined;
   for (const { index } of order) {
     const step = steps[index];
-    if (previousIndex !== undefined) {
-      const previous = steps[previousIndex];
+    if (!step) {
+      continue;
+    }
+    const { key, parentKey } = stepScopeKey(step, source);
+    let scope = scopes.get(key);
+    if (!scope) {
+      const parent = parentKey === undefined ? undefined : scopes.get(parentKey);
+      scope = { base: parent ? [...scopeReadings(parent)] : [...base], chain: null };
+      scopes.set(key, scope);
+    }
+    const argv = step.argv;
+    const cd = resolveCdWorkdirReadings(argv, rawArgvToken(step, 1, source));
+    if (cd) {
+      const previous = previousIndex === undefined ? undefined : steps[previousIndex];
       const previousKinds = previous?.id ? (kindsByFromId.get(previous.id) ?? []) : [];
       const gated = previousKinds.some((kind) => CONDITIONAL_OPERATOR_KINDS.has(kind));
       if (gated) {
         pinned[index] =
-          resolveCdWorkdirReadings(previous?.argv ?? []) !== null && pinned[previousIndex] === true;
+          resolveCdWorkdirReadings(previous?.argv ?? []) !== null &&
+          (previousIndex === undefined || pinned[previousIndex] === true);
+      }
+      if (!pinned[index] || (cd.length === 1 && cd[0]?.kind === "unknown")) {
+        // Not provable: the reading stays unknown from here on.
+        scope.base = withUnknownReading(scopeReadings(scope));
+        scope.chain = null;
+      } else {
+        // The chain is resolved link by link, so the last `cd` decides it.
+        scope.chain = applyWorkdirShift(scope.chain ?? scope.base, cd);
       }
     }
-    const cd = resolveCdWorkdirReadings(step?.argv ?? [], rawArgvToken(step, 1, source));
-    if (cd) {
-      readings = applyCdWorkdirReadings(
-        readings,
-        pinned[index] === true && !conditionalBlocks ? cd : [{ kind: "unknown" }],
-      );
-    }
-    byIndex[index] = readings;
+    byIndex[index] = scopeReadings(scope);
     previousIndex = index;
   }
   return byIndex;
