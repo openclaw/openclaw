@@ -4,6 +4,7 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { pollQaBus } from "./bus-client.js";
 import { handleQaInbound } from "./inbound.js";
+import { getQaChannelRuntime } from "./runtime.js";
 import type { CoreConfig, ResolvedQaChannelAccount } from "./types.js";
 
 export async function startQaGatewayAccount(
@@ -12,7 +13,7 @@ export async function startQaGatewayAccount(
   ctx: ChannelGatewayContext<ResolvedQaChannelAccount>,
 ) {
   const account = ctx.account;
-  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"];
+  const channelRuntime = ctx.channelRuntime as PluginRuntime["channel"] | undefined;
   if (!account.configured) {
     throw new Error(`QA channel is not configured for account "${account.accountId}"`);
   }
@@ -89,8 +90,8 @@ export async function startQaGatewayAccount(
       account,
       config: ctx.cfg as CoreConfig,
       message,
-      buildContext: channelRuntime.inbound.buildContext,
-      channelRuntime,
+      buildContext: (channelRuntime ?? getQaChannelRuntime().channel).inbound.buildContext,
+      ...(channelRuntime ? { channelRuntime } : {}),
       onFollowupQueued,
       // Keep QA collect batching; core awaits adoption for every collected source.
       turnAdoptionLifecycle: {

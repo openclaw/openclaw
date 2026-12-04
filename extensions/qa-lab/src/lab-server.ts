@@ -155,7 +155,6 @@ async function startQaGatewayLoop(params: { baseUrl: string }) {
         accountId: account.accountId,
         account,
         cfg,
-        channelRuntime: runtime.channel,
         runtime: {
           log: () => undefined,
           error: () => undefined,
