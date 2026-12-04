@@ -1,6 +1,9 @@
 import { Type, type Static } from "typebox";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
-import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
+import {
+  compareSessionTranscriptSearchHits,
+  SESSION_SEARCH_TOOL_SNIPPET_MAX_CHARS,
+} from "../../config/sessions/session-transcript-search-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
@@ -46,7 +49,6 @@ const SESSIONS_SEARCH_MAX_LIMIT = 25;
 // Bounds FTS token expansion on the synchronous gateway path while leaving ample query context.
 const SESSIONS_SEARCH_MAX_QUERY_CHARS = 4096;
 const SESSIONS_SEARCH_MAX_BYTES = 32 * 1024;
-const SESSIONS_SEARCH_SNIPPET_MAX_CHARS = 300;
 const SESSIONS_SEARCH_INDEXING_WARNING =
   "Search completeness could not be confirmed; results may be incomplete. Retry sessions_search shortly.";
 
@@ -153,8 +155,8 @@ function sanitizeHit(params: {
     return undefined;
   }
   const snippet =
-    hit.snippet.length > SESSIONS_SEARCH_SNIPPET_MAX_CHARS
-      ? `${truncateUtf16Safe(hit.snippet, SESSIONS_SEARCH_SNIPPET_MAX_CHARS)}…`
+    hit.snippet.length > SESSION_SEARCH_TOOL_SNIPPET_MAX_CHARS
+      ? `${truncateUtf16Safe(hit.snippet, SESSION_SEARCH_TOOL_SNIPPET_MAX_CHARS)}…`
       : hit.snippet;
   return {
     sessionKey: resolveDisplaySessionKey({
