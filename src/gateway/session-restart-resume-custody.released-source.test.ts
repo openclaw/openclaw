@@ -46,11 +46,12 @@ const ROOT_KEY = "agent:main:dashboard:released-completion";
 const ROOT_RUN_ID = "released-root-run";
 const CHILD_RUN_ID = "released-child-run";
 
-/** Literal v2026.11.2 (b556fdf457b0) output, before either current custody carrier existed. */
+/** Literal v2026.11.1/11.2 output, before either current custody carrier existed. */
 function writeReleasedCompletion(params: {
   agentPath: string;
   sharedPath: string;
   source: ReleasedSource;
+  writer: "2026.11.1" | "2026.11.2";
   config: OpenClawConfig;
 }) {
   const hasPersonSource = params.source === "person" || params.source === "unapplied-person";
@@ -107,9 +108,9 @@ function writeReleasedCompletion(params: {
     agent.exec("PRAGMA user_version = 27");
     agent
       .prepare(
-        "INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', 27, 'main', '2026.11.2', 1, 1)",
+        "INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, app_version, created_at, updated_at) VALUES ('primary', 'agent', 27, 'main', ?, 1, 1)",
       )
-      .run();
+      .run(params.writer);
     agent
       .prepare(
         "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, ?)",
@@ -161,9 +162,9 @@ function writeReleasedCompletion(params: {
     shared.exec("PRAGMA user_version = 22");
     shared
       .prepare(
-        "INSERT INTO schema_meta (meta_key, role, schema_version, app_version, created_at, updated_at) VALUES ('primary', 'global', 22, '2026.11.2', 1, 1)",
+        "INSERT INTO schema_meta (meta_key, role, schema_version, app_version, created_at, updated_at) VALUES ('primary', 'global', 22, ?, 1, 1)",
       )
-      .run();
+      .run(params.writer);
     shared
       .prepare(
         "INSERT INTO agent_databases (agent_id, path, schema_version, last_seen_at, size_bytes) VALUES ('main', ?, 27, 1, 0)",
@@ -202,14 +203,13 @@ function writeReleasedCompletion(params: {
 }
 
 it.for([
-  "person",
-  "required-unavailable",
-  "system",
-  "unapplied-person",
-  "unapplied-system",
-] as const)(
-  "keeps the released %s requester's custody through a real upgrade and cold completion",
-  (source) =>
+  { source: "person" as const, writer: "2026.11.1" as const },
+  ...(
+    ["person", "required-unavailable", "system", "unapplied-person", "unapplied-system"] as const
+  ).map((source) => ({ source, writer: "2026.11.2" as const })),
+])(
+  "keeps the released $writer $source requester's custody through a real upgrade and cold completion",
+  ({ source, writer }) =>
     withOpenClawTestState(
       {
         scenario: "minimal",
@@ -250,6 +250,7 @@ it.for([
           agentPath,
           sharedPath,
           source,
+          writer,
           config: cfg,
         });
         const lock = await acquireGatewayLock({

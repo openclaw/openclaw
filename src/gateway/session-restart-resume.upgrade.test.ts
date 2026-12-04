@@ -40,7 +40,7 @@ const { mocks: doctorMocks, createDoctorRuntime } =
 
 type ReleasedYieldCase = {
   source: "message" | "interrupted" | "shared-message";
-  writer: "released" | "current" | "versionless" | "current-agent";
+  writer: "released" | "released-11.1" | "current" | "versionless" | "current-agent";
   requester:
     | "none"
     | "current"
@@ -54,7 +54,12 @@ type ReleasedYieldCase = {
   restartScope?: string;
   journal?: "state" | "agent";
   entry?: "doctor" | "doctor-version";
-  cohort?: "retired-member" | "invalid-member" | "same-source";
+  cohort?:
+    | "retired-member"
+    | "invalid-member"
+    | "same-source"
+    | "settled-history"
+    | "delivered-member";
   unrelatedStore?: "unreadable";
 };
 
@@ -66,6 +71,7 @@ it.for([
   { source: "message", writer: "versionless", requester: "none", recovered: false },
   { source: "message", writer: "current-agent", requester: "none", recovered: false },
   { source: "interrupted", writer: "released", requester: "current", recovered: true },
+  { source: "interrupted", writer: "released-11.1", requester: "current", recovered: true },
   { source: "interrupted", writer: "released", requester: "revoked", recovered: false },
   { source: "interrupted", writer: "released", requester: "required-no-source", recovered: false },
   { source: "interrupted", writer: "released", requester: "wrong-run", recovered: false },
@@ -108,6 +114,20 @@ it.for([
     requester: "current",
     recovered: true,
     cohort: "retired-member",
+  },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: true,
+    cohort: "settled-history",
+  },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: true,
+    cohort: "delivered-member",
   },
   {
     source: "interrupted",
@@ -206,9 +226,14 @@ it.for([
         const childRunIds =
           requester === "conflicting-cohort" ||
           cohort === "invalid-member" ||
-          cohort === "same-source"
+          cohort === "same-source" ||
+          cohort === "delivered-member"
             ? [childRunId, "stable-other-child-run"]
             : [childRunId];
+        const historyRunId =
+          cohort === "settled-history" ? "stable-delivered-history-run" : undefined;
+        const storedRunIds = [...childRunIds, ...(historyRunId ? [historyRunId] : [])];
+        let historyPayload: string | undefined;
         // The released writer removes retired rows while retaining the original wake identity.
         const batchRunIds =
           cohort === "retired-member" ? [...childRunIds, "stable-retired-child-run"] : childRunIds;
@@ -259,18 +284,19 @@ it.for([
             : {}),
         };
         // Literal stable writer shapes, not current fixture factories or serialization.
-        // v2026.11.2 (b556fdf457b0) has neither resumeAfterRestart nor requesterRunId.
+        // v2026.11.1 (4ffdd2047d19) and v2026.11.2 (b556fdf457b0) share this format.
+        const releasedWriter = writer === "released-11.1" ? "2026.11.1" : "2026.11.2";
         const stateVersion = writer === "current" ? OPENCLAW_STATE_SCHEMA_VERSION : 22;
         const agentVersion =
           writer === "current" || writer === "current-agent" ? OPENCLAW_AGENT_SCHEMA_VERSION : 27;
         const stateWriter =
-          writer === "versionless" ? null : writer === "current" ? VERSION : "2026.11.2";
+          writer === "versionless" ? null : writer === "current" ? VERSION : releasedWriter;
         const agentWriter =
           writer === "versionless"
             ? null
             : writer === "current" || writer === "current-agent"
               ? VERSION
-              : "2026.11.2";
+              : releasedWriter;
         {
           using database = new DatabaseSync(agentPath);
           database.exec(getOpenClawAgentMigrationSchema(agentVersion));
@@ -323,9 +349,13 @@ it.for([
               )
               .run(recordedRequester.snapshot.profileId);
           }
-          for (const recordRunId of childRunIds) {
-            const childSessionKey =
-              recordRunId === childRunId
+          for (const recordRunId of storedRunIds) {
+            const history = recordRunId === historyRunId;
+            const delivered =
+              history || (cohort === "delivered-member" && recordRunId !== childRunId);
+            const childSessionKey = history
+              ? "agent:main:dashboard:stable-delivered-history"
+              : recordRunId === childRunId
                 ? "agent:main:dashboard:stable-child"
                 : "agent:main:dashboard:stable-other-child";
             const record = {
@@ -353,7 +383,8 @@ it.for([
                   ...(recordedRequester
                     ? {
                         operatorRecoverySource:
-                          recordRunId !== childRunId && cohort !== "same-source"
+                          recordRunId !== childRunId &&
+                          (requester === "conflicting-cohort" || cohort === "invalid-member")
                             ? {
                                 ...recordedRequester,
                                 ...(cohort === "invalid-member"
@@ -375,32 +406,38 @@ it.for([
                   cleanup: "keep",
                   createdAt: 105,
                   expectsCompletionMessage: true,
-                  execution: waiting
-                    ? { status: "terminal", startedAt: 105, endedAt: 115 }
-                    : {
-                        status: "interrupted",
-                        startedAt: 105,
-                        interruptedAt: 130,
-                        interruptionReason: "gateway-restart",
-                      },
+                  execution:
+                    waiting || delivered
+                      ? { status: "terminal", startedAt: 105, endedAt: 115 }
+                      : {
+                          status: "interrupted",
+                          startedAt: 105,
+                          interruptedAt: 130,
+                          interruptionReason: "gateway-restart",
+                        },
                   pauseReason: waiting ? "sessions_yield" : undefined,
                   waitForMessage: waiting ? true : undefined,
                   completion: { required: true },
                   delivery: {
-                    status: "pending",
+                    status: delivered ? "delivered" : "pending",
                   },
-                  requesterSettleWake: {
-                    status: "pending",
-                    attemptCount: 0,
-                    batchRunIds,
-                    requesterYieldBatch: true,
-                    ...(waiting ? { afterRequesterYield: true } : {}),
-                    yieldedFinalDeliverable: true,
-                    rearmGeneration: 1,
-                  },
+                  requesterSettleWake: history
+                    ? undefined
+                    : {
+                        status: "pending",
+                        attemptCount: 0,
+                        batchRunIds,
+                        requesterYieldBatch: true,
+                        ...(waiting ? { afterRequesterYield: true } : {}),
+                        yieldedFinalDeliverable: true,
+                        rearmGeneration: 1,
+                      },
                 },
               }),
             };
+            if (history) {
+              historyPayload = record.payload_json;
+            }
             database
               .prepare(
                 "INSERT INTO subagent_runs (run_id, child_session_key, requester_session_key, controller_session_key, requester_store_path, controller_store_path, created_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -528,8 +565,16 @@ it.for([
           cancel: () => false,
         });
         try {
+          if (historyRunId) {
+            using database = new DatabaseSync(sharedPath, { readOnly: true });
+            expect(
+              database
+                .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+                .get(historyRunId)?.payload_json,
+            ).toBe(historyPayload);
+          }
           expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(
-            childRunIds.length,
+            storedRunIds.length,
           );
           for (const recordRunId of childRunIds) {
             const wake = subagentRuns.get(recordRunId)?.requesterSettleWake;
@@ -571,7 +616,7 @@ it.for([
           );
         } finally {
           resume.mockRestore();
-          for (const child of childRunIds) {
+          for (const child of storedRunIds) {
             subagentRuns.delete(child);
           }
           clearSubagentRunsReadCacheForTest();

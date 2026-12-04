@@ -121,14 +121,15 @@ interrupted and aborted within the six hours before startup. Its one-time bridge
 keeps the existing scope and eligibility limits, and never replaces a captured
 requester source or turns an unknown crash into legacy recovery.
 
-A direct upgrade from 2026.11.2 preserves a settled requester yield when the
+A direct upgrade from 2026.11.1 or 2026.11.2 preserves a settled requester yield when the
 shared and affected agent databases still identify that released writer and its
 schema versions, and the complete stored child cohort matches the same session
 and lifecycle. A recorded signed-in requester must also match that exact run,
 agree across the cohort and with any retained root source, and decode under the
 current source contract. Its marker retains the original snapshot for current
 admission; removed access still refuses. Migration also converts each eligible
-parent-completion row before its dispatcher can resume: a recorded requester keeps
+parent-completion row before its dispatcher can resume; settled child history
+without an outstanding wake remains unchanged. A recorded requester keeps
 that source, a required or invalid source refuses, and an explicitly source-less
 released non-collector keeps System custody. A consistently qualified cohort gives
 its root marker that same custody and records the exact yielding run in its wake,

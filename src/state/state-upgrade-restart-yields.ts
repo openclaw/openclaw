@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRecordedRequester } from "../agents/subagents/registry/subagent-child-owner-match.js";
+import { isDeliveryTerminalForRequesterSettle } from "../agents/subagents/registry/subagent-delivery-state.js";
 import {
   bindSubagentRunRecord,
   rowToSubagentRunRecord,
@@ -11,7 +12,9 @@ import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/s
 import type { SubagentRunSqliteRow } from "../agents/subagents/registry/subagent-registry.store.row.js";
 import { readSubagentRunRow } from "../agents/subagents/registry/subagent-registry.store.sqlite.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import { owesRequesterCompletion } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import { isSameSubagentRun } from "../agents/subagents/registry/subagent-run-generation.js";
+import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import type { DoctorStartupMigration } from "../commands/doctor-startup-migrations.js";
 import { resolveStateDir } from "../config/paths.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.sqlite-projection.js";
@@ -38,7 +41,8 @@ import {
   type StateUpgradeInventory,
 } from "./state-upgrade-databases.js";
 
-const LEGACY_WRITER = "2026.11.2";
+const isReleasedRequesterWriter = (version: string | undefined) =>
+  version === "2026.11.1" || version === "2026.11.2";
 export const RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE =
   "If a released requester yield cannot be preserved before its database version advances, automatic continuation may be refused. Its session and transcript remain available; send a fresh message to continue.";
 
@@ -140,7 +144,11 @@ export async function planLegacyYieldRestartUpgrade(params: {
       restartScope ?? "",
     );
   const shared = params.inventory.targets.find((target) => target.kind === "state");
-  if (shared?.engine !== "sqlite" || shared.version !== 22 || shared.appVersion !== LEGACY_WRITER) {
+  if (
+    shared?.engine !== "sqlite" ||
+    shared.version !== 22 ||
+    !isReleasedRequesterWriter(shared.appVersion)
+  ) {
     return undefined;
   }
   const agents = new Set(
@@ -148,7 +156,7 @@ export async function planLegacyYieldRestartUpgrade(params: {
       target.kind === "agent" &&
       target.engine === "sqlite" &&
       target.version === 27 &&
-      target.appVersion === LEGACY_WRITER
+      isReleasedRequesterWriter(target.appVersion)
         ? [fs.realpathSync(target.path)]
         : [],
     ),
@@ -183,6 +191,9 @@ export async function planLegacyYieldRestartUpgrade(params: {
         run &&
         run.collect !== true &&
         run.expectsCompletionMessage === true &&
+        (run.requesterSettleWake !== undefined ||
+          (isYieldedSubagentRun(run) && owesRequesterCompletion(run)) ||
+          !isDeliveryTerminalForRequesterSettle(run)) &&
         run.requesterOperatorSource === undefined
       ) {
         childSources.set(run.runId, {
