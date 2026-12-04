@@ -59,6 +59,10 @@ function evaluate(options: Options = {}) {
         lockfiles: ["lock"],
         other: ["patch"],
       },
+      prompts: {
+        exclude: ["**/*.test.*"],
+        categories: { text: { description: "Prompt", review: "Read", paths: ["prompt/**"] } },
+      },
       ...options.policy,
     }),
   );

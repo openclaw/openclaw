@@ -18,6 +18,7 @@
 /scripts/github/dependency-guard.mjs @openclaw/openclaw-secops
 /scripts/github/dependency-manifests.mjs @openclaw/openclaw-secops
 /scripts/github/security-sensitive-guard.mjs @openclaw/openclaw-secops
+/scripts/github/prompt-change-guard.mjs @openclaw/openclaw-secops
 /scripts/github/security-review.mjs @openclaw/openclaw-secops
 /scripts/github/security-review-event.mjs @openclaw/openclaw-secops
 /scripts/github/security-review-rollout.mjs @openclaw/openclaw-secops

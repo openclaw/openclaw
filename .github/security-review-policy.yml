@@ -121,6 +121,88 @@ categories:
       - "src/security/**"
       - "src/skills/security/**"
 
+# Model-facing prompt text. Every matching PR, including a maintainer-authored
+# one, needs an explicit /accept-and-approve-prompt-change command from a user
+# with maintain or admin access on the current head. Product exclusions above do
+# not apply here: workspace templates are Markdown and rendered snapshots live
+# under test fixtures. Only the exclusions listed in this section apply.
+prompts:
+  exclude:
+    - "**/*.{test,spec,suite}.*"
+    - "**/*.{test-support,test-helper,test-helpers,test-utils,mock,mocks}.*"
+  categories:
+    rendered-snapshots:
+      description: Changes committed rendered prompt or tool-catalog bytes, so model-facing text moved.
+      review: Read the snapshot diff as the model will see it and confirm every added, removed, or reworded line is intended.
+      paths:
+        - "test/fixtures/agents/prompt-snapshots/**"
+
+    system-prompt:
+      description: Owns system, subagent, or runtime prompt text sent to the model.
+      review: Check wording, ordering, and conditions; confirm the change is intended for every agent and channel that renders it.
+      paths:
+        - "src/agents/system-prompt*.ts"
+        - "src/agents/*-{prompt,prompts,guidance,instructions}.ts"
+        - "src/agents/gpt5-prompt-overlay.ts"
+        - "src/agents/ultra-orchestration.ts"
+        - "src/agents/agent-hooks/compaction-instructions.ts"
+        - "src/agents/cli-runner/{native-session-system-prompt,skills-prompt}.ts"
+        - "src/agents/embedded-agent-runner/skills-prompt.ts"
+        - "src/agents/embedded-agent-runner/run/attempt-system-prompt*.ts"
+        - "src/agents/embedded-agent-runner/run/{mcp-diagnostic,runtime-context,transcript-continuation}-prompt.ts"
+        - "src/agents/harness/{workspace-instructions,deprecated-skill-workshop-prompt}.ts"
+        - "src/agents/subagents/completion/subagent-completion-instructions.ts"
+        - "src/agents/subagents/spawn/subagent-system-prompt.ts"
+        - "packages/agent-core/src/harness/compaction/{summarization-prompts,summary-checkpoint-prompt}.ts"
+        - "src/auto-reply/reply/session-reset-prompt.ts"
+        - "src/channels/join-intro/join-intro-prompt.ts"
+        - "src/commands/triage-prompt.ts"
+        - "src/cron/run-prompt.ts"
+        - "src/gateway/session-{activity-summary,companion,restart-resume}-prompt.ts"
+        - "src/gateway/worker-environments/worker-turn-prompt.ts"
+        - "src/infra/outbound/delivery-format-prompt.ts"
+        - "src/sessions/system-turn-prompt.ts"
+        - "src/skills/loading/{skill-prompt-catalog,workspace-skill-prompt}.ts"
+        - "src/system-agent/assistant-prompts.ts"
+        - "src/templates/setup-prompt.ts"
+
+    tool-descriptions:
+      description: Owns shared tool descriptions or tool guidance the model reads when choosing tools.
+      review: Check that descriptions stay accurate, concise, and consistent with the tool's real behavior.
+      paths:
+        - "src/agents/tool-description-*.ts"
+        - "src/agents/bash-tools.descriptions.ts"
+        - "src/agents/tools/{cron-tool-description,github-publish-guidance}.ts"
+
+    model-profiles:
+      description: Owns model profile prompt overlays and per-model behavior defaults.
+      review: Check the affected models and confirm prompt overlays and defaults change only where intended.
+      paths:
+        - "src/agents/model-profiles/*.{yml,generated.ts}"
+        - "extensions/*/model-profiles/*.yml"
+
+    workspace-templates:
+      description: Owns workspace bootstrap templates copied into agent workspaces and injected as project context.
+      review: Check the template text new workspaces will receive and its effect on existing agents.
+      paths:
+        - "docs/reference/templates/**"
+
+    plugin-prompts:
+      description: Owns prompt text contributed by bundled channels and plugins.
+      review: Check that the contributed text applies only where the plugin or channel is active and reads correctly in the full prompt.
+      paths:
+        - "extensions/*/src/agent-prompt.ts"
+        - "extensions/active-memory/prompt.ts"
+        - "extensions/agentsapi/agentsapi-prompt.ts"
+        - "extensions/codex/src/app-server/{side-question-instructions,thread-prompt}.ts"
+        - "extensions/discord/src/voice/prompt.ts"
+        - "extensions/knowledge/src/{learn-guidance,memory-prompt}.ts"
+        - "extensions/logbook/src/prompts.ts"
+        - "extensions/memory-wiki/src/prompt-section.ts"
+        - "extensions/openai/realtime-quicksilver-instructions.ts"
+        - "extensions/skill-workshop/src/{experience-review-prompt,prompt}.ts"
+        - "extensions/telegram/src/widgets/widget-guidance.ts"
+
 # Manifests are analyzed for dependency-field changes. Lockfiles can be
 # autoscrubbed under the existing guard rules; other dependency files cannot.
 # These suffix globs preserve the dependency guard's existing classification.

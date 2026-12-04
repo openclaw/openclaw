@@ -12,6 +12,9 @@ const policyPath = new URL("../../.github/security-review-policy.yml", import.me
  *   collectSecuritySensitiveChanges: (
  *     files: Array<string | { filename?: string, previous_filename?: string }>
  *   ) => Array<{ path: string, reason: string }>,
+ *   collectPromptChanges: (
+ *     files: Array<string | { filename?: string, previous_filename?: string }>
+ *   ) => Array<{ path: string, reason: string }>,
  * } | undefined} */
 let cachedPolicy;
 
@@ -61,6 +64,38 @@ function paths(value, location, nocase = false) {
   return (filename) => patterns.some((pattern) => pattern.match(filename));
 }
 
+function categories(value, location) {
+  const rules = Object.entries(mapping(value, location)).map(([name, entry]) => {
+    const rule = mapping(entry, `${location}.${name}`, ["description", "review", "paths"]);
+    return {
+      reason: `${text(rule.description, `${location}.${name}.description`)} ${text(rule.review, `${location}.${name}.review`)}`,
+      matches: paths(rule.paths, `${location}.${name}.paths`),
+    };
+  });
+  if (rules.length === 0) {
+    invalid(`${location} must not be empty`);
+  }
+  return rules;
+}
+
+// Renames count under both names. The first matching category explains a path.
+function collectCategorizedChanges(files, rules, excluded) {
+  const changes = new Map();
+  for (const file of files) {
+    const filenames = typeof file === "string" ? [file] : [file?.filename, file?.previous_filename];
+    for (const filename of filenames) {
+      if (typeof filename !== "string" || excluded.some((matches) => matches(filename))) {
+        continue;
+      }
+      const rule = rules.find((category) => category.matches(filename));
+      if (rule) {
+        changes.set(filename, { path: filename, reason: rule.reason });
+      }
+    }
+  }
+  return [...changes.values()].toSorted((left, right) => left.path.localeCompare(right.path));
+}
+
 // The trusted checkout is immutable per run. Callers must fail the current
 // revision if this policy cannot be loaded.
 export function loadSecurityReviewPolicy() {
@@ -76,6 +111,7 @@ export function loadSecurityReviewPolicy() {
     "exclude",
     "categories",
     "dependencies",
+    "prompts",
     "rollout",
   ]);
   let rolloutPullRequest;
@@ -93,18 +129,12 @@ export function loadSecurityReviewPolicy() {
     }
     return paths(rule.paths, `exclude.${name}.paths`, rule["case-insensitive"] === true);
   });
-  const categories = Object.entries(mapping(policy.categories, "categories")).map(
-    ([name, value]) => {
-      const rule = mapping(value, `categories.${name}`, ["description", "review", "paths"]);
-      return {
-        reason: `${text(rule.description, `categories.${name}.description`)} ${text(rule.review, `categories.${name}.review`)}`,
-        matches: paths(rule.paths, `categories.${name}.paths`),
-      };
-    },
-  );
-  if (categories.length === 0) {
-    invalid("categories must not be empty");
-  }
+  const productCategories = categories(policy.categories, "categories");
+  // Prompt review has its own exclusions; product exclusions would hide
+  // Markdown templates and rendered snapshots under test fixtures.
+  const prompts = mapping(policy.prompts, "prompts", ["exclude", "categories"]);
+  const promptExcluded = [paths(prompts.exclude, "prompts.exclude")];
+  const promptCategories = categories(prompts.categories, "prompts.categories");
   const dependencies = mapping(policy.dependencies, "dependencies", [
     "manifests",
     "release-manifests",
@@ -121,21 +151,10 @@ export function loadSecurityReviewPolicy() {
     isPackageLockfile,
     isDependencyFile: (filename) => isPackageLockfile(filename) || isOtherDependencyFile(filename),
     collectSecuritySensitiveChanges(files) {
-      const changes = new Map();
-      for (const file of files) {
-        const filenames =
-          typeof file === "string" ? [file] : [file?.filename, file?.previous_filename];
-        for (const filename of filenames) {
-          if (typeof filename !== "string" || excluded.some((matches) => matches(filename))) {
-            continue;
-          }
-          const rule = categories.find((category) => category.matches(filename));
-          if (rule) {
-            changes.set(filename, { path: filename, reason: rule.reason });
-          }
-        }
-      }
-      return [...changes.values()].toSorted((left, right) => left.path.localeCompare(right.path));
+      return collectCategorizedChanges(files, productCategories, excluded);
+    },
+    collectPromptChanges(files) {
+      return collectCategorizedChanges(files, promptCategories, promptExcluded);
     },
   };
   return cachedPolicy;
