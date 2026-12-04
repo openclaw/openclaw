@@ -896,7 +896,8 @@ internal class WearViewModel(
             repository.send(attempt)
           } catch (err: WearProxyException) {
             // Stop can return aborted:false before the replay confirms the queued input was cancelled.
-            val stopped = state.value.pendingReply?.takeIf { ownsVisibleReply() && it.runId == attempt.idempotencyKey }?.stopRequested == true
+            val pendingReply = state.value.pendingReply
+            val stopped = ownsVisibleReply() && pendingReply?.runId == attempt.idempotencyKey && pendingReply.stopRequested
             if (!err.cancelledInput || !stopped) throw err
             WearReplyOutcome.Canceled
           }
