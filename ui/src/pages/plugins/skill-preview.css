@@ -4,7 +4,3 @@
   font-size: var(--control-ui-text-sm);
   line-height: 1.35;
 }
-
-.plugin-skills-section .settings-row__desc {
-  overflow-wrap: anywhere;
-}
