@@ -16,6 +16,7 @@ import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../state/config-machine-state-async.js";
+import { canWriteUpdatePackage } from "../update/package-write-access.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
 import type { GatewayActiveWorkInspectors } from "./gateway-active-work.js";
@@ -278,7 +279,7 @@ async function runGatewayUpdateCheckOwned(
     const { runAutoUpdateCommand } = await import("./update-startup-auto-run.js");
     return runAutoUpdateCommand(runParams, params.log);
   };
-  const announceUpdate = (
+  const announceUpdate = async (
     target: NonNullable<UpdateScheduleState["target"]>,
     installStatus: StartupInstallStatus,
     channel: "stable" | "beta" | "dev",
@@ -288,6 +289,11 @@ async function runGatewayUpdateCheckOwned(
     retry?: { canStart: () => boolean; admit: () => Promise<boolean> },
   ) => {
     const { root, status } = installStatus;
+    const packageRoot = root ?? status.root;
+    // Same-version retries maintain service-account plugins without replacing core.
+    if (!retry && packageRoot && !(await canWriteUpdatePackage(packageRoot, status.installKind))) {
+      return;
+    }
     const canApply = () => {
       const current = params.getConfig();
       return (
@@ -392,7 +398,7 @@ async function runGatewayUpdateCheckOwned(
         ) {
           return;
         }
-        announceUpdate(target, installStatus, "dev", "dev");
+        await announceUpdate(target, installStatus, "dev", "dev");
       })
       .catch((error: unknown) => {
         if (!params.signal.aborted) {
@@ -581,7 +587,7 @@ async function runGatewayUpdateCheckOwned(
     }
     if (shouldRunAutoUpdate && canRunDevGitCampaign(git)) {
       if (!recentAttempt) {
-        announceUpdate(target, installStatus, "dev", "dev");
+        await announceUpdate(target, installStatus, "dev", "dev");
       }
     } else {
       updateCampaign.clear();
@@ -681,7 +687,7 @@ async function runGatewayUpdateCheckOwned(
           tag,
         });
       } else {
-        announceUpdate(target, installStatus, channel, tag);
+        await announceUpdate(target, installStatus, channel, tag);
       }
     }
   } else {
@@ -723,10 +729,16 @@ async function runGatewayUpdateCheckOwned(
       const announced = updateCampaign.getState() !== undefined;
       // An announced retry keeps its campaign, including a hold, across later checks; the ledger
       // ends it once the handed-off run, a manual update, or a repair takes the row.
-      announceUpdate({ kind: "package", version: VERSION }, installStatus, retryChannel, tag, {
-        canStart: () => cooldownEndsAtMs === undefined || Date.now() >= cooldownEndsAtMs,
-        admit: readOwedPluginRetry,
-      });
+      await announceUpdate(
+        { kind: "package", version: VERSION },
+        installStatus,
+        retryChannel,
+        tag,
+        {
+          canStart: () => cooldownEndsAtMs === undefined || Date.now() >= cooldownEndsAtMs,
+          admit: readOwedPluginRetry,
+        },
+      );
       if (!announced && updateCampaign.getState()) {
         params.log.info("automatic update will retry owed plugin steps", { version: VERSION, tag });
       }
