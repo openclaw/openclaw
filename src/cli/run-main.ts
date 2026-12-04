@@ -75,6 +75,7 @@ import {
   shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
+  requireInteractiveTty,
   TUI_REQUIRES_TTY,
 } from "./run-main-policy.js";
 import {
@@ -107,15 +108,6 @@ import {
 import { normalizeWindowsArgv } from "./windows-argv.js";
 
 const UNKNOWN_COMMAND_DISPLAY_LIMIT = 128;
-
-function requireInteractiveTty(message: string): boolean {
-  if (process.stdin.isTTY && process.stdout.isTTY) {
-    return true;
-  }
-  console.error(message);
-  process.exitCode = 1;
-  return false;
-}
 
 async function runGatewayRunFastPath(
   argv: string[],
