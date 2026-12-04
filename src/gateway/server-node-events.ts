@@ -461,7 +461,7 @@ async function handlePreparedNodeEvent(
         "Just received your iOS share + request, working on it.";
 
       const now = Date.now();
-      const sessionId = entry?.sessionId ?? randomUUID();
+      let sessionId: string;
       if (!(await isNodeEventConnectionCurrent(opts))) {
         await cleanupNodeEventMedia(offloadedRefs ?? [], ctx);
         return pairingChangedResult(evt.event);
@@ -469,14 +469,16 @@ async function handlePreparedNodeEvent(
       if (existingOnly) {
         const touched = await applySessionEntryOperation(
           { sessionKey: canonicalKey, storePath },
-          { kind: "fields", expected: { sessionId }, patch: { updatedAt: now } },
+          { kind: "fields", patch: { updatedAt: now } },
           { workerGuard: { assertCurrent: source?.assertCurrent } },
         );
-        if (touched?.sessionId !== sessionId) {
+        if (!touched) {
           await cleanupNodeEventMedia(offloadedRefs ?? [], ctx);
           return { ok: true, event: evt.event, handled: false, reason: "session_missing" };
         }
+        sessionId = touched.sessionId;
       } else {
+        sessionId = entry?.sessionId ?? randomUUID();
         await touchSessionStore({
           storePath,
           canonicalKey,
