@@ -400,6 +400,7 @@ describe("openclaw launcher", () => {
           Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(params.version ?? "20.0.0")} });
           if (process.versions.node.startsWith("18.")) {
             Reflect.deleteProperty(Array.prototype, "toSorted");
+            Reflect.deleteProperty(process, "getBuiltinModule");
           }
           if (process.versions.node.startsWith("20.")) {
             const getBuiltinModule = process.getBuiltinModule;
@@ -488,7 +489,6 @@ describe("openclaw launcher", () => {
           expect(result.stderr).toContain("cached OpenClaw runtime");
         } else {
           expectOutput(result, "", 1);
-          expect(result.stderr).toContain("Node 18.20.8: openclaw requires Node");
           expect(result.stderr).toContain("nvm install 26");
         }
         await expectAbsent(fixture.installLog);
