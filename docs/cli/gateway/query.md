@@ -456,12 +456,16 @@ coordination; `--timeout` independently limits how long this CLI waits:
 openclaw gateway call sessions.send --params '{"key":"<session-key>","message":"Status update"}' --timeout 10000
 ```
 
-A `started` response confirms acceptance, not a completed reply. These CLI methods
-are for operators and external automation. Agents use their exposed
-[`sessions_send` tool](/concepts/session-tool#sending-cross-session-messages),
-never a shell or direct RPC substitute. An unavailable messaging tool is not
-permission to use the CLI. Subagents return results through their accepted task
-completion path; the parent relays any necessary coordination with other sessions.
+A `started` response confirms acceptance. The receiving agent's reply may arrive later.
+Operators, external automation, and top-level agent scripts can use the CLI to
+start sessions and send messages. For messages between sessions on the same Gateway,
+the [`sessions_send` tool](/concepts/session-tool#sending-cross-session-messages)
+identifies the sending session to the receiver.
+
+The CLI blocks `sessions.send`, `sessions.steer`, and `chat.send` from subagent
+shells. A visible subagent can use `sessions_send` when its tool and session
+permissions allow it. Hidden subagents return results to their parent through
+task completion. See [Sub-agent tool policy](/tools/subagents/tool-policy).
 
 <a id="param-params"></a>
 
