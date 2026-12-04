@@ -469,7 +469,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         // Package replacement runs after the managed service stops, outside the service lock.
         if (inspection.serviceUpdateVerdict?.kind !== "absent") {
           assertAuthority(() => {
-            const admitted = resolveDoctorUpdateAdmission(env);
+            const admitted = resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore);
             // Storage guards can run inside a transaction; receipts belong to service admission.
             assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
             const checkAndRecord = () => assertAuthority(admitted.recordContinuation);

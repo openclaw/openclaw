@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import type { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-cli/update-command-service-maintenance.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
+import { createManagedHandoffProcessIdentityReader } from "../infra/update-managed-service-handoff-process.js";
 import { captureUpdateRecoveryBaseline } from "../infra/update-recovery-baseline-capture.js";
 import { readUpdateRunDriver } from "../infra/update-run-driver.js";
-import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { createUpdateRun, recordUpdateRunPhase } from "../infra/update-run-ledger.js";
 import { listUpdateRuns } from "../infra/update-run-reader.js";
 import * as pluginResources from "../plugins/doctor-contract-registry.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -43,6 +45,74 @@ vi.mock("./doctor-maintenance-stale-service.js", async (original) => ({
 }));
 
 const fixture = setupDoctorAdmissionFixture();
+
+it.each(["standalone", "admitted", "competing run"] as const)(
+  "checks installed-service legacy Doctor admission: %s",
+  async (scenario) => {
+    const { env } = fixture(true);
+    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+    vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", undefined);
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
+    const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, { env });
+    recordUpdateRunPhase(run.runId, "activating", {}, { env });
+    vi.stubEnv(UPDATE_RUN_ID_ENV, run.runId);
+    const root = path.join(env.OPENCLAW_STATE_DIR, "install");
+    fs.mkdirSync(root);
+    service.prepare.mockResolvedValue({
+      stopped: false,
+      inspected: true,
+      runtimeInspected: true,
+      running: false,
+      offline: true,
+      serviceUpdateVerdict: {
+        kind: "owned",
+        root,
+        fingerprint: "synthetic",
+        refreshDefinition: false,
+      },
+    });
+    const begin = (
+      legacyPostCore?: NonNullable<Parameters<typeof beginDoctorMaintenance>[0]["legacyPostCore"]>,
+    ) =>
+      beginDoctorMaintenance({
+        root,
+        options: { repair: true, nonInteractive: true },
+        runtime: { log() {}, error() {}, exit() {} },
+        ...(legacyPostCore
+          ? { assertCurrent: legacyPostCore.fence.assertCurrent, legacyPostCore }
+          : {}),
+      });
+    if (scenario === "standalone") {
+      await expect(begin()).rejects.toThrow("driver PID and host not recorded");
+      return;
+    }
+    const parent = createManagedHandoffProcessIdentityReader({ env }).processIdentity(process.ppid);
+    if (!parent) {
+      throw new Error("Expected real parent process identity");
+    }
+    const competingRun =
+      scenario === "competing run"
+        ? createUpdateRun({ trigger: "cli", origin: { driver: readUpdateRunDriver() } }, { env })
+        : undefined;
+    await withUpdateCommandExecutor(
+      run.runId,
+      async (executor) => {
+        const fence = await executor.enter(root);
+        const repair = begin({ createdAtMs: run.createdAtMs, fence });
+        if (competingRun) {
+          await expect(repair).rejects.toThrow(
+            `Update ${competingRun.runId} remains recorded as running`,
+          );
+        } else {
+          const maintenance = await repair;
+          await maintenance?.release();
+          expect(maintenance).toBeDefined();
+        }
+      },
+      { legacyPackageParent: parent },
+    );
+  },
+);
 
 it.each([true, false])(
   "keeps Doctor continuation with its repair scope (cached writer: %s)",
