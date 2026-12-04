@@ -955,13 +955,13 @@ after the visible transcript is ready. Simply connecting does not fetch unopened
 conversations.
 
 Background refreshes for saved sidebar filters, groups, automation status, and the
-Inbox wait until the conversation appears. The progress card refreshes after
+Notifications panel wait until the conversation appears. The progress card refreshes after
 the transcript paints. Changing a filter or opening a
 group-targeted New session remains immediate.
 
 Panes share outbox recovery for the same conversation. Activity in another
 conversation does not restart that recovery; reconnecting checks every saved outbox.
-In **Inbox → System**, an outbox item shows the conversation title when
+In **Notifications → System**, an outbox item shows the conversation title when
 available or **Conversation** otherwise. Select **Review** to open that
 conversation without sending or discarding the message.
 Messages refused while an agent prepares after a Gateway restart stay queued and
