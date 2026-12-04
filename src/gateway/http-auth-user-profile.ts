@@ -22,7 +22,10 @@ import {
   ensureCanonicalUserProfileForTailscaleIdentity,
 } from "../state/user-profile-writes.js";
 import type { GatewayAuthResult } from "./auth.js";
-import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
+import {
+  shouldUseGatewayOwnerProfile,
+  usesSharedSecretGatewayMethod,
+} from "./gateway-owner-profile.js";
 import { createAuthenticatedGitHubIdentitySync } from "./github-user-identity.js";
 import {
   getRemoteControlUiIngressContext,
@@ -155,12 +158,6 @@ export async function prepareHttpUserProfileCatalog(res: ServerResponse): Promis
   res.once("finish", release);
   res.once("close", release);
   return true;
-}
-
-export function usesSharedSecretGatewayMethod(
-  method: GatewayAuthResult["method"] | undefined,
-): boolean {
-  return method === "token" || method === "password";
 }
 
 export async function resolveAuthenticatedHttpUserProfile(params: {

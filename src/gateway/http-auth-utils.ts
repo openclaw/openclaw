@@ -22,6 +22,7 @@ import {
   listControlUiPluginTabAuthGrants,
   type ControlUiPluginTabAuthGrant,
 } from "./control-ui-plugin-tabs.js";
+import { usesSharedSecretGatewayMethod } from "./gateway-owner-profile.js";
 import {
   bindControlUiPluginCookieRequestAuthority,
   prepareControlUiPluginCookieRequest,
@@ -31,7 +32,6 @@ import {
   applyHttpOperatorRoleScopeCeiling,
   checkAuthenticatedHttpUserProfile,
   type AuthenticatedHttpUserProfile,
-  usesSharedSecretGatewayMethod,
 } from "./http-auth-user-profile.js";
 import {
   sendGatewayAuthFailure,

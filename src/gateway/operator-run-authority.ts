@@ -40,10 +40,8 @@ import {
   readGatewayDeviceReconnectSourceIdentity,
   retainGatewayDeviceRevocation,
 } from "./device-revocation.js";
-import {
-  usesSharedSecretGatewayMethod,
-  type AuthenticatedHttpUserProfile,
-} from "./http-auth-user-profile.js";
+import { usesSharedSecretGatewayMethod } from "./gateway-owner-profile.js";
+import type { AuthenticatedHttpUserProfile } from "./http-auth-user-profile.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,

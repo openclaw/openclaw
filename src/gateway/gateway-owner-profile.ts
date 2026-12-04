@@ -1,5 +1,9 @@
 import type { GatewayAuthResult } from "./auth.js";
 
+export function usesSharedSecretGatewayMethod(method: GatewayAuthResult["method"]): boolean {
+  return method === "token" || method === "password";
+}
+
 /** Owner attribution never supplies a verified login or changes operator authority. */
 export function shouldUseGatewayOwnerProfile(params: {
   role: string;
@@ -13,8 +17,7 @@ export function shouldUseGatewayOwnerProfile(params: {
     params.role === "operator" &&
     !params.authenticatedUserId &&
     (!params.rolesConfigured ||
-      params.authMethod === "token" ||
-      params.authMethod === "password" ||
+      usesSharedSecretGatewayMethod(params.authMethod) ||
       params.openclawIdOwner === true)
   );
 }

@@ -12,7 +12,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveAssistantResultText } from "./agent-event-assistant-text.js";
-import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
+import { usesSharedSecretGatewayMethod } from "./gateway-owner-profile.js";
 import type { AuthorizedGatewayHttpRequest } from "./http-auth-utils.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";

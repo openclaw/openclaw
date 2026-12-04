@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
-import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
+import { usesSharedSecretGatewayMethod } from "./gateway-owner-profile.js";
 import {
   readJsonBodyOrError,
   sendJson,
