@@ -71,6 +71,16 @@ export function resolveMockSubagentHandoff(params: {
   task: string;
 }): HandoffPlan | undefined {
   const { input, toolOutput } = params;
+  const latest = extractLastMatchingUserTurn(input);
+  if (
+    latest?.text ===
+      "Continue unfinished work on the original assignment from the current results, within the existing authorization. If nothing can advance, don’t repeat the status." &&
+    input[latest.index - 1]?.role === "assistant" &&
+    readMockSubagentCompletion(input.slice(0, latest.index - 1), "qa-sidecar")
+  ) {
+    // The preceding reply already reported this child result.
+    return { text: "NO_REPLY" };
+  }
   const completion = readMockSubagentCompletion(input, "qa-sidecar");
   if (completion) {
     const result = completion.result.trim();

@@ -684,13 +684,19 @@ describe("subagent-handoff", () => {
         ok: false,
       },
       {
+        name: "settled output with completion check",
+        completion: settled,
+        ok: true,
+        recheck: true,
+      },
+      {
         name: "malformed event",
         completion: carrier.replace("status: completed; ready for parent review", "missing status"),
         ok: false,
       },
     ])(
       "waits for the child result before reporting completion: $name",
-      async ({ completion, ok }) => {
+      async ({ completion, ok, recheck }) => {
         const server = await startMockServer();
         const request = (input: unknown[]) =>
           expectNonStreamingResponsesJson(server, {
@@ -726,6 +732,19 @@ describe("subagent-handoff", () => {
         expect(text).toContain(ok ? result : "Subagent unavailable:");
         expect(text).toContain("Evidence:");
         expect(text).not.toContain('"status":"accepted"');
+        if (recheck) {
+          const checked = await request([
+            user(kickoff),
+            call,
+            accepted,
+            ...completionInput,
+            { role: "assistant", content: [{ type: "output_text", text }] },
+            user(
+              "Continue unfinished work on the original assignment from the current results, within the existing authorization. If nothing can advance, don’t repeat the status.",
+            ),
+          ]);
+          expect(outputText(checked)).toBe("NO_REPLY");
+        }
         const unrelated = await request([user(kickoff), ...completionInput, user("Hello again.")]);
         expect(JSON.stringify(unrelated)).not.toContain(result);
       },
