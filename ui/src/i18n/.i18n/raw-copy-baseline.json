@@ -1146,6 +1146,13 @@
       "count": 1,
       "kind": "html-text",
       "name": "text",
+      "path": "ui/src/pages/config/updates-history.tsx",
+      "text": "(npm"
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
       "path": "ui/src/pages/config/updates-recorded-attempt.tsx",
       "text": "openclaw triage"
     },

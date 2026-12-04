@@ -47,6 +47,13 @@ same attempt reports its final failure or cancellation. A newer recorded attempt
 can also replace it. Intentional cancellations, already-current installs, and
 updates still in progress do not start triage.
 
+Below it, **Update history** shows the last 10 runs with their total time and,
+when the updater measured it, the Gateway downtime. Select a run to see how long
+each phase and step took, its admission checks and, for a failed run, the error
+output. **Copy debug report** shows a redacted Markdown report to review and copy
+into a bug report. Over plain `http://` on a LAN, where the browser blocks the
+clipboard, select the report text and copy it.
+
 If a package update reports `missing-tool` for npm, the Gateway service may not
 see the npm executable your shell uses. Install npm alongside the Node.js
 executable in the directory named by the updater, then retry from the Gateway.
