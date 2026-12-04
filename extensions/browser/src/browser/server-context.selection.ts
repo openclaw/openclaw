@@ -31,7 +31,7 @@ import { resolveBrowserTabOrThrow, resolveTargetIdFromTabs } from "./target-id.j
 type SelectionDeps = {
   profile: ResolvedBrowserProfile;
   runtime: ProfileRuntimeState;
-  getCdpControlPolicy: () => SsrFPolicy | undefined;
+  getCdpControlPolicy: () => SsrFPolicy;
   listTabs: (options?: BrowserOperationOptions) => Promise<BrowserTab[]>;
   openTab: (url: string, options?: BrowserOperationOptions) => Promise<BrowserTab>;
 };
@@ -258,7 +258,7 @@ export function createProfileSelectionOps({
           run({
             cdpUrl: profile.cdpUrl,
             targetId: resolvedTargetId,
-            ssrfPolicy: getCdpControlPolicy(),
+            cdpPolicy: getCdpControlPolicy(),
             ...(options?.signal ? { signal: options.signal } : {}),
             ...(assertCurrent ? { assertCurrent } : {}),
           });

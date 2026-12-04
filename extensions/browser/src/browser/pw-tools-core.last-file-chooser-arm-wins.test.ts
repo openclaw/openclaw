@@ -16,7 +16,7 @@ harness.installPwToolsCoreTestHooks();
 const mod = await import("./pw-tools-core.downloads.js");
 const interactions = await import("./pw-tools-core.interactions.actions.js");
 const { waitForViaPlaywright } = await import("./pw-tools-core.interactions.content.js");
-const target = { cdpUrl: "http://127.0.0.1:18792" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792" };
 const session = harness.getPwToolsCoreSessionMocks();
 
 describe("pw-tools-core", () => {
