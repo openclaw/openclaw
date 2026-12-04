@@ -873,10 +873,14 @@ async function applyChatEvent(payload) {
 function recoverDisconnectedReply() {
   const reply = activeReply;
   if (reply?.terminalState !== "disconnected" || reply.gatewayGeneration !== gatewayGeneration ||
-      gatewayState !== "up") return;
+      gatewayState !== "up") {
+    return;
+  }
   void invoke("quickchat_recover_reply", { runId: reply.runId }).then((messages) => {
     if (activeReply === reply && reply.terminalState === "disconnected" &&
-        reply.gatewayGeneration === gatewayGeneration) applyRecoveredReply(reply, messages);
+        reply.gatewayGeneration === gatewayGeneration) {
+      applyRecoveredReply(reply, messages);
+    }
   }).catch(() => {}); // Without a complete snapshot, keep the interruption and the editable draft.
 }
 

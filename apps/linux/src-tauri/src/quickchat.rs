@@ -322,12 +322,7 @@ impl QuickChatState {
         let mut snapshot = None;
         for _ in 0..2 {
             let page = gateway
-                .chat_history(
-                    &result.target,
-                    result.gateway_generation,
-                    offset,
-                    deadline,
-                )
+                .chat_history(&result.target, result.gateway_generation, offset, deadline)
                 .await?;
             if page.session_key != result.target.session_key || page.session_id.is_empty() {
                 return Err("Gateway history returned a different routing target.".to_string());
@@ -335,8 +330,14 @@ impl QuickChatState {
             if let Some(identity) = retry {
                 gateway.with_generation(result.gateway_generation, || {
                     self.update_retry(identity, |current| {
-                        if current.session_id.as_ref().is_some_and(|id| id != &page.session_id) {
-                            return Err("The physical session changed during reply recovery.".into());
+                        if current
+                            .session_id
+                            .as_ref()
+                            .is_some_and(|id| id != &page.session_id)
+                        {
+                            return Err(
+                                "The physical session changed during reply recovery.".into()
+                            );
                         }
                         current.session_id = Some(page.session_id.clone());
                         Ok(())
@@ -368,7 +369,9 @@ impl QuickChatState {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
                 Some(HistoryRecovery::CheckSilentReceipt) => {
                     if retry.is_some()
-                        && gateway.confirm_silent_reply(run_id.to_owned(), result.gateway_generation).await?
+                        && gateway
+                            .confirm_silent_reply(run_id.to_owned(), result.gateway_generation)
+                            .await?
                     {
                         return Ok(Vec::new());
                     }
@@ -2375,11 +2378,19 @@ mod tests {
 
     #[test]
     fn mirrored_progress_requires_the_runs_terminal_row() {
-        let row = |seq, text, item| history_record(json!({
-            "role": "assistant", "content": text, "stopReason": "stop", "idempotencyKey": item,
-            "__openclaw": { "mirrorOrigin": "codex-app-server", "runId": "run", "idempotencyKey": item },
-        }), seq);
-        let mut rows = vec![history_anchor("run", 1), row(2, "Working", "thread:turn:progress")];
+        let row = |seq, text, item| {
+            history_record(
+                json!({
+                    "role": "assistant", "content": text, "stopReason": "stop", "idempotencyKey": item,
+                    "__openclaw": { "mirrorOrigin": "codex-app-server", "runId": "run", "idempotencyKey": item },
+                }),
+                seq,
+            )
+        };
+        let mut rows = vec![
+            history_anchor("run", 1),
+            row(2, "Working", "thread:turn:progress"),
+        ];
         assert!(reply_recovery_candidate(&rows, "run").unwrap().is_none());
         let mut answer = row(3, "Answer", "thread:turn:answer");
         answer["__openclaw"]["runTerminal"] = json!(true);
