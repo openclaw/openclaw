@@ -313,22 +313,24 @@ describe("direct CLI command continuity", () => {
       expect(second.messageToolPolicyHash).toBe(first.messageToolPolicyHash);
       expect(second.promptToolNamesHash).toBe(first.promptToolNamesHash);
 
-      expect(first.systemPrompt).toContain("your final response is normally sent here.");
+      expect(first.systemPrompt).toContain(
+        "OpenClaw posts your final response to this chat automatically",
+      );
       expect(first.systemPrompt).toContain(
         "Follow this turn's delivery instructions if they differ.",
       );
       expect(first.params.prompt).toContain(
-        "Your final response is not automatically sent here for this turn.",
+        "OpenClaw does not post your final response to this chat automatically.",
       );
       expect(first.params.prompt).toContain("Specify `target` on every send this turn.");
       expect(first.params.transcriptPrompt).toBe("first ask");
       expect(first.params.prompt).toContain("omitting `final` means `final=false`");
       expect(second.params.prompt).not.toContain("omitting `final` means `final=false`");
       expect(second.params.prompt).toContain(
-        "OpenClaw delivers your final response automatically unless",
+        "OpenClaw posts your final response to this chat automatically unless",
       );
       expect(second.params.prompt).not.toContain(
-        "Your final response is not automatically sent here for this turn.",
+        "OpenClaw does not post your final response to this chat automatically.",
       );
       expect(second.params.transcriptPrompt).toBe("second ask");
 
@@ -343,7 +345,7 @@ describe("direct CLI command continuity", () => {
       });
       prepared.push(scheduled);
       expect(scheduled.params.prompt).toContain(
-        "Put the result and all pending answers in your final response.",
+        "Return your answer to OpenClaw in your final response. Include all pending answers.",
       );
       expect(scheduled.params.prompt).toContain(
         "If you need to send a separate message, specify its `target`.",

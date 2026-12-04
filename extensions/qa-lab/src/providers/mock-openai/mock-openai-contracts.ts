@@ -247,7 +247,7 @@ export const QA_GROUP_MESSAGE_UNAVAILABLE_FALLBACK_PROMPT_RE =
 export const QA_STRANDED_FINAL_RECOVERY_PROMPT_RE = /qa stranded final recovery check/i;
 const QA_STRANDED_FINAL_RETRY_FAILURE_PROMPT_RE = /qa stranded final retry failure check/i;
 export const QA_STRANDED_FINAL_RETRY_PROMPT_RE =
-  /your previous final response was not sent automatically/i;
+  /OpenClaw did not post your previous final response to this chat automatically/i;
 const QA_STRANDED_FINAL_RETRY_FAILURE_MARKER = "QA-STRANDED-RETRY-FAIL-RAW";
 export const QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE =
   /telegram current session_status qa check/i;

@@ -18,14 +18,18 @@ describe("buildHarnessVisibleReplyGuidance", () => {
       });
 
       expect(
-        guidance.startsWith("Put the result and all pending answers in your final response."),
+        guidance.startsWith(
+          "Return your answer to OpenClaw in your final response. Include all pending answers.",
+        ),
       ).toBe(true);
       expect(guidance).not.toMatch(/conversation|workflow|automatic|commentary|progress_card/i);
       if (messageToolAvailable) {
         expect(guidance).toContain("If you need to send a separate message, specify its `target`.");
         expect(guidance).toContain("omitting `final` means `final=false`");
       } else {
-        expect(guidance).toBe("Put the result and all pending answers in your final response.");
+        expect(guidance).toBe(
+          "Return your answer to OpenClaw in your final response. Include all pending answers.",
+        );
       }
     },
   );
@@ -49,22 +53,22 @@ describe("buildHarnessVisibleReplyGuidance", () => {
 
       expect(guidance).toContain(
         mode === "automatic"
-          ? "OpenClaw delivers your final response automatically unless you have already completed the reply"
-          : "You MUST use `message(action=send)` for visible text replies here.",
+          ? "OpenClaw posts your final response to this chat automatically unless"
+          : "To post a text reply here, you MUST use `message(action=send)`.",
       );
       expect(guidance).toContain(
         "`message(action=send, final=false)` for chat updates and mid-task answers, then continue working.",
       );
       expect(guidance).toContain("Do not rely on intermediate narration being delivered.");
       expect(guidance).toContain(
-        "Finish work and include all pending answers in the completed reply.",
+        "Finish the work and include all pending answers before a final send.",
       );
       expect(guidance).toContain(
         "Do not expect another model step after confirmed final delivery.",
       );
       expect(guidance).toContain("You MUST NOT repeat a reply already delivered here.");
       expect(guidance).toContain(
-        "If reactions are permitted, adding a reaction to the current message with `final=true`",
+        "If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted.",
       );
       expect(guidance.includes("Omit `target` to send here")).toBe(required === false);
       expect(guidance.includes("Specify `target` on every send this turn")).toBe(required === true);
@@ -86,7 +90,7 @@ describe("buildHarnessVisibleReplyGuidance", () => {
       });
       expect(guidance).toContain(
         mode === "automatic"
-          ? "OpenClaw sends your final response here automatically."
+          ? "OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here."
           : "Return your answer to OpenClaw in your final response; don't claim it was posted.",
       );
       expect(guidance).not.toMatch(/message\(action=send|target|final=false|reaction|narration/i);

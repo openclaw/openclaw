@@ -63,8 +63,8 @@ export function registerCopilotPromptTests({
         expect(content).toContain("omitting `final` means `final=false`");
         expect(content).toContain(
           routed
-            ? "OpenClaw delivers your final response automatically unless you have already completed the reply"
-            : "Put the result and all pending answers in your final response.",
+            ? "OpenClaw posts your final response to this chat automatically unless"
+            : "Return your answer to OpenClaw in your final response. Include all pending answers.",
         );
       },
     );
@@ -119,7 +119,9 @@ export function registerCopilotPromptTests({
       expect(content).not.toContain("sessions_yield");
       expect(content).not.toContain("subagents(action=list)");
       expect(content).toContain("spawn `sessions_spawn` with `visible=true`");
-      expect(content).toContain("Put the result and all pending answers in your final response.");
+      expect(content).toContain(
+        "Return your answer to OpenClaw in your final response. Include all pending answers.",
+      );
       expect(content).toContain("If you need to send a separate message, specify its `target`.");
       expect(llmInput).toHaveBeenCalledWith(
         expect.objectContaining({ systemPrompt: content }),

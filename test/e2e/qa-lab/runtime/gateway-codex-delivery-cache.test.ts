@@ -119,8 +119,8 @@ it(
           expect(policy).toContain("Omit `target` to send here");
           expect(policy).toContain(
             mode === "message_tool_only"
-              ? "not automatically sent here for this turn"
-              : "delivers your final response automatically",
+              ? "does not post your final response to this chat automatically"
+              : "posts your final response to this chat automatically",
           );
           expect(Buffer.byteLength(policy)).toBeLessThan(1_000);
           if (index > 0) {

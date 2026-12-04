@@ -984,7 +984,7 @@ it.for([
           delivered: false,
         });
         expect(implicitSendResult).toContain(
-          "Action send requires a target. To send a message, specify its destination",
+          "Action send requires a target. If you need to send a separate message, specify its `target`.",
         );
         expect(messageProvider).toBe("webchat");
         if (busy) {

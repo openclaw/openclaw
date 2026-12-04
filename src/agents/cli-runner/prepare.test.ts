@@ -1455,7 +1455,7 @@ describe("prepareCliRunContext", () => {
 
       expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
       expect(context.params.prompt).toMatch(
-        /^Current event:\nBob: yes\n\n\[OpenClaw room event\]\n\nPut the result and all pending answers in your final response\./,
+        /^Current event:\nBob: yes\n\n\[OpenClaw room event\]\n\nReturn your answer to OpenClaw in your final response\. Include all pending answers\./,
       );
       expect(context.params.prompt).toMatch(
         /\n\nCurrent active computer .*active_node=unknown active_node_identity=unknown$/,
@@ -1813,7 +1813,7 @@ describe("prepareCliRunContext", () => {
         lookup.reject(new Error("optional media lookup failed"));
         expect(await outcome).toEqual({
           prompt: expect.stringMatching(
-            /^latest ask\n\nPut the result and all pending answers in your final response\./,
+            /^latest ask\n\nReturn your answer to OpenClaw in your final response\. Include all pending answers\./,
           ),
           transcriptPrompt: "latest ask",
         });
@@ -2047,7 +2047,7 @@ describe("prepareCliRunContext", () => {
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
     expect(context.systemPrompt).toContain(
-      "To send a text reply here, you MUST use `message(action=send)`.",
+      "To post a text reply here, you MUST use `message(action=send)`.",
     );
   });
 
@@ -2214,7 +2214,7 @@ describe("prepareCliRunContext", () => {
     expect(second.params.prompt).toBe("latest ask");
     expect(second.promptContext).toEqual({
       appendContext: expect.stringMatching(
-        /^Put the result and all pending answers in your final response\./,
+        /^Return your answer to OpenClaw in your final response\. Include all pending answers\./,
       ),
     });
     expect(
@@ -3102,7 +3102,7 @@ describe("prepareCliRunContext", () => {
       });
       expect(context.params.prompt).toContain("message-tool-available:false");
       expect(context.params.prompt).toContain(
-        "Put the result and all pending answers in your final response.",
+        "Return your answer to OpenClaw in your final response. Include all pending answers.",
       );
       expect(context.params.prompt).not.toContain("message(action=send)");
       expect(context.params.prompt).not.toContain("Specify `target` on every send this turn");
@@ -3617,7 +3617,7 @@ describe("prepareCliRunContext", () => {
         "Recovered history may be stale; verify current and time-sensitive facts before acting.",
       );
       expect(context.openClawHistoryPrompt).toMatch(
-        /<next_user_message>\nlatest ask\n\nPut the result and all pending answers in your final response\.[\s\S]*\n<\/next_user_message>$/,
+        /<next_user_message>\nlatest ask\n\nReturn your answer to OpenClaw in your final response\. Include all pending answers\.[\s\S]*\n<\/next_user_message>$/,
       );
       expect(context.params.transcriptPrompt).toBe("latest ask");
     });

@@ -7,7 +7,7 @@ import { waitForOutboundMessage } from "./suite-runtime-transport.js";
 const diagnostic = "No answer was returned. Ask again if you still need one.";
 const rawMarker = "QA-STRANDED-RETRY-FAIL-RAW";
 const retryRequest = {
-  allInputText: `${rawMarker}: Your previous final response was not sent automatically.`,
+  allInputText: `${rawMarker}: OpenClaw did not post your previous final response to this chat automatically.`,
 };
 
 async function runStrandedRetryFailureFlow(

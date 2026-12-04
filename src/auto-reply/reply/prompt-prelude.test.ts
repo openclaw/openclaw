@@ -325,8 +325,8 @@ it.each([
     });
     expect(conversation).toContain(
       sessionMode === "automatic"
-        ? "By default, your final response is sent here automatically."
-        : "By default, your final response is not sent here automatically.",
+        ? "Chat default: OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here."
+        : "Chat default: OpenClaw does not post your final response to this chat automatically.",
     );
     for (const prompt of [conversation, messaging]) {
       expect(prompt).toContain("Follow this turn's delivery instructions if they differ.");
@@ -336,12 +336,12 @@ it.each([
     );
     expect(turn).toContain(
       turnMode === "message_tool_only"
-        ? "Your final response is not automatically sent here for this turn."
-        : "OpenClaw delivers your final response automatically unless you have already completed the reply",
+        ? "OpenClaw does not post your final response to this chat automatically."
+        : "OpenClaw posts your final response to this chat automatically unless",
     );
     expect(turn).toContain("Specify `target` on every send this turn.");
     expect(messaging).toContain(
-      "omitting `final` means `final=true` unless this turn says it means `final=false`",
+      "omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`",
     );
     expect(turn).toContain("omitting `final` means `final=false`");
     for (const prompt of [messaging, turn]) {
@@ -430,8 +430,8 @@ it.each(["message_tool_only", "automatic"] as const)(
       "Treat this message as observed room activity, not a request. You were not explicitly tagged or mentioned in this room event. Default: stay silent. Only respond if you have something useful, substantial, or important to add. A previous mention or reply is not an invitation to keep talking.",
     );
     for (const directive of [
-      "A text reply needs the message tool.",
-      "Your final response is not sent to this chat automatically.",
+      "Posting a text reply here requires the `message` tool.",
+      "OpenClaw does not post your final response to this chat automatically.",
     ]) {
       expect(text.includes(directive)).toBe(sourceReplyDeliveryMode === "message_tool_only");
     }

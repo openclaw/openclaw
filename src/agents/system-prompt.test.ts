@@ -258,14 +258,14 @@ describe("buildAgentSystemPrompt", () => {
         runtimeInfo: { channel: "webchat" },
       });
     expect(restricted(["message"])).toContain(
-      "To send a text reply here, you MUST use `message(action=send)`.",
+      "To post a text reply here, you MUST use `message(action=send)`.",
     );
     for (const promptMode of ["minimal", "full"] as const) {
       const unavailable = restricted(["read"], promptMode);
       expect(unavailable).not.toContain("message(action=send)");
       expect(unavailable).not.toContain("message(action=react");
       expect(unavailable).toContain(
-        "By default, your final response is not sent here automatically. The message tool is unavailable.",
+        "You can't post to this chat on this turn because the `message` tool is unavailable. Return your answer to OpenClaw in your final response; don't claim it was posted.",
       );
       expect(unavailable).not.toContain("## Assistant Output Directives");
       expect(unavailable).not.toContain("## Control UI Embed");
@@ -471,7 +471,7 @@ describe("buildAgentSystemPrompt", () => {
     expect(prefixes[2]).toBe(prefixes[0]);
     expect(prefixes[0]).not.toContain("## Assistant Output Directives");
     expect(prefixes[0]).not.toContain("## Silent Replies");
-    expect(prompts[1]).toContain("To send a text reply here, you MUST use `message(action=send)`.");
+    expect(prompts[1]).toContain("To post a text reply here, you MUST use `message(action=send)`.");
     expect(prompts[2]).toBe(prompts[0]);
   });
 
@@ -649,7 +649,7 @@ describe("buildAgentSystemPrompt", () => {
       runtimeInfo: { channel: "discord", chatType: "channel" },
     });
 
-    expect(prompt).toContain("To send a text reply here, you MUST use `message(action=send)`.");
+    expect(prompt).toContain("To post a text reply here, you MUST use `message(action=send)`.");
     expect(prompt).toContain("Media paths = attachments, not prose.");
     expect(prompt).not.toContain("MEDIA:<path-or-url>");
     expect(prompt).not.toContain("## Silent Replies");

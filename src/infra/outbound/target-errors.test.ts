@@ -14,7 +14,7 @@ describe("target error helpers", () => {
     expect(
       missingMessageActionTargetError("send", { hasCurrentSourceConversation: false }).message,
     ).toBe(
-      "Action send requires a target. To send a message, specify its destination in `target`. If you only need to answer, use your final response.",
+      "Action send requires a target. If you need to send a separate message, specify its `target`. If you only need to answer, use your final response.",
     );
     expect(missingMessageActionTargetError("send").message).toBe("Action send requires a target.");
     expect(

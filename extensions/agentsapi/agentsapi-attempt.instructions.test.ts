@@ -466,7 +466,7 @@ it("refreshes temporal, delivery, and watched-session context on resumed turns",
   expect(promptFixture.turnInputs[0]).toContain("Current date: 2026-09-25");
   expect(promptFixture.turnInputs[0]).toContain("Time zone: America/Los_Angeles");
   expect(promptFixture.turnInputs[0]).toContain(
-    "Put the result and all pending answers in your final response.",
+    "Return your answer to OpenClaw in your final response. Include all pending answers.",
   );
   expect(promptFixture.turnInputs[0]).toContain("Watched fixture session: fixture-one");
   expect(promptFixture.turnInputs[0]).toContain("Fixture prompt");

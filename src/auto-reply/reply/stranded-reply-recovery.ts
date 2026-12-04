@@ -12,6 +12,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
+import { SILENT_REPLY_INSTRUCTION } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -106,9 +107,9 @@ export function resolveStrandedReplyRecovery(params: {
 
 function buildStrandedReplyRetryPrompt(finalText: string, allowSilentReply: boolean): string {
   return formatSystemTurnPrompt(
-    `Your previous final response was not sent automatically. ` +
+    `OpenClaw did not post your previous final response to this chat automatically. ` +
       `Your reply text was: "${finalText}". ` +
-      `Send that reply here with message(action=send) and final=true. If you can't send it, say why without claiming it was sent.` +
-      (allowSilentReply ? ` If no reply is needed, answer exactly NO_REPLY.` : ""),
+      `Post that reply here with message(action=send, final=true). If you can't post it, say why; don't claim it was posted.` +
+      (allowSilentReply ? ` If no reply is needed, ${SILENT_REPLY_INSTRUCTION}` : ""),
   );
 }

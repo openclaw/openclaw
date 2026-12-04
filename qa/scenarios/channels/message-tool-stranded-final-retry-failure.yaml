@@ -34,7 +34,7 @@ scenario:
       prompt: "qa stranded final retry failure check. Include `QA-STRANDED-RETRY-FAIL-RAW` in a thorough multi-sentence answer, but do not call any tool."
       rawMarker: QA-STRANDED-RETRY-FAIL-RAW
       expectedDiagnostic: "No answer was returned. Ask again if you still need one."
-      retryPromptNeedle: "Your previous final response was not sent automatically."
+      retryPromptNeedle: "OpenClaw did not post your previous final response to this chat automatically."
 
 flow:
   steps:

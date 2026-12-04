@@ -382,7 +382,7 @@ export function classifyScenarioContinuation(instruction: string) {
     [
       "Your previous turn was interrupted. Continue the user's request from the transcript ",
       "Your previous turn was interrupted by a gateway restart while ",
-      "Your previous final response was not sent automatically.",
+      "OpenClaw did not post your previous final response to this chat automatically.",
       "Advance the active goal; keep it active until fully achieved.",
       "Your previous turn was cut off at the output token limit before it finished, so the task may be incomplete.",
       "Your turn ended before completing the task.",

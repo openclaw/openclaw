@@ -15,7 +15,7 @@ import {
 import { buildScenarioToolCallEvents, canCallScenarioTool } from "./mock-openai-tool-routing.js";
 
 const PRIVATE_REPLY_POLICY_RE =
-  /^(?:- By default, your final response is not sent here automatically\.|Your final response is not automatically sent here|You can't post to this chat on this turn because the `message` tool is unavailable\.)/mu;
+  /^(?:- Chat default: )?(?:OpenClaw does not post your final response to this chat automatically\.|You can't post to this chat on this turn because the `message` tool is unavailable\.)/mu;
 
 function fanoutUsesPrivateReply(input: ResponsesInputItem[], body: Record<string, unknown>) {
   // Codex appends a carrier only when it changes. The latest one, not a
@@ -29,7 +29,7 @@ function fanoutUsesPrivateReply(input: ResponsesInputItem[], body: Record<string
   }
   const currentContext = extractCurrentRuntimeContextCarriers(input).join("\n");
   if (
-    /^For this turn, OpenClaw delivers your reply from your final response\./mu.test(currentContext)
+    /^OpenClaw posts your final response to this chat automatically unless /mu.test(currentContext)
   ) {
     return false;
   }

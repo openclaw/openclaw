@@ -2,6 +2,7 @@ import { Type, type TSchema } from "typebox";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { POLL_CREATION_PARAM_DEFS, SHARED_POLL_CREATION_PARAM_NAMES } from "../../poll-params.js";
+import { chatReply } from "../../shared/chat-reply-guidance.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   channelTargetSchema,
@@ -540,8 +541,13 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
     ...schemaOptions.extraProperties,
     final: Type.Optional(
       Type.Boolean({
-        description:
-          "For sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`. Use `final=false` for chat updates and mid-task answers, then continue working. Finish the work and include pending answers before a final send to this conversation. For `react`, use `final=true` only when adding a reaction to the message you are answering is the complete reply. Do not rely on another model step after confirmed final delivery.",
+        description: [
+          chatReply.omission,
+          chatReply.update,
+          chatReply.finish,
+          chatReply.reaction,
+          chatReply.after,
+        ].join(" "),
       }),
     ),
   });

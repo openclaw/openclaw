@@ -3,16 +3,17 @@ import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-l
 import { findChatChannelMeta, normalizeChatChannelId } from "../../channels/registry.js";
 import { resolveChannelGroupRequireMention } from "../../config/group-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { chatReply } from "../../shared/chat-reply-guidance.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { normalizeGroupActivation } from "../group-activation.js";
 import type { TemplateContext } from "../templating.js";
-import { SILENT_REPLY_TOKEN } from "../tokens.js";
+import { SILENT_REPLY_INSTRUCTION } from "../tokens.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 
 const groupsRuntimeLoader = createLazyImportLoader(() => import("./groups.runtime.js"));
-const silentReplyGuidance = `If no reply is needed and no work remains, end with exactly "${SILENT_REPLY_TOKEN}", without formatting or other text. Do not use silence to abandon an outstanding request or hide a failure.`;
+const silentReplyGuidance = `If no reply is needed and no work remains, ${SILENT_REPLY_INSTRUCTION} Do not use silence to abandon an outstanding request or hide a failure.`;
 
 async function resolveRuntimeChannelId(raw?: string | null): Promise<string | null> {
   const normalized = normalizeOptionalLowercaseString(raw);
@@ -93,9 +94,9 @@ function resolveProviderLabel(rawProvider: string | undefined): string {
 function buildConversationDeliveryDefaults(mode?: SourceReplyDeliveryMode): string {
   const delivery =
     mode === "message_tool_only"
-      ? "By default, your final response is not sent here automatically. A visible reply here requires the message tool."
-      : "By default, your final response is sent here automatically.";
-  return `${delivery} Follow this turn's delivery instructions if they differ.`;
+      ? `${chatReply.toolOnly} ${chatReply.requiresTool}`
+      : chatReply.automatic;
+  return `Chat default: ${delivery} ${chatReply.override}`;
 }
 
 /** Builds trusted group/channel guidance separately from untrusted room metadata. */

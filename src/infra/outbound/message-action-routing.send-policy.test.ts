@@ -41,7 +41,7 @@ describe("runMessageAction core send routing", () => {
         params: { message: "progress" },
       }),
     ).rejects.toThrow(
-      "To send a message, specify its destination in `target`. If you only need to answer, use your final response.",
+      "If you need to send a separate message, specify its `target`. If you only need to answer, use your final response.",
     );
     expect(sendText).not.toHaveBeenCalled();
   });

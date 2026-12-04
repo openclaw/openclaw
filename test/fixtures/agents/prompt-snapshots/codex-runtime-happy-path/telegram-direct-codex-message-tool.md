@@ -158,7 +158,7 @@
     },
     "openclaw_source_delivery": {
       "kind": "application",
-      "value": "How to reply this turn (replaces earlier delivery instructions):\nYour final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here.\n\nUse `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.\n\nFinish work and include all pending answers in the completed reply. Set `final=true`, or omit it, to complete a reply sent here. If reactions are permitted, adding a reaction to the current message with `final=true` can also complete the reply. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here.\n\nOmit `target` to send here; set it to send somewhere else."
+      "value": "How to reply this turn (replaces earlier delivery instructions):\nOpenClaw does not post your final response to this chat automatically. To post a text reply here, you MUST use `message(action=send)`.\n\nUse `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.\n\nFinish the work and include all pending answers before a final send. Set `final=true`, or omit it, to complete a reply sent here. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here. Sending elsewhere does not answer this chat.\n\nOmit `target` to send here; set it to send somewhere else."
     },
     "openclaw_temporal_context": {
       "kind": "application",
@@ -231,8 +231,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```json
 {
   "additionalContext": {
-    "chars": 1270,
-    "roughTokens": 318
+    "chars": 1329,
+    "roughTokens": 333
   },
   "codexCollaborationModeDeveloperInstructions": {
     "chars": 0,
@@ -247,28 +247,28 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 108485,
-    "roughTokens": 27122
+    "chars": 108502,
+    "roughTokens": 27126
   },
   "openClawBaseInstructions": {
     "chars": 6267,
     "roughTokens": 1567
   },
   "openClawDeveloperInstructions": {
-    "chars": 2999,
-    "roughTokens": 750
+    "chars": 3007,
+    "roughTokens": 752
   },
   "openClawParentLocalInstructions": {
     "chars": 0,
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11730,
-    "roughTokens": 2933
+    "chars": 11797,
+    "roughTokens": 2950
   },
   "totalWithDynamicToolsJson": {
-    "chars": 120217,
-    "roughTokens": 30055
+    "chars": 120301,
+    "roughTokens": 30076
   },
   "userInputText": {
     "chars": 879,
@@ -388,7 +388,7 @@ When explicitly_mentioned_bot is true, the incoming message mentions your channe
 
 
 ### Conversation Behavior
-You are in a Telegram direct conversation. By default, your final response is not sent here automatically. A visible reply here requires the message tool. Follow this turn's delivery instructions if they differ. If no reply is needed and no work remains, end with exactly "NO_REPLY", without formatting or other text. Do not use silence to abandon an outstanding request or hide a failure.
+You are in a Telegram direct conversation. Chat default: OpenClaw does not post your final response to this chat automatically. Posting a text reply here requires the `message` tool. Follow this turn's delivery instructions if they differ. If no reply is needed and no work remains, answer exactly NO_REPLY and no other text. Do not use silence to abandon an outstanding request or hide a failure.
 
 <collaboration_mode>
 Prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions. Ask the user directly when required input prevents progress; silence is not an answer or approval.
@@ -432,11 +432,11 @@ No per-turn collaboration text is supplied. Ordinary managed sessions suppress n
 
 ```text
 <openclaw_source_delivery>How to reply this turn (replaces earlier delivery instructions):
-Your final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here.
+OpenClaw does not post your final response to this chat automatically. To post a text reply here, you MUST use `message(action=send)`.
 
 Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.
 
-Finish work and include all pending answers in the completed reply. Set `final=true`, or omit it, to complete a reply sent here. If reactions are permitted, adding a reaction to the current message with `final=true` can also complete the reply. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here.
+Finish the work and include all pending answers before a final send. Set `final=true`, or omit it, to complete a reply sent here. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here. Sending elsewhere does not answer this chat.
 
 Omit `target` to send here; set it to send somewhere else.</openclaw_source_delivery>
 ```

@@ -1,6 +1,7 @@
-/** Visible-reply ownership and presentation guidance shared with agent harnesses. */
 import { hasMessageToolSourceConversation } from "../agents/tools/message-tool-discovery.js";
 import { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
+/** Visible-reply ownership and presentation guidance shared with agent harnesses. */
+import { chatReply } from "../shared/chat-reply-guidance.js";
 
 /**
  * True when the visible source reply must flow through the message tool, either
@@ -18,7 +19,7 @@ export function messageToolOwnsVisibleReply(params: {
 
 export function buildMessageToolTargetGuidance(requireExplicitMessageTarget: boolean): string {
   return requireExplicitMessageTarget
-    ? "Specify `target` on every send this turn."
+    ? chatReply.explicitTarget
     : "Omit `target` to send here; set it to send somewhere else.";
 }
 
@@ -31,9 +32,6 @@ export function buildMessageToolFinalityGuidance(
     : undefined;
 }
 
-export const TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL =
-  "You can't post to this chat on this turn because the `message` tool is unavailable. Return your answer to OpenClaw in your final response; don't claim it was posted.";
-
 export function buildHarnessVisibleReplyGuidance(params: {
   sourceReplyDeliveryMode?: string;
   messageToolAvailable: boolean;
@@ -42,7 +40,6 @@ export function buildHarnessVisibleReplyGuidance(params: {
   messageToolFinalByDefault?: boolean;
   uiPresentation?: Parameters<typeof buildUiPresentationPrompt>[0];
 }): string {
-  const finalResponseGuidance = "Put the result and all pending answers in your final response.";
   const finalityGuidance = params.messageToolAvailable
     ? buildMessageToolFinalityGuidance(params.messageToolFinalByDefault)
     : undefined;
@@ -51,10 +48,8 @@ export function buildHarnessVisibleReplyGuidance(params: {
     : undefined;
   if (!hasMessageToolSourceConversation(params.currentConversation)) {
     return [
-      finalResponseGuidance,
-      params.messageToolAvailable
-        ? "If you need to send a separate message, specify its `target`."
-        : undefined,
+      chatReply.returnAnswer,
+      params.messageToolAvailable ? chatReply.separate : undefined,
       finalityGuidance,
       uiGuidance,
     ]
@@ -64,9 +59,7 @@ export function buildHarnessVisibleReplyGuidance(params: {
   const toolOnly = messageToolOwnsVisibleReply(params);
   if (!params.messageToolAvailable) {
     return [
-      toolOnly
-        ? TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL
-        : `${finalResponseGuidance}\n\nOpenClaw sends your final response here automatically.`,
+      toolOnly ? chatReply.unavailable : `${chatReply.returnAnswer}\n\n${chatReply.automatic}`,
       uiGuidance,
     ]
       .filter(Boolean)
@@ -74,11 +67,9 @@ export function buildHarnessVisibleReplyGuidance(params: {
   }
   const omittedFinalCompletes = params.messageToolFinalByDefault !== false;
   return [
-    toolOnly
-      ? "Your final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here."
-      : "OpenClaw delivers your final response automatically unless you have already completed the reply to this conversation with the message tool.",
-    "Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.",
-    `Finish work and include all pending answers in the completed reply. Set \`final=true\`${omittedFinalCompletes ? ", or omit it," : ""} to complete a reply sent here. If reactions are permitted, adding a reaction to the current message with \`final=true\` can also complete the reply. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here.`,
+    toolOnly ? `${chatReply.toolOnly} ${chatReply.send}` : chatReply.automatic,
+    `${chatReply.update} Do not rely on intermediate narration being delivered.`,
+    `${chatReply.finish} Set \`final=true\`${omittedFinalCompletes ? ", or omit it," : ""} to complete a reply sent here. ${chatReply.reaction} ${chatReply.after} ${chatReply.dedup} ${chatReply.other}`,
     params.requireExplicitMessageTarget !== undefined
       ? buildMessageToolTargetGuidance(params.requireExplicitMessageTarget)
       : undefined,

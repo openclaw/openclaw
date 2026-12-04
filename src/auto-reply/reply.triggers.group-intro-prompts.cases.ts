@@ -51,9 +51,9 @@ export function registerGroupIntroPromptCases(): void {
     const telegramGroupParticipationNote =
       "Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available. Write like a human. Minimize empty lines and use normal chat conventions, not document-style spacing. Don't type literal \\n sequences; use real line breaks sparingly.";
     const groupSilentNote =
-      'If no reply is needed and no work remains, end with exactly "NO_REPLY", without formatting or other text. Do not use silence to abandon an outstanding request or hide a failure.';
+      "If no reply is needed and no work remains, answer exactly NO_REPLY and no other text. Do not use silence to abandon an outstanding request or hide a failure.";
     const automaticDeliveryGuidance =
-      "By default, your final response is sent here automatically. Follow this turn's delivery instructions if they differ.";
+      "Chat default: OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here. Follow this turn's delivery instructions if they differ.";
     const cases: GroupIntroCase[] = [
       {
         name: "discord",

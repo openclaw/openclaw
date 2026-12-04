@@ -327,10 +327,14 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       assert(retryRun);
       expect(retryRun.prompt).toContain("Done — deployed v2 to staging.");
       expect(retryRun.prompt).toMatch(/^\[System\] /);
-      expect(retryRun.prompt).toContain("Your previous final response was not sent automatically.");
-      expect(retryRun.prompt).toContain("message(action=send) and final=true");
-      expect(retryRun.prompt).toContain("without claiming it was sent");
-      expect(retryRun.prompt).toContain("If no reply is needed, answer exactly NO_REPLY.");
+      expect(retryRun.prompt).toContain(
+        "OpenClaw did not post your previous final response to this chat automatically.",
+      );
+      expect(retryRun.prompt).toContain("message(action=send, final=true)");
+      expect(retryRun.prompt).toContain("don't claim it was posted");
+      expect(retryRun.prompt).toContain(
+        "If no reply is needed, answer exactly NO_REPLY and no other text.",
+      );
       expect(retryRun.prompt).not.toContain("Please deliver this reply now");
       expect(retryRun.prompt).not.toBe(initial.followupRun.prompt);
       expect(retryRun.transcriptPrompt).toBeUndefined();
@@ -457,7 +461,9 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         expect(warnPrivateFinalSpy).toHaveBeenCalledTimes(1);
         expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
         const retry = vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1];
-        expect(retry?.prompt).toContain("Your previous final response was not sent automatically.");
+        expect(retry?.prompt).toContain(
+          "OpenClaw did not post your previous final response to this chat automatically.",
+        );
         expect(retry?.prompt).not.toContain("you did not call message");
         expect(onObservedReplyDelivery).not.toHaveBeenCalled();
       } else {

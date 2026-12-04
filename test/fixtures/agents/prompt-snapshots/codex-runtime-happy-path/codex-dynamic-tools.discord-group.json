@@ -94,7 +94,7 @@
             "type": "string"
           },
           "final": {
-            "description": "For sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`. Use `final=false` for chat updates and mid-task answers, then continue working. Finish the work and include pending answers before a final send to this conversation. For `react`, use `final=true` only when adding a reaction to the message you are answering is the complete reply. Do not rely on another model step after confirmed final delivery.",
+            "description": "For sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`. Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Finish the work and include all pending answers before a final send. If a reaction is the complete reply, add it to the current message with `message(action=react, final=true)` only if permitted. Do not expect another model step after confirmed final delivery.",
             "type": "boolean"
           },
           "forceDocument": {

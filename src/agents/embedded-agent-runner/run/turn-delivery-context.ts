@@ -3,11 +3,11 @@ import { resolveSourceReplyDeliveryMode } from "../../../auto-reply/reply/source
 import {
   buildMessageToolFinalityGuidance,
   buildMessageToolTargetGuidance,
-  TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL,
 } from "../../../auto-reply/source-reply-delivery-mode.js";
 import type { ChatType } from "../../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
+import { chatReply } from "../../../shared/chat-reply-guidance.js";
 import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
 
 type TurnDeliveryFacts = {
@@ -50,12 +50,11 @@ export function buildTurnDeliveryContextFragments(
     lines.push(
       turnMode === "message_tool_only"
         ? facts.messageToolAvailable
-          ? "Your final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here. If reactions are permitted, adding a reaction to the current message with `final=true` can also complete the reply."
-          : TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL
-        : "For this turn, OpenClaw delivers your reply from your final response." +
-            (facts.messageToolAvailable
-              ? " You MUST NOT repeat a reply already delivered here with the message tool."
-              : ""),
+          ? `${chatReply.toolOnly} ${chatReply.send} ${chatReply.reaction}`
+          : chatReply.unavailable
+        : [chatReply.automatic, facts.messageToolAvailable ? chatReply.dedup : undefined]
+            .filter(Boolean)
+            .join(" "),
     );
   }
   if (facts.messageToolAvailable) {
@@ -63,9 +62,7 @@ export function buildTurnDeliveryContextFragments(
       facts.requireExplicitMessageTarget ?? session.requireExplicitMessageTarget;
     if (requireExplicitTarget !== session.requireExplicitMessageTarget) {
       lines.push(
-        requireExplicitTarget
-          ? buildMessageToolTargetGuidance(true)
-          : "You may omit `target` when sending to the default destination. If there is no default destination, specify `target`.",
+        requireExplicitTarget ? buildMessageToolTargetGuidance(true) : chatReply.unknownTarget,
       );
     }
     const finality = buildMessageToolFinalityGuidance(facts.messageToolFinalByDefault);

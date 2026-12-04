@@ -1,4 +1,5 @@
 import { prefixSystemMessage } from "../../infra/system-message.js";
+import { chatReply } from "../../shared/chat-reply-guidance.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 
 export function resolveAcpTurnText(params: {
@@ -10,9 +11,14 @@ export function resolveAcpTurnText(params: {
   }
   const guidance = prefixSystemMessage(
     [
-      "Your final response is not automatically sent here for this turn.",
-      "If a visible text reply is needed, use message(action=send) and follow its target requirements. Without that tool, you cannot send a reply here.",
-      "Use final=false for chat updates and mid-task answers, then continue working. Finish the work and include any pending answers in the completed reply with final=true. Do not repeat replies already delivered here.",
+      chatReply.toolOnly,
+      chatReply.send,
+      "Follow the tool's target requirements.",
+      `If the tool is unavailable: ${chatReply.returnAnswerWithoutPosting}`,
+      chatReply.update,
+      chatReply.finish,
+      "Set `final=true` to complete a reply sent here.",
+      chatReply.dedup,
     ].join(" "),
   );
   return params.promptText ? `${guidance}\n\n${params.promptText}` : guidance;

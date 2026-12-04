@@ -240,7 +240,7 @@ describe("buildCliAgentSystemPrompt", () => {
       requireExplicitMessageTarget: true,
     });
 
-    expect(prompt).toContain("Include a `target` in sends unless this turn says otherwise.");
-    expect(prompt).not.toContain("Set `target` only for another destination");
+    expect(prompt).toContain("Specify `target` on every send this turn.");
+    expect(prompt).not.toContain("Specify `target` if there is no default destination");
   });
 });

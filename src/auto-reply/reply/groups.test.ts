@@ -101,15 +101,17 @@ it.each([
 ])("keeps conversation defaults and exact silence scoped for %s %s", (provider, kind, label) => {
   const automatic = sourceContext(provider, kind);
   const toolOnly = sourceContext(provider, kind, true);
-  expect(automatic).toContain("By default, your final response is sent here automatically.");
-  expect(toolOnly).toContain("By default, your final response is not sent here automatically.");
-  expect(toolOnly).toContain("A visible reply here requires the message tool.");
+  expect(automatic).toContain(
+    "Chat default: OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here.",
+  );
+  expect(toolOnly).toContain(
+    "Chat default: OpenClaw does not post your final response to this chat automatically.",
+  );
+  expect(toolOnly).toContain("Posting a text reply here requires the `message` tool.");
   for (const prompt of [automatic, toolOnly]) {
     expect(prompt.startsWith(`### Conversation Behavior\nYou are in a ${label}.`)).toBe(true);
     expect(prompt).toContain("Follow this turn's delivery instructions if they differ.");
-    expect(prompt).toContain(
-      'If no reply is needed and no work remains, end with exactly "NO_REPLY"',
-    );
+    expect(prompt).toContain("If no reply is needed and no work remains, answer exactly NO_REPLY");
     expect(prompt).toContain(
       "Do not use silence to abandon an outstanding request or hide a failure.",
     );

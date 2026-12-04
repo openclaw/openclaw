@@ -97,7 +97,7 @@ it("applies turn-authorized prompt enrichment after CLI tool preparation", async
   const context = await prepareAuthorized();
 
   expect(context.params.prompt).toMatch(
-    /^authorized memory context\n\nlatest ask\n\nPut the result and all pending answers in your final response\./,
+    /^authorized memory context\n\nlatest ask\n\nReturn your answer to OpenClaw in your final response\. Include all pending answers\./,
   );
   expect(context.params.transcriptPrompt).toBe("latest ask");
   expect(hookRunner.runAuthorizedPromptBuild).toHaveBeenCalledWith(

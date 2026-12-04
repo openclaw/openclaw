@@ -154,7 +154,7 @@ it("carries explicit current policy without changing native turn input", async (
   );
   const values = turns.map(deliveryValue);
   expect(values[0]).toContain("How to reply this turn (replaces earlier delivery instructions):");
-  expect(values[0]).toContain("OpenClaw delivers your final response automatically");
+  expect(values[0]).toContain("OpenClaw posts your final response to this chat automatically");
   expect(values[1]).toContain("You MUST use `message(action=send)`");
   expect(values[1]).toContain(
     "`message(action=send, final=false)` for chat updates and mid-task answers",
@@ -197,7 +197,7 @@ it("carries explicit current policy without changing native turn input", async (
     { messageToolAvailable: false },
   );
   expect(deliveryValue(finalOnly)).toContain(
-    "Put the result and all pending answers in your final response.",
+    "Return your answer to OpenClaw in your final response. Include all pending answers.",
   );
   expect(deliveryValue(finalOnly)).not.toContain("message(action=send");
 });
@@ -215,7 +215,7 @@ it("replaces channel delivery guidance on a routeless operator turn", async () =
 
   expect(deliveryValue(channelTurn)).toContain("Omit `target` to send here");
   expect(deliveryValue(operatorTurn)).toContain(
-    "Put the result and all pending answers in your final response.",
+    "Return your answer to OpenClaw in your final response. Include all pending answers.",
   );
   expect(deliveryValue(operatorTurn)).toContain("specify its `target`");
   expect(deliveryValue(operatorTurn)).not.toContain("this conversation");

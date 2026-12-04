@@ -871,7 +871,9 @@ describe("embedded session prompt delivery", () => {
       attemptOverrides: { requireExplicitMessageTarget: false },
     });
     const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
-    expect(guidance).toContain("If there is no default destination, specify `target`.");
+    expect(guidance).toContain(
+      "Specify `target` if there is no default destination or you are sending somewhere else.",
+    );
     expect(guidance).not.toContain("Omit `target` to send here");
   });
 
@@ -917,7 +919,7 @@ describe("embedded session prompt delivery", () => {
     expect(
       cli.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
     ).toContain(
-      "For this turn, OpenClaw delivers your reply from your final response. You MUST NOT repeat a reply already delivered here with the message tool.",
+      "OpenClaw posts your final response to this chat automatically unless you already posted the completed reply here. You MUST NOT repeat a reply already delivered here.",
     );
     expect(user.prepared.runtimeContextFragments).toEqual([]);
   });

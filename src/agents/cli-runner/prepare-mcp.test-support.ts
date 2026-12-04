@@ -515,8 +515,8 @@ export function registerCliMcpPreparationTests({
     capture?.revokeProcessToken();
     expect(revoke).toHaveBeenCalledExactlyOnceWith(processToken);
     expect(mcpDeliveryCapture).toBe(true);
-    expect(systemPrompt).toContain("Include a `target` in sends unless this turn says otherwise.");
-    expect(systemPrompt).not.toContain("Set `target` only for another destination");
+    expect(systemPrompt).toContain("Specify `target` on every send this turn.");
+    expect(systemPrompt).not.toContain("Specify `target` if there is no default destination");
     await preparedBackend.cleanup?.();
     expect(revoke).toHaveBeenCalledOnce();
     expect(revokeMinted).toHaveBeenCalledExactlyOnceWith(mint.mock.results[0]?.value);

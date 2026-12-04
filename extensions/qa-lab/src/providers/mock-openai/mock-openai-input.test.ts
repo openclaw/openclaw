@@ -105,7 +105,7 @@ describe("authored tool-output boundaries", () => {
       true,
     ],
     [
-      `[System] Your previous final response was not sent automatically. Your reply text was: "Synthetic reply.". Send that reply here with message(action=send) and final=true. If you can't send it, say why without claiming it was sent. If no reply is needed, answer exactly NO_REPLY.`,
+      `[System] OpenClaw did not post your previous final response to this chat automatically. Your reply text was: "Synthetic reply.". Post that reply here with message(action=send, final=true). If you can't post it, say why; don't claim it was posted. If no reply is needed, answer exactly NO_REPLY and no other text.`,
       true,
     ],
     [

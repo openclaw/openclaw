@@ -1,5 +1,5 @@
---- telegram-direct-codex-message-tool.md	sha256=fd872c1d60185a6cd3f63620ad9288a3e3ba6fb8bf1e4dae732078eb3b8996e3
-+++ discord-group-codex-message-tool.md	sha256=f18eb5bba2339c9308514eadaf5d8213d7c7db883e471d8094da2ea0412eb186
+--- telegram-direct-codex-message-tool.md	sha256=61fd3dd7e730e16375ad19ea597f771b89626fb5c0bcd291847c55702445cc66
++++ discord-group-codex-message-tool.md	sha256=95350df7b6c21a604a985d53e511c222fbc4d5dd047483af5f6dcaca536eebb6
 @@ -1,1 +1,1 @@
 -# Telegram Direct Codex Message Tool Turn
 +# Discord Group Codex Message Tool Turn
@@ -28,29 +28,31 @@
 @@ -221,1 +221,1 @@
 -    "dynamicToolsFrom": "codex-dynamic-tools.telegram-direct.json",
 +    "dynamicToolsFrom": "codex-dynamic-tools.discord-group.json",
-@@ -234,1 +234,1 @@
--    "chars": 1270,
-+    "chars": 1269,
+@@ -234,2 +234,2 @@
+-    "chars": 1329,
+-    "roughTokens": 333
++    "chars": 1328,
++    "roughTokens": 332
 @@ -250,2 +250,2 @@
--    "chars": 108485,
--    "roughTokens": 27122
-+    "chars": 106689,
-+    "roughTokens": 26673
+-    "chars": 108502,
+-    "roughTokens": 27126
++    "chars": 106706,
++    "roughTokens": 26677
 @@ -258,2 +258,2 @@
--    "chars": 2999,
--    "roughTokens": 750
-+    "chars": 4035,
-+    "roughTokens": 1009
+-    "chars": 3007,
+-    "roughTokens": 752
++    "chars": 4043,
++    "roughTokens": 1011
 @@ -266,2 +266,2 @@
--    "chars": 11730,
--    "roughTokens": 2933
-+    "chars": 13135,
-+    "roughTokens": 3284
+-    "chars": 11797,
+-    "roughTokens": 2950
++    "chars": 13202,
++    "roughTokens": 3301
 @@ -270,2 +270,2 @@
--    "chars": 120217,
--    "roughTokens": 30055
-+    "chars": 119826,
-+    "roughTokens": 29957
+-    "chars": 120301,
+-    "roughTokens": 30076
++    "chars": 119910,
++    "roughTokens": 29978
 @@ -274,2 +274,2 @@
 -    "chars": 879,
 -    "roughTokens": 220
@@ -66,8 +68,8 @@
 +  "surface": "discord",
 +  "chat_type": "group"
 @@ -391,1 +391,1 @@
--You are in a Telegram direct conversation. By default, your final response is not sent here automatically. A visible reply here requires the message tool. Follow this turn's delivery instructions if they differ. If no reply is needed and no work remains, end with exactly "NO_REPLY", without formatting or other text. Do not use silence to abandon an outstanding request or hide a failure.
-+You are in a Discord group chat. By default, your final response is not sent here automatically. A visible reply here requires the message tool. Follow this turn's delivery instructions if they differ. Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available. Write like a human. Avoid Markdown tables. Minimize empty lines and use normal chat conventions, not document-style spacing. Don't type literal \n sequences; use real line breaks sparingly. If addressed to someone else, stay silent unless invited or correcting key facts. Discord: wrap bare URLs like <https://example.com> to suppress embeds. When subagent or session-spawn tools are available and a directly requested group-chat task will require several tool calls, prefer delegating bounded side investigations early so the channel gets a responsive path forward. Keep the critical path local, avoid subagents for simple one-step work, and only surface concise group-visible updates when they add value. If no reply is needed and no work remains, end with exactly "NO_REPLY", without formatting or other text. Do not use silence to abandon an outstanding request or hide a failure.
+-You are in a Telegram direct conversation. Chat default: OpenClaw does not post your final response to this chat automatically. Posting a text reply here requires the `message` tool. Follow this turn's delivery instructions if they differ. If no reply is needed and no work remains, answer exactly NO_REPLY and no other text. Do not use silence to abandon an outstanding request or hide a failure.
++You are in a Discord group chat. Chat default: OpenClaw does not post your final response to this chat automatically. Posting a text reply here requires the `message` tool. Follow this turn's delivery instructions if they differ. Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available. Write like a human. Avoid Markdown tables. Minimize empty lines and use normal chat conventions, not document-style spacing. Don't type literal \n sequences; use real line breaks sparingly. If addressed to someone else, stay silent unless invited or correcting key facts. Discord: wrap bare URLs like <https://example.com> to suppress embeds. When subagent or session-spawn tools are available and a directly requested group-chat task will require several tool calls, prefer delegating bounded side investigations early so the channel gets a responsive path forward. Keep the critical path local, avoid subagents for simple one-step work, and only surface concise group-visible updates when they add value. If no reply is needed and no work remains, answer exactly NO_REPLY and no other text. Do not use silence to abandon an outstanding request or hide a failure.
 @@ -392,0 +393,2 @@
 +Activation: trigger-only (you are invoked only when explicitly mentioned; recent context may be included). Address the specific sender noted in the message context.
 +

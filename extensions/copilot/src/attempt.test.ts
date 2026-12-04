@@ -1255,7 +1255,7 @@ describe("runCopilotAttempt", () => {
       ),
     ).toEqual(["message"]);
     expect(requireSystemMessage(sdk)).toContain(
-      "Put the result and all pending answers in your final response.",
+      "Return your answer to OpenClaw in your final response. Include all pending answers.",
     );
   });
 
