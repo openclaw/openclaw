@@ -156,6 +156,7 @@ describe("provider replay helpers", () => {
       sanitizeThoughtSignatures: {
         allowBase64Only: true,
         includeCamelCase: true,
+        keepEncryptedReasoningDetails: true,
       },
     });
     expect(
