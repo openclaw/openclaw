@@ -257,7 +257,19 @@ suite.define(() => {
           await expect.poll(() => failure.textContent()).toContain("Failed at prepare:install.");
           expect(await failure.textContent()).toContain("ECONNRESET");
           await failure.getByText("Error output", { exact: true }).click();
+          // A failed read (for example during a restart) leaves a working retry.
+          const match = { debugReport: true };
+          const after = await gateway.deferNext("update.runs.get", match);
           await history.getByRole("button", { name: "Copy debug report", exact: true }).click();
+          await gateway.waitForRequest("update.runs.get", { after, match });
+          await gateway.rejectDeferred(
+            "update.runs.get",
+            { code: "UNAVAILABLE", message: "update.runs.get unavailable during gateway restart" },
+            { match },
+          );
+          const reportAlert = history.locator(".updates-history__report [role=alert]");
+          await expect.poll(() => reportAlert.textContent()).toContain("gateway restart");
+          await reportAlert.getByRole("button", { name: "Retry", exact: true }).click();
           const preview = history.getByLabel("Debug report", { exact: true });
           await expect.poll(() => preview.inputValue()).toBe(DEBUG_REPORT);
           const requests = await gateway.getRequests("update.runs.get");

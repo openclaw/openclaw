@@ -141,9 +141,7 @@ const enUpdateActions = {
       summary: {
         succeeded: "Updated to {version} in {total}.",
         succeededDowntime: "Updated to {version} in {total} · Gateway was down {downtime}.",
-        failed: "Update to {version} failed after {total}.",
-        rolledBack: "Update to {version} rolled back after {total}.",
-        skipped: "Update check finished in {total}; nothing was installed.",
+        took: "Took {total}.",
         none: "No finished update recorded yet.",
       },
       unknownVersion: "an unknown version",

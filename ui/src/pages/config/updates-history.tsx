@@ -1,7 +1,11 @@
 // Update history: recent runs, one run's timing breakdown, and a redacted debug report.
 // The Gateway's run ledger owns every fact here; durations are derived, never stored.
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
-import type { UpdateRunRecord } from "../../../../src/infra/update-run-record.ts";
+import { renderUpdateRunSummary } from "../../../../src/infra/update-run-notice.ts";
+import {
+  isUpdateRepairRun,
+  type UpdateRunRecord,
+} from "../../../../src/infra/update-run-record.ts";
 import {
   projectUpdateRunTiming,
   type UpdateRunSpan,
@@ -10,7 +14,7 @@ import {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import { SettingsSection } from "../../components/solid/settings-ui.tsx";
+import { RetryAction, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -76,22 +80,23 @@ function Duration(props: { span: UpdateRunSpan; nowMs?: number; live?: boolean }
 
 function summarizeUpdateRun({ run, timing }: TimedRun): string {
   const total = timing.total.state === "measured" ? formatUpdateRunDuration(timing.total.ms) : "—";
+  // Repairs and partial failures keep the outcome owner's wording; this view adds timing.
+  if (
+    run.status !== "succeeded" ||
+    isUpdateRepairRun(run) ||
+    run.steps.some((step) => step.status === "failed")
+  ) {
+    const headline = renderUpdateRunSummary(run).split("\n")[0] ?? "";
+    return `${headline} ${t("updates.history.summary.took", { total })}`;
+  }
   const version = versionLabel(run);
-  if (run.status === "succeeded") {
-    return timing.downtime?.state === "measured"
-      ? t("updates.history.summary.succeededDowntime", {
-          version,
-          total,
-          downtime: formatUpdateRunDuration(timing.downtime.ms),
-        })
-      : t("updates.history.summary.succeeded", { version, total });
-  }
-  if (run.status === "rolled-back") {
-    return t("updates.history.summary.rolledBack", { version, total });
-  }
-  return run.status === "failed"
-    ? t("updates.history.summary.failed", { version, total })
-    : t("updates.history.summary.skipped", { total });
+  return timing.downtime?.state === "measured"
+    ? t("updates.history.summary.succeededDowntime", {
+        version,
+        total,
+        downtime: formatUpdateRunDuration(timing.downtime.ms),
+      })
+    : t("updates.history.summary.succeeded", { version, total });
 }
 
 function HistoryStrip(props: {
@@ -419,77 +424,84 @@ function FailurePanel(props: { run: UpdateRunRecord; canRetry: boolean; onRetry:
   );
 }
 
+function ReportPreview(props: { request: Promise<string>; onClose: () => void }) {
+  // Owned by the keyed request below, so a failed read reaches that request's boundary.
+  const report = createMemo(async () => await props.request);
+  const [copied, setCopied] = createSignal<boolean | null>(null);
+  return (
+    <div class="updates-history__report-preview">
+      <label for="updates-history-report">{t("updates.history.report.preview")}</label>
+      <p class="updates-history__muted">{t("updates.history.report.hint")}</p>
+      <textarea
+        id="updates-history-report"
+        readonly
+        rows={12}
+        value={report()}
+        onFocus={(event) => event.currentTarget.select()}
+      />
+      <div class="updates-history__report-actions">
+        <button type="button" class="btn btn--sm" onClick={() => props.onClose()}>
+          {t("updates.history.report.close")}
+        </button>
+        <button
+          type="button"
+          class="btn btn--sm primary"
+          onClick={() => void copyToClipboard(report()).then(setCopied)}
+        >
+          {t("updates.history.report.copyAgain")}
+        </button>
+        <span role="status">
+          <Show when={copied() !== null}>
+            {copied() ? t("updates.history.report.copied") : t("updates.history.report.copyFailed")}
+          </Show>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function DebugReport(props: { client: GatewayBrowserClient; runId: string }) {
   // Keyed by run: selecting another run mounts a fresh report.
-  const [requested, setRequested] = createSignal<Promise<string> | null>(null);
-  const [copied, setCopied] = createSignal<boolean | null>(null);
-  const report = createMemo(async () => (await requested()) ?? null);
+  // Boxed: a signal holding a bare promise would resolve it and rethrow outside the report.
+  const [requested, setRequested] = createSignal<{ read: Promise<string> } | null>(null);
   const open = () => {
     const client = props.client;
     const runId = props.runId;
-    setCopied(null);
-    setRequested(() =>
-      client
+    setRequested({
+      read: client
         .request<{ debugReport?: string }>("update.runs.get", { runId, debugReport: true })
         .then((result) => result.debugReport ?? ""),
-    );
+    });
   };
   return (
     <div class="updates-history__report">
       <Show
         when={requested()}
+        keyed
         fallback={
           <button type="button" class="btn btn--sm" onClick={open}>
             {t("updates.history.report.copy")}
           </button>
         }
       >
-        <Errored
-          fallback={(error) => (
-            <InlineAlert tone="danger" role="alert">
-              {formatUiError(error())}
-            </InlineAlert>
-          )}
-        >
-          <Loading
-            fallback={<p class="updates-history__muted">{t("updates.history.report.preparing")}</p>}
+        {(request) => (
+          <Errored
+            fallback={(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {formatUiError(error())}
+                <RetryAction type="button" onRetry={open} />
+              </InlineAlert>
+            )}
           >
-            <Show when={report()}>
-              {(text) => (
-                <div class="updates-history__report-preview">
-                  <label for="updates-history-report">{t("updates.history.report.preview")}</label>
-                  <p class="updates-history__muted">{t("updates.history.report.hint")}</p>
-                  <textarea
-                    id="updates-history-report"
-                    readonly
-                    rows={12}
-                    value={text()}
-                    onFocus={(event) => event.currentTarget.select()}
-                  />
-                  <div class="updates-history__report-actions">
-                    <button type="button" class="btn btn--sm" onClick={() => setRequested(null)}>
-                      {t("updates.history.report.close")}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn--sm primary"
-                      onClick={() => void copyToClipboard(text()).then(setCopied)}
-                    >
-                      {t("updates.history.report.copyAgain")}
-                    </button>
-                    <span role="status">
-                      <Show when={copied() !== null}>
-                        {copied()
-                          ? t("updates.history.report.copied")
-                          : t("updates.history.report.copyFailed")}
-                      </Show>
-                    </span>
-                  </div>
-                </div>
-              )}
-            </Show>
-          </Loading>
-        </Errored>
+            <Loading
+              fallback={
+                <p class="updates-history__muted">{t("updates.history.report.preparing")}</p>
+              }
+            >
+              <ReportPreview request={request.read} onClose={() => setRequested(null)} />
+            </Loading>
+          </Errored>
+        )}
       </Show>
     </div>
   );
@@ -661,7 +673,13 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
         {(entry) => (
           <>
             <RunBreakdown entry={entry()} nowMs={props.nowMs} />
-            <Show when={entry().run.status === "failed" || entry().run.status === "rolled-back"}>
+            <Show
+              when={
+                entry().run.status === "failed" ||
+                entry().run.status === "rolled-back" ||
+                entry().run.steps.some((step) => step.status === "failed")
+              }
+            >
               <FailurePanel
                 run={entry().run}
                 canRetry={props.canRetry && entry().run.runId === runs()[0]?.run.runId}
