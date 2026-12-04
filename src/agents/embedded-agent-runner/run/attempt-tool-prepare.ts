@@ -20,10 +20,6 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
-import {
-  gateAgentToolExecution,
-  isAgentToolExecutionAvailable,
-} from "../../agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agent-tools.async.js";
 import { assertMemoryFlushPersistenceToolAvailable } from "../../agent-tools.memory-flush.js";
 import { getChannelAgentToolMeta } from "../../channel-tool-metadata.js";
@@ -200,8 +196,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
   // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  // A memory flush keeps its own narrow list; every other session turn lists the session's set.
-  const fixedListing = attempt.trigger !== "memory" && listsFixedToolSet(attempt.sessionKey);
+  const fixedListing =
+    attempt.trigger !== "memory" &&
+    listsFixedToolSet(toolSearchConfig, toolSearchControlsEnabledForRun, attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -535,22 +532,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         );
       }
       params.markCoreToolStage("attempt:create-openclaw-coding-tools");
-      const allowed = applyEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
-        toolMeta: (tool) => getPluginToolMeta(tool),
-      });
-      // A fixed listing keeps what the allowlist omits, including host ring-zero tools that
-      // join after the assembly's turn policy, and refuses their calls.
+      // On a fixed listing the assembly's turn policy already refuses what the allowlist omits.
       constructedToolsRaw = toolsAllowGated
-        ? boundTools.map((tool) =>
-            // The assembly already refused what its turn policy omits; keep that tool's metadata.
-            allowed.includes(tool) || !isAgentToolExecutionAvailable(tool)
-              ? tool
-              : gateAgentToolExecution(
-                  tool,
-                  `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
-                ),
-          )
-        : allowed;
+        ? boundTools
+        : applyEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
+            toolMeta: (tool) => getPluginToolMeta(tool),
+          });
       params.markCoreToolStage("attempt:tools-allow");
     }
     const toolsRaw = constructedToolsRaw;
