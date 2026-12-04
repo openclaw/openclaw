@@ -77,7 +77,7 @@ sidebarTitle: "Troubleshooting"
   </Accordion>
 
   <Accordion title="Connection refused">
-    If `openclaw agent --local` says Ollama isn't responding, check that Ollama is listening on the configured local port. The CLI reports when it's retrying.
+    If `openclaw agent --local` says Ollama isn't responding, check that Ollama is listening on the configured local port.
 
     ```bash
     # Check if Ollama is running
@@ -216,15 +216,14 @@ sidebarTitle: "Troubleshooting"
   </Accordion>
 
   <Accordion title="Cold local model times out">
-    Large local models can need a long first load. Scope the timeout to the
-    Ollama provider and optionally keep the model loaded between turns:
+    Cold Ollama starts default to 300 seconds. Allow ten minutes, or keep the model loaded:
 
     ```json5
     {
       models: {
         providers: {
           ollama: {
-            timeoutSeconds: 300,
+            timeoutSeconds: 600,
             models: [
               {
                 id: "gemma4:26b",
@@ -238,8 +237,7 @@ sidebarTitle: "Troubleshooting"
     }
     ```
 
-    If the host itself is slow to accept connections, `timeoutSeconds` also
-    extends the guarded connect timeout for this provider.
+    This sets connect, first-event and chunk-gap budgets, not total duration. Local endpoints otherwise have no chunk-gap limit.
 
   </Accordion>
 

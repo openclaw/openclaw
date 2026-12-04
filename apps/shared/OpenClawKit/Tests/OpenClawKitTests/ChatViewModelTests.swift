@@ -9538,13 +9538,14 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: ["/models", "/login"])
-    @MainActor func `older Gateway guidance keeps slash commands usable`(command: String) async throws {
+    @MainActor func `older Gateway leaves the composer quiet and slash commands usable`(command: String) async throws {
         let (transport, vm) = await makeViewModel(historyResponses: [historyPayload()])
         try await loadAndWaitBootstrap(vm: vm)
         await vm.fetchModels()
 
-        #expect(vm.modelCatalogMessage ==
-            "Update your Gateway to use session model choices. Slash commands are still available.")
+        #expect(vm.modelCatalogMessage == nil)
+        #expect(vm.modelCatalogIssue == .unsupportedGateway)
+        #expect(!vm.showsModelPicker)
         #expect(!vm.showsThinkingPicker)
         #expect(!vm.selectedModelSupportsFastMode)
         let context = await vm.modelSignInContext()

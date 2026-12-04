@@ -1,7 +1,7 @@
 // Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
-import { planLegacyConfigForUpdateChannel } from "../commands/doctor/legacy-config-repair.js";
+import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
   normalizeConfigIoDeps,
@@ -16,13 +16,16 @@ import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
 export type CheckReleaseResult = {
@@ -38,6 +41,8 @@ export async function checkRelease(
   options: {
     env?: NodeJS.ProcessEnv;
     configPath?: string;
+    /** The whole check's budget; restoring bundled files may use half of it. */
+    timeoutMs?: number;
   } = {},
 ): Promise<CheckReleaseResult> {
   const env = { ...(options.env ?? process.env) };
@@ -49,6 +54,16 @@ export async function checkRelease(
     surfaces,
     warnings,
   });
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  if (root) {
+    try {
+      await restoreBundledFiles({ root, env, timeoutMs: (options.timeoutMs ?? 3 * 60_000) / 2 });
+    } catch (error) {
+      return refuse(
+        `its bundled packages were changed while it was staged and could not be restored: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
   try {
     const deps = normalizeConfigIoDeps({ env, configPath: options.configPath, observe: false });
     const configPath = resolveConfigPathForDeps(deps);
@@ -72,8 +87,16 @@ export async function checkRelease(
         pluginValidation: "core-only",
       }).readConfigFileSnapshotForWrite();
       const plan = snapshot.includedPaths?.length
-        ? withArtifactPreservingStateReads(() =>
-            planLegacyConfigForUpdateChannel(snapshot, writeOptions),
+        ? await withArtifactPreservingStateReads(async () =>
+            planLegacyConfigWithPluginContracts(
+              await readPluginDoctorContracts({
+                config: snapshot.sourceConfig,
+                env,
+                surface: "configRepair",
+              }),
+              snapshot,
+              writeOptions,
+            ),
           )
         : undefined;
       if (!plan?.changes.length) {

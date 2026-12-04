@@ -190,10 +190,10 @@ export async function prepareWorkerGitHubEnvironment(params: {
   const localIdentityEnv = managedGitHubIdentityEnvironment({
     profileDir,
     gitAuthor: binding.gitAuthor,
-    // Reset inherited helpers so paired-device credentials cannot override the turn identity.
+    // Reset GitHub helpers only; other remotes keep the device's credential helpers.
     gitConfig: [
-      ["credential.helper", ""],
-      ["credential.helper", "!gh auth git-credential"],
+      ["credential.https://github.com.helper", ""],
+      ["credential.https://github.com.helper", "!gh auth git-credential"],
     ],
   });
   if (os.platform() === "win32") {

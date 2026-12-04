@@ -1,7 +1,6 @@
 // One update, as the running release does it: admit, resolve, preflight, prepare, check with
 // the new code, publish a pending trial. Everything after that belongs to the launcher (the
 // switch and its trial) and to the new build (migration at boot, `ready`).
-import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -13,10 +12,9 @@ import {
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
-import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { resolveNpmCommand } from "../infra/npm-command.js";
+import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -50,6 +48,7 @@ import {
   isNodeOnlyUpdateInstallation,
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
+import { canWriteUpdatePackage } from "./package-write-access.js";
 import { preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -284,35 +283,40 @@ export async function prepareUpdate(params: {
       if (target.kind === "git" && (await gitTargetIsCurrent(target, serving.sha, remainingMs()))) {
         return await current(target.version);
       }
-      // System-level services can keep their definition: both package entry points already
-      // forward through this marker. Refuse an unwritable global package before preparing.
       const releases = path.join(prefix, "releases");
       const globalPackage =
         install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
-      if (globalPackage) {
-        const marker = path.join(runningRoot, ".openclaw-launcher");
-        try {
-          const exists = await fs.stat(marker).catch(ignoreMissingPath);
-          await fs.access(exists ? marker : runningRoot, fsConstants.W_OK);
-        } catch {
-          return await fail(
-            "package-not-writable",
-            `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
-          );
-        }
+      // Keep the final check: access can change after campaign admission.
+      if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
+        return await fail(
+          "package-not-writable",
+          `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
+        );
       }
-      const releaseAwareGit =
-        target.kind !== "git" ||
-        (await gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs()));
       const checked = await preflight({ target, runningRoot, prefix, node, env });
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
-      if (target.kind === "git" && !releaseAwareGit) {
-        return await fail(
-          "release-updates-unsupported",
-          `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
-        );
+      if (target.kind === "git") {
+        let supported: boolean;
+        try {
+          supported = await gitTargetSupportsReleaseUpdates(
+            target.checkout,
+            target.sha,
+            remainingMs(),
+          );
+        } catch {
+          return await fail(
+            "git-target-lookup-failed",
+            "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
+          );
+        }
+        if (!supported) {
+          return await fail(
+            "release-updates-unsupported",
+            `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
+          );
+        }
       }
       const onStep = async (name: string, status: "in_progress" | "completed") => {
         await recordStep({
@@ -527,10 +531,6 @@ export async function prepareUpdate(params: {
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }
-}
-
-function npmBesideNode(node: string): string {
-  return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
 /** The candidate checks its serving path within the time left in the overall update budget. */
