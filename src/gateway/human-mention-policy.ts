@@ -593,17 +593,30 @@ export function createHumanMentionPolicy(params: {
         client?.connect?.caps,
         GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
       );
-      const projected = users.map((candidate) => ({
-        profileId: candidate.profileId,
-        displayName:
-          (names.get(candidate.displayName) ?? 0) > 1
-            ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
-            : candidate.displayName,
-        avatarUrl: candidate.avatarUrl,
-        online: online.has(candidate.profileId),
-        invitePending: showsInvitePending && candidate.invitePending ? (true as const) : undefined,
-        inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
-      }));
+      const projected = users.map((candidate) => {
+        const user: {
+          profileId: string;
+          displayName: string;
+          avatarUrl: typeof candidate.avatarUrl;
+          online: boolean;
+          invitePending?: true;
+          inviteAccessOptions: typeof candidate.inviteAccessOptions;
+        } = {
+          profileId: candidate.profileId,
+          displayName:
+            (names.get(candidate.displayName) ?? 0) > 1
+              ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
+              : candidate.displayName,
+          avatarUrl: candidate.avatarUrl,
+          online: online.has(candidate.profileId),
+          inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
+        };
+        // Older clients validate a closed shape; only clients that advertise the cap get the field.
+        if (showsInvitePending && candidate.invitePending) {
+          user.invitePending = true;
+        }
+        return user;
+      });
       const ranking = prepared?.readRanking?.();
       const speakers = new Map<string, number>();
       for (const record of ranking?.participants ?? []) {
