@@ -333,6 +333,10 @@ openclaw infer embedding providers --agent <id> --json
 that prefix; model ids that contain a slash keep the provider prefix, for example
 `--model deepinfra/Qwen/Qwen3-Embedding-8B`.
 
+Without either flag, `embedding create` uses the selected agent's memory
+embedding provider and model. If memory search is disabled or keyword-only,
+`embedding create` uses the standalone default provider.
+
 Without `--json`, `embedding create` shows the provider and model, followed by
 each input, its dimension count, and a preview of the first eight vector values.
 Longer vectors end with `...`; use `--json` to retrieve complete vectors.
