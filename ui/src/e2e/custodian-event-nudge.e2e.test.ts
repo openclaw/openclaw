@@ -481,8 +481,9 @@ suite.define(() => {
             message: "Connect Twitch now?",
           }),
         );
-        const noButton = page.getByRole("button", { name: "No" });
-        const yesButton = page.getByRole("button", { name: "Yes" });
+        // Substring matching would also find the sidebar's "0 notifications" button.
+        const noButton = page.getByRole("button", { name: "No", exact: true });
+        const yesButton = page.getByRole("button", { name: "Yes", exact: true });
         await noButton.waitFor();
 
         await gateway.deferNext("openclaw.chat");
