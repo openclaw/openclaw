@@ -67,6 +67,7 @@ type PendingPollDelivery = PollOutput & {
 export interface ProcessSession {
   id: string;
   command: string;
+  title?: string;
   scopeKey?: string;
   sessionKey?: string;
   /** Runtime selected by the sandbox owner, including detached command cleanup. */
