@@ -10,8 +10,10 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  buildSessionObserverPrompt,
   defaultPersistDigest,
   normalizeSessionObserverModelOutput,
+  SESSION_OBSERVER_SYSTEM_PROMPT,
   synthesizeSessionObserverTerminalDigest,
   type SessionObserverState,
 } from "./session-observer-model.js";
@@ -100,6 +102,33 @@ it.each([
 });
 it("rejects leading prose", () => {
   expect(normalizeSessionObserverModelOutput(`Here is the digest: ${json}`)).toBeNull();
+});
+
+it("frames buildSessionObserverPrompt with task instructions ahead of the JSON state payload", () => {
+  const prompt = buildSessionObserverPrompt(
+    {
+      previousDigest: {
+        ...digest(1),
+        sessionId,
+        lifecycleRevision: "lifecycle-1",
+      },
+      planProgress: { completed: 1, total: 3 },
+    },
+    ["Ran vitest", "Tests passed"],
+  );
+  expect(prompt.startsWith("{")).toBe(false);
+  const newlineIndex = prompt.indexOf("\n");
+  expect(newlineIndex).toBeGreaterThan(0);
+  const framing = prompt.slice(0, newlineIndex);
+  const payload = JSON.parse(prompt.slice(newlineIndex + 1));
+  expect(framing).toMatch(/session state/i);
+  expect(framing).toMatch(/digest/i);
+  expect(payload).toEqual({
+    previousDigest: digest(1),
+    newNotes: ["Ran vitest", "Tests passed"],
+    planProgress: { completed: 1, total: 3 },
+  });
+  expect(SESSION_OBSERVER_SYSTEM_PROMPT).toMatch(/not.*echo/i);
 });
 
 it("returns null without publication when the session row is gone", () =>
