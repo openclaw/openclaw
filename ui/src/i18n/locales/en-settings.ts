@@ -536,7 +536,7 @@ const enSettings = {
     nullValue: "null",
     jsonValue: "JSON value",
     invalidJson: "Enter a JSON value this setting accepts.",
-    invalidString: "This setting doesn’t accept that value.",
+    invalidString: "Enter a value this setting accepts.",
     invalidNumber: "Check the number, including the allowed range and step size.",
     draftRejected: "Couldn’t save this setting. Your draft is still here.",
     unsupportedArray: "Unsupported array schema. Use Raw mode.",
@@ -553,7 +553,7 @@ const enSettings = {
     secretReview: "Review",
     renameDuplicateKey: "This key is already in use.",
     renameInvalidKey: "Enter a key this setting allows.",
-    renameChangeRejected: "This setting doesn’t allow that rename.",
+    renameChangeRejected: "This setting doesn’t allow that rename. Try a different key.",
     renameRedactedBlocked:
       "This entry holds a stored secret. Add the new key with its value, then remove this one.",
     schemaUnavailable: "The form doesn’t have the information it needs to show these settings.",
