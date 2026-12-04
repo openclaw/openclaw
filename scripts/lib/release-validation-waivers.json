@@ -7,7 +7,7 @@
       "childRole": "normalCi",
       "jobName": "PostgreSQL conformance (5/6)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -15,7 +15,7 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-14 (node)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -23,7 +23,7 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-20 (node)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -31,7 +31,8 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-35 (node)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed.",
+      "cancelledStep": "Run Node test shard"
     },
     {
       "targetVersion": "2026.12.3",
@@ -39,7 +40,7 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-41 (node)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -47,7 +48,7 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-43 (node)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -55,7 +56,8 @@
       "childRole": "normalCi",
       "jobName": "checks-ui-e2e-real-gateway (2/2)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed.",
+      "cancelledStep": "Test Control UI suites with a real Gateway"
     },
     {
       "targetVersion": "2026.12.3",
@@ -63,7 +65,7 @@
       "childRole": "normalCi",
       "jobName": "macos-swift (tests)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -79,7 +81,7 @@
       "childRole": "pluginPrereleaseIndependent",
       "jobName": "checks-node-extensions-shard-6 (bun)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -87,7 +89,7 @@
       "childRole": "pluginPrereleaseIndependent",
       "jobName": "checks-node-extensions-shard-6 (node)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -104,6 +106,14 @@
       "jobName": "plugin-prerelease-suite",
       "aggregates": [],
       "reason": "Aggregate gate for the individually waived jobs in this child role."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Verifier failed only because its waived release-check leaves failed (live_repo_e2e_release_checks ended with failure).",
+      "aggregates": []
     },
     {
       "targetVersion": "2026.12.3",
@@ -135,7 +145,7 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -143,7 +153,7 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -151,7 +161,7 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 3/4)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
@@ -191,7 +201,7 @@
       "childRole": "releaseChecksIndependent",
       "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 3/4)",
       "aggregates": [],
-      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+      "reason": "Operator-approved waiver for FRV 47360421054 failure; product code matches FRV #4 and no product regression is confirmed."
     },
     {
       "targetVersion": "2026.12.3",
