@@ -155,18 +155,34 @@ struct ChatEndPullTracking: ViewModifier {
     }
 }
 
-/// Progress ring above the composer, with the destination's symbol inside and its title below.
-/// One light haptic tap when the pull crosses the threshold. With Reduce Motion the ring keeps a fixed
-/// size; the fill, the threshold and the haptic stay.
+/// Small progress ring above the composer, with the destination's symbol inside and its title below,
+/// all in one muted gray. The ring never darkens: a full ring, a slight grow and one light haptic tap
+/// mark the threshold. With Reduce Motion the ring keeps a fixed size; the fill and the haptic stay.
 struct ChatEndPullIndicator: View {
     let tracker: ChatEndPullTracker
     @Environment(\.openClawChatEndPull) private var endPull
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    private static let diameter: CGFloat = 30
-    /// The same weight as the composer's glyphs: 5 pixels at 3x.
-    private static let lineWidth: CGFloat = 5.0 / 3.0
+    private static let diameter: CGFloat = 20
+    private static let lineWidth: CGFloat = 1.5
+    private static let glyph = Font.system(size: 9, weight: .medium)
+    /// Muted gray in light and dark, quieter than the composer's own ink. The label is a step darker
+    /// so small text stays readable; Increase Contrast raises all of it.
+    private var ink: Color {
+        Color.primary.opacity(self.contrast == .increased ? 0.7 : 0.45)
+    }
+
+    private var labelInk: Color {
+        Color.primary.opacity(self.contrast == .increased ? 0.7 : 0.55)
+    }
+
+    private var trackInk: Color {
+        if self.contrast == .increased { return Color.primary.opacity(0.2) }
+        return Color.primary.opacity(self.colorScheme == .dark ? 0.14 : 0.08)
+    }
+
     /// The ring fades in over the first stretch of the pull instead of popping in under the last row.
     private static let fadeDistance: CGFloat = 28
 
@@ -174,33 +190,30 @@ struct ChatEndPullIndicator: View {
         let state = self.tracker.state
         let progress = state.progress
         let reached = state.hasReachedThreshold
-        // Neutral while it fills; past the threshold the ring and glyph take the composer's own ink.
-        let ink = reached ? Color.primary.opacity(0.85) : CleanChatComposerMetrics.footerInk
         ZStack(alignment: .bottom) {
             if let endPull = self.endPull, progress > 0 {
-                VStack(spacing: 6) {
+                VStack(spacing: 4) {
                     ZStack {
                         Circle()
-                            .stroke(
-                                Color.primary.opacity(self.colorScheme == .dark ? 0.18 : 0.12),
-                                lineWidth: Self.lineWidth)
+                            .stroke(self.trackInk, lineWidth: Self.lineWidth)
                         Circle()
                             .trim(from: 0, to: progress)
-                            .stroke(ink, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+                            .stroke(self.ink, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         Image(systemName: endPull.systemImage)
-                            .font(OpenClawChatTypography.composerGlyph)
-                            .foregroundStyle(ink)
+                            .font(Self.glyph)
+                            .foregroundStyle(self.ink)
                     }
                     .frame(width: Self.diameter, height: Self.diameter)
                     .scaleEffect(self.reduceMotion ? 1 : (reached ? 1.04 : 0.92 + 0.08 * progress))
                     .animation(.spring(response: 0.3, dampingFraction: 0.85), value: reached)
                     Text(endPull.title)
-                        .font(OpenClawChatTypography.caption)
-                        .foregroundStyle(CleanChatComposerMetrics.footerInk)
+                        .font(OpenClawChatTypography.caption2)
+                        .foregroundStyle(self.labelInk)
                         .lineLimit(1)
+                        // The ring keeps its size, so the largest text sizes would dwarf it.
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 }
-                .animation(.easeOut(duration: 0.15), value: reached)
                 .opacity(min(1, state.distance / Self.fadeDistance))
                 .padding(.bottom, 14)
             }

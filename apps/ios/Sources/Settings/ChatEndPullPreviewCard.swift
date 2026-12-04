@@ -139,7 +139,7 @@ private struct ChatEndPullPreviewScreen: View {
     let userAccent: Color
 
     private static let size = CGSize(width: 176, height: 196)
-    private static let ringDiameter: CGFloat = 24
+    private static let ringDiameter: CGFloat = 16
     /// How far the chat moves up while the destination covers it, as in a push.
     private static let exitParallax: CGFloat = 0.25
 
@@ -228,18 +228,18 @@ private struct ChatEndPullPreviewScreen: View {
     @ViewBuilder
     private var ring: some View {
         if self.phase.showsRing {
-            // The chat's ring at this scale: a thin neutral track, the fill darkening only past the threshold.
+            // The chat's ring at this scale: one muted gray for the track's fill, the symbol and the title.
             let reached = self.phase.reachedThreshold
-            let ink = reached ? OpenClawBrand.textStrong.opacity(0.85) : OpenClawBrand.textSecondary
-            VStack(spacing: 4) {
+            let ink = Color.primary.opacity(0.45)
+            VStack(spacing: 3) {
                 ZStack {
-                    Circle().stroke(Color.primary.opacity(self.colorScheme == .dark ? 0.18 : 0.12), lineWidth: 1.4)
+                    Circle().stroke(Color.primary.opacity(self.colorScheme == .dark ? 0.14 : 0.08), lineWidth: 1.2)
                     Circle()
                         .trim(from: 0, to: self.phase.pull)
-                        .stroke(ink, style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                        .stroke(ink, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Image(systemName: self.destination.systemImage)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 7, weight: .medium))
                         .foregroundStyle(ink)
                 }
                 .frame(width: Self.ringDiameter, height: Self.ringDiameter)
@@ -248,7 +248,7 @@ private struct ChatEndPullPreviewScreen: View {
                     : 0.92 + 0.08 * self.phase.pull)
                 Text(verbatim: self.destination.title)
                     .font(OpenClawType.caption2)
-                    .foregroundStyle(OpenClawBrand.textSecondary)
+                    .foregroundStyle(Color.primary.opacity(0.55))
                     .lineLimit(1)
                     .fixedSize()
             }
