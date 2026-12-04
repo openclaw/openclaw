@@ -4,6 +4,8 @@ import {
   SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
   type SystemRunExecutionContext,
 } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
+import { isGatewayCredentialsRequiredError } from "../gateway/call.js";
+import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
 import {
   describeInterpreterInlineEval,
   type InterpreterInlineEvalHit,
@@ -119,7 +121,18 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
-  const nodes = await listNodes({});
+  const nodes = await listNodes({}, params.signal).catch((err: unknown) => {
+    // Stop cancels; a reachable Gateway's own error (an authority refusal) keeps its message.
+    if (
+      params.signal?.aborted ||
+      !(isGatewayCredentialsRequiredError(err) || isGatewayRpcUnavailableError(err))
+    ) {
+      throw err;
+    }
+    throw new Error(
+      "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
+    );
+  });
   if (nodes.length === 0) {
     throw new Error(
       "exec host=node requires a paired node (none available). This lasts until the operator pairs a companion app or node host, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user a node must be paired.",
