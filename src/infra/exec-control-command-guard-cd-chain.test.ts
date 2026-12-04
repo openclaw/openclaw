@@ -603,6 +603,43 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: `eval "true && cd state"; sqlite3 offline.sqlite .tables`,
       expected: "live-state-sqlite",
     },
+    // Review round 5 follow-up (card d2d3f260): a `cd` inside a quoted run that no shell
+    // carrier holds is data, not a directory change — the `printf` argument below is only
+    // printed. The counter-controls keep the fail-closed direction.
+    {
+      name: "eval: a cd inside a quoted data run is not a change",
+      command: `eval "printf '%s' 'true; cd state'"; sqlite3 offline.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "eval: a cd inside an ANSI-C quoted data run is not a change",
+      command: `eval "printf '%s' $'true; cd state'"; sqlite3 offline.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "eval: an escaped quote in an ANSI-C run does not hide a later cd",
+      // `$'x\''` is the name `x'`; the masker closes the run at the unescaped quote, so the
+      // real `cd state` after it is still read (the strict direction).
+      command: `eval "printf '%s' $'x\\''; cd state"; sqlite3 x.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "eval: a cd inside a carrier's quoted payload is still a change",
+      // `eval 'a; cd state'` runs its quoted payload in the calling shell, so the cd is real.
+      command: `eval "x; eval 'a; cd state'"; sqlite3 x.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "eval: a quoted data run does not excuse a relative state target",
+      // The data `cd` is masked, but the entry reading still catches the `state/` target.
+      command: `eval "printf '%s' 'true; cd state'"; sqlite3 state/openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "eval: a quoted report beside an unquoted cd is still a change",
+      command: `eval "true; cd state; printf '%s' 'cd x'"; sqlite3 x.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
     {
       name: "body: a nested if chain resolves link by link",
       command:
