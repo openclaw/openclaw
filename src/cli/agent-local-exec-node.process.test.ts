@@ -135,7 +135,7 @@ it(
       expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
       expect(outputs, result.stderr).toHaveLength(2);
       expect(outputs[0]).toContain(
-        "Omit node and host to run the command on this machine, or tell the user to start the Gateway and pair a node.",
+        "Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
       );
       expect(outputs[0]).not.toContain("gateway.auth");
       expect(outputs[0]).not.toContain("NODE-RAN");

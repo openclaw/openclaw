@@ -231,7 +231,7 @@ describe("node execution target resolution", () => {
       resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "unknown" }),
     ).rejects.toMatchObject({
       message:
-        "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on this machine, or tell the user to start the Gateway and pair a node.",
+        "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
     });
   });
 });
