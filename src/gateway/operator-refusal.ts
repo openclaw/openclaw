@@ -24,6 +24,10 @@ const refusalCauses = {
     why: "Your access to this Gateway has ended.",
     nextStep: "Ask a Gateway admin to restore it.",
   },
+  "access-check-unavailable": {
+    why: "Your access to this Gateway cannot be checked right now.",
+    nextStep: "Try again in a moment.",
+  },
   "sign-in-ended": {
     why: "The sign-in it was started with is no longer valid.",
     nextStep: "Reconnect to the Gateway, then send your message again.",
