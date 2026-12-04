@@ -20,7 +20,6 @@ import { createCliRuntimeCapture, mockRuntimeModule } from "./test-runtime-captu
 
 const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
-  readActiveGatewayLockPort: vi.fn<() => Promise<number | undefined>>(),
   runCommandWithTimeout: vi.fn(),
   resolveCommandSecretRefsViaGateway: vi.fn(async ({ config }: { config: unknown }) => ({
     resolvedConfig: config,
@@ -52,9 +51,6 @@ vi.mock("../config/config.js", async () => {
   };
 });
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: mocks.runCommandWithTimeout }));
-vi.mock("../infra/gateway-lock.js", () => ({
-  readActiveGatewayLockPort: mocks.readActiveGatewayLockPort,
-}));
 vi.mock("../media/qr-terminal.ts", () => ({
   renderQrTerminal: mocks.renderTerminal,
 }));
@@ -229,7 +225,8 @@ describe("registerQrCli", () => {
           gateway: { ...gateway, port, tls: { enabled: true, certPath } },
         });
         vi.stubEnv("OPENCLAW_GATEWAY_PORT", String(port));
-        mocks.readActiveGatewayLockPort.mockResolvedValueOnce(port);
+        const gatewayLock = await import("../infra/gateway-lock.js");
+        using _ = vi.spyOn(gatewayLock, "readActiveGatewayLockPort").mockResolvedValue(port);
         await expect(runQr(["--setup-code-only"])).rejects.toThrow(/certificate/i);
         expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
         expect(runtimeLog).not.toHaveBeenCalled();
