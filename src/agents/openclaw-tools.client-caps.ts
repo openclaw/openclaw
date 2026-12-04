@@ -43,6 +43,11 @@ export async function prepareSessionToolListingClientCaps(
   );
 }
 
+/** The refusal of a client-capability tool on a turn without a capable requesting client. */
+export function formatClientCapabilityRefusal(toolName: string, caps: readonly string[]): string {
+  return `${toolName} requires a connected requesting client with ${caps.join(", ")}; ask again from the open Control UI.`;
+}
+
 /**
  * A session that lists one tool set lists client-capability tools on every turn.
  * A run without one (an isolated cron run or a sessionless call) narrows them to
@@ -62,7 +67,7 @@ export function gateToolsByClientCaps(
       tool.requiredClientCaps?.some((cap) => !current.has(cap))
         ? gateAgentToolExecution(
             tool,
-            `${tool.name} requires a connected requesting client with ${tool.requiredClientCaps.join(", ")}; ask again from the open Control UI.`,
+            formatClientCapabilityRefusal(tool.name, tool.requiredClientCaps),
           )
         : tool,
     );

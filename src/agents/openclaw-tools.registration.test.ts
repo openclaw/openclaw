@@ -288,14 +288,17 @@ describe("openclaw-tools progress_card gating", () => {
     expect(disabledTools).not.toContain("transcripts");
   });
 
-  it("registers task suggestions only for sessions with an actionable gateway sink", () => {
+  it("lists task suggestions on every session turn and gates them without a gateway sink", async () => {
     const withoutSession = createFastToolNames({
       cwd: "/repo",
       taskSuggestionDeliveryMode: "gateway",
     });
-    const withoutSink = createFastToolNames({
+    const withoutSink = createTestOpenClawTools({
       agentSessionKey: "agent:main:main",
       cwd: "/repo",
+      disableMessageTool: true,
+      disablePluginTools: true,
+      wrapBeforeToolCallHook: false,
     });
     const withSink = createFastToolNames({
       agentSessionKey: "agent:main:main",
@@ -305,8 +308,12 @@ describe("openclaw-tools progress_card gating", () => {
 
     expect(withoutSession).not.toContain("suggest_task");
     expect(withoutSession).not.toContain("dismiss_task");
-    expect(withoutSink).not.toContain("suggest_task");
-    expect(withoutSink).not.toContain("dismiss_task");
+    // The session's list keeps them; a turn whose client cannot show suggestions refuses the call.
+    const suggest = expectToolNamed(withoutSink, "suggest_task");
+    expectToolNamed(withoutSink, "dismiss_task");
+    const refused = await suggest.execute("no-sink", {});
+    expect(refused.details).toMatchObject({ gated: true });
+    expect(JSON.stringify(refused.content)).toContain("Put the follow-up in your reply instead.");
     expect(withSink).toEqual(expect.arrayContaining(["suggest_task", "dismiss_task"]));
   });
 

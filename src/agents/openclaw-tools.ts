@@ -97,7 +97,10 @@ import { createSessionsSearchTool } from "./tools/sessions-search-tool.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 import { createSessionsTool } from "./tools/sessions-tool.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
-import { createSkillLibraryTool } from "./tools/skill-library-tool.js";
+import {
+  createSkillLibraryTool,
+  createUngrantedSkillLibraryTool,
+} from "./tools/skill-library-tool.js";
 import { createSubagentsTool } from "./tools/subagents-tool.js";
 import { createTaskSuggestionTools } from "./tools/task-suggestion-tools.js";
 import { createTerminalTool } from "./tools/terminal-tool.js";
@@ -551,12 +554,22 @@ function* createOpenClawToolsSteps(
                 ...createAvailablePortalTools(options),
               ]),
         ]),
-    ...(!embedded && sessionKey && options?.taskSuggestionDeliveryMode === "gateway"
+    // A session lists one tool set: a turn whose client cannot show suggestions refuses the call.
+    ...(!embedded &&
+    sessionKey &&
+    (options?.taskSuggestionDeliveryMode === "gateway" || listsFixedToolSet(sessionKey))
       ? createTaskSuggestionTools({
           sessionKey,
           agentId: sessionAgentId,
           cwd: resolveWorkspaceRoot(options?.cwd ?? options?.workspaceDir ?? inferredWorkspaceDir),
-        })
+        }).map((tool) =>
+          options?.taskSuggestionDeliveryMode === "gateway"
+            ? tool
+            : gateAgentToolExecution(
+                tool,
+                `${tool.name} needs a Control UI that shows task suggestions, and this turn has none. Put the follow-up in your reply instead.`,
+              ),
+        )
       : []),
     includeMessageTool && (messageToolAvailable || options?.retainUnavailableMessageTool)
       ? messageTool
@@ -614,7 +627,11 @@ function* createOpenClawToolsSteps(
     ...[createGetGoalTool, createCreateGoalTool, createUpdateGoalTool].map((createTool) =>
       createTool({ ...options, sessionAgentId }),
     ),
-    options?.skillLibraryAuthoring ? createSkillLibraryTool(options.skillLibraryAuthoring) : null,
+    options?.skillLibraryAuthoring
+      ? createSkillLibraryTool(options.skillLibraryAuthoring)
+      : listsFixedToolSet(sessionKey)
+        ? createUngrantedSkillLibraryTool()
+        : null,
     progressCardTool,
     ...swarmToolGroups.structuredOutput,
     ...(
