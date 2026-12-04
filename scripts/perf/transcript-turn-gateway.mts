@@ -42,6 +42,7 @@ const { values } = parseArgs({
     "sync-fs": { type: "boolean", default: false },
     "directory-census": { type: "boolean", default: false },
     "require-no-sync-directories": { type: "boolean", default: false },
+    "global-session": { type: "boolean", default: false },
     exec: { type: "boolean", default: false },
     "state-fixture": { type: "string" },
     turns: { type: "string", default: "3" },
@@ -106,7 +107,10 @@ const config: OpenClawConfig = {
   tools: { codeMode: false },
   agents: { defaults: { skipBootstrap: true } },
   cron: { enabled: false },
-  session: { maintenance: { mode: "warn", maxDiskBytes: false } },
+  session: {
+    ...(values["global-session"] ? { scope: "global" } : {}),
+    maintenance: { mode: "warn", maxDiskBytes: false },
+  },
 };
 applyMockOpenAiModelConfig(config, { mockPort, modelRef: "openai/gpt-4.1" });
 if (values.exec) {
@@ -307,7 +311,9 @@ try {
     scopes: ["operator.read", "operator.write", "operator.admin"],
     caps: [],
   });
-  const sessionKey = `agent:main:transcript-turn-proof-${path.basename(root)}`;
+  const sessionKey = values["global-session"]
+    ? "global"
+    : `agent:main:transcript-turn-proof-${path.basename(root)}`;
   if (steadyMs) {
     await rpc("sessions.create", { key: sessionKey, agentId: "main" });
   }
