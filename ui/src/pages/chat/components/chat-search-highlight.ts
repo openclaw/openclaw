@@ -1,3 +1,4 @@
+import { expandMarkdownCodeBlock } from "../../../components/markdown-code-blocks.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type {
   HighlightBlockMatches,
@@ -65,13 +66,8 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
       clearRanges(block);
       block.result = pane.matcher.matchBlock(element, block.result);
       for (const entry of block.result.nodes) {
-        // The reader's own Expand control also resumes deferred syntax highlighting.
-        const expand = entry.clip?.nextElementSibling;
-        if (
-          expand instanceof HTMLElement &&
-          expand.matches(".code-block-expand[aria-expanded='false']")
-        ) {
-          expand.click();
+        if (entry.clip) {
+          expandMarkdownCodeBlock(entry.clip);
         }
       }
     }
