@@ -1,12 +1,15 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import type { MigrationsMemoryApplyResult } from "../../../../packages/gateway-protocol/src/schema/migrations.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
+import * as toast from "../../lib/toast.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -416,7 +419,8 @@ describe("MemoryImportPage", () => {
     await waitForButton(page, "import-provider-button", false);
   });
 
-  it("reuses the same frozen idempotency key when a failed apply is retried", async () => {
+  it("reports an unconfirmed import once and keeps the frozen idempotency key", async () => {
+    const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
     let applyRequests = 0;
     const request = createRequest({
       "migrations.memory.plan": () => createPlan(),
@@ -433,10 +437,15 @@ describe("MemoryImportPage", () => {
     await openImportConfirmation(page);
     findButton(page, "import-confirm")?.click();
     await waitForMemoryImport(() =>
-      expect(page.querySelector(".memory-import__confirm [role='alert']")?.textContent).toContain(
-        "response lost",
-      ),
+      expect(notice).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message: "Couldn’t confirm the memory import.",
+        description:
+          "Check the destination workspace or migration report before starting another import.",
+      }),
     );
+    expect(page.querySelector("[role='alert']")).toBeNull();
+    await waitForButton(page, "import-confirm", false);
     findButton(page, "import-confirm")?.click();
 
     await waitForMemoryImport(() => expect(request).toHaveBeenCalledTimes(4));
@@ -819,23 +828,44 @@ describe("MemoryImportPage", () => {
     expect(page.textContent).not.toContain("Added to short-term memory: 3");
   });
 
-  it("confirms rollback and surfaces gateway errors", async () => {
+  it.each([
+    ["apply", "INVALID_REQUEST", "Session memory import was rejected."],
+    ["rollback", "FORBIDDEN", "Session memory rollback was rejected."],
+    ["rollback", "UNAVAILABLE", "Couldn’t confirm the session memory rollback."],
+  ] as const)("shows one toast for backfill %s returning %s", async (operation, code, message) => {
+    const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const rejection = new GatewayProtocolRequestError({ code, message: "Synthetic write error" });
+    retainGatewayResponsePayload(rejection, undefined);
+    const method = "memory.sessionBackfill." + operation;
     const request = createRequest({
       "migrations.memory.plan": () => createPlan(),
-      "memory.sessionBackfill.rollback": () => {
-        throw new Error("rollback unavailable");
+      [method]: () => {
+        throw rejection;
       },
     });
     const page = await mountPage(createContext(request));
-    await waitForButton(page, "backfill-rollback");
-    findButton(page, "backfill-rollback")?.click();
-    await waitForButton(page, "backfill-rollback-confirm");
-    findButton(page, "backfill-rollback-confirm")?.click();
+    const button = "backfill-" + operation;
+    await waitForButton(page, button);
+    findButton(page, button)?.click();
+    if (operation === "rollback") {
+      await waitForButton(page, "backfill-rollback-confirm");
+      expect(request).not.toHaveBeenCalledWith(method, expect.anything());
+      findButton(page, "backfill-rollback-confirm")?.click();
+    }
 
-    await waitForMemoryImport(() => expect(page.textContent).toContain("rollback unavailable"));
+    await waitForMemoryImport(() =>
+      expect(notice).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message,
+        ...(code === "UNAVAILABLE" && {
+          description: "Check this agent’s short-term memory before making more changes.",
+        }),
+      }),
+    );
+    expect(page.querySelector("[role='alert']")).toBeNull();
     expect(request.mock.calls.at(-1)).toEqual([
-      "memory.sessionBackfill.rollback",
-      { agentId: "research" },
+      method,
+      { agentId: "research", ...(operation === "apply" && { limitDays: 14 }) },
     ]);
   });
 });

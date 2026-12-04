@@ -46,6 +46,17 @@ const enMemoryImport = {
     errorDetailsUnavailable: "No error details available.",
     backfillNotAdvancing: "The import stopped making progress. Try again.",
     backfillIncomplete: "Some sessions still need to be imported. Try again.",
+    actionToast: {
+      importRejected: "Memory import was rejected.",
+      importUnconfirmed: "Couldn’t confirm the memory import.",
+      checkImportDestination:
+        "Check the destination workspace or migration report before starting another import.",
+      backfillRejected: "Session memory import was rejected.",
+      backfillUnconfirmed: "Couldn’t confirm the session memory import.",
+      rollbackRejected: "Session memory rollback was rejected.",
+      rollbackUnconfirmed: "Couldn’t confirm the session memory rollback.",
+      checkShortTermMemory: "Check this agent’s short-term memory before making more changes.",
+    },
     title: "Import agent memory",
     subtitle:
       "Review Codex consolidated memory and Claude Code auto-memory before copying it into OpenClaw.",
