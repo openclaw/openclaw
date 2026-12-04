@@ -175,7 +175,10 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
-          const sent = pending[sentField] ?? "";
+          const sent =
+            state === "final" && blockType === "text"
+              ? resolveCommittedReplyPrefix(pending, fullText)
+              : (pending[sentField] ?? "");
           if (!fullText || fullText.length <= sent.length || !fullText.startsWith(sent)) {
             continue;
           }

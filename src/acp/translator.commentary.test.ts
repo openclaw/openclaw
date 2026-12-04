@@ -61,6 +61,23 @@ it("preserves narration and the answer when the replacement is deferred", async 
   expect(h.updates()).toEqual(["I will", " read the sample now.", ...readUpdates, answer]);
 });
 
+it.each(["It's", "It's noon."])(
+  "finishes an answer-only final without repeating the displayed prefix (%s)",
+  async (partial) => {
+    await h.chat("Checking.");
+    await h.round();
+    await h.chat(`Checking.\n\n${partial}`);
+    await h.chat("", { replace: true });
+    await expect(h.finish("It's noon.")).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.updates()).toEqual([
+      "Checking.",
+      ...readUpdates,
+      `\n\n${partial}`,
+      ...(partial === "It's" ? [" noon."] : []),
+    ]);
+  },
+);
+
 it.each([false, true])(
   "settles a displayed tool that ended offline (error=%s)",
   async (isError) => {
