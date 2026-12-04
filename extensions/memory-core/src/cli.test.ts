@@ -449,6 +449,41 @@ it("drains admitted session backfill in one apply command before preview", async
   });
 });
 
+it.each([
+  [false, "Memory session-backfill requires a resolvable workspace directory."],
+  [
+    true,
+    "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
+  ],
+] as const)(
+  "rejects local session rollback with archive input (workspace resolved: %s)",
+  async (resolved, message) => {
+    const { runMemorySessionBackfill } = await import("./cli-rem.runtime.js");
+    const workspaceDir = await createWorkspace();
+    const close = mockWorkspace(resolved ? workspaceDir : " ");
+    const json = spyRuntimeJson(defaultRuntime);
+
+    await expect(
+      runMemorySessionBackfill({ rollback: true, archiveFiles: ["archive.jsonl"], json: true }),
+    ).rejects.toThrow(new Error(message));
+    expect(close).toHaveBeenCalledOnce();
+    expect(json).not.toHaveBeenCalled();
+  },
+);
+
+it("allows local session rollback with an empty archive list and a limit", async () => {
+  const { runMemorySessionBackfill } = await import("./cli-rem.runtime.js");
+  const workspaceDir = await createWorkspace();
+  mockWorkspace(workspaceDir);
+  const json = spyRuntimeJson(defaultRuntime);
+
+  await runMemorySessionBackfill({ rollback: true, archiveFiles: [], limitDays: 1, json: true });
+
+  expect(jsonValue(json)).toMatchObject({
+    rollback: { removedDiaryEntries: 0, removedStagedEntries: 0 },
+  });
+});
+
 it("rejects invalid memory numeric options before acquisition", async () => {
   const program = new Command().exitOverride();
   program.configureOutput({ writeErr: () => {}, writeOut: () => {} });

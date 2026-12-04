@@ -151,6 +151,11 @@ function applyOllamaProviderConfig(
   };
 }
 
+function normalizeOllamaSetupBaseUrl(value: string): string {
+  const trimmed = value.trim();
+  return trimmed && !/^[a-z][a-z\d+.-]*:\/\//iu.test(trimmed) ? `http://${trimmed}` : trimmed;
+}
+
 async function promptForOllamaBaseUrl(
   prompter: WizardPrompter,
   env: NodeJS.ProcessEnv = process.env,
@@ -161,9 +166,11 @@ async function promptForOllamaBaseUrl(
     // Prefilling the default makes typed input append to it; hint it and use it for blank input.
     placeholder: defaultBaseUrl,
     validate: (value) =>
-      isHostedOllamaCloud(value.trim()) ? OLLAMA_HOSTED_BASE_URL_MESSAGE : undefined,
+      isHostedOllamaCloud(normalizeOllamaSetupBaseUrl(value))
+        ? OLLAMA_HOSTED_BASE_URL_MESSAGE
+        : undefined,
   });
-  return resolveOllamaApiBase((baseUrlRaw.trim() || defaultBaseUrl).replace(/\/+$/, ""));
+  return resolveOllamaApiBase(normalizeOllamaSetupBaseUrl(baseUrlRaw) || defaultBaseUrl);
 }
 
 export async function promptAndConfigureOllama(params: {
@@ -350,7 +357,9 @@ export async function validateOllamaNonInteractive(
   ctx: Parameters<NonNullable<ProviderAuthMethod["validateNonInteractive"]>>[0],
 ): Promise<boolean> {
   const configuredBaseUrl =
-    typeof ctx.opts.customBaseUrl === "string" ? ctx.opts.customBaseUrl.trim() : undefined;
+    typeof ctx.opts.customBaseUrl === "string"
+      ? normalizeOllamaSetupBaseUrl(ctx.opts.customBaseUrl)
+      : undefined;
   const baseUrl = resolveOllamaApiBase(configuredBaseUrl || resolveOllamaSetupDefaultBaseUrl());
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
@@ -432,7 +441,8 @@ export async function configureOllamaNonInteractive(params: {
   agentDir?: string;
 }): Promise<OpenClawConfig> {
   const baseUrl = resolveOllamaApiBase(
-    (params.opts.customBaseUrl?.trim() || resolveOllamaSetupDefaultBaseUrl()).replace(/\/+$/, ""),
+    normalizeOllamaSetupBaseUrl(params.opts.customBaseUrl ?? "") ||
+      resolveOllamaSetupDefaultBaseUrl(),
   );
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);

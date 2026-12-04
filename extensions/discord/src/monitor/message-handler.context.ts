@@ -1,5 +1,4 @@
 import {
-  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   formatInboundMediaUnavailableText,
@@ -214,7 +213,7 @@ export async function buildDiscordMessageProcessContext(params: {
       : body;
   const bodyWithMediaNotice = appendMediaUnavailableNotice(text) ?? text;
   // Keep prepared message content separate from command provenance; machine
-  // transcriptions are always labeled untrusted for the model.
+  // transcriptions always carry the audio label for the model.
   const agentFacingBody =
     preflightAudioTranscript !== undefined
       ? formatAudioTranscriptForAgent(preflightAudioTranscript)
@@ -435,7 +434,7 @@ export async function buildDiscordMessageProcessContext(params: {
     return null;
   }
 
-  const ctxPayload = await (ctx.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = await ctx.buildContext({
     channelIngress,
     channel: "discord",
     resolveSupplementalMedia: true,

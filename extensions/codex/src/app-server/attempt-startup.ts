@@ -97,6 +97,7 @@ export async function startCodexAttemptThread(params: {
   buildAttemptParams: () => EmbeddedRunAttemptParams;
   runtimeModelId?: string;
   preparedRuntimePrompt?: Parameters<typeof startOrResumeThread>[0]["preparedRuntimePrompt"];
+  nativeExecutionPolicy?: Parameters<typeof startOrResumeThread>[0]["nativeExecutionPolicy"];
   sessionAgentId: string;
   effectiveWorkspace: string;
   effectiveCwd: string;
@@ -380,9 +381,14 @@ export async function startCodexAttemptThread(params: {
                     runtime: params.runtime,
                     appServerStartOptions: params.appServer.start,
                     timeoutMs: params.appServer.requestTimeoutMs,
-                    // Paired-node channels outlive startup's abort forwarding;
-                    // retain run cancellation after this function returns.
-                    signal: AbortSignal.any([params.signal, startupAbandonController.signal]),
+                    // Internal permission restarts must retain the exec-server until
+                    // native terminal cleanup finishes. Startup abandonment and the
+                    // enclosing run's Stop still cancel it; resource release closes it.
+                    signal: AbortSignal.any(
+                      [attemptParams.abortSignal, startupAbandonController.signal].filter(
+                        (signal): signal is AbortSignal => signal !== undefined,
+                      ),
+                    ),
                     onExecutionDisconnect: params.onExecutionDisconnect,
                     requireProcessAuthority: Boolean(
                       attemptParams.hostCapabilities.retainSourceAuthority,
@@ -478,6 +484,7 @@ export async function startCodexAttemptThread(params: {
                 nativeHookRelayRequired: params.nativeHookRelayRequired,
                 nativeModelAdmission: params.nativeModelAdmission,
                 nativeCodeModeEnabled: params.nativeToolSurfaceEnabled,
+                nativeExecutionPolicy: params.nativeExecutionPolicy,
                 nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
                 nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
                 userMcpServersEnabled: params.configuredMcpDynamicSurface

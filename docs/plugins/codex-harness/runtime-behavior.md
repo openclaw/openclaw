@@ -88,9 +88,9 @@ models configured only in Codex; they do not require a host catalog entry or hos
 credentials. Side questions use reasoning capabilities from their selected model.
 
 `sessions_yield`, `sessions_spawn`, and message-tool-only source replies stay
-direct because they are turn-control or delegation contracts. `sessions_spawn`
-is the only delegation route: OpenClaw turns off Codex native multi-agent on
-the threads it starts or resumes.
+direct because they are turn-control or delegation contracts. Codex native
+multi-agent stays at Codex's default on unrestricted threads; native children
+cannot run OpenClaw tools, so work that needs them goes through `sessions_spawn`.
 See [dynamic tools](/plugins/codex-harness-reference/dynamic-tools) for runtime
 selection. In Codex Code Mode, generic OpenClaw
 dynamic-tool results are JSON text rather than JavaScript objects, so parse

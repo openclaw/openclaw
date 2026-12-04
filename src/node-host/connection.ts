@@ -15,6 +15,7 @@ import {
   NODE_WORKER_HOST_DISABLED_REASON_MAX_LENGTH,
   NODE_WORKER_ENVIRONMENT_SESSION_VERSION,
   NODE_WORKER_STATUS_WAIT_VERSION,
+  NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION,
   NODE_WORKER_PORTAL_STREAM_VERSION,
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
   NODE_WORKER_NATIVE_INFERENCE_VERSION,
@@ -356,6 +357,9 @@ export function startNodeHostConnection({
                     workspaceResultVersion: NODE_WORKSPACE_RESULT_VERSION,
                     publicationIntegration: 1 as const,
                   }
+                : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP)
+                ? { requesterProcessStop: NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION }
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT)
                 ? { statusWait: NODE_WORKER_STATUS_WAIT_VERSION }

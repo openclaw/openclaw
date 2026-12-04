@@ -1623,6 +1623,31 @@ describe("tui session actions", () => {
     },
   );
 
+  it("keeps a side answer when showing thinking but clears it on reload", async () => {
+    const { chatLog, loadHistory, state } = selectHistoryHarness([
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "I checked the hours." },
+          { type: "text", text: "The trail opens at sunrise." },
+        ],
+      },
+    ]);
+    await loadHistory();
+    chatLog.showBtw({ question: "How long is the loop?", text: "The loop is three miles." });
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+    expect(renderChat(chatLog)).not.toContain("I checked the hours.");
+
+    state.showThinking = true;
+    await loadHistory({ preserveBtw: true });
+    expect(renderChat(chatLog)).toContain("I checked the hours.");
+    expect(renderChat(chatLog)).toContain("The trail opens at sunrise.");
+    expect(renderChat(chatLog)).toContain("The loop is three miles.");
+
+    await loadHistory();
+    expect(renderChat(chatLog)).not.toContain("The loop is three miles.");
+  });
+
   it("restores attachment-only assistant rows from history without exposing references", async () => {
     const loadHistory = mockHistory(
       [

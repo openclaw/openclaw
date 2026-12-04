@@ -506,6 +506,103 @@ describe("session cost usage SQLite cache", () => {
   );
 });
 
+describe("session usage report rows", () => {
+  const reportRows = (db: ReturnType<typeof openOpenClawAgentDatabase>["db"]) => ({
+    sources: db.prepare("SELECT rollup_key, rollup_updated_at FROM session_usage_sources").all(),
+    quarters: db
+      .prepare(
+        `SELECT s.rollup_key, q.quarter_time, q.total_tokens, q.total_cost, q.messages_total
+         FROM session_usage_quarters q JOIN session_usage_sources s USING (source_id)
+         ORDER BY s.rollup_key, q.quarter_time`,
+      )
+      .all(),
+    models: db
+      .prepare(
+        `SELECT s.rollup_key, m.quarter_time, m.provider, m.model, m.calls, m.total_tokens
+         FROM session_usage_models m JOIN session_usage_sources s USING (source_id)
+         ORDER BY s.rollup_key, m.quarter_time, m.provider, m.model`,
+      )
+      .all(),
+  });
+  const rollupUpdatedAt = (db: ReturnType<typeof openOpenClawAgentDatabase>["db"]) =>
+    (
+      db
+        .prepare(
+          "SELECT updated_at FROM cache_entries WHERE scope = 'session-cost-usage-rollup-v3'",
+        )
+        .get() as { updated_at: number }
+    ).updated_at;
+
+  it("writes rows with each refresh and rebuilds them from partitions after an upgrade or an older writer", async () => {
+    const stateDir = tempDirs.make("openclaw-usage-rows-");
+    await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+      const agentId = "usage-rows";
+      const sessionFile = path.join(stateDir, "session.jsonl");
+      const record = [
+        fixtures.createUsageTranscriptEntry(7, {
+          provider: "openai",
+          model: "gpt-5.1",
+          cost: 0.5,
+          timestamp: "2026-09-18T00:05:00Z",
+        }),
+        fixtures.createUsageTranscriptEntry(5, {
+          provider: "anthropic",
+          timestamp: "2026-10-02T18:40:00Z",
+        }),
+      ]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join("");
+      const { options, row } = await cacheSession(agentId, sessionFile, record);
+      const { db } = openOpenClawAgentDatabase({ agentId });
+      const written = reportRows(db);
+      expect(written.sources).toEqual([{ rollup_key: row.key, rollup_updated_at: row.updatedAt }]);
+      expect(written.quarters).toEqual([
+        {
+          rollup_key: row.key,
+          quarter_time: Date.parse("2026-09-18T00:00:00Z"),
+          total_tokens: 7,
+          total_cost: 0.5,
+          messages_total: 1,
+        },
+        expect.objectContaining({
+          quarter_time: Date.parse("2026-10-02T18:30:00Z"),
+          total_tokens: 5,
+        }),
+      ]);
+      expect(written.models).toEqual([
+        expect.objectContaining({
+          provider: "openai",
+          model: "gpt-5.1",
+          calls: 1,
+          total_tokens: 7,
+        }),
+        expect.objectContaining({ provider: "anthropic", model: "", calls: 1, total_tokens: 5 }),
+      ]);
+
+      // Upgrade from a build without report rows: the tables do not exist yet.
+      db.exec(`DROP TABLE session_usage_tools; DROP TABLE session_usage_models;
+        DROP TABLE session_usage_quarters; DROP TABLE session_usage_sources;`);
+      await refreshCostUsageCacheForAgent(options);
+      expect(reportRows(db)).toEqual(written);
+
+      // An older build rewrote the rollup without rows: its rows no longer count until rebuilt.
+      db.exec(`UPDATE cache_entries SET updated_at = updated_at + 1
+        WHERE scope = 'session-cost-usage-rollup-v3'`);
+      await refreshCostUsageCacheForAgent(options);
+      expect(reportRows(db)).toEqual({
+        ...written,
+        sources: [{ rollup_key: row.key, rollup_updated_at: rollupUpdatedAt(db) }],
+      });
+      expect(rollupUpdatedAt(db)).toBe(row.updatedAt + 1);
+
+      // A pruned rollup takes its rows with it.
+      await fs.promises.rm(sessionFile);
+      await refreshCostUsageCacheForAgent({ ...options, sessionFiles: undefined });
+      expect(reportRows(db)).toEqual({ sources: [], quarters: [], models: [] });
+    });
+  });
+});
+
 it.each(["stored", "decoded", "corrupt-length"] as const)(
   "refreshes genuinely stale %s budget-deferred checkpoints",
   async (mode) => {

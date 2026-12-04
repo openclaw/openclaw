@@ -15,7 +15,9 @@ pairing prompt.
 Each X conversation is a group thread identified by its `conversation_id`.
 The agent receives the triggering mention together with available ancestors,
 conversation posts, and quoted posts. The original mention remains the
-user-visible message. Replies can include native images, GIFs, and MP4 videos.
+user-visible message. A new X session takes its title from the first addressed request,
+not the original post. Later mentions keep that title or any name you set.
+Replies can include native images, GIFs, and MP4 videos.
 DMs, original posts, likes, and follows are not supported.
 
 ## Setup
@@ -178,6 +180,11 @@ successful answer, that answer is withheld rather than posted.
 Runtime queue acknowledgments and steering refusal notices are posted without a
 model success tag. These notices report the actual admission decision; they do
 not declare that the agent's work succeeded.
+
+Replies delivered after a queued mention or helper completion use the same
+success-tag requirement. They are withheld if the author's access tier has
+changed. Withheld replies on these delivery paths are logged with
+`delivery=routed`; they do not send a failure-route notice.
 
 Without a failure route, withheld replies are discarded and logged as
 `reply withheld post=<id> reason=<failure|error|unclassified> route=none`. With

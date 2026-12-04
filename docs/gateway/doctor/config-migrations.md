@@ -57,6 +57,15 @@ Doctor keeps plugin repair and diagnostic contracts available through later heal
 checks and service finalization. It releases its private plugin resources when
 the flow ends, including failed runs.
 
+Contract preparation, authored-reference restoration, and config validation use
+the same deferred-plugin selection. Installing a replacement package does not
+release retained migration inputs before their repairs complete.
+
+Doctor's asynchronous registry read prepares a selected source before loading
+its contracts. Config transforms consume the returned values. Backup recovery
+uses that read before candidate migration and schema validation, including a
+plugin selected only by the backup.
+
 Stale agent model-reference repair reads agent-local `models.json` with the same
 line-comment and trailing-comma support as model loading. It keeps references
 backed by those local providers and repairs references to unavailable providers.

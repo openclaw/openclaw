@@ -1,4 +1,7 @@
-import { runPreparedInboundReply } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  runPreparedInboundReply,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -38,6 +41,7 @@ function receive(
   config: Partial<ResolvedBuzzAccount["config"]> = {},
 ) {
   return handleBuzzInboundWithHistory({
+    buildContext: buildChannelInboundEventContext,
     account: params.account ?? createAccount(config),
     cfg: params.cfg ?? {},
     bus: params.bus ?? createBus(),

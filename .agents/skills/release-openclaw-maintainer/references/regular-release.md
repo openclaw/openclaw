@@ -205,6 +205,17 @@ and fresh Release SHA npm qualification/Docker preparation; it does not reuse
 the earlier package bytes. Any other source change requires fresh product
 qualification.
 
+During Code qualification, changes after the audited record produce a warning, not a refusal.
+Before publishing a regular stable tag, preflight and the publisher check the final
+Release SHA. Tests, test fixtures, ordinary JavaScript or TypeScript comments, selected notes and
+verified version stamps need no notes refresh. Review the listed changes. Refresh
+the notes and record once at the final green Code SHA, or explain an individual
+omission in the selected contribution record:
+`Not noted for vYYYY.M.PATCH <full commit SHA>: reason`. To acknowledge the whole
+list, copy the `Not noted for ... set-...: <reason>` line printed by the checker
+and supply the reason. The checker still prints every listed change. A different
+set needs a new decision. Neither form waives product qualification.
+
 For either path, final SDK reports cover both
 beta and latest; publication selects the appropriate one. Run release-note,
 package/install/update acceptance against these exact prepared bytes.

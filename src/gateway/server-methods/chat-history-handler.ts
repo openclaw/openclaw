@@ -111,7 +111,7 @@ export async function handleChatHistoryRequest({
     inputRunIds,
   } = params;
   const pageCursor = decodeChatHistoryPageCursor(cursor);
-  const includePluginSteering = isControlUiClient(client?.connect.client);
+  const controlUi = isControlUiClient(client?.connect.client);
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
   const retainedSessionId = retainedTranscript?.sessionId;
@@ -135,6 +135,8 @@ export async function handleChatHistoryRequest({
     sessionKey,
     agentIdOverride: normalizeOptionalString(params.agentId),
     requestedSessionId,
+    controlUiMessageAnchor:
+      controlUi && method === "chat.history" && Boolean(wireSessionId) && !retainedTranscript,
     retainedSessionId,
   });
   if (!selection) {
@@ -202,7 +204,7 @@ export async function handleChatHistoryRequest({
         {
           encodeResponse,
           deflateResponse,
-          includePluginSteering,
+          includePluginSteering: controlUi,
           includeCommentaryLineRanges: hasGatewayClientCap(
             client?.connect.caps,
             GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -422,9 +424,11 @@ export async function handleChatHistoryRequest({
       if (sessionInfo) {
         sessionInfo.verboseLevel = verboseLevel;
       }
+      const supportsDelta =
+        sessionInfo && sessionId && storePath && !resolveClaudeCliHistoryBinding(entry);
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliHistoryBinding(entry)) {
+          if (!supportsDelta) {
             respond(true, { kind: "reset" });
             return undefined;
           }
@@ -447,7 +451,7 @@ export async function handleChatHistoryRequest({
               {
                 maxChars: effectiveMaxChars,
                 toolResultMaxChars,
-                includePluginSteering,
+                includePluginSteering: controlUi,
                 agentId: sessionAgentId,
                 cursor: deltaCursor,
                 maxBytes: maxResponseBytes,
@@ -571,7 +575,9 @@ export async function handleChatHistoryRequest({
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
-        ...(historyPage.deltaCursor ? { deltaCursor: historyPage.deltaCursor } : {}),
+        ...(supportsDelta && historyPage.deltaCursor
+          ? { deltaCursor: historyPage.deltaCursor }
+          : {}),
         ...(historyPage.windowReset ? { windowReset: true } : {}),
         ...(historyPage.responseOffset !== undefined ? { offset: historyPage.responseOffset } : {}),
         defaults,
