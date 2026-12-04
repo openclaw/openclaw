@@ -129,6 +129,11 @@ describe("memory_search unavailable payloads", () => {
 
   it.each([
     {
+      error: "openai embeddings failed (429) [code=billing_not_active]",
+      warning: "The embedding provider account has inactive billing.",
+      action: "Restore billing on the current provider or use keyword-only memory search.",
+    },
+    {
       error: "openai embeddings failed: 429 insufficient_quota",
       warning: "Memory search is unavailable because the embedding provider quota is exhausted.",
       action: "Top up or switch embedding provider, then retry memory_search.",

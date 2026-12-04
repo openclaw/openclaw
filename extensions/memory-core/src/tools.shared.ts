@@ -78,6 +78,8 @@ export function buildMemorySearchUnavailableResult(
 ) {
   const reason = (error ?? "memory search unavailable").trim() || "memory search unavailable";
   const normalizedReason = normalizeLowercaseStringOrEmpty(reason);
+  const isBillingInactive =
+    overrides?.code === "billing_not_active" || /\bbilling_not_active\b/.test(normalizedReason);
   const isQuotaError = /insufficient_quota|quota|429/.test(normalizedReason);
   const isMissingNodeSqlite = /missing node:sqlite|no such built-?in module: node:sqlite/.test(
     normalizedReason,
@@ -96,11 +98,16 @@ export function buildMemorySearchUnavailableResult(
             "Memory search is unavailable because its storage scope closed.",
             "Run openclaw plugins reload memory-core, or restart the Gateway, then retry memory_search.",
           ]
-        : isQuotaError
-          ? [
-              "Memory search is unavailable because the embedding provider quota is exhausted.",
-              "Top up or switch embedding provider, then retry memory_search.",
-            ]
+        : isBillingInactive || isQuotaError
+          ? isBillingInactive
+            ? [
+                "The embedding provider account has inactive billing.",
+                "Restore billing on the current provider or use keyword-only memory search.",
+              ]
+            : [
+                "Memory search is unavailable because the embedding provider quota is exhausted.",
+                "Top up or switch embedding provider, then retry memory_search.",
+              ]
           : isMissingNodeSqlite
             ? [
                 "Memory search is unavailable because this OpenClaw Node runtime does not provide SQLite support.",
