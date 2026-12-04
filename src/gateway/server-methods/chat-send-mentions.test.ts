@@ -843,7 +843,9 @@ describe("committed human mentions", () => {
       const captured = await captureSessionQueuedInputsForRestart(target);
       expect(captured.queuedInputIds).toHaveLength(1);
       await persistRunningSessionsForRestart({ cfg: getRuntimeConfig() });
-      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual({});
+      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual({
+        operatorSource: { kind: "unavailable", reason: "no-source" },
+      });
       rotateAgentEventLifecycleGeneration();
       await fixture.finishDispatch();
       await patchSessionEntryCore(fixture.scope, () => ({ status: "done" }));
