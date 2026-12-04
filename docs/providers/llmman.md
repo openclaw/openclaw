@@ -185,6 +185,23 @@ To add a model, pull it and add a matching entry:
 llmman pull qwen3.5:9b
 ```
 
+### Pull a model from the Control UI
+
+Administrators can also pull a model from **Settings > Models**, in the **Pull a model** section. The Gateway asks the llmman or Ollama server it already talks to to download the model, so the model lands on that server's storage. That is another machine when `baseUrl` points elsewhere. The browser never contacts the server itself.
+
+1. Choose the server. llmman is selected by default. OpenClaw does not probe which server is running to pick it, so choose Ollama when that is the one you use.
+2. Type a model ref, such as `qwen3.8`, `gemma4:e4b` or `hf.co/org/model`.
+3. Press **Pull**. Nothing downloads before that.
+
+The section shows the server's status line, bytes downloaded and percent when the server reports them, and a button to end the pull: **Stop watching** with llmman, **Cancel** with Ollama. It ends with a success, failure, stopped or cancelled message. After a successful pull the page re-reads its provider and model lists, so the model appears in the pickers under the [discovery rules](#model-discovery) above.
+
+Both servers answer the same `POST /api/pull` stream. The Gateway uses `models.providers.llmman.baseUrl` or `models.providers.ollama.baseUrl` when set, and otherwise `http://127.0.0.1:17434` or `http://127.0.0.1:11434`. A trailing `/v1` is dropped. The pull is one request that stays open until the server finishes, and it belongs to the browser connection that started it. Leaving the Models page keeps it running. The pull does not resume when the connection returns. The pull sends no API key, so a server that requires one for `/api/pull` reports its own error; `llmman pull` on the host still works.
+
+What ending the pull does depends on the server:
+
+- **llmman:** the button says **Stop watching**, and closing the browser or losing the Gateway connection has the same effect. The Gateway closes its request and reports that it stopped watching, but the llmman server may keep downloading. llmman runs the download on a background worker that does not stop when the request closes, so check the llmman server (`llmman list` or its log) for the result. Pressing **Pull** again for the same model waits on llmman's per-model lock until the running download finishes, shows that download's progress meanwhile, then finds the model in the store.
+- **Ollama:** the button says **Cancel**. Cancel, closing the browser, and losing the Gateway connection close the request, and the Ollama download stops with it.
+
 ### Smoke tests
 
 A narrow text check that skips the full agent tool surface:
