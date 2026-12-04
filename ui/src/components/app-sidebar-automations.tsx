@@ -33,7 +33,7 @@ const formatTimeToday = createMsFormatter({ hour: "numeric", minute: "2-digit" }
 const formatLaterDay = createMsFormatter({ month: "short", day: "numeric" });
 
 // Failed and automatically stopped automations leave Active and Paused for their own group on top,
-// and automations with a result not yet opened in this browser follow under New results.
+// and automations with a result not yet opened in this browser follow under Unread.
 const sidebarGroups = ["attention", "results", ...automationGroups] as const;
 type SidebarGroup = (typeof sidebarGroups)[number];
 
@@ -335,7 +335,7 @@ export function SidebarAutomations(props: {
                   group === "attention"
                     ? t("chat.sessionDetails.automationAttention")
                     : group === "results"
-                      ? t("cron.list.newResults")
+                      ? t("cron.list.unread")
                       : t(`cron.tabs.${group}`)
                 }
                 indicator={

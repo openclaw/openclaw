@@ -491,7 +491,7 @@ const enCron = {
       paused: "Paused",
       tasksTab: "Automations",
       runHistory: "All runs",
-      newResults: "New results",
+      unread: "Unread",
     },
   },
 } satisfies TranslationMap;

@@ -903,8 +903,7 @@ const startupEnglish = {
   skillStatus: {},
   nav: {
     automationFailure: "An automation needs attention",
-    newAutomationResult: "{count} new result",
-    newAutomationResults: "{count} new results",
+    unreadAutomations: "{count} unread",
     gateway: {
       sectionLabel: "Gateway",
       primaryTag: "primary",

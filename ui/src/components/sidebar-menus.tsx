@@ -667,12 +667,7 @@ export function createSidebarMenus(deps: {
             newResults?.read()
               ? {
                   value: newResults.read(),
-                  label: t(
-                    newResults.read() === 1
-                      ? "nav.newAutomationResult"
-                      : "nav.newAutomationResults",
-                    { count: String(newResults.read()) },
-                  ),
+                  label: t("nav.unreadAutomations", { count: String(newResults.read()) }),
                 }
               : undefined
           }

@@ -110,7 +110,7 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   expect(sidebar.textContent).not.toContain("no longer presented");
 });
 
-it("groups failures under Needs attention, unread results under New results, and links ended one-shots from History", async () => {
+it("groups failures under Needs attention, unread results under Unread, and links ended one-shots from History", async () => {
   const pages = inventory.read.getMockImplementation()!;
   const missedDelivery = {
     lastRunStatus: "ok",
@@ -196,7 +196,7 @@ it("groups failures under Needs attention, unread results under New results, and
       group("Needs attention")?.querySelector("a[href$='?job=missed']")?.textContent,
     ).toContain("Not delivered");
     expect(groupNames("Active")).toEqual(["Healthy"]);
-    expect(groupNames("New results")).toEqual(["Flight prices"]);
+    expect(groupNames("Unread")).toEqual(["Flight prices"]);
     const running = group("Needs attention")?.querySelector(".sidebar-automations__row");
     expect(running?.querySelector(".sidebar-automations__byline")?.textContent).toBe("Running");
     expect(running?.querySelector(".session-run-spinner")).not.toBeNull();
