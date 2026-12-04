@@ -526,11 +526,11 @@ export function installSessionToolResultGuard(
         toolName,
         id ?? undefined,
       );
-      // Apply hard size cap before persistence to prevent oversized tool results
-      // from consuming the entire context window on subsequent LLM calls.
+      // Write hooks see compact details but the whole text: the text bound runs once, after
+      // them, so a result recorded without the live bound keeps its full text in a file.
       const persistedToolResult = persistMessage(normalizedToolResult, context);
-      const capped = capToolResultForPersistence(persistedToolResult, maxToolResultChars);
-      const transformed = persistToolResult(capped, {
+      const compacted = capToolResultForPersistence(persistedToolResult, Number.POSITIVE_INFINITY);
+      const transformed = persistToolResult(compacted, {
         toolCallId: id ?? undefined,
         toolName,
         isSynthetic: false,
