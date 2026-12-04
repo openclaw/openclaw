@@ -225,10 +225,9 @@ export async function installScheduledTask(
       if (startupRuntime.status === "running" && !fallbackPid) {
         throw new Error("Could not verify the existing Windows login item process.");
       }
-      await assertReplacementPortAvailableForTakeover({
+      await assertReplacementPortAvailable({
+        ...args,
         env: activationEnv,
-        programArguments: args.programArguments,
-        ...(args.environment ? { environment: args.environment } : {}),
         ...(fallbackPid ? { fallbackPid } : {}),
       });
     }
@@ -238,6 +237,13 @@ export async function installScheduledTask(
       );
       restoreTask = await backupScheduledTaskDefinition(activationEnv, scriptPath);
       if (restoreTask.registered) {
+        if (!startupRuntime) {
+          await assertReplacementPortAvailable({
+            ...args,
+            env: activationEnv,
+            registeredPort: resolveScheduledTaskCommandPort(fallbackEnv, installedCommand),
+          });
+        }
         writeFormattedLines(args.stdout, [
           {
             label: "Recovery backups",
@@ -602,7 +608,8 @@ export async function uninstallScheduledTask({
   }
 }
 
-async function assertReplacementPortAvailableForTakeover(params: {
+async function assertReplacementPortAvailable(params: {
+  registeredPort?: number | null;
   env: GatewayServiceEnv;
   programArguments: string[];
   environment?: GatewayServiceEnv;
@@ -620,6 +627,10 @@ async function assertReplacementPortAvailableForTakeover(params: {
     ),
   };
   const port = resolveScheduledTaskCommandPort(params.env, command);
+  // A registered task can keep its own port; only a move needs a free destination.
+  if (params.registeredPort !== undefined && (!port || port === params.registeredPort)) {
+    return;
+  }
   if (!port) {
     throw new Error("Could not verify the replacement Windows Scheduled Task port.");
   }
@@ -635,6 +646,9 @@ async function assertReplacementPortAvailableForTakeover(params: {
     throw new Error(`Could not verify replacement gateway port ${port}.`);
   }
 
+  if (params.registeredPort !== undefined) {
+    throw new Error(`Port ${port} is already in use. Choose an unused port and retry with --port.`);
+  }
   const allowedPids = new Set<number>();
   if (params.fallbackPid) {
     allowedPids.add(params.fallbackPid);
