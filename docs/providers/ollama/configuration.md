@@ -65,7 +65,7 @@ sidebarTitle: "Configuration"
             apiKey: "ollama-local",
             baseUrl: "http://ollama-host:11434", // No /v1 - native Ollama API URL
             api: "ollama", // Explicit: guarantees native tool-calling behavior
-            timeoutSeconds: 600, // Optional: 10-minute first-event/connect budget; also limits chunk gaps
+            timeoutSeconds: 600, // First event and chunk gaps: 10 minutes
             models: [
               {
                 id: "qwen3:32b",

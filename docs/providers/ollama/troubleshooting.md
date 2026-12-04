@@ -213,24 +213,7 @@ sidebarTitle: "Troubleshooting"
   </Accordion>
 
   <Accordion title="Cold local model times out">
-    Large local models can need a long first load. Without an explicit provider,
-    agent, or run timeout, the LLM watchdog defaults are:
-
-    - Loopback endpoints such as `http://127.0.0.1:11434`: 300 seconds for the
-      first event, with no between-chunk idle limit. Private LAN IPs, tailnet IPs,
-      and `.local` hostnames use the same local policy.
-    - Self-hosted Ollama endpoints not classified as local, such as
-      `http://ollama-host:11434`: 300 seconds for both the first event and gaps
-      between chunks.
-
-    Providers marked `remote: true` and Ollama cloud models use hosted timing
-    instead, even behind a local URL.
-
-    `models.providers.ollama.timeoutSeconds` replaces both watchdog budgets.
-    Setting it to `300` does not lengthen the default first-event wait and adds a
-    300-second gap limit where local endpoints otherwise have none. Use a larger
-    value such as `600` for a slow cold start, and `keep_alive` to keep the model
-    loaded between turns and avoid repeat cold loads:
+    Cold Ollama starts default to 300 seconds. Allow ten minutes, or keep the model loaded:
 
     ```json5
     {
@@ -251,17 +234,7 @@ sidebarTitle: "Troubleshooting"
     }
     ```
 
-    `timeoutSeconds` also sets the guarded HTTP connect, response-header, and
-    body-stream timeouts. The guarded-fetch abort timer refreshes as response
-    chunks arrive; it is not a total response-duration cap. Slow CPU generation
-    can therefore run longer than this value while continuing to produce chunks
-    within the timeout.
-
-    Without this setting, no provider-specific guarded-fetch abort timer is
-    added; transport defaults still apply. Setting `300` can help when TCP/TLS
-    connection setup exceeds a shorter transport connect timeout, but not when
-    model loading exceeds the existing 300-second first-event wait. Lower finite
-    agent or run timeouts still bound the model attempt.
+    This sets connect, first-event and chunk-gap budgets, not total duration. Local endpoints otherwise have no chunk-gap limit.
 
   </Accordion>
 

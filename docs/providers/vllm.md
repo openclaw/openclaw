@@ -114,7 +114,7 @@ Configure explicitly when vLLM runs on a different host or port, you want to pin
         baseUrl: "http://127.0.0.1:8000/v1",
         apiKey: "${VLLM_API_KEY}",
         api: "openai-completions",
-        timeoutSeconds: 600, // Optional: 10-minute first-event/connect budget; also limits chunk gaps
+        timeoutSeconds: 600, // Optional: allow ten minutes for cold starts
         models: [
           {
             id: "your-model-id",
@@ -448,27 +448,7 @@ migration.
     }
     ```
 
-    Without an explicit provider, agent, or run timeout, vLLM's first-event
-    watchdog defaults to 300 seconds, not the cloud-provider default of 120
-    seconds. Loopback endpoints, private LAN IPs, tailnet IPs, and `.local`
-    hostnames have no between-chunk LLM idle limit; other self-hosted vLLM
-    endpoints default to 300 seconds between chunks. Providers marked
-    `remote: true` use hosted timing instead.
-
-    `timeoutSeconds: 600` replaces both watchdog budgets with 10 minutes,
-    including adding a gap limit on local endpoints. It also sets the guarded
-    HTTP connect, response-header, and body-stream timeouts. The guarded-fetch
-    abort timer refreshes as body chunks arrive, so this is not a total
-    response-duration cap: slow generation can continue beyond 10 minutes if
-    chunks keep arriving within the timeout.
-
-    Without `timeoutSeconds`, no provider-specific guarded-fetch abort timer is
-    added; transport defaults still apply. Even `300` can extend a shorter
-    TCP/TLS connect timeout, but it does not extend the default first-event wait.
-    Prefer a provider-scoped timeout over increasing
-    `agents.defaults.timeoutSeconds`, which controls each model attempt's
-    execution budget. A lower agent or run-specific timeout still caps the
-    attempt; each configured fallback gets a fresh budget.
+    Self-hosted vLLM defaults to 300s for the first event. Loopback, private LAN, tailnet and `.local` endpoints have no default chunk-gap limit; other self-hosted endpoints use 300s. `remote: true` selects hosted timing. `timeoutSeconds: 600` allows ten minutes for connect, first event and chunk gaps, not total duration. Lower agent or run timeouts still cap each attempt; each fallback gets a fresh budget.
 
   </Accordion>
 
