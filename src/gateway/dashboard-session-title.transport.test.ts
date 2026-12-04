@@ -232,7 +232,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           await lifetime.cleanup();
         }
         expect(requests.map(({ url, body }) => ({ url, think: body.think }))).toEqual([
-          { url: "/api/chat", think: true },
+          { url: "/api/chat", think: "high" },
           { url: "/api/chat", think: false },
         ]);
         expect(requests[1]!.body.options).toMatchObject({ num_predict: 4096, num_ctx: 8192 });
