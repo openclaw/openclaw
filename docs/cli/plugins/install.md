@@ -308,6 +308,11 @@ listing and operations on uniquely named plugins remain available.
 
 ### Local paths and bundle formats
 
+The `clawhub:`, `npm:`, `npm-pack:`, and `git:` prefixes select their named
+source. To install a local directory or archive whose name starts with one of
+these prefixes, use an explicit path such as `./npm:my-plugin` or
+`file:./npm:my-plugin`.
+
 For local paths and archives, OpenClaw auto-detects:
 
 - native OpenClaw plugins (`openclaw.plugin.json`)
