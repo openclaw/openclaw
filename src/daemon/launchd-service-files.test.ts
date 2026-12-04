@@ -11,7 +11,6 @@ import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import {
   buildLaunchAgentPlist,
   decodeLaunchdPlistMetadata,
-  readLaunchAgentCommandFields,
   readLaunchAgentProgramArgumentsFromFile as readCommand,
   resolveLaunchAgentProgramArguments,
 } from "./launchd-plist.js";
@@ -225,6 +224,14 @@ const binaryPlist = Buffer.from(
   "base64",
 );
 
+function readRawProgramArguments(job: Record<string, unknown> | undefined): string[] {
+  const args = job?.ProgramArguments;
+  if (!Array.isArray(args) || !args.every((arg): arg is string => typeof arg === "string")) {
+    throw new Error("Expected raw ProgramArguments in rewritten plist");
+  }
+  return args;
+}
+
 describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", () => {
   it.each([false, true])(
     "keeps the selected executable on rewrite (private env: %s)",
@@ -243,7 +250,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       );
       await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
       const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
-      const [argv0 = "", ...args] = readLaunchAgentCommandFields(job).args;
+      const [argv0 = "", ...args] = readRawProgramArguments(job);
       const executable = typeof job?.Program === "string" ? job.Program : argv0;
       expect(spawnSync(executable, args, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
         status: 0,
@@ -274,7 +281,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     await expect(readLaunchAgentProgramArguments(env)).resolves.toMatchObject({
       programArguments: command,
     });
-    const [argv0 = "", ...rest] = readLaunchAgentCommandFields(job).args;
+    const [argv0 = "", ...rest] = readRawProgramArguments(job);
     const executable = typeof job?.Program === "string" ? job.Program : argv0;
     expect(spawnSync(executable, rest, { argv0, env: {}, encoding: "utf8" })).toMatchObject({
       status: 0,
