@@ -140,7 +140,12 @@ it.skipIf(!resolveSystemBin("openssl"))(
         const captured = events.find(
           (event) => event.kind === "request" && event.path === "/v1/responses",
         );
-        if (!captured?.dataBlobId || !captured.headersJson) {
+        if (
+          typeof captured?.dataBlobId !== "string" ||
+          !captured.dataBlobId ||
+          typeof captured.headersJson !== "string" ||
+          !captured.headersJson
+        ) {
           throw new Error("The parent capture did not retain the request body and headers");
         }
         expect(JSON.parse(captured.headersJson).authorization).toBe("[REDACTED]");
