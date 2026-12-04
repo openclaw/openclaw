@@ -913,14 +913,24 @@ describe("slack delivery trace goldens", () => {
     expect(traceRuntimeError).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "keeps top-level native output below later ingress (Slack Stop: %s)",
-    async (stoppedBySlack) =>
+  it.each([
+    { stoppedBySlack: false, clarificationThreadTs: undefined },
+    { stoppedBySlack: true, clarificationThreadTs: undefined },
+    { stoppedBySlack: false, clarificationThreadTs: INBOUND_TS },
+  ])(
+    "keeps top-level native output below later ingress (thread: $clarificationThreadTs, Slack Stop: $stoppedBySlack)",
+    async ({ stoppedBySlack, clarificationThreadTs }) =>
       assertSlackSteeringTransportTrace({
         stoppedBySlack,
+        clarificationThreadTs,
+        nextMessageTs: nextSlackTs,
         channelId: CHANNEL_ID,
         inboundTs: INBOUND_TS,
-        setup: (recorder) => setupSlackTrace(recorder, "streaming-happy-native"),
+        setup: (recorder) =>
+          setupSlackTrace(
+            recorder,
+            clarificationThreadTs ? "progress-native-unified" : "streaming-happy-native",
+          ),
         getClient: () => traceState.client as unknown as WebClient,
         assertNoRuntimeError: () => expect(traceRuntimeError).not.toHaveBeenCalled(),
       }),
