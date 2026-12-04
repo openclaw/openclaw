@@ -6,6 +6,7 @@ import {
 } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createEmbeddedRunProgressController } from "../../agents/embedded-agent-runner/run/progress-controller.js";
 import { createAgentHarnessHostCapabilities } from "../../agents/harness/host-capability.js";
 import { resolveAttemptWorkspaceSandbox } from "../../agents/workspace-sandbox.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -119,6 +120,11 @@ export async function openEventToolHost(
   );
   const toolRunContext = buildEmbeddedAttemptToolRunContext({
     ...params,
+    fastMode: createEmbeddedRunProgressController({
+      attempt: params,
+      startedAtMs: Date.now(),
+      noteLaneTaskProgress: () => {},
+    }).resolveAttemptFastModeParam(),
     model:
       params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
   });
