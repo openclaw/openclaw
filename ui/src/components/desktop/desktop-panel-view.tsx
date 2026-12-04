@@ -470,7 +470,9 @@ function DesktopConnection(
                     >
                       <Icon name={app() === "browser" ? "chrome" : "terminal"} />
                     </span>
-                    <span>{t(app() === "browser" ? "browser.title" : "terminal.title")}</span>
+                    <span class="desktop-app-button__label">
+                      {t(app() === "browser" ? "browser.title" : "terminal.title")}
+                    </span>
                   </button>
                 )}
               </For>
