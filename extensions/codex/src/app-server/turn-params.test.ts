@@ -33,16 +33,6 @@ const deliveryValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =
   turn.additionalContext?.openclaw_source_delivery?.value;
 const temporalValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =>
   turn.additionalContext?.openclaw_temporal_context?.value;
-function permissionChange(notice: string) {
-  return {
-    owner: {},
-    baseExecOverrides: {},
-    notice,
-    request: vi.fn(),
-    applied: () => true,
-    recordApplied: vi.fn(),
-  };
-}
 
 afterEach(() => {
   resetThreadLifecycleTestFixtures();
@@ -149,7 +139,6 @@ it("carries explicit current policy without changing native turn input", async (
     prompt: "unchanged current request",
     messageChannel: "telegram",
     currentChannelId: "123",
-    permissionChange: permissionChange("Permission changed."),
   });
   const options = turnOptions({
     messageToolAvailable: true,
@@ -230,28 +219,6 @@ it("replaces channel delivery guidance on a routeless operator turn", async () =
   expect(deliveryValue(operatorTurn)).not.toContain("current source");
   expect(deliveryValue(operatorTurn)).not.toContain("final=false");
   expect(operatorTurn.input).toEqual(textInput(paramsForTurn().prompt));
-});
-it("adds a permission notice without overwriting native supervised settings", async () => {
-  const notice = "Permission change. Continue with updated permissions.";
-  const params = paramsForTurn(undefined, {
-    permissionChange: permissionChange(notice),
-  });
-  const request = await buildTurnStartParams(params, {
-    ...turnOptions(),
-    model: "native-model",
-    modelProvider: "native-provider",
-    preserveNativeTurnSettings: true,
-  });
-
-  for (const key of ["model", "effort", "collaborationMode", "personality"]) {
-    expect(request).not.toHaveProperty(key);
-  }
-  expect(request.additionalContext).toEqual({
-    openclaw_active_computer: activeComputer,
-    openclaw_source_delivery: sourceDelivery,
-    openclaw_temporal_context: application(expect.stringContaining("## Temporal Context")),
-    openclaw_permission_change: application(notice),
-  });
 });
 
 it.each([
