@@ -82,6 +82,7 @@ const defaults: Record<string, string> = {
   EVENT_BASE_SHA: base,
   GH_TOKEN: "",
   PULL_REQUEST_NUMBER: "17",
+  MERGE_SHA: "",
   TARGET_SHA: candidate,
   RELEASE_GATE: "false",
   FROZEN_TARGET: "false",
