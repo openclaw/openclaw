@@ -38,6 +38,53 @@ async function createGitExecTool(root: string, cwd: string) {
 }
 
 it.skipIf(process.platform === "win32")(
+  "refuses shallow-changing fetches with checkout-specific history repair guidance",
+  () =>
+    withTempDir("agent-git-shallow-guidance-", async (root) => {
+      const env = {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
+        ),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+        GIT_ALLOW_PROTOCOL: "file",
+      };
+      const git = (cwd: string, ...args: string[]) => {
+        const result = spawnSync("git", ["-C", cwd, ...args], { env, encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout.trim();
+      };
+      const origin = path.join(root, "origin");
+      const shared = path.join(root, "shared");
+      const linked = path.join(root, "linked");
+      git(root, "init", "--initial-branch=main", origin);
+      git(origin, "commit", "--allow-empty", "-m", "base");
+      git(root, "clone", "--depth=1", pathToFileURL(origin).href, shared);
+      git(shared, "worktree", "add", "--detach", linked);
+      const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(root)], {
+        env,
+        encoding: "utf8",
+      });
+      expect(installed.status, installed.stderr).toBe(0);
+
+      const result = spawnSync(path.join(root, "git"), ["-C", linked, "fetch", "--deepen=1"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).not.toContain("openclaw doctor --fix");
+      expect(result.stderr).toContain("gh api repos/<owner>/<repo>/commits/<sha>");
+      expect(result.stderr).toContain("compare/<base>...<head>");
+      expect(result.stderr).toContain("repair Git history for the affected refs");
+      expect(result.stderr).toContain("git merge-base <base> <head>");
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
   "negotiates missing revision roots before shared-clone content commands",
   () =>
     withTempDir("agent-git-commits-", async (root) => {
@@ -558,7 +605,7 @@ it.skipIf(process.platform === "win32")(
       expect((await command(["fetch", forkUrl, "contributor-pr"], linked)).exitCode).toBe(0);
       expect(await fs.readFile(shallow, "utf8")).toBe(boundary);
       expect(Number(git(linked, "rev-list", "--count", "FETCH_HEAD"))).toBeGreaterThan(64);
-      // Ordinary fetch gets new tips without deepening; API/Doctor guidance is necessary.
+      // Ordinary fetch gets new tips without deepening; API/operator guidance is necessary.
       git(origin, "commit", "--allow-empty", "-m", "next tip");
       const next = git(origin, "rev-parse", "HEAD");
       expect((await command(["fetch", "origin", "main"], linked)).exitCode).toBe(0);
