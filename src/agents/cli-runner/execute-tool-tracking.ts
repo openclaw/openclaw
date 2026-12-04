@@ -447,7 +447,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
         }
-        if (call.toolName === "read" && call.outcome === "completed") {
+        if (
+          (call.toolName === "read" || call.toolName === "skills_read") &&
+          call.outcome === "completed"
+        ) {
           recordCliMcpSkillRead(context, call);
         }
         const acceptedSessionSpawn =

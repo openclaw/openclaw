@@ -13,11 +13,12 @@ import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import { ensureSandboxWorkspaceForSession } from "../sandbox/context.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
+/** Credits a completed `read` of a skill file or `skills_read` of a skill name as skill use. */
 export function recordCliMcpSkillRead(
   context: PreparedCliRunContext,
-  call: { args: unknown; result?: unknown; correlationId?: string },
+  call: { toolName: string; args: unknown; result?: unknown; correlationId?: string },
 ): void {
-  const toolName = "read";
+  const { toolName } = call;
   const match = findSkillUsageMatch({
     toolName,
     toolParams: call.args,
@@ -97,9 +98,9 @@ export async function resolveCliSkillsPrompt(
 export async function resolveCliInstalledSkills(
   params: Pick<CliSkillsParams, "agentId" | "config">,
   source: CliSkillsSource,
-): Promise<InstalledSkill[]> {
+): Promise<{ snapshot?: SkillSnapshot; installedSkills: InstalledSkill[] }> {
   if (source.sandboxWorkspace) {
-    return [];
+    return { installedSkills: [] };
   }
   // A turn that carries a stored session snapshot gets the same catalog as one with a fresh
   // snapshot, so every turn of a chat offers the same tools next to the same Skills section.
@@ -109,5 +110,11 @@ export async function resolveCliInstalledSkills(
     config: params.config ?? {},
     agentId: params.agentId,
   });
-  return prepareInstalledSkillCatalog({ snapshot, workspaceDir: source.agentWorkspaceDir });
+  return {
+    snapshot,
+    installedSkills: prepareInstalledSkillCatalog({
+      snapshot,
+      workspaceDir: source.agentWorkspaceDir,
+    }),
+  };
 }

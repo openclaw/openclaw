@@ -746,12 +746,13 @@ async function prepareCliRunContextWithinReadFence(
           sessionKey: params.sessionKey?.trim() || params.sessionId,
         })
       : undefined;
-  const installedSkills = cliSkillsSource
+  const cliSkills = cliSkillsSource
     ? await resolveCliInstalledSkills(
         { config: params.config, agentId: sessionAgentId },
         cliSkillsSource,
       )
-    : [];
+    : undefined;
+  const installedSkills = cliSkills?.installedSkills ?? [];
   params.assertCurrent?.();
   const mcpProjection = mcpContextBase
     ? await mcp.prepareCliMcpToolProjection(params, {
@@ -1579,9 +1580,14 @@ async function prepareCliRunContextWithinReadFence(
       backendResolved,
       hostOwnedTools,
       // Materialized reads use the sandbox path map to credit the original installation.
+      // `skills_read` credits come from the snapshot behind its catalog, so prompt-omitted
+      // skills count too.
       mcpSkillReadContext: preparedSkills.usagePaths
         ? { skillUsagePaths: preparedSkills.usagePaths }
-        : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
+        : {
+            skillsSnapshot:
+              cliSkills?.snapshot ?? preparedSkills.skillsSnapshot ?? params.skillsSnapshot,
+          },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
       ...(loopbackServerConfig &&

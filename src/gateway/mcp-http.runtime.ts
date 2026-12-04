@@ -4,7 +4,10 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
-import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -385,7 +388,9 @@ async function constructMcpLoopbackTools(
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    // The grant cap can remove a tool another tool's affordance depends on, such as
+    // `skills_read` for body matches in `skills_search`; bind them to the final set.
+    tools: finalizeAgentToolAvailability(tools.filter((tool) => presentedNames.has(tool.name))),
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
   };
