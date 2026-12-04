@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
 import { hasErrnoCode } from "../../src/infra/errno.ts";
 import { writeJson } from "../../src/infra/json-files.ts";
 import {
