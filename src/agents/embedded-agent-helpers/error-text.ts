@@ -1,4 +1,8 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import {
+  formatReasoningDisabledError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -337,6 +341,9 @@ export function formatUserFacingAssistantError(
   if (localFailure?.error?.message) {
     // Display the bounded host diagnostic, never provider prose under a lookalike code.
     return { text: localFailure.error.message };
+  }
+  if (msg.errorCode === REASONING_DISABLED_ERROR_CODE) {
+    return { text: formatReasoningDisabledError(msg) };
   }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };

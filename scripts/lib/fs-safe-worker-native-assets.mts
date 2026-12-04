@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import * as tar from "tar/raw";
 import { parse } from "yaml";
 import { WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS } from "../../src/shared/worker-bundle-hash.ts";
@@ -143,23 +141,23 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
         const chunks: Buffer[] = [];
         let entries = 0;
         let invalid = false;
-        await pipeline(
-          Readable.from([bytes]),
-          tar.list({
-            strict: true,
-            onReadEntry(entry) {
-              if (entry.path !== "package/fs-safe-native.node") {
-                return;
-              }
-              entries++;
-              if (entry.type !== "File" || entry.size > 32 * 1024 * 1024) {
-                invalid = true;
-                return;
-              }
-              entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-            },
-          }),
-        );
+        await tar.list({
+          input: bytes,
+          strict: true,
+          async onEntry(entry) {
+            if (entry.path !== "package/fs-safe-native.node") {
+              return;
+            }
+            entries++;
+            if (entry.type !== "File" || entry.size > 32 * 1024 * 1024) {
+              invalid = true;
+              return;
+            }
+            for await (const chunk of entry.body) {
+              chunks.push(Buffer.from(chunk));
+            }
+          },
+        });
         const source = Buffer.concat(chunks);
         if (invalid || entries !== 1 || source.length === 0) {
           throw new Error(`Worker native package is missing its unique addon: ${name}`);

@@ -660,7 +660,7 @@ export async function readBackupManifestEntry(entry: tar.ReadEntry): Promise<str
     return sizeError;
   }
   try {
-    const content = await entry.concat();
+    const content = Buffer.from(await entry.bytes());
     return isUtf8(content)
       ? content.toString("utf8")
       : new Error("Backup manifest must be valid UTF-8.");
