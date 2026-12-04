@@ -14,6 +14,7 @@ import { withTrustedEnvProxyGuardedFetchMode } from "../infra/net/fetch-guard.js
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { formatModelTransportContext } from "../llm/model-transport-context.js";
+import { claimTargetedProbeFetch } from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
@@ -356,7 +357,10 @@ export function buildGuardedModelFetch(
       // replays unsafe request bodies across cross-origin redirects.
       allowCrossOriginUnsafeRedirectReplay: false,
       // Local service preparation, DNS and capture admission may outlive the credential owner.
-      beforeRequest: assertAuthCurrent,
+      beforeRequest: () => {
+        assertAuthCurrent?.();
+        claimTargetedProbeFetch(model, baseInit?.headers);
+      },
       ...(policy ? { policy } : {}),
     };
     let result: Awaited<ReturnType<typeof fetchWithProviderHttpGuard>>;
