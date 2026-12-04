@@ -353,6 +353,23 @@ describe("processMessage inbound context", () => {
     expect(groupHistories.get(historyKey)).toEqual([later]);
   });
 
+  it("keeps pending messages for the next agent turn after a command reply", async () => {
+    const key = "whatsapp:default:group:123@g.us";
+    const pending = { sender: "Alice", body: "The dispatch code is TULIP-4729" };
+    const groupHistories = new Map([[key, [pending]]]);
+    await callProcessMessage({
+      msg: makeBaseMsg({ body: "/help" }),
+      groupHistories,
+      dispatchReplyFromConfig: async () => ({
+        commandReply: true,
+        queuedFinal: true,
+        counts: { tool: 0, block: 0, final: 1 },
+      }),
+    });
+    await callProcessMessage({ groupHistories });
+    expect(buildContextMock.mock.lastCall?.[0].combinedBody).toContain(pending.body);
+  });
+
   it.each([true, false])(
     "emits canonical WhatsApp hooks only with explicit opt-in: %s",
     async (enabled) => {
