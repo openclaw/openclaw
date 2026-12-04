@@ -58,6 +58,7 @@ function renderFiles(
       presentationRetired: createProps().presentationRetired,
       agentId: "alpha",
       listRead: null,
+      listLoading: false,
       agentFileConflict: null,
       canWrite: true,
       agentFilesLoading: false,

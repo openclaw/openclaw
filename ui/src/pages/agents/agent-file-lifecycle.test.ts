@@ -3,7 +3,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { AgentsFilesGetResult, AgentsFilesListResult } from "../../api/types.ts";
+import type {
+  AgentsFilesGetResult,
+  AgentsFilesListResult,
+  AgentsFilesSetResult,
+} from "../../api/types.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
@@ -39,20 +43,22 @@ function createFilePage(
   );
 }
 
+const workspace = "/tmp/workspace";
+const agentFile = { name: "AGENTS.md", path: `${workspace}/AGENTS.md` };
+
 function fileList(): AgentsFilesListResult {
   return {
     agentId: "main",
-    workspace: "/tmp/workspace",
-    files: [{ name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: false }],
+    workspace,
+    files: [{ ...agentFile, missing: false }],
   };
 }
 
-function fileResult(content: string, missing = false) {
-  const list = fileList();
+function fileResult(content: string, missing = false): AgentsFilesGetResult {
   return {
     agentId: "main",
-    workspace: list.workspace,
-    file: { ...list.files[0], missing, content },
+    workspace,
+    file: { ...agentFile, missing, content },
   };
 }
 
@@ -251,7 +257,7 @@ describe("agent file lifecycle", () => {
       const rebuildError = "workspace metadata refresh failed";
       const writeError = "newer workspace write failed";
       const rebuild = createDeferred<AgentsFilesListResult>();
-      const firstWrite = createDeferred<AgentsFilesGetResult & { ok: true }>();
+      const firstWrite = createDeferred<AgentsFilesSetResult>();
       let listCalls = 0;
       let writeCalls = 0;
       const request = vi.fn(async (method: string) => {
