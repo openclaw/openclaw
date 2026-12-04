@@ -267,6 +267,17 @@ async function waitForLogLine(messageId: string, signal: AbortSignal): Promise<s
   }
 }
 
+async function waitForLogContent(text: string, signal: AbortSignal): Promise<void> {
+  for (;;) {
+    signal.throwIfAborted();
+    const content = await fs.readFile(LOG_PATH, "utf8").catch(() => "");
+    if (content.includes(text)) {
+      return;
+    }
+    await waitForLogTick(10, undefined, { signal });
+  }
+}
+
 async function createBaileysMediaHttpError(statusCode: number, details: string): Promise<Error> {
   const fetchSpy = vi
     .spyOn(globalThis, "fetch")
@@ -446,6 +457,21 @@ describe("web inbound media saves with extension", () => {
       expect(downloadMediaMessageMock).not.toHaveBeenCalled();
       expect(saveMediaStreamSpy).not.toHaveBeenCalled();
       expect(onMessage).not.toHaveBeenCalled();
+    });
+
+    it("keeps the normal-mode warning, once per group, when rejecting before media", async () => {
+      const { send } = await startMediaCase(undefined, { groups });
+      const warning = "WhatsApp group warned@g.us not in channels.whatsapp.groups";
+
+      send("warned-1", imageMessage(), "warned@g.us");
+      send("warned-2", imageMessage(), "warned@g.us");
+      await inboundWork.waitForDrained();
+      await waitForLogContent(warning, AbortSignal.timeout(5_000));
+      await waitForLogTick(50);
+
+      const log = await fs.readFile(LOG_PATH, "utf8");
+      expect(log.split("\n").filter((line) => line.includes(warning))).toHaveLength(1);
+      expect(downloadMediaMessageMock).not.toHaveBeenCalled();
     });
 
     it("does not download quoted media from a group outside the groups allowlist", async () => {
