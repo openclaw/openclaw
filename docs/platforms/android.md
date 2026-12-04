@@ -677,7 +677,7 @@ In either filter mode, a forwarded notification can start an agent turn. Its tit
 | Package Filter              | **Allowlist** (only listed package IDs forwarded) or **Blocklist** (default: all packages except listed IDs). OpenClaw's own package is always excluded in Blocklist mode to prevent forwarding loops. |
 | Quiet Hours                 | Local HH:mm start/end window that suppresses forwarding. Disabled by default; defaults to `22:00`-`07:00` once enabled.                                                                                |
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
-| Route Session Key           | Optional. Pins forwarded notification events into a specific session instead of the device's default notification route.                                                                               |
+| Send Alerts To              | Optional. Choose the conversation that receives forwarded notifications. Clear it to send them to the system agent's main conversation. Saved per Gateway.                                             |
 
 <Note>
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.
