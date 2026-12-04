@@ -260,6 +260,11 @@ suite.define(() => {
           await history.locator('[data-run-id="6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e02"]').click();
           await expect.poll(() => failure.textContent()).toContain("Failed at prepare:install.");
           expect(await failure.textContent()).toContain("ECONNRESET");
+          // An older failure is history: it offers no retry or retry advice.
+          expect(
+            await failure.getByRole("button", { name: "Retry update", exact: true }).count(),
+          ).toBe(0);
+          expect(await failure.textContent()).not.toContain("Retry the update.");
           await failure.getByText("Error output", { exact: true }).click();
           expect(await failure.locator(".updates-history__stderr pre").textContent()).toContain(
             "npm error network aborted",

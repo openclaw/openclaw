@@ -330,6 +330,11 @@ function GatewayUpdates(props: UpdatesViewProps) {
         <UpdatesHistory
           client={props.historyClient ?? null}
           latestRun={props.update.updateRun}
+          serving={
+            props.connected
+              ? { version: props.gatewayVersion, buildId: props.gatewayBuildId }
+              : undefined
+          }
           nowMs={props.nowMs}
           canRetry={
             props.connected &&

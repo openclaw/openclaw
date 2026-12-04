@@ -2,6 +2,10 @@
 // The Gateway's run ledger owns every fact here; durations are derived, never stored.
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import {
+  projectUpdateRunHistory,
+  type UpdateRunServingIdentity,
+} from "../../../../src/infra/update-run-history-projection.ts";
 import { renderUpdateRunSummary } from "../../../../src/infra/update-run-notice.ts";
 import {
   isUpdateRepairRun,
@@ -41,6 +45,8 @@ type UpdatesHistoryProps = {
   /** The overlay's live copy of the latest run; fresher than the list while it runs. */
   latestRun: UpdateRunRecord | null;
   nowMs?: number;
+  /** The connected Gateway's identity; absent while disconnected. */
+  serving?: UpdateRunServingIdentity;
   canRetry: boolean;
   onRetry: () => void;
 };
@@ -376,9 +382,13 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
 function FailurePanel(props: {
   run: UpdateRunRecord;
   latest: boolean;
+  serving?: UpdateRunServingIdentity;
   canRetry: boolean;
   onRetry: () => void;
 }) {
+  // A failure the serving Gateway has moved past is history: no retry advice for it.
+  const historical = () => projectUpdateRunHistory(props.run, props.serving);
+  const actionable = () => props.latest && !historical();
   // A failing command also fails its enclosing phase; the command carries the output.
   const failedStep = () => {
     const failed = props.run.steps.filter((step) => step.status === "failed");
@@ -436,7 +446,12 @@ function FailurePanel(props: {
           </For>
         </ul>
       </Show>
-      <p>{props.run.origin.nextAction ?? t("updates.history.failure.nextStep")}</p>
+      <p>
+        {historical() ??
+          (actionable()
+            ? (props.run.origin.nextAction ?? t("updates.history.failure.nextStep"))
+            : "")}
+      </p>
       <Show when={stderr()}>
         {(output) => (
           <details class="updates-history__stderr">
@@ -445,7 +460,7 @@ function FailurePanel(props: {
           </details>
         )}
       </Show>
-      <Show when={props.canRetry}>
+      <Show when={props.canRetry && actionable()}>
         <button type="button" class="btn btn--sm primary" onClick={() => props.onRetry()}>
           {t("updates.history.failure.retry")}
         </button>
@@ -713,7 +728,8 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
               <FailurePanel
                 run={entry().run}
                 latest={entry().run.runId === runs()[0]?.run.runId}
-                canRetry={props.canRetry && entry().run.runId === runs()[0]?.run.runId}
+                serving={props.serving}
+                canRetry={props.canRetry}
                 onRetry={props.onRetry}
               />
             </Show>

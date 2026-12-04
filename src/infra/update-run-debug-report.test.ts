@@ -47,6 +47,7 @@ describe("buildUpdateRunDebugReport", () => {
           `npm error at ${HOME}/.npm/_logs/debug.log`,
           `npm error request to https://ci:${PASSWORD}@npm.corp.example/openclaw failed`,
           "npm error connect 10.20.30.40:443 getaddrinfo ENOTFOUND npm.corp.example",
+          "npm error connect ENETUNREACH fd00:1234::10:443 at 10:43:22",
           `npm error token ${TOKEN}`,
           "npm error see https://registry.npmjs.org/openclaw",
         ].join("\n"),
@@ -70,7 +71,16 @@ describe("buildUpdateRunDebugReport", () => {
     expect(report).toContain("~/.npm/_logs/debug.log");
     expect(report).toContain("https://registry.npmjs.org/openclaw");
     expect(report).toContain("E404");
-    for (const secret of [HOME, PASSWORD, "npm.corp.example", "10.20.30.40", TOKEN.slice(0, 10)]) {
+    // Clock times are not addresses and stay readable.
+    expect(report).toContain("at 10:43:22");
+    for (const secret of [
+      HOME,
+      PASSWORD,
+      "npm.corp.example",
+      "10.20.30.40",
+      "fd00:1234",
+      TOKEN.slice(0, 10),
+    ]) {
       expect(report).not.toContain(secret);
     }
     expect(report).not.toContain("kept out");

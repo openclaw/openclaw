@@ -23,6 +23,8 @@ const PUBLIC_HOSTS: Record<string, true> = {
 };
 const URL_HOST_RE = /\b([a-z][a-z0-9+.-]*:\/\/)((?:[^\s/@]*@)?)(\[[0-9a-f:.]+\]|[^\s/:?#@]+)/giu;
 const IPV4_RE = /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/gu;
+// Colon-separated hex groups; a "::" or all eight groups keeps times like 10:43:22 readable.
+const IPV6_RE = /(?<![\w:])(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?![\w:])/giu;
 // Resolver errors name the host without a URL.
 const RESOLVER_HOST_RE = /\b(ENOTFOUND|EAI_AGAIN|getaddrinfo \w+) ([a-z0-9-]+(?:\.[a-z0-9-]+)+)/giu;
 
@@ -32,7 +34,10 @@ function redact(value: string, context: SupportRedactionContext): string {
       PUBLIC_HOSTS[host.toLowerCase()] ? match : `${scheme}${userinfo}<redacted-host>`,
     )
     .replace(RESOLVER_HOST_RE, "$1 <redacted-host>")
-    .replace(IPV4_RE, "<redacted-ip>");
+    .replace(IPV4_RE, "<redacted-ip>")
+    .replace(IPV6_RE, (match) =>
+      match.includes("::") || match.split(":").length >= 8 ? "<redacted-ip>" : match,
+    );
 }
 
 function cell(value: string | number | null | undefined): string {
