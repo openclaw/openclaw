@@ -362,6 +362,23 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
   });
 });
 
+void it("keeps a running durable process removed across restart", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    const session = getSession(id)!;
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    const removed = await tool.execute("remove", { action: "remove", sessionId: id });
+    assert.partialDeepStrictEqual(removed.details, { cancellationRequested: true });
+    await waitForExecSession(session);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const list = await tool.execute("list", { action: "list" });
+    assert.deepEqual(list.details, { status: "completed", sessions: [] });
+  });
+});
+
 void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
@@ -487,16 +504,16 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         return getSession(result.details.sessionId!)!;
       };
       const store = createDurableProcessStore();
-      const kill = async (session: ProcessSession) => {
-        await createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey }).execute(
-          "kill",
-          { action: "kill", sessionId: session.id },
-        );
+      const stop = async (session: ProcessSession, action: "kill" | "remove") => {
+        const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+        const result = await tool.execute(action, { action, sessionId: session.id });
+        assert.partialDeepStrictEqual(result.details, { cancellationRequested: true });
         await waitForExecSession(session);
       };
       await initializeDurableProcesses();
       // A command that exits on its own leaves no row behind.
       await waitForExecSession(await ordinary("printf finished"));
+      await stop(await ordinary("sleep 30"), "remove");
       const crashed = await ordinary("sleep 30");
       await delay(5);
       const stopped = await ordinary("sleep 30");
@@ -530,8 +547,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       unobserved("incognito-waiter", "agent:main:dashboard:incognito-waiter");
       // The Gateway ends without observing either exit, so both rows stay as armed.
       setExitWakeRecorder(undefined);
-      await kill(crashed);
-      await kill(stopped);
+      await stop(crashed, "kill");
+      await stop(stopped, "kill");
       await disposeDurableProcesses();
       assert.partialDeepStrictEqual(
         (await store.list()).toSorted((a, b) => a.startedAt - b.startedAt),

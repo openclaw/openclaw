@@ -878,7 +878,7 @@ export function createWebFetchTool(options?: {
           ].filter(Boolean);
           const cacheKey = normalizeCacheKey(
             [
-              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}`,
+              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}:${maxResponseBytes}`,
               ...cacheDiscriminators,
             ].join(":"),
           );

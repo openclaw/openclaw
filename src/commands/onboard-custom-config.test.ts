@@ -527,40 +527,86 @@ describe("applyCustomApiConfig", () => {
     expect(provider?.headers).toEqual({ "api-key": "key789" });
   });
 
-  it("renames provider id when a non-azure baseUrl differs", () => {
-    const result = applyCustomApiConfig({
-      config: {
-        models: {
-          providers: {
-            custom: {
-              baseUrl: "http://old.example.com/v1",
-              api: "openai-completions",
-              models: [
-                createTestModelDefinition("old-model", {
-                  name: "Old",
-                  contextWindow: 1,
-                  maxTokens: 1,
-                }),
-              ],
-            },
+  it.each([
+    ["http://127.0.0.1:18751/v1", "http://127.0.0.1:18751/v1/"],
+    ["http://127.0.0.1:18751/v1/", "http://127.0.0.1:18751/v1"],
+    ["http://127.0.0.1:18751/v1///", " http://127.0.0.1:18751/v1// "],
+  ])("reuses a custom provider at %s when setup receives %s", (storedUrl, baseUrl) => {
+    const providerId = "custom-127-0-0-1-18751";
+    const retainedModel = createTestModelDefinition("retained-model");
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          [providerId]: {
+            baseUrl: storedUrl,
+            api: "openai-completions",
+            auth: "none",
+            headers: { "x-custom-header": "retained" },
+            models: [retainedModel],
           },
         },
       },
-      baseUrl: "http://localhost:11434/v1",
-      modelId: "llama3",
+    };
+    const result = applyCustomApiConfig({
+      config,
+      baseUrl,
+      modelId: "proof-model",
       compatibility: "openai",
-      providerId: "custom",
     });
 
-    expect(result.providerId).toBe("custom-2");
-    expect(Object.keys(result.config.models?.providers ?? {}).toSorted()).toEqual([
-      "custom",
-      "custom-2",
-    ]);
-    const provider = result.config.models?.providers?.["custom-2"];
-    expect(provider?.baseUrl).toBe("http://localhost:11434/v1");
-    expect(provider?.models?.[0]?.id).toBe("llama3");
+    expect(result.providerId).toBe(providerId);
+    expect(result.providerIdRenamedFrom).toBeUndefined();
+    expect(Object.keys(result.config.models?.providers ?? {})).toEqual([providerId]);
+    expect(result.config.models?.providers?.[providerId]).toMatchObject({
+      baseUrl: "http://127.0.0.1:18751/v1",
+      auth: "none",
+      headers: { "x-custom-header": "retained" },
+      models: [retainedModel, expect.objectContaining({ id: "proof-model" })],
+    });
+    expect(result.config.agents?.defaults?.model).toEqual({
+      primary: "custom-127-0-0-1-18751/proof-model",
+    });
+    expect(config.models?.providers?.[providerId]?.baseUrl).toBe(storedUrl);
   });
+
+  it.each(["http://old.example.com/v1", "http://localhost:11434/v2"])(
+    "renames provider id when the non-Azure endpoint differs from %s",
+    (storedUrl) => {
+      const result = applyCustomApiConfig({
+        config: {
+          models: {
+            providers: {
+              custom: {
+                baseUrl: storedUrl,
+                api: "openai-completions",
+                models: [
+                  createTestModelDefinition("old-model", {
+                    name: "Old",
+                    contextWindow: 1,
+                    maxTokens: 1,
+                  }),
+                ],
+              },
+            },
+          },
+        },
+        baseUrl: "http://localhost:11434/v1",
+        modelId: "llama3",
+        compatibility: "openai",
+        providerId: "custom",
+      });
+
+      expect(result.providerId).toBe("custom-2");
+      expect(result.providerIdRenamedFrom).toBe("custom");
+      expect(Object.keys(result.config.models?.providers ?? {}).toSorted()).toEqual([
+        "custom",
+        "custom-2",
+      ]);
+      const provider = result.config.models?.providers?.["custom-2"];
+      expect(provider?.baseUrl).toBe("http://localhost:11434/v1");
+      expect(provider?.models?.[0]?.id).toBe("llama3");
+    },
+  );
 
   it("preserves existing per-model thinking when already set for azure reasoning model", () => {
     const providerId = "custom-my-resource-openai-azure-com";

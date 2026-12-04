@@ -66,7 +66,7 @@ function withAssignment(overrides: Record<string, unknown>, descriptor = launchD
 }
 
 describe("worker launch descriptor", () => {
-  it("admits bounded image-only input and replay without raising the text budget", () => {
+  it("admits image and large text input and replay within the transport budget", () => {
     const descriptor = launchDescriptor();
     const image = {
       type: "image" as const,
@@ -90,6 +90,13 @@ describe("worker launch descriptor", () => {
     for (const prompt of [
       "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES),
       [{ type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) }, image],
+    ]) {
+      const candidate = withAssignment({ prompt }, descriptor);
+      expect(parseWorkerLaunchDescriptor(candidate)).toEqual(candidate);
+    }
+    for (const prompt of [
+      "x".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES),
+      [{ type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) }, image],
       [{ ...image, data: "x".repeat(WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) }],
     ]) {
       expectInvalidDescriptor(withAssignment({ prompt }, descriptor));
