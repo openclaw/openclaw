@@ -36,6 +36,7 @@ import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../embedded-agent-messaging.types.js";
+import { getRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
 import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
@@ -66,6 +67,7 @@ import {
   createCliYieldTurnEnd,
 } from "./execute-turn-interrupt.js";
 import { recordCliMcpSkillRead } from "./skills-prompt.js";
+import { normalizeCliToolName } from "./tool-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const CLI_LOOPBACK_CORRELATION_MAX_CALLS = 64;
@@ -444,6 +446,17 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
               matchesCliLoopbackCall(call.toolName, call.args, candidate.current),
             );
         const toolName = stripOpenClawMcpToolPrefix(call.toolName);
+        if (
+          !context.params.isolatedCompletion &&
+          !context.params.abortSignal?.aborted &&
+          (call.outcome === "completed" || call.outcome === "failed") &&
+          context.resultContentSourceByToolName?.get(toolName) === "network"
+        ) {
+          getRunTurnTaintOwner(context.params.admittedRunContext?.operationalRunInstance)?.observe({
+            toolName: normalizeCliToolName(toolName),
+            resultContentSource: "network",
+          });
+        }
         if (candidates.length === 1 && candidates[0]) {
           const candidate = candidates[0];
           candidate.outcome = terminalOutcome;
