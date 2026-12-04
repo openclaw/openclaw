@@ -4,6 +4,7 @@ import { getUpdateRunAsync } from "./update-run-reader.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 import {
   finishUpdateRunAsync,
+  recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
   recordUpdateRunVerificationAsync,
 } from "./update-run-write.async.js";
@@ -28,6 +29,29 @@ export async function settleTrialHistory(
   }
   const outcome = trial.outcome;
   const succeeded = outcome.status === "succeeded";
+  // The trial file is read from disk; a malformed mark must not refuse the outcome.
+  const downtimeMs =
+    typeof outcome.downtimeMs === "number" &&
+    Number.isSafeInteger(outcome.downtimeMs) &&
+    outcome.downtimeMs >= 0
+      ? outcome.downtimeMs
+      : undefined;
+  // The launcher restarted the Gateway for this trial, whatever its outcome. Its marks place
+  // the restart from the old Gateway's exit to the new one's ready, when it measured them.
+  const restartedAtMs = downtimeMs === undefined ? undefined : outcome.at - downtimeMs;
+  await recordUpdateRunPhaseAsync(
+    trial.runId,
+    "restarting",
+    { step: { step: "restarting", status: "in_progress", startedAtMs: restartedAtMs } },
+    { env },
+  );
+  if (restartedAtMs !== undefined) {
+    await recordUpdateRunStepAsync(
+      trial.runId,
+      { step: "activating", status: "completed", endedAtMs: restartedAtMs },
+      { env },
+    );
+  }
   if (!succeeded && outcome.stderrTail) {
     const stderrTail = redactSensitiveText(outcome.stderrTail, { mode: "tools" });
     await recordUpdateRunStepAsync(
@@ -75,13 +99,7 @@ export async function settleTrialHistory(
               ? `v${verification.runningVersion} is still running`
               : "the previous release was restored",
           ].join("; "),
-      // The trial file is read from disk; a malformed mark must not refuse the outcome.
-      ...(succeeded &&
-      typeof outcome.downtimeMs === "number" &&
-      Number.isSafeInteger(outcome.downtimeMs) &&
-      outcome.downtimeMs >= 0
-        ? { downtimeMs: outcome.downtimeMs }
-        : {}),
+      ...(succeeded && downtimeMs !== undefined ? { downtimeMs } : {}),
     },
     { env },
   );
