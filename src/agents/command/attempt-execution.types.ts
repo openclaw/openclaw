@@ -26,7 +26,6 @@ export type AgentAttemptParams = Pick<
     modelThinkingCapability?: RunEmbeddedAgentInternalParams["modelThinkingCapability"];
     preparedModelProfile?: RunEmbeddedAgentInternalParams["preparedModelProfile"];
     configuredAuthProfileId?: string;
-    requiredModelRunProfileId?: string;
     originalProvider: string;
     cfg: OpenClawConfig;
     sessionEntry: SessionEntry | undefined;

@@ -99,6 +99,7 @@ export type EmbeddedAgentMeta = {
 export type TraceAttempt = {
   provider: string;
   model: string;
+  authProfileIdHash?: string;
   result:
     | "success"
     | "timeout"

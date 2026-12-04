@@ -74,10 +74,11 @@ it("refuses an explicit --local run while the Gateway owns the shared credential
   expect(fixture.transport.request).not.toHaveBeenCalled();
 });
 
-it("does not report a pinned profile healthy when an older Gateway cannot identify the account", async () => {
-  await expect(runModel("--model", "fixture/oauth-model@fixture:check")).rejects.toThrow(
-    "did not confirm that the pinned profile answered",
-  );
+it("does not attribute an older Gateway's answer to the requested account", async () => {
+  await runModel("--model", "fixture/oauth-model@fixture:check");
+  const receipt = JSON.parse(fixture.output);
+  expect(receipt.requestedAuthProfileIdHash).toMatch(/^sha256:/);
+  expect(receipt).not.toHaveProperty("authProfileIdHash");
 });
 
 it("refuses infer model auth logout while the Gateway owns the shared credentials", async () => {

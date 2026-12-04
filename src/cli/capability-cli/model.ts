@@ -414,12 +414,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
           }
           const agentMeta = response.result?.meta?.agentMeta;
           const pinnedProfile = gatewayModel && splitTrailingAuthProfile(gatewayModel).profile;
-          if (pinnedProfile && agentMeta?.authProfileIdHash !== redactIdentifier(pinnedProfile)) {
-            throwExpectedCliError(
-              response.result?.meta?.error?.message ||
-                "The Gateway did not confirm that the pinned profile answered.",
-            );
-          }
           const modelAttempts = agentMeta?.fallbackAttempts ?? [];
           // The trace starts with those same model failures. Keep their existing details.
           const accountAttempts = response.result?.meta?.executionTrace?.attempts?.slice(
@@ -431,6 +425,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
             transport: "gateway" as const,
             provider: agentMeta?.provider,
             model: agentMeta?.model,
+            requestedAuthProfileIdHash: pinnedProfile ? redactIdentifier(pinnedProfile) : undefined,
             authProfileIdHash: agentMeta?.authProfileIdHash,
             usage:
               agentMeta?.usage?.costStatus !== undefined || hasObservedModelUsage(agentMeta?.usage)

@@ -105,7 +105,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     defaultModel,
     configuredDefaultAuthProfileId,
     hasExplicitRunOverride,
-    requiredModelRunProfileId,
     storedProviderOverride,
     hasStoredAutoFallbackProvenance,
     autoFallbackPrimaryProbe,
@@ -236,9 +235,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
       const spawnedBy = normalizedSpawned.spawnedBy ?? sessionEntry?.spawnedBy;
-      const modelSelectionLocked =
-        Boolean(requiredModelRunProfileId) || isModelSelectionLocked(sessionEntry);
-      const effectiveFallbacksOverride = modelSelectionLocked
+      const effectiveFallbacksOverride = isModelSelectionLocked(sessionEntry)
         ? []
         : (params.opts.modelFallbacksOverride ??
           resolveEffectiveModelFallbacks({
@@ -263,7 +260,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           prompt: body,
           images: params.opts.images,
           cwd,
-          modelSelectionLocked,
+          modelSelectionLocked: isModelSelectionLocked(sessionEntry),
           context: {
             trigger: "user",
             ...buildAgentHookContextChannelFields({
@@ -487,7 +484,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 [providerOverride, modelOverride, candidateRuntime],
               ),
               configuredAuthProfileId: runOptions.authProfileId ?? configuredAuthProfileId,
-              requiredModelRunProfileId,
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
               cfg,
