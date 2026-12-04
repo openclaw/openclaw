@@ -753,6 +753,10 @@ export function applyOutcomeToAuthoritativeJob(
     return false;
   }
 
+  const ownsOnceDisarm =
+    scheduleOwnership === "current" ||
+    (result.onceIntervalChangeId !== undefined &&
+      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
@@ -761,7 +765,7 @@ export function applyOutcomeToAuthoritativeJob(
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
-  applyTriggerRunResult(job, result, { scheduleOwnership, triggerOwnership });
+  applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
   if (opts.request) {
     if (job.schedule.kind === "stream") {

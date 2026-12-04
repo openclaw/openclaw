@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  noteActiveCronJobMessageSourceAuthorityMutation,
+  noteActiveCronJobScheduleMutation,
   noteActiveCronJobTriggerMutation,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
@@ -14,7 +16,6 @@ import {
 import type { CronJob, CronStoredJob } from "../types.js";
 import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
 import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
-import { publishCronRunReceiptMutation } from "./run-receipts.js";
 import {
   discardCommittedJobNotices,
   emit,
@@ -91,11 +92,26 @@ export async function persistUpdatedJob(params: {
       scheduleChanged,
     },
     afterCommit: () => {
-      publishCronRunReceiptMutation({
-        jobId: nextJob.id,
-        messageSourceAuthorityChanged,
-        scheduleChanged,
-      });
+      if (messageSourceAuthorityChanged) {
+        noteActiveCronJobMessageSourceAuthorityMutation(nextJob.id);
+      }
+      if (scheduleChanged) {
+        const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+        const intervalOnly =
+          previousJob.trigger?.once &&
+          previousJob.schedule.kind === "every" &&
+          patch?.schedule?.kind === "every" &&
+          patch.schedule.everyMs !== previousJob.schedule.everyMs &&
+          patch.schedule.anchorMs === undefined &&
+          Object.keys(patch).length === 1 &&
+          previousJob.state.runningScheduleChangeId === undefined;
+        noteActiveCronJobScheduleMutation(
+          nextJob.id,
+          intervalOnly
+            ? findJobOrThrow(state, nextJob.id).state.runningScheduleChangeId
+            : undefined,
+        );
+      }
       try {
         if (previousJob.ownerProfileId !== nextJob.ownerProfileId) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
