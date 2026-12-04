@@ -77,7 +77,14 @@ export function registerRequestCustodySpawnCases(options: RequestCustodySpawnCas
         expect(subagentRuns.get(childRunId)?.execution.status).toBe("queued");
         expect(owners.every((owner) => !owner.signal.aborted)).toBe(true);
         const stopped = requireLastRespondCall(await stop("request-owner"));
-        expect(stopped.slice(0, 2)).toEqual([true, { ok: true, aborted: true, runIds: [] }]);
+        expect(stopped.slice(0, 2)).toEqual([
+          true,
+          {
+            ok: true,
+            aborted: true,
+            runIds: mode === "exact" ? [original.runId] : [original.runId, parentRunId],
+          },
+        ]);
         expect(subagentRuns.get(childRunId)).toMatchObject({
           requesterTurnRunId: parentRunId,
           execution: { status: "terminal" },

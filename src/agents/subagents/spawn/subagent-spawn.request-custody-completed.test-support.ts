@@ -604,7 +604,9 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           );
           expect(stopped.slice(0, 2)).toEqual([
             true,
-            { ok: true, aborted: mode === "retained-exact", runIds: [] },
+            mode === "retained-exact"
+              ? { ok: true, aborted: true, runIds: [original.runId] }
+              : { ok: true, aborted: false, runIds: [] },
           ]);
           expect(owners.every((owner) => owner.signal.aborted)).toBe(mode === "retained-exact");
         }
