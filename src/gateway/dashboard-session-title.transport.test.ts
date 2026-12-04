@@ -481,6 +481,13 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Nützlichkeit für unser Team prüfen",
     ],
     ["Portuguese title label", "Título: Busca: ordenar por data", "Busca: ordenar por data"],
+    ["fullwidth title separator", "Título：Busca: ordenar por data", "Busca: ordenar por data"],
+    ["qualified fullwidth title separator", "Title for chat：Busca：por data", "Busca：por data"],
+    [
+      "fullwidth colon in a topic",
+      'Busca："data" — ordem inversa!',
+      'Busca："data" — ordem inversa!',
+    ],
     [
       "session title label",
       "Session title: Gateway Docker state volume",
