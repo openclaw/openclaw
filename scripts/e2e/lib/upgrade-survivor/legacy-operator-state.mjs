@@ -562,7 +562,7 @@ export function seedLegacyOperatorGatewayState() {
     const listing = cli(["cron", "list", "--all", "--json"], "legacy-operator-baseline-cron", {
       json: true,
     });
-    assertLegacyOperatorCronOwners(listing, seeded);
+    assertLegacyOperatorCronOwners(listing, seeded, "baseline");
   }
   writeJson(artifact("legacy-operator-baseline.json"), seeded);
   console.log(
@@ -720,7 +720,7 @@ export function assertLegacyOperatorGatewayState(stage) {
     json: true,
   });
   const baseline = readJson(artifact("legacy-operator-baseline.json"));
-  assertLegacyOperatorCronOwners(listing, baseline);
+  assertLegacyOperatorCronOwners(listing, baseline, stage);
   console.log("Legacy operator cron owners preserved for both fixture jobs.");
   if (stage !== "baseline") {
     assertLegacyOperatorCronHistory(stage, baseline);
@@ -895,22 +895,22 @@ function assertLegacyOperatorCronTranscript(stage, index, entry, marker) {
   return { sessionId: entry.sessionId, sessionKey: entry.sessionKey, recent, earlier };
 }
 
-export function assertLegacyOperatorCronOwners(listing, baseline) {
+export function assertLegacyOperatorCronOwners(listing, baseline, stage = "post-update") {
   const seededJobs = listing.jobs?.filter((job) => JOBS.some(({ name }) => job.name === name));
   assert.equal(seededJobs?.length, 2, "legacy operator cron job count changed");
   for (const expected of JOBS) {
     const before = baseline.jobs?.find((job) => job.name === expected.name);
     const after = seededJobs.find((job) => job.id === before?.id && job.name === expected.name);
     assert(after, `legacy operator cron job missing: ${expected.name}`);
-    const remainsUnresolved = expected.agentId === "main" && baseline.defaultCronOwner === null;
+    const unpinned = expected.agentId === "main" && baseline.defaultCronOwner === null;
     assert.equal(
       after.effectiveAgentId,
-      remainsUnresolved ? null : expected.agentId,
+      unpinned && stage === "baseline" ? null : expected.agentId,
       `legacy operator cron owner unresolved or changed: ${expected.name}`,
     );
     // Doctor may pin an ownerless legacy-roster job to its historical owner
     // (docs/gateway/doctor/state-and-sessions.md); authored owners never move.
-    if (before.agentId != null || remainsUnresolved) {
+    if (before.agentId != null || unpinned) {
       assert.equal(
         after.agentId ?? null,
         before.agentId ?? null,

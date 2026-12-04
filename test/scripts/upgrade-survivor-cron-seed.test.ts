@@ -331,14 +331,15 @@ it.each<[string, ReturnType<typeof migratedJobs>]>([
 });
 const ownerError = "cron owner unresolved or changed: survivor-default-owner";
 
-it("preserves an unresolved owner only when witnessed on the canonical baseline", () => {
+it("restores the effective owner without pinning the 12.1 job", () => {
   const baseline = { jobs: baselineJobs, defaultCronOwner: null };
+  const unresolved = { jobs: migratedJobs({ effectiveAgentId: null }) };
+  expect(() => assertLegacyOperatorCronOwners(unresolved, baseline, "baseline")).not.toThrow();
+  expect(() => assertLegacyOperatorCronOwners(unresolved, baseline)).toThrow(ownerError);
+  expect(() => assertLegacyOperatorCronOwners({ jobs: migratedJobs() }, baseline)).not.toThrow();
   expect(() =>
-    assertLegacyOperatorCronOwners({ jobs: migratedJobs({ effectiveAgentId: null }) }, baseline),
-  ).not.toThrow();
-  expect(() => assertLegacyOperatorCronOwners({ jobs: migratedJobs() }, baseline)).toThrow(
-    ownerError,
-  );
+    assertLegacyOperatorCronOwners({ jobs: migratedJobs({ agentId: "main" }) }, baseline),
+  ).toThrow("cron explicit owner changed");
 });
 it.each<[string, ReturnType<typeof migratedJobs>, string]>([
   [
