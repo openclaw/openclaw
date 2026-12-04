@@ -88,8 +88,7 @@ struct ChatReplyPill: View {
               flag + 1 < arguments.count,
               let message = self.viewModel.messages.first(where: { $0.transcriptMessageID == arguments[flag + 1] })
         else { return }
-        self.viewModel.setReplyTarget(
-            message, text: ChatMessageVisibleText.visibleText(in: message), fallbackLabel: String(localized: "You"))
+        self.viewModel.setReplyTarget(message, assistantName: nil)
     }
     #endif
 }

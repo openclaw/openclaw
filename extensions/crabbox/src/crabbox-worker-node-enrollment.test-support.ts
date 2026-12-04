@@ -2,8 +2,6 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import {
   fixtureReceiptClientSource,
   type FixtureReceiptChannel,
@@ -218,19 +216,21 @@ export async function expectSetupPhases(
 
 export async function runtimeManifestSha256(archive: Buffer): Promise<string | undefined> {
   let digest: string | undefined;
-  const parser = tar.list({
-    onReadEntry(entry) {
-      if (entry.path !== "package/node-runtime.manifest.json") {
-        return;
-      }
-      const hash = createHash("sha256");
-      entry.on("data", (chunk: Buffer) => hash.update(chunk));
-      entry.on("end", () => {
+  await tar
+    .list({
+      input: archive,
+      async onEntry(entry) {
+        if (entry.path !== "package/node-runtime.manifest.json") {
+          return;
+        }
+        const hash = createHash("sha256");
+        for await (const chunk of entry.body) {
+          hash.update(chunk);
+        }
         digest = hash.digest("hex");
-      });
-    },
-  });
-  await pipeline(Readable.from([archive]), parser).catch(() => undefined);
+      },
+    })
+    .catch(() => undefined);
   return digest;
 }
 
