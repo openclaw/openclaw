@@ -10,6 +10,12 @@ import * as clackPrompter from "../wizard/clack-prompter.js";
 import { registerChannelsCli } from "./channels-cli.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
+// A stable install performs one ClawHub lookup; beta tries the beta tag before falling back.
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  VERSION: "2026.12.1",
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
