@@ -685,6 +685,26 @@ describe("native Ollama reasoning", () => {
   });
 });
 
+it("sends a request for a separate endpoint without the chat server's credentials", async () => {
+  const baseUrl = "http://127.0.0.1:11435";
+  const model = { ...STREAM_MODEL, headers: { "x-chat-key": "chat-only" } };
+  const options = {
+    apiKey: "chat-only",
+    headers: model.headers,
+    requestEndpoint: { baseUrl, headers: { Authorization: "Bearer vision-only" } },
+  };
+  await successfulRequest(
+    model,
+    options,
+    realContext,
+    createOllamaStreamFn(model.baseUrl, model.headers),
+  );
+  const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
+  expect(request.url).toBe(baseUrl + "/api/chat");
+  expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
+  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(false);
+});
+
 async function sentThinking(
   overrides: Partial<ProviderRuntimeModel>,
   level?: ThinkLevel,
