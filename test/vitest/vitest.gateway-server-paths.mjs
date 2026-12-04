@@ -688,6 +688,8 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/server.agents.config-readiness.test.ts",
   // Exercise real cron trigger and MCP modules without the cron adapter mocks.
   "src/gateway/server-cron.mcp-reload.test.ts",
+  // An in-process Gateway needs main-thread shared-state admission.
+  "src/gateway/cron-session-turn-stop.product.test.ts",
   "src/gateway/server-worker-environment-startup.state.test.ts",
   // A failed native close permanently fences this process's metadata owner.
   "src/gateway/server-close.agent-databases.test.ts",
