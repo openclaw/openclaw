@@ -1226,3 +1226,51 @@ describe("Ollama runtime context discovery", () => {
     ).toBe(testCase.expected);
   });
 });
+
+describe("Ollama runtime thinking map precedence", () => {
+  const model = createModel("qwen-tool", "Qwen Tool", { reasoning: true });
+  const serverMap = { low: "low", high: "high" };
+  const configuredMap = { high: "low" };
+
+  it.each([
+    {
+      name: "listed model",
+      listed: true,
+      thinkingLevelMap: configuredMap,
+      expected: configuredMap,
+    },
+    {
+      name: "show-only model",
+      listed: false,
+      thinkingLevelMap: configuredMap,
+      expected: configuredMap,
+    },
+    { name: "unconfigured map", listed: true, thinkingLevelMap: undefined, expected: serverMap },
+  ])("retains context and the correct thinking map for a $name", async (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    mockDiscovery(testCase.listed ? [{ ...model, thinkingLevelMap: serverMap }] : []);
+    if (!testCase.listed) {
+      showMock.mockResolvedValueOnce({
+        contextWindow: 131_072,
+        capabilities: ["completion", "thinking"],
+        thinkingLevelMap: serverMap,
+      });
+    }
+    const context = dynamicContext(
+      model.id,
+      ollamaConfig({
+        api: "ollama",
+        baseUrl: localBaseUrl,
+        apiKey: "ollama-local",
+        models: [
+          { ...model, thinkingLevelMap: testCase.thinkingLevelMap, params: { keep_alive: "15m" } },
+        ],
+      }),
+    );
+    expect(provider.preferRuntimeResolvedModel?.(context)).toBe(true);
+    await expect(provider.prepareDynamicModel?.(context)).resolves.toMatchObject({
+      contextTokens: 32_768,
+      thinkingLevelMap: testCase.expected,
+    });
+  });
+});

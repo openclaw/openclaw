@@ -910,29 +910,36 @@ export default definePluginEntry({
           api: dynamicApi,
         };
         const discoveredModel = dynamicProvider.models?.find((model) => model.id === ctx.modelId);
-        if (discoveredModel) {
-          const configuredWindow = providerConfig?.models?.find(
-            (model) => model.id === ctx.modelId,
-          )?.contextWindow;
-          return toDynamicOllamaModel({
-            provider: ctx.provider,
-            providerConfig: dynamicProvider,
-            model:
-              configuredWindow !== undefined && discoveredModel.contextTokens !== undefined
-                ? {
-                    ...discoveredModel,
-                    contextTokens: Math.min(discoveredModel.contextTokens, configuredWindow),
-                  }
-                : discoveredModel,
-          });
-        }
-        return await resolveRequestedDynamicOllamaModel({
-          provider: ctx.provider,
-          providerConfig: dynamicProvider,
-          modelId: ctx.modelId,
-          showApiKey: discoveryApiKey,
-          capContextTokens: true,
-        });
+        const configuredModel = providerConfig?.models?.find((model) => model.id === ctx.modelId);
+        const configuredWindow = configuredModel?.contextWindow;
+        const preparedModel = discoveredModel
+          ? toDynamicOllamaModel({
+              provider: ctx.provider,
+              providerConfig: dynamicProvider,
+              model:
+                configuredWindow !== undefined && discoveredModel.contextTokens !== undefined
+                  ? {
+                      ...discoveredModel,
+                      contextTokens: Math.min(discoveredModel.contextTokens, configuredWindow),
+                    }
+                  : discoveredModel,
+            })
+          : await resolveRequestedDynamicOllamaModel({
+              provider: ctx.provider,
+              providerConfig: dynamicProvider,
+              modelId: ctx.modelId,
+              showApiKey: discoveryApiKey,
+              capContextTokens: true,
+            });
+        // Dynamic metadata fills gaps; an explicit map on this native route still wins.
+        return preparedModel?.api === "ollama" &&
+          configuredModel?.thinkingLevelMap !== undefined &&
+          (configuredModel.api ?? dynamicApi) === "ollama" &&
+          (!configuredModel.baseUrl ||
+            resolveOllamaApiBase(configuredModel.baseUrl) ===
+              resolveOllamaApiBase(preparedModel.baseUrl))
+          ? { ...preparedModel, thinkingLevelMap: configuredModel.thinkingLevelMap }
+          : preparedModel;
       },
       buildUnknownModelHint: () =>
         "Ollama requires authentication to be registered as a provider. " +
