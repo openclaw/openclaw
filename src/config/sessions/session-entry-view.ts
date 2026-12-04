@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
-import type { SessionEntry } from "./types.js";
+import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
-type EntryView = Partial<Omit<SessionEntry, "lifecycleRevision" | "archivedAt">> & {
-  lifecycleRevision?: string | null;
-  archivedAt?: number | null;
-};
+type EntryView = Partial<Omit<SessionEntry, "lifecycleRevision" | "archivedAt">> &
+  Pick<InternalSessionEntry, "lastRunId"> & {
+    lifecycleRevision?: string | null;
+    archivedAt?: number | null;
+  };
 
 /** A detached read precondition, not an address or a live transcript writer lease. */
 export function captureSessionEntryView(

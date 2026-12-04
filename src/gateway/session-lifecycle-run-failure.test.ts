@@ -29,11 +29,11 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
   patchSessionEntryCore,
+  readActiveTranscriptEntryAnchor,
   resolveSessionTranscriptRuntimeTarget,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
@@ -155,17 +155,9 @@ describe("durable pre-reply run failure", () => {
       assert(isRecord(before));
       expect(before).toMatchObject({ content: original, details: { runId, error } });
       const notice = "Please try this request again later.";
-      await amendSessionFailureNotice(
-        {
-          ...target,
-          storePath: resolveSessionStorePathCore(undefined, target),
-          entryId: "user-turn",
-          rawSeq: 2,
-        },
-        event,
-        { runId, notice },
-        () => {},
-      );
+      const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
+      assert(input);
+      await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
       expect(await reports()).toEqual([
         expect.objectContaining({
           id: before.id,

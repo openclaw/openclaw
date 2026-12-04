@@ -25,7 +25,12 @@ export type SessionEventSnapshotDependencies = {
       ownerEvent?: AgentEventPayload;
       sessionRows?: SessionRowReadView;
     },
-  ) => { row: GatewaySessionRow | null; lifecycleRunId?: string; storePath?: string };
+  ) => {
+    row: GatewaySessionRow | null;
+    lifecycleRunId?: string;
+    storePath?: string;
+    withholdEventFailure?: boolean;
+  };
   resolveSessionActiveRunState?: (params: {
     requestedKey: string;
     canonicalKey: string;
@@ -75,8 +80,7 @@ function createSessionEventSnapshotBuilder({
       agentId,
       lifecycle: lifecycleProjection,
       event: evt,
-      withholdEventFailure: (runId) =>
-        read?.describe({ key: sessionKey, agentId })?.facts?.pendingFailure(runId) !== undefined,
+      withholdEventFailure: lifecycleSnapshot.withholdEventFailure,
       lifecycleRunId,
       activeRunState,
     });

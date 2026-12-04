@@ -254,6 +254,8 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
                 ? { row: null }
                 : {
                     ...snapshot,
+                    withholdEventFailure:
+                      event !== undefined && record?.facts?.pendingFailure(event.runId) === event,
                     ...(record ? { storePath: record.storeTarget.storePath } : {}),
                   };
             },
@@ -458,13 +460,14 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             presentation &&
             definitiveTerminal &&
             terminalOwnerCurrent &&
+            trackedIdentity?.storePath &&
             getScopedRpcSource(clientRunId) === trackedEntry &&
             getRpcSourceForGateway(
               evt.runId,
               params.resolveGatewayContext,
               captureRuntimeSessionTarget(
                 {
-                  storePath: trackedIdentity?.storePath,
+                  storePath: trackedIdentity.storePath,
                   physicalPaths: params.getSessionRowProjection?.()?.physicalPaths,
                 },
                 { sessionKey, agentId },

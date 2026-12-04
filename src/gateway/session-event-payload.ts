@@ -11,7 +11,7 @@ export function buildGatewaySessionSnapshot(params: {
   /** Only for single-recipient history replies to a legacy client. */
   includeLegacyPins?: boolean;
   event?: AgentEventRuntimePayload;
-  withholdEventFailure?: (runId: string) => boolean;
+  withholdEventFailure?: boolean;
   lifecycleRunId?: string;
   label?: string;
   displayName?: string;
@@ -41,7 +41,7 @@ export function buildGatewaySessionSnapshot(params: {
   if (event?.preserveSessionActivity) {
     delete patch.updatedAt;
   }
-  if (event && patch.lastRunError && params.withholdEventFailure?.(event.runId)) {
+  if (patch.lastRunError && params.withholdEventFailure) {
     patch.lastRunError = undefined;
   }
   const sessionRow = { ...storedRow, ...patch };

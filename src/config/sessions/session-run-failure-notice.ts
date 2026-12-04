@@ -9,10 +9,7 @@ import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.
 
 /** Amend only the emitting run's existing receipt in the admitted user's transcript. */
 export async function amendSessionFailureNotice(
-  input: Pick<
-    TranscriptEntryAnchor,
-    "agentId" | "storePath" | "sessionId" | "sessionKey" | "entryId" | "rawSeq"
-  >,
+  input: TranscriptEntryAnchor,
   terminal: { runId: string; sessionId?: string },
   rewrite: { runId: string; notice: string },
   assertCurrent: () => void,

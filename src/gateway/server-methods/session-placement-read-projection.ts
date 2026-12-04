@@ -3,7 +3,7 @@ import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/t
 import type { GatewayStoredSessionTarget } from "../../config/sessions/combined-store-gateway.js";
 import { pendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type { SessionRowDatabaseFacts } from "../../config/sessions/session-row-facts.types.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   getRpcSourceForGateway,
