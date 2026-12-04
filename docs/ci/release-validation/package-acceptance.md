@@ -33,7 +33,7 @@ separately. The report lists the largest contributors by entry count and adds th
 totals to the GitHub step summary.
 
 Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **47,500 entries / 900 MiB**: the 2,500-entry reserve (5%) covers npm-version,
+are **48,000 entries / 900 MiB**: the 2,000-entry reserve (4%) covers npm-version,
 hoisting, and per-platform optional-dependency variance and is larger than routine
 dependency bumps, so the check fails while every shipped updater can still install
 the candidate. Bytes are far from the cap but vary more with platform native
