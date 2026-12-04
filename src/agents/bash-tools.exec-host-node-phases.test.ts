@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
+import {
+  createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
+} from "../gateway/transport-error.js";
 import {
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
@@ -213,16 +218,32 @@ describe("node execution target resolution", () => {
     ).resolves.toMatchObject({ nodeId: "node-a" });
   });
 
+  const connectionDetails = { url: "ws://127.0.0.1:18789", urlSource: "test", message: "test" };
+
   it.each([
     [
       "missing credentials",
-      new Error(
-        "gateway node.list requires credentials before opening a websocket\nFix: configure gateway.auth token/password, pair this device, or pass --token/--password.",
-      ),
+      new GatewayCredentialsRequiredError({
+        method: "node.list",
+        configPath: "/tmp/openclaw.json",
+      }),
     ],
     [
       "refused connection",
-      Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), { code: "ECONNREFUSED" }),
+      createGatewayUnreachableTransportError({
+        cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
+          code: "ECONNREFUSED",
+        }),
+        connectionDetails,
+      }),
+    ],
+    [
+      "timeout",
+      createGatewayTimeoutTransportError({
+        timeoutMs: 10_000,
+        connectionDetails,
+        requestDispatched: false,
+      }),
     ],
   ])("refuses with both next steps when node.list fails on %s", async (_name, error) => {
     callGatewayToolMock.mockRejectedValueOnce(error);
@@ -233,6 +254,32 @@ describe("node execution target resolution", () => {
       message:
         "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
     });
+  });
+
+  it("passes a reachable Gateway's own node.list error through", async () => {
+    const denied = Object.assign(new Error("missing scope: operator.read"), {
+      name: "GatewayClientRequestError",
+      gatewayCode: "INVALID_REQUEST",
+      retryable: false,
+    });
+    callGatewayToolMock.mockRejectedValueOnce(denied);
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "node-a" }),
+    ).rejects.toBe(denied);
+  });
+
+  it("rethrows the abort when the turn stops during node.list", async () => {
+    const controller = new AbortController();
+    callGatewayToolMock.mockImplementationOnce(
+      (_method, _opts, _params, extra: { signal: AbortSignal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        extra.signal.addEventListener("abort", () => reject(extra.signal.reason));
+        return promise;
+      },
+    );
+    const pending = resolveNodeExecutionTarget(createDirectNodeRun(controller.signal).request);
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
   });
 });
 
