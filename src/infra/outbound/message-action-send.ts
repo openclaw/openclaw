@@ -84,11 +84,19 @@ const loadMessageActionTtsRuntime = createLazyRuntimeModule(
   () => import("../../tts/tts.runtime.js"),
 );
 
+function appendDistinctReplyText(message: string, addition: string): string {
+  const text = addition.trim();
+  if (!text || message.includes(text)) {
+    return message;
+  }
+  return message.trim() ? `${message}\n\n${addition}` : addition;
+}
+
 export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
   resolvedChannelData?: ReplyPayload["channelData"];
-  resolvedReplyText?: string;
+  appendedReplyText?: string;
   channel?: ChannelId;
   target?: string;
   accountId?: string | null;
@@ -135,13 +143,15 @@ export async function buildMessagePayload(params: {
   const voiceProvider = readToolStringParam(actionParams, "voiceProvider");
   const voiceId = readToolStringParam(actionParams, "voiceId");
   const needsText = !(hasMediaHint || hasPresentation || hasInteractive || location || voiceText);
-  let message = params.resolvedReplyText
-    ? caption
-    : (readToolStringParam(actionParams, "message", {
-        required: needsText && !params.resolvedChannelData,
-        allowEmpty: true,
-        trim: false,
-      }) ?? "");
+  let message =
+    readToolStringParam(actionParams, "message", {
+      required: needsText && !params.resolvedChannelData && !params.appendedReplyText,
+      allowEmpty: true,
+      trim: false,
+    }) ?? "";
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, caption);
+  }
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   message = message.replace(/\\n/g, (match, offset: number) =>
     isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
@@ -206,9 +216,9 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
-  if (params.resolvedReplyText) {
-    // Keep the caption, but do not interpret registry display names as inline directives.
-    message = [message, params.resolvedReplyText].filter(Boolean).join("\n\n");
+  // Append verified text after processing authored directives, never as another directive.
+  if (params.appendedReplyText) {
+    message = appendDistinctReplyText(message, params.appendedReplyText);
   }
   const updateActionMessage = () => {
     if (message || !hasPresentation) {

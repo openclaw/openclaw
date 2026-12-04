@@ -28,8 +28,10 @@ openclaw plugins search "notion"
 For a named app in Control UI chat, ask ClawHub for its app recommendation
 before choosing an installed connector. For example, for “install Gmail” use
 `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`. Pass the app
-name, not the whole request; omit channel and target. This sends the result to
-the chat, so don't send another copy of the card.
+name or app alias, not the whole request; omit channel and target. Use
+`kind: "plugin"` for broad capabilities like “email automation”, even if the
+user says “install”. The card and verified outcome go to the chat. Omit `message` unless
+you have other information to share; don't guess or repeat the lookup result.
 
 An official plugin comes first only when its **title** names the requested
 app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions

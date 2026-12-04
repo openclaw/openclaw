@@ -43,7 +43,7 @@ const requestSchema = z.union(
 );
 
 // Search ranks descriptions too. Inspect a page of candidates before applying the chat card cap.
-const PLUGIN_SEARCH_LIMIT = 20;
+const APP_TITLE_SEARCH_LIMIT = 20;
 
 function pluginCards(
   remote: readonly ClawHubPluginCatalogEntry[],
@@ -104,7 +104,7 @@ export async function resolveClawHubRecommendations(params: {
       fetchClawHubPluginCatalog({
         query,
         intent: "official",
-        limit: PLUGIN_SEARCH_LIMIT,
+        limit: request.kind === "app" ? APP_TITLE_SEARCH_LIMIT : CLAWHUB_RECOMMENDATION_LIMIT,
       }),
       listManagedPlugins({ config: params.config }),
     ]).catch(() => undefined);
@@ -112,14 +112,9 @@ export async function resolveClawHubRecommendations(params: {
       return unavailable;
     }
     const [catalog, local] = found;
-    const queryName = normalizedAppName(query);
-    const connection = catalog.connections?.find(({ app }) =>
-      [app.name, app.slug].some((name) => normalizedAppName(name) === queryName),
-    );
-    // A named app is not a general capability search. Retain the distinction on old registries.
-    const appName =
-      connection?.app.name ??
-      (request.kind === "app" || query !== request.query ? query : undefined);
+    // The registry resolves aliases for this request and returns at most one app.
+    const connection = catalog.connections?.[0];
+    const appName = request.kind === "app" ? (connection?.app.name ?? query) : undefined;
     const title =
       appName &&
       new RegExp(
@@ -157,8 +152,8 @@ export async function resolveClawHubRecommendations(params: {
       cards = connectors.filter((card) => !card.installed).slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
       const installed = connectors.filter((card) => card.installed);
       const searched =
-        catalog.items.length >= PLUGIN_SEARCH_LIMIT
-          ? ` in the first ${PLUGIN_SEARCH_LIMIT} results`
+        catalog.items.length >= APP_TITLE_SEARCH_LIMIT
+          ? ` in the first ${APP_TITLE_SEARCH_LIMIT} results`
           : "";
       const notes = [`No official plugin with “${appName}” in its title was returned${searched}.`];
       if (cards.length) {
@@ -178,25 +173,22 @@ export async function resolveClawHubRecommendations(params: {
         notes.push("ClawHub could not check all app connections; try again.");
       }
       appReplyText = notes.join(" ");
-    } else if (!cards.length && catalog.connectionsIncomplete) {
-      appReplyText = `ClawHub could not check all app connections for “${query}”; try again.`;
     }
   }
   if (
     !("plugin" in request) &&
     (request.kind === undefined || request.kind === "skill") &&
-    (cards.length === 0 || appReplyText) &&
-    cards.length < CLAWHUB_RECOMMENDATION_LIMIT
+    cards.length === 0
   ) {
     const remote = await searchClawHubSkills({ query: request.query, limit: 20 }).catch(
       () => undefined,
     );
-    if (!remote && !appReplyText) {
+    if (!remote) {
       return unavailable;
     }
-    const official = (remote ?? [])
+    const official = remote
       .filter((entry) => entry.official === true && !entry.installOnly)
-      .slice(0, CLAWHUB_RECOMMENDATION_LIMIT - cards.length);
+      .slice(0, CLAWHUB_RECOMMENDATION_LIMIT);
     if (official.length > 0 && !params.workspaceDir) {
       throw new Error("ClawHub skill recommendations require the current agent workspace.");
     }
@@ -209,7 +201,7 @@ export async function resolveClawHubRecommendations(params: {
             })
           ).report.skills
         : [];
-    const skills: ClawHubRecommendation[] = official.map((entry) => ({
+    cards = official.map((entry) => ({
       type: "clawhub",
       kind: "skill",
       registry: resolveClawHubBaseUrl(),
@@ -229,8 +221,7 @@ export async function resolveClawHubRecommendations(params: {
       }),
       official: true,
     }));
-    registerClawHubCatalogIconUrls(skills.map((card) => card.iconUrl));
-    cards.push(...skills);
+    registerClawHubCatalogIconUrls(cards.map((card) => card.iconUrl));
   }
   return {
     cards,

@@ -116,9 +116,10 @@ async function serveAppRegistry(
 
 it("offers the verified Gmail connector, not Upsy's description-only hit", async () => {
   await serveAppRegistry([upsy]);
+  const report = "Deployment complete.\nAll requested checks passed.";
   const { recommendations, reply, result } = await search(
-    { query: "install Gmail" },
-    "Install the Gmail plugin.",
+    { query: "install Gmail", kind: "app" },
+    report,
     "/workspace",
     { media: "https://example.com/inbox.png", caption: "Your inbox." },
   );
@@ -127,11 +128,13 @@ it("offers the verified Gmail connector, not Upsy's description-only hit", async
     "@composio/composio",
   );
   expect(recommendations[0]).toMatchObject({ kind: "plugin", official: true, installed: false });
-  expect(reply?.text).toContain("Your inbox.\n\n");
-  expect(reply?.text).toContain("Composio can connect Gmail");
-  expect(reply?.text).not.toContain("Install the Gmail plugin.");
+  const outcome =
+    "No official plugin with “Gmail” in its title was returned. Composio can connect Gmail. Install it to continue.";
+  const delivered = `${report}\n\nYour inbox.\n\n${outcome}`;
+  expect(reply?.text).toBe(delivered);
   expect(reply?.mediaUrls).toEqual(["https://example.com/inbox.png"]);
-  expectNotice(result, "Composio: Available to install.");
+  expect(result.details).toMatchObject({ message: delivered });
+  expectNotice(result, `${outcome}\nComposio: Available to install.`);
 });
 
 it("considers official titles after the first three broad matches and before connector cards", async () => {
@@ -142,7 +145,7 @@ it("considers official titles after the first three broad matches and before con
     { ...upsy, name: "prefix", displayName: "SuperGmailer" },
     { ...upsy, name: "dedicated", displayName: "Gmail for OpenClaw" },
   ]);
-  const { recommendations } = await search({ query: "GMAIL", kind: "plugin" });
+  const { recommendations } = await search({ query: "GMAIL", kind: "app" });
   expect(recommendations.map(({ name }) => name)).toEqual(["Gmail for OpenClaw"]);
   expect(registry.detail).not.toHaveBeenCalled();
 });
@@ -164,14 +167,19 @@ it("prefers official Notion even when its alternative connector is installed", a
   expect(registry.detail).not.toHaveBeenCalled();
 });
 
-it("keeps a confirmed connector ahead of optional skills within the three-card cap", async () => {
+it("keeps a verified connector when other app lookups were incomplete", async () => {
   await serveAppRegistry([upsy], { connections: [gmailConnection], connectionsIncomplete: true });
-  registry.skills.mockResolvedValue(
-    ["Inbox", "Calendar", "Mail"].map((name) => skill(name, "verified", true)),
-  );
-  const { recommendations, reply } = await search({ query: "Gmail" }, undefined, "/workspace");
-  expect(recommendations.map(({ name }) => name)).toEqual(["Composio", "Inbox", "Calendar"]);
+  const { recommendations, reply } = await search({ query: "Gmail", kind: "app" });
+  expect(recommendations.map(({ name }) => name)).toEqual(["Composio"]);
   expect(reply?.text).toContain("could not check all app connections");
+});
+
+it("keeps a general discovery request broad even when the registry also resolved an app", async () => {
+  await serveAppRegistry([upsy]);
+  const { recommendations, reply } = await search({ query: "Gmail" });
+  expect(recommendations.map(({ name }) => name)).toEqual(["Upsy"]);
+  expect(reply?.text).toBeUndefined();
+  expect(registry.detail).not.toHaveBeenCalled();
 });
 
 it("reports an installed connector without offering another install", async () => {
@@ -188,9 +196,10 @@ it("reports an installed connector without offering another install", async () =
 
 it("keeps legacy capability search broad without treating its results as named app matches", async () => {
   await serveAppRegistry([upsy], {});
-  expect(
-    (await search({ query: "email automation", kind: "plugin" })).recommendations,
-  ).toMatchObject([{ name: "Upsy" }]);
+  for (const query of ["email automation", "install email automation"]) {
+    const broad = await search({ query, kind: "plugin" });
+    expect(broad.recommendations.map(({ name }) => name)).toEqual(["Upsy"]);
+  }
   const { recommendations, reply } = await search({ query: "Gmail", kind: "app" });
   expect(recommendations).toEqual([]);
   expect(reply?.text).toContain("title");
@@ -204,13 +213,23 @@ it.each([
   "distinguishes an incomplete connection lookup from no matches: partial=$partial",
   async ({ partial, ...enrichment }) => {
     await serveAppRegistry([upsy], enrichment);
-    const { recommendations, reply } = await search({ query: "Gmail", kind: "app" });
+    const report = "I checked your workspace.";
+    const outcome =
+      "No official plugin with “Gmail” in its title was returned. " +
+      (partial
+        ? "ClawHub could not check all app connections; try again."
+        : "No verified connector was returned.");
+    const delivered = `${report}\n\n${outcome}`;
+    const { recommendations, reply, result } = await search(
+      { query: "Gmail", kind: "app" },
+      partial ? report : delivered,
+      "/workspace",
+      { media: "https://example.com/status.png", caption: report },
+    );
     expect(recommendations).toEqual([]);
-    if (partial) {
-      expect(reply?.text).toContain("could not check all app connections");
-    } else {
-      expect(reply?.text).toContain("No verified connector was returned");
-    }
+    expect(reply?.text).toBe(delivered);
+    expect(result.details).toMatchObject({ message: delivered });
+    expectNotice(result, outcome);
   },
 );
 
@@ -234,12 +253,34 @@ it.each([
   expect(recommendations).toEqual([]);
 });
 
-it("does not substitute a connector verified for a different app", async () => {
+it("uses the registry's canonical app for an alias rather than rejecting its connector", async () => {
   await serveAppRegistry([upsy], {
-    connections: [{ ...gmailConnection, app: { name: "Drive", slug: "drive" } }],
+    connections: [
+      {
+        app: { name: "Google Calendar", slug: "googlecalendar" },
+        connectors: [{ ...gmailConnection.connectors[0], appId: "GOOGLECALENDAR" }],
+      },
+    ],
   });
-  const { recommendations } = await search({ query: "Gmail", kind: "app" });
-  expect(recommendations).toEqual([]);
+  const { recommendations, reply } = await search({ query: "gcal", kind: "app" });
+  expect(recommendations.map(({ name }) => name)).toEqual(["Composio"]);
+  expect(reply?.text).toContain("Composio can connect Google Calendar");
+});
+
+it("prefers an official title for the app resolved from an alias", async () => {
+  await serveAppRegistry(
+    [upsy, { ...upsy, name: "drive", displayName: "Google Drive for OpenClaw" }],
+    {
+      connections: [
+        {
+          app: { name: "Google Drive", slug: "googledrive" },
+          connectors: [{ ...gmailConnection.connectors[0], appId: "GOOGLEDRIVE" }],
+        },
+      ],
+    },
+  );
+  const { recommendations } = await search({ query: "gdrive", kind: "app" });
+  expect(recommendations.map(({ name }) => name)).toEqual(["Google Drive for OpenClaw"]);
   expect(registry.detail).not.toHaveBeenCalled();
 });
 

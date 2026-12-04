@@ -371,8 +371,7 @@ async function handleInternalSourceReplySendAction(
     actionParams: params,
     input,
     agentId,
-    // The caller wrote its reply before lookup; use the verified outcome for an app fallback.
-    resolvedReplyText: recommendations?.appReplyText,
+    appendedReplyText: recommendations?.appReplyText,
     // Only verified Gateway-authored cards may satisfy a card-only send.
     resolvedChannelData: recommendations?.cards.length
       ? {
