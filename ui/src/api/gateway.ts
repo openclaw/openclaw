@@ -63,6 +63,7 @@ const INBOUND_SILENCE_CHECK_INTERVAL_MS = 1_000;
 // Unanswered sends need a quicker liveness check even after their requests time out.
 const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
+const INBOUND_SILENCE_PROBE_WINDOWS = 2;
 const STALE_OPENING_MS = 8_000;
 
 export class GatewayBrowserClient {
@@ -78,7 +79,7 @@ export class GatewayBrowserClient {
   private maxInboundSilenceMs: number | null = null;
   private inboundSilenceTimer: ReturnType<typeof setInterval> | null = null;
   private inboundSilenceProbe: {
-    activityAtMs: number;
+    window: number;
     deadlineMs: number;
     abort: AbortController;
   } | null = null;
@@ -347,12 +348,7 @@ export class GatewayBrowserClient {
     ) {
       return false;
     }
-    return (
-      !this.client.connected ||
-      (this.lastInboundActivityAtMs !== null &&
-        this.maxInboundSilenceMs !== null &&
-        Date.now() - this.lastInboundActivityAtMs >= this.maxInboundSilenceMs)
-    );
+    return !this.client.connected;
   }
 
   /** Fresh HTTP evidence may retire a lost upgrade, never an opened or admitted socket. */
@@ -531,22 +527,27 @@ export class GatewayBrowserClient {
     }
     const now = Date.now();
     const probe = this.inboundSilenceProbe;
-    if (probe && lastActivityAtMs === probe.activityAtMs) {
+    let window = 1;
+    if (probe) {
       // Repeated wakes keep a running probe's deadline. A page suspended mid-probe
       // wakes with an expired one and gets a fresh deadline.
       if (now < probe.deadlineMs) {
         return;
       }
-      if (!wake) {
+      if (!wake && probe.window >= INBOUND_SILENCE_PROBE_WINDOWS) {
         this.clearInboundActivity();
         // resolveBrowserGatewayClose replaces a socket closed with this reason at once.
         this.forceReconnect("inbound silence probe timeout");
         return;
       }
+      if (!wake) {
+        window = probe.window + 1;
+      }
     }
     this.clearInboundSilenceProbe();
     if (
       !wake &&
+      !probe &&
       now - lastActivityAtMs < this.maxInboundSilenceMs &&
       (this.firstUnansweredRequestAtMs === null ||
         now - this.firstUnansweredRequestAtMs < UNANSWERED_REQUEST_SILENCE_MS)
@@ -554,11 +555,12 @@ export class GatewayBrowserClient {
       return;
     }
     const abort = new AbortController();
-    this.inboundSilenceProbe = {
-      activityAtMs: lastActivityAtMs,
+    const nextProbe = {
+      window,
       deadlineMs: now + INBOUND_SILENCE_PROBE_TIMEOUT_MS,
       abort,
     };
+    this.inboundSilenceProbe = nextProbe;
     // Health is scope-independent; avoid active integration probes. Any inbound
     // frame, including an error response, proves liveness.
     void this.client
@@ -568,7 +570,11 @@ export class GatewayBrowserClient {
         { timeoutMs: INBOUND_SILENCE_PROBE_TIMEOUT_MS, signal: abort.signal },
       )
       // The timeout is the probe deadline; the once-a-second check would add up to a second.
-      .catch(() => this.checkInboundSilence());
+      .catch(() => {
+        if (this.inboundSilenceProbe === nextProbe) {
+          this.checkInboundSilence();
+        }
+      });
   }
 
   private clearInboundSilenceProbe(): void {

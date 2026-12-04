@@ -201,7 +201,7 @@ const healthProbes = (socket: MockWebSocket) =>
   socket.sent.map((frame) => JSON.parse(frame)).filter((frame) => frame.method === "health");
 
 it.each(["visibility", "focus"])(
-  "probes a recently active open socket on %s and retires it within 10 s if silent",
+  "probes a recently active open socket on %s and retires it within 20 s if silent",
   async (trigger) => {
     const { socket, visibility } = await connectRecovery();
     if (trigger === "visibility") {
@@ -226,6 +226,9 @@ it.each(["visibility", "focus"])(
     expect(healthProbes(socket)).toHaveLength(1);
     expect(socket.lastClose).toBeNull();
     await vi.advanceTimersByTimeAsync(1);
+    expect(socket.lastClose).toBeNull();
+    expect(healthProbes(socket)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(socket.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     await vi.advanceTimersByTimeAsync(0);
     expect(wsInstances).toHaveLength(2);
@@ -252,7 +255,7 @@ it("keeps a healthy socket when its wake probe answers", async () => {
   expect(wsInstances).toHaveLength(1);
 });
 
-it("replaces a socket silent past the tick window at once instead of probing it", async () => {
+it("probes an admitted socket on wake even past the tick window", async () => {
   const { socket, visibility, connect } = await connectRecovery();
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
@@ -260,8 +263,8 @@ it("replaces a socket silent past the tick window at once instead of probing it"
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
   await vi.advanceTimersByTimeAsync(0);
-  expect(connect).toHaveBeenCalledOnce();
-  expect(healthProbes(socket)).toEqual([]);
+  expect(connect).not.toHaveBeenCalled();
+  expect(healthProbes(socket)).toHaveLength(1);
 });
 
 it.each([false, true])(
