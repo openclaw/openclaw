@@ -2747,7 +2747,7 @@ jobs:
           remaining = 64 * 1024 * 1024
           # Only this mocked-Gateway job exports raw browser state and screenshots.
           # The JSON includes the final URL and bounded timestamped browser event ring.
-          for name in ("failure.private.json", "failure.private.png"):
+          for name in ("failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"):
               for capture in sorted(source.glob("failure-*")):
                   artifact = capture / name
                   if not artifact.is_file():

@@ -1,8 +1,11 @@
 import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
-import type { SessionBackfillExecution } from "./session-backfill-contract.js";
+import {
+  assertSessionBackfillRollbackOptions,
+  type MemorySessionBackfillOptions,
+  type SessionBackfillExecution,
+} from "./session-backfill-contract.js";
 import { drainSessionBackfill } from "./session-backfill-drain.js";
-import type { MemorySessionBackfillOptions } from "./session-backfill.js";
 
 type RoutedBackfill = { execution: SessionBackfillExecution; ownerId: string };
 
@@ -10,14 +13,7 @@ export async function runMemorySessionBackfillCli(
   opts: MemorySessionBackfillOptions,
   hostOptions?: MemoryCoreRuntimeHost,
 ): Promise<void> {
-  if (
-    opts.rollback &&
-    (opts.apply || opts.rem || opts.from || opts.to || opts.archiveFiles?.length)
-  ) {
-    throw new Error(
-      "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
-    );
-  }
+  assertSessionBackfillRollbackOptions(opts);
   const operation = opts.rollback ? "rollback" : opts.apply ? "apply" : "preview";
   let operationOwnerId: string | undefined;
   const executeBatch = async (): Promise<RoutedBackfill | null> => {

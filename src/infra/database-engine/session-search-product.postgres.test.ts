@@ -344,6 +344,15 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
   });
 
+  it("shows the matching line after long digest tokens", async () => {
+    const digests = `${"a".repeat(64)}\n`.repeat(9);
+    await append("digests", "digest-hit", `${digests}status=degraded final answer`);
+    const { hits } = await search("degraded", { sessionId: "digests", includeMatchLines: true });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("status=degraded"), matchLines: [9] },
+    ]);
+  });
+
   it("locates complete native clauses across the source lines of a selected hit", async () => {
     const target = scope("inspection");
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
