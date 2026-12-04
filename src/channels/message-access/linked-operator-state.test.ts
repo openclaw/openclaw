@@ -144,6 +144,14 @@ it("refuses at turn admission a linked sender whose role leaves the agent no mod
       await context(guest.identity.senderId),
     )?.operatorAuthority;
     expect(() => admitOperatorSessionModel(guestAuthority, { cfg, agentId: "main" })).not.toThrow();
+    // With no model configured or retained there is nothing to admit; commands still run.
+    const unconfigured = {
+      ...cfg,
+      agents: { defaults: { modelPolicy: { allow: ["stub/restricted-model"] } } },
+    };
+    expect(() =>
+      admitOperatorSessionModel(wrongAuthority, { cfg: unconfigured, agentId: "main" }),
+    ).not.toThrow();
   }));
 
 it("refuses a linked sender with retry text while their role's access policy is not loaded", () =>

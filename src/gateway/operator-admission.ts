@@ -150,9 +150,11 @@ export function admitOperatorSessionModel(
     manifestPlugins,
     allowPluginNormalization: false,
   });
+  // With no model selected, policy has nothing to admit: commands still run, as in model selection.
   if (
-    retained &&
-    policy.allows({ provider: retained.provider ?? defaultProvider, model: retained.model })
+    !(primary ?? retained) ||
+    (retained &&
+      policy.allows({ provider: retained.provider ?? defaultProvider, model: retained.model }))
   ) {
     return;
   }
