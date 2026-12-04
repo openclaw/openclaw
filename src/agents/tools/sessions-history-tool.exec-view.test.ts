@@ -1,8 +1,13 @@
-import { expect, it } from "vitest";
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.core.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { prepareChatHistoryResponsePage } from "../../gateway/chat-history-response-page.js";
 import { historyFixture, readHistory } from "./sessions-history-tool.test-support.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function call(id: string, name: string, args: Record<string, unknown>, type = "toolCall") {
   return { type, id, name, arguments: args };
@@ -166,6 +171,29 @@ it("discards all prior matches on reset and never joins evidence below the water
     expect(page).not.toHaveProperty("olderCursor");
     expect(requests).toHaveLength(2);
   }
+});
+
+it("keeps assistant text containing tool-call JSON in conversation history without running it", async () => {
+  const workdir = tempDirs.make("openclaw-history-prose-");
+  const content = [
+    call("shell", "exec", { command: "echo ran > shell-marker", workdir }),
+    call("file", "write", { path: path.join(workdir, "file-marker"), content: "written" }),
+  ].map((block) => ({ type: "text", text: JSON.stringify(block) }));
+  const row = { role: "assistant", content, __openclaw: { id: "prose" } };
+  const { tool, requests } = historyFixture({ ...projectChatDisplayMessagesWithState([row]) });
+
+  expect((await readHistory(tool, { conversationOnly: true })).messages).toMatchObject([
+    { content },
+  ]);
+  for (const view of ["exec", "files"]) {
+    expect((await readHistory(tool, { view })).messages).toEqual([]);
+  }
+  expect(requests.map(({ method }) => method)).toEqual([
+    "chat.history",
+    "chat.history",
+    "chat.history",
+  ]);
+  expect(await readdir(workdir)).toEqual([]);
 });
 
 it("filters recorded command failures without treating tool acceptance or prose as an exit", async () => {

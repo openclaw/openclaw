@@ -84,6 +84,7 @@ import {
   runOpenClawCliJson,
   type CronListJob,
 } from "./live-agent-probes.js";
+import { runExecHistoryProbe } from "./live-exec-history-probe.test-helpers.js";
 // Codex harness live gateway tests exercise real CLI backend sessions, cron probes, media probes, and command surfaces.
 import { liveOpenAiApiKeyModels } from "./live-openai-models.test-support.js";
 
@@ -437,7 +438,7 @@ async function assertCodexHarnessTranscriptModelIdentity(params: {
 }
 
 async function writeLiveGatewayConfig(params: {
-  requireCodexFileApprovals?: boolean;
+  readOnlyNativeSandbox?: boolean;
   codexAppServerMode?: "guardian" | "yolo";
   codeModeOnly?: boolean;
   compactionMode: CodexCompactionStressMode;
@@ -478,8 +479,7 @@ async function writeLiveGatewayConfig(params: {
                 ? { command: params.nativeSupervision.command, homeScope: "user" as const }
                 : {}),
               mode: params.codexAppServerMode ?? "yolo",
-              // Writable roots would let on-request patches bypass the approval-cache proof.
-              ...(params.requireCodexFileApprovals
+              ...(params.readOnlyNativeSandbox
                 ? { approvalPolicy: "on-request", approvalsReviewer: "user", sandbox: "read-only" }
                 : {}),
               ...(appServerArgs ? { args: appServerArgs } : {}),
@@ -2340,8 +2340,11 @@ describeLive("gateway live (Codex harness)", () => {
     CODEX_HARNESS_TIMEOUT_MS,
   );
 
+  const execHistory = isTruthyEnvValue(process.env.OPENCLAW_LIVE_CODEX_HARNESS_EXEC_HISTORY);
   it(
-    "runs gateway agent turns through the plugin-owned Codex app-server harness",
+    execHistory
+      ? "recalls a failed command through compact session history"
+      : "runs gateway agent turns through the plugin-owned Codex app-server harness",
     async () => {
       const modelKey = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL;
       const token = `test-${randomUUID()}`;
@@ -2416,8 +2419,10 @@ describeLive("gateway live (Codex harness)", () => {
           token,
           workspace,
           codexAppServerMode:
-            CODEX_HARNESS_GUARDIAN_PROBE || CODEX_HARNESS_MULTI_SESSION_PROBE ? "guardian" : "yolo",
-          requireCodexFileApprovals: CODEX_HARNESS_MULTI_SESSION_PROBE,
+            execHistory || CODEX_HARNESS_GUARDIAN_PROBE || CODEX_HARNESS_MULTI_SESSION_PROBE
+              ? "guardian"
+              : "yolo",
+          readOnlyNativeSandbox: execHistory || CODEX_HARNESS_MULTI_SESSION_PROBE,
           codeModeOnly: CODEX_HARNESS_CODE_MODE_ONLY,
           compactionMode: CODEX_HARNESS_COMPACTION_MODE,
         });
@@ -2440,6 +2445,35 @@ describeLive("gateway live (Codex harness)", () => {
         logCodexLiveStep("client-connected");
         await assertGatewayAgentsAdmitted(client, ["dev"]);
         const activeClient = client;
+        if (execHistory) {
+          const sessionKey = `agent:dev:exec-history-${randomUUID()}`;
+          await runExecHistoryProbe({
+            sessionKey,
+            shellTool: "bash",
+            async runTurn(message) {
+              const { text, events, runId } = await requestAgentTextWithEvents({
+                client: activeClient,
+                sessionKey,
+                message,
+                eventPrefix: "codex_app_server.",
+              });
+              recordCodexAttemptIdentity({ events, runId, sessionKey });
+              return text;
+            },
+            async readMessages() {
+              const limit = 200;
+              const { messages } = await activeClient.request<{ messages: unknown[] }>(
+                "sessions.get",
+                { key: sessionKey, limit },
+              );
+              expect(messages.length, "expected the entire two-turn transcript").toBeLessThan(
+                limit,
+              );
+              return messages;
+            },
+          });
+          return;
+        }
 
         const maxAttempts = CODEX_HARNESS_SUBAGENT_PROBE ? 1 : 2;
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
