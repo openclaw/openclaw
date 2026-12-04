@@ -2,12 +2,14 @@ import { webkit, type Browser } from "playwright";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
+  controlUiBundledSettingsStorageKey,
   controlUiE2eWaitTimeoutMs,
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { seedStorage } from "./sidebar-assertions.test-support.ts";
 
 // openclaw/openclaw#196820: WebKit never finished style resolution when an opening menu
 // was swapped out for another while the layout changed, freezing the whole Control UI.
@@ -122,9 +124,15 @@ suite.define(() => {
         createControlUiSessionRow(`agent:main:tooltip-${index}`, `Tooltip ${index}`, index),
       );
       await installMockGateway(page, { sessions, sessionKey: sessions[0]!.key });
+      await seedStorage(page, {
+        [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
+          railShortcuts: ["session-rail:agent:main:tooltip-1"],
+        }),
+      });
       await page.goto(suite.server.baseUrl);
-      const views = page.locator(".sidebar-rail openclaw-tooltip > .sidebar-rail__button");
-      const pin = page.locator(".sidebar-rail__pin[title]").first();
+      const pages = page.locator('.sidebar-rail [data-navigation-view="pages"]');
+      const sessionView = page.locator('.sidebar-rail [data-navigation-view="sessions"]');
+      const pin = page.locator('.sidebar-rail__pin[title="Tooltip 1"]');
       await pin.waitFor();
       const pinTitle = (await pin.getAttribute("title"))!;
       // Playwright locators pierce the open shadow roots that host tooltip surfaces.
@@ -140,10 +148,10 @@ suite.define(() => {
       };
       // The second view's tooltip opens as the first one's closes. Moving on to the pin then
       // closes that shadow-hosted tooltip, which leaves the top layer after its exit animation.
-      await hoverCenter(views.nth(0));
-      await tooltipOpen((await views.nth(0).getAttribute("aria-label"))!);
-      await hoverCenter(views.nth(1));
-      await tooltipOpen((await views.nth(1).getAttribute("aria-label"))!);
+      await hoverCenter(pages);
+      await tooltipOpen((await pages.getAttribute("aria-label"))!);
+      await hoverCenter(sessionView);
+      await tooltipOpen((await sessionView.getAttribute("aria-label"))!);
       // The freeze needs the pointer to rest there first: rests under about 0.7 s did not
       // reproduce it in WebKit.
       await page.waitForTimeout(1_500);
