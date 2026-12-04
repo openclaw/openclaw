@@ -126,7 +126,7 @@ export async function openNodeWorkerGatewayProxy(
     get pinError() {
       return pinError;
     },
-    close() {
+    close: () => {
       server.close();
       for (const peer of peers) {
         peer.destroy();

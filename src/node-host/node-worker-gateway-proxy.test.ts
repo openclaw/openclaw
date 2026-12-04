@@ -3,6 +3,7 @@ import { once } from "node:events";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expect, it } from "vitest";
 import {
   WebSocket,
@@ -29,7 +30,7 @@ it("connects a sealed worker through the host's route without exporting proxy or
       req.headers["proxy-authorization"],
     ]);
     peer.on("message", (data, binary) => {
-      if (!binary && data.toString() === "stop") {
+      if (!binary && rawDataToString(data) === "stop") {
         peer.close(1008, "gateway-shutdown");
       } else {
         peer.send(data, { binary });

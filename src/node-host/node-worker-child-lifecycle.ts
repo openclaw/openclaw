@@ -393,13 +393,13 @@ export class NodeWorkerChildLifecycle {
     };
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      descriptor = await this.routeTurn(active, turn, descriptor, secrets);
+      const routedDescriptor = await this.routeTurn(active, turn, descriptor, secrets);
       signal.throwIfAborted();
       assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
         active.adapter,
         buildWorkerProcessTurn(
-          descriptor,
+          routedDescriptor,
           active.idleRetention,
           Boolean(assertWorkspaceCurrent),
           true,
