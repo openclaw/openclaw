@@ -283,8 +283,8 @@ export function registerLogsCli(program: Command) {
   const logs = program
     .command("logs")
     .description("Tail gateway file logs via RPC")
-    .option("--limit <n>", "Max lines to return (up to 5000)", "200")
-    .option("--max-bytes <n>", "Max bytes to read (up to 1000000)", "250000")
+    .option("--limit <n>", `Max lines to return (up to ${LOGS_MAX_LIMIT})`, "200")
+    .option("--max-bytes <n>", `Max bytes to read (up to ${LOGS_MAX_BYTES})`, "250000")
     .option("--follow", "Follow log output", false)
     .option("--interval <ms>", "Polling interval in ms", "1000")
     .option("--json", "Emit JSON log lines", false)
@@ -355,6 +355,15 @@ export function registerLogsCli(program: Command) {
       parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes"),
       LOGS_MAX_BYTES,
     );
+    const adjustableLimits = [
+      limit < LOGS_MAX_LIMIT && "--limit",
+      maxBytes < LOGS_MAX_BYTES && "--max-bytes",
+    ]
+      .filter(Boolean)
+      .join(" or ");
+    const truncationNotice = adjustableLimits
+      ? `Log tail truncated (increase ${adjustableLimits}).`
+      : "Log tail truncated at the maximum line and byte limits.";
     let gatewayCursor: number | undefined;
     let gatewayFile: string | undefined;
     let journalCursor: string | undefined;
@@ -689,10 +698,7 @@ export function registerLogsCli(program: Command) {
             }
           }
         }
-        if (
-          payload.truncated &&
-          !emitNotice("Log tail truncated (increase --limit or --max-bytes).")
-        ) {
+        if (payload.truncated && !emitNotice(truncationNotice)) {
           return;
         }
         if (payload.reset && !emitNotice(formatLogResetNotice(payload.skippedBytes))) {
