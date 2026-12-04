@@ -162,6 +162,7 @@ it("preserves selector-free config and Lean behavior when model profile selectio
     gateway: { mode: "local", port: 18789 },
     logging: { level: "warn" },
     agents: {
+      ownership: "explicit",
       defaults: {
         model: { primary: "openai/gpt-5.4" },
         experimental: { localModelLean: true },
