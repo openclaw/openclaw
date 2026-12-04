@@ -11,6 +11,7 @@ import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
+import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
 import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "../auth-profiles/store-runtime.js";
 import { listActiveProcessSessionReferences } from "../bash-process-references.js";
@@ -388,14 +389,18 @@ export async function buildPreparedCompactionRuntime(
       tools: projectedEffectiveTools,
     });
     const effectiveTools = [...toolSchemaProjection.tools];
-    const allowedToolNames = collectAllowedToolNames({ tools: effectiveTools });
+    const allowedToolNames = collectAllowedToolNames({
+      tools: effectiveTools.filter(isAgentToolExecutionAvailable),
+    });
     const promptPolicyRestricted = toolPolicyRestrictsTools({ allow: params.toolsAllow });
     // Compaction execution retains its existing tool objects. Only the model-visible endpoint
     // prompt is narrowed to the caller's policy so private capability guidance cannot leak.
     const promptTools = applyEmbeddedAttemptToolsAllow(effectiveTools, params.toolsAllow, {
       toolMeta: (tool) => getPluginToolMeta(tool),
     });
-    const promptAllowedToolNames = collectAllowedToolNames({ tools: promptTools });
+    const promptAllowedToolNames = collectAllowedToolNames({
+      tools: promptTools.filter(isAgentToolExecutionAvailable),
+    });
     runtimePlan.tools.logDiagnostics(effectiveTools, runtimePlanModelContext);
     const machineName = await getMachineDisplayName();
     const {

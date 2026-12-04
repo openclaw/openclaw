@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
+import { projectAgentToolDefinition } from "../../prepared-tool-definition.js";
+import {
   createAssistant,
   createAssistantResultStream,
   createTestSession,
@@ -22,6 +28,42 @@ import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
 registerAgentSessionLoopTestLifecycle();
 
 describe("prompt tool policy with the session registry", () => {
+  it("preserves offered definitions and the owner's refusal while narrowing guidance", async () => {
+    const source = createStubTool("message");
+    setPluginToolMeta(source, { pluginId: "fixture", optional: false });
+    const refused = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(
+        source,
+        gateAgentToolExecution(source, "This route cannot send messages"),
+      ),
+    );
+    const tools = [refused, createStubTool("read")];
+    const { session } = await createTestSession({ customTools: tools });
+    session.setActiveToolsByName(["message", "read"]);
+    const definitions = session.agent.state.tools.map(projectAgentToolDefinition);
+    const policy = createPromptBuildToolPolicy({
+      session,
+      effectiveTools: tools,
+      uncompactedEffectiveTools: tools,
+      tools,
+      codeModeControlsEnabled: false,
+    });
+
+    const surface = policy.apply(undefined);
+
+    expect(surface.callableToolNames).toEqual(["read"]);
+    expect(surface.uncompactedEffectiveTools.map((tool) => tool.name)).toEqual(["message", "read"]);
+    expect(session.agent.state.tools.map(projectAgentToolDefinition)).toEqual(definitions);
+    const message = expectDefined(
+      session.agent.state.tools.find((tool) => tool.name === "message"),
+      "listed refused message",
+    );
+    expect(await message.execute("refused-message", {})).toMatchObject({
+      content: [{ type: "text", text: "This route cannot send messages" }],
+      details: { gated: true },
+    });
+  });
+
   it.each([
     { mode: "tools", include: [{ source: "mcp" }] },
     { mode: "tools", include: [] },

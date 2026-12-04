@@ -1,5 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agents/agent-tool-metadata.js";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { GetReplyOptions } from "../types.js";
 import { runInlineFixture } from "./get-reply-inline-actions.shard-test-support.js";
 import {
@@ -44,6 +50,30 @@ function dispatchFixture(kind: "command" | "skill", execute = async () => ({ con
 beforeEach(() => {
   createOpenClawToolsMock.mockReset();
   handleCommandsMock.mockReset().mockResolvedValue({ shouldContinue: true, reply: undefined });
+});
+
+it("reports an offered but refused skill target as unavailable without executing it", async () => {
+  const fixture = dispatchFixture("skill");
+  const tool = {
+    name: "message",
+    label: "Message",
+    description: "Send a message",
+    parameters: { type: "object", properties: {} },
+    execute: vi.fn(async () => ({ content: [], details: {} })),
+  };
+  setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+  const refused = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(tool, gateAgentToolExecution(tool, "Unavailable this turn")),
+  );
+  const execute = vi.spyOn(refused, "execute");
+  createOpenClawToolsMock.mockReturnValue([refused]);
+
+  await expect(runInlineFixture(fixture)).resolves.toMatchObject({
+    kind: "reply",
+    reply: { text: "❌ Tool not available: message" },
+  });
+  expect(execute).not.toHaveBeenCalled();
+  expect(tool.execute).not.toHaveBeenCalled();
 });
 
 it.each([
