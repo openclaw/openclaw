@@ -72,7 +72,6 @@ type ManagedLocalService = {
   starting?: Promise<void>;
   startupAbort?: AbortController;
   active: number;
-  issuedLeases: number;
   idleTimer?: NodeJS.Timeout;
   lastExit?: LocalServiceExit;
   diagnostics?: LocalServiceDiagnostics;
@@ -172,14 +171,14 @@ async function acquireProviderLocalService(
     throwIfAborted(signal);
     current = services.get(key);
   }
-  const managed = current ?? { active: 0, issuedLeases: 0 };
+  const managed = current ?? { active: 0 };
   services.set(key, managed);
   setManagedProviderLocalServicesStop(stopManagedProviderLocalServices);
   clearIdleTimer(managed);
   managed.active += 1;
 
   let released = false;
-  let leaseIssued = false;
+  let leasedProcess: ManagedLocalServiceProcess | undefined;
   let ownsStartup = false;
   let credentialRevoked = false;
   const authority = getProviderAuthAuthority(target);
@@ -198,16 +197,18 @@ async function acquireProviderLocalService(
       return;
     }
     released = true;
-    if (leaseIssued) {
-      managed.issuedLeases -= 1;
+    if (leasedProcess) {
+      leasedProcess.issuedLeases -= 1;
     }
     managed.active -= 1;
     scheduleIdleStop(key, managed, service);
   };
-  const issueLease = (diagnostics?: LocalServiceDiagnostics) => {
-    leaseIssued = true;
-    managed.issuedLeases += 1;
-    return createLocalServiceLease(release, diagnostics, healthHeaders);
+  const leaseFor = (owned: ManagedLocalServiceProcess | undefined) => {
+    leasedProcess = owned;
+    if (owned) {
+      owned.issuedLeases += 1;
+    }
+    return createLocalServiceLease(release, owned ? managed.diagnostics : undefined, healthHeaders);
   };
 
   try {
@@ -222,21 +223,16 @@ async function acquireProviderLocalService(
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
-      // Startup failure retires the shared process. No caller may acquire a
-      // lease until that startup has settled successfully.
-      // An issued lease outweighs a failed health probe on a busy process.
-      // active also counts pending acquisitions, which must not block recovery.
-      // A hung server stays alive while a stuck request holds its lease; that
-      // request's own timeout releases it so a later idle acquire can restart.
+      // Pending acquisitions and leases on a previous child must not block recovery.
       if (
         !managed.starting &&
-        (healthy || managed.issuedLeases > 0) &&
         currentProcess &&
+        (healthy || currentProcess.issuedLeases > 0) &&
         managed.process === currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
       ) {
-        return issueLease(managed.diagnostics);
+        return leaseFor(currentProcess);
       }
       if (!managed.starting) {
         ownsStartup = true;
@@ -267,9 +263,9 @@ async function acquireProviderLocalService(
       ownsStartup = false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
-      return issueLease(
+      return leaseFor(
         managed.process && !hasLocalServiceProcessExited(managed.process.child)
-          ? managed.diagnostics
+          ? managed.process
           : undefined,
       );
     } finally {
