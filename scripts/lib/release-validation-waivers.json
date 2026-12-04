@@ -1,4 +1,213 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "PostgreSQL conformance (5/6)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-14 (node)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-20 (node)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-35 (node)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-41 (node)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-43 (node)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e-real-gateway (2/2)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (tests)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "aggregates": [],
+      "reason": "Aggregate gate for the individually waived jobs in this child role."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-6 (bun)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-6 (node)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-8 (bun)",
+      "aggregates": [],
+      "reason": "Hosted runner lost communication with GitHub; no test verdict."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "aggregates": [],
+      "reason": "Aggregate gate for the individually waived jobs in this child role."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth, quota or availability (Google 403/sign-in, zero models) or model nondeterminism; no product regression found in FRV 47360421054."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth, quota or availability (Google 403/sign-in, zero models) or model nondeterminism; no product regression found in FRV 47360421054."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth, quota or availability (Google 403/sign-in, zero models) or model nondeterminism; no product regression found in FRV 47360421054."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 3/4)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth, quota or availability (Google 403/sign-in, zero models) or model nondeterminism; no product regression found in FRV 47360421054."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth, quota or availability (Google 403/sign-in, zero models) or model nondeterminism; no product regression found in FRV 47360421054."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth, quota or availability (Google 403/sign-in, zero models) or model nondeterminism; no product regression found in FRV 47360421054."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "aggregates": [],
+      "reason": "Live-provider lane failed on provider auth, quota or availability (Google 403/sign-in, zero models) or model nondeterminism; no product regression found in FRV 47360421054."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 3/4)",
+      "aggregates": [],
+      "reason": "Flaky in FRV 47360421054: same product code passed in FRV #4 or recurring known flake, and the test passed on the exact candidate locally; no product regression."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "aggregates": [],
+      "reason": "Kova measurements incomplete (44 missing, record cleanup not completed) on hosted runner, same as FRV #4; no product regression found."
+    },
+    {
+      "targetVersion": "2026.12.3",
+      "targetSha": "c690870c055d6fa0c7b421b5e95ed207b2f79704",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run Windows-node main E2E / Setup, connect, and invoke candidate gateway",
+      "aggregates": [],
+      "reason": "Hosted runner lost communication with GitHub; no test verdict."
+    }
+  ]
 }
