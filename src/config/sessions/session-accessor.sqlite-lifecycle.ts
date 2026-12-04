@@ -628,23 +628,27 @@ export async function deleteSessionEntryLifecycle(
 }
 
 /**
- * Full tool outputs belong to the chat's transcript: a committed deletion that also removes the
- * transcript removes them. Removing only a row (a cron continuation alias shares its session id
- * with the stable row) keeps them. Other deletion paths leave them to the OS temp cleanup.
+ * Full tool outputs belong to the chat's transcript: they go only when this deletion removed
+ * that transcript, as the archive it reports shows. A transcript another row still references
+ * (a cron continuation shares its session id with the stable row) stays, and so do its files.
+ * Deletions that remove a transcript without archiving it leave the files to the OS temp cleanup.
  */
 async function removeDeletedSessionSpillFiles(
   params: DeleteSessionEntryLifecycleParams,
   result: DeleteSessionEntryLifecycleResult,
 ): Promise<DeleteSessionEntryLifecycleResult> {
   const agentId = parseAgentSessionKey(params.target.canonicalKey)?.agentId ?? params.agentId;
-  const transcriptRemoved =
-    params.archiveTranscript || params.deleteTranscriptWithoutArchive === true;
-  if (result.deleted && transcriptRemoved && result.deletedSessionId && agentId) {
-    await removeSpillFiles({ agentId, sessionId: result.deletedSessionId }).catch(
-      (error: unknown) =>
-        createSubsystemLogger("session-sqlite").warn(
-          `tool output cleanup failed for a deleted session: ${String(error)}`,
-        ),
+  const sessionId = result.deletedSessionId;
+  if (
+    result.deleted &&
+    sessionId &&
+    agentId &&
+    result.archivedTranscripts.some((archived) => archived.sessionId === sessionId)
+  ) {
+    await removeSpillFiles({ agentId, sessionId }).catch((error: unknown) =>
+      createSubsystemLogger("session-sqlite").warn(
+        `tool output cleanup failed for a deleted session: ${String(error)}`,
+      ),
     );
   }
   return result;

@@ -197,17 +197,28 @@ describe("session deletion and native owner state", () => {
       assertCurrent: () => {},
     });
 
-  // Full tool outputs leave with their session; another chat's stay readable.
-  it("removes a deleted session's spill files after commit and keeps another session's", async () => {
-    await seed(sessionKey, null);
-    const write = (id: string) =>
-      writePrivateTempFile("openclaw-tool-result", `output of ${id}`, {
-        owner: { agentId: "main", sessionId: id },
-      });
-    const deletedFile = await write(sessionId);
-    const keptFile = await write(`kept-${sessionId}`);
+  const writeSpill = (id: string) =>
+    writePrivateTempFile("openclaw-tool-result", `output of ${id}`, {
+      owner: { agentId: "main", sessionId: id },
+    });
+  const removeWithTranscript = (key = sessionKey) =>
+    deleteSessionEntryLifecycle({
+      agentId: "main",
+      storePath,
+      target: { canonicalKey: key, storeKeys: [key] },
+      archiveTranscript: true,
+    });
 
-    await remove();
+  // Full tool outputs leave with their transcript; another chat's stay readable.
+  it("removes a deleted session's spill files with its transcript and keeps another session's", async () => {
+    await seed(sessionKey, null);
+    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const deletedFile = await writeSpill(sessionId);
+    const keptFile = await writeSpill(`kept-${sessionId}`);
+
+    await removeWithTranscript();
 
     expect(read()).toBeUndefined();
     await expect(fs.stat(path.dirname(deletedFile))).rejects.toMatchObject({ code: "ENOENT" });
@@ -215,23 +226,21 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(keptFile), { recursive: true, force: true });
   });
 
-  // A row-only removal (a cron continuation alias shares the stable row's session id) keeps the
-  // transcript, so the files its footers name stay too.
-  it("keeps spill files when a deletion keeps the transcript", async () => {
+  // A cron continuation row shares the stable row's session id: deleting one keeps the
+  // transcript the other still references, so the files its footers name stay too.
+  it("keeps spill files when another row still references the transcript", async () => {
     await seed(sessionKey, null);
-    const file = await writePrivateTempFile("openclaw-tool-result", "kept output", {
-      owner: { agentId: "main", sessionId },
-    });
+    await seed(baseKey, null);
+    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const file = await writeSpill(sessionId);
 
-    await deleteSessionEntryLifecycle({
-      agentId: "main",
-      storePath,
-      target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
-      archiveTranscript: false,
-    });
+    await removeWithTranscript();
 
     expect(read()).toBeUndefined();
-    expect(await fs.readFile(file, "utf8")).toBe("kept output");
+    expect(read(baseKey)?.sessionId).toBe(sessionId);
+    expect(await fs.readFile(file, "utf8")).toBe(`output of ${sessionId}`);
     await fs.rm(path.dirname(file), { recursive: true, force: true });
   });
 
