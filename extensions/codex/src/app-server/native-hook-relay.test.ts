@@ -681,7 +681,7 @@ describe("Codex native hook relay config", () => {
         matcher: "(?i)^(?:Agent|Edit|Write|apply_patch|spawn_agent|[a-z0-9_-]+spawn_agent)$",
       }),
     ]);
-    const [postToolUse] = config["hooks.PostToolUse"] as Array<{ matcher: string }>;
+    const [postToolUse] = config["hooks.PostToolUse"] as [{ matcher: string }];
     const matcher = new RegExp(postToolUse.matcher.replace("(?i)", ""), "i");
     for (const name of ["spawn_agent", "collaborationspawn_agent", "crew-1spawn_agent"]) {
       expect(matcher.test(name), name).toBe(true);
