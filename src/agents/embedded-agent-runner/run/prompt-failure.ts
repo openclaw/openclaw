@@ -1,6 +1,7 @@
 import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
+import { formatRoleOrderingError } from "../../../shared/assistant-error-format.js";
 import {
   buildAgentRunTerminalOutcomeFromAttempt,
   projectAgentRunAttemptTerminal,
@@ -18,7 +19,6 @@ import {
   resolveFailoverStatus,
 } from "../../failover-error.js";
 import { classifyFailoverReason } from "../../failover/classify.js";
-import { isRoleOrderingErrorMessage } from "../../failover/message-patterns.js";
 import { classifyRateLimitWindow, resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { resolveSessionSuspensionReason } from "../../session-suspension.js";
@@ -358,10 +358,9 @@ function resolveBlockedPromptResult(
 ): PromptFailureOutcome | undefined {
   let text: string;
   let errorKind: "role_ordering" | "image_size";
-  if (isRoleOrderingErrorMessage(errorText)) {
-    text =
-      "Message ordering conflict - please try again. " +
-      "If this persists, use /new to start a fresh session.";
+  const roleOrderingError = formatRoleOrderingError(errorText);
+  if (roleOrderingError) {
+    text = roleOrderingError;
     errorKind = "role_ordering";
   } else {
     const imageSizeError = parseImageSizeError(errorText);

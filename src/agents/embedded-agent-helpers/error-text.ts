@@ -14,6 +14,7 @@ import {
   extractLeadingHttpStatus,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
+  formatRoleOrderingError,
   formatTransportErrorCopy,
   isGenericProviderInternalError,
   isKnownTransportErrorCode,
@@ -33,10 +34,7 @@ import {
   isTimeoutErrorMessage,
 } from "../failover/classify.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
-import {
-  isRoleOrderingErrorMessage,
-  resolveExecutionApprovalFailureMessage,
-} from "../failover/message-patterns.js";
+import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
@@ -227,12 +225,9 @@ export function formatAssistantErrorText(
     return "LLM request failed: provider returned an invalid streaming response. Please try again.";
   }
 
-  // Match explicit ordering errors, not unsupported roles or other role validation failures.
-  if (isRoleOrderingErrorMessage(raw)) {
-    return (
-      "Message ordering conflict - please try again. " +
-      "If this persists, use /new to start a fresh session."
-    );
+  const roleOrderingError = formatRoleOrderingError(raw);
+  if (roleOrderingError) {
+    return roleOrderingError;
   }
 
   if (raw && (TOOL_CALL_INPUT_MISSING_RE.test(raw) || TOOL_CALL_INPUT_PATH_RE.test(raw))) {
