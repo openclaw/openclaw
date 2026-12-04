@@ -24,6 +24,11 @@ session's owner or another participant cannot replace it. A revoked or unavailab
 source fails recovery rather than falling back to another person. Older markers
 without a captured source keep the session-principal recovery policy.
 
+When only delegated work remains active, the root's recovery input retains the
+original child's requester. If several unfinished children have different
+requesters, the Gateway records an unavailable source and reports that recovery
+could not proceed. An independently interrupted root turn keeps its own requester.
+
 Scheduled automation retains its cron owner, even when it runs in an ordinary
 conversation. Shutdown does not turn an interrupted occurrence into an operator
 resume request or an operator-authority failure notice. The cron scheduler owns

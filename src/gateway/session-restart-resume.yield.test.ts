@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -8,6 +9,9 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { decideChannelOwnerPrincipal } from "./operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
@@ -29,8 +33,25 @@ it.for([
   "interrupted",
 ] as const)("recovers a parked dashboard root from its recorded wake source (%s)", (source) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
+    const cfg = {
+      agents: { entries: { main: {} } },
+      commands: { ownerAllowFrom: ["discord:111"] },
+    };
     setRuntimeConfigSnapshot(cfg);
+    const principal = expectDefined(
+      decideChannelOwnerPrincipal(cfg, {
+        channelId: "discord",
+        accountId: "default",
+        senderId: "111",
+      }),
+      "parked requester",
+    );
+    const operatorSource = expectDefined(
+      captureQueuedOperatorRecoverySource(
+        captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => cfg }),
+      ),
+      "parked requester source",
+    );
     const target = {
       agentId: "main",
       sessionKey: "agent:main:dashboard:parked-root",
@@ -95,6 +116,7 @@ it.for([
       childSessionIdentity: { sessionId: childSessionId, lifecycleRevision: childRevision },
       requesterSessionKey: target.sessionKey,
       requesterAgentId: target.agentId,
+      requesterOperatorSource: operatorSource,
       completionRequesterSessionId: target.sessionId,
       completionRequesterLifecycleRevision: lifecycleRevision,
       expectsCompletionMessage: true,
@@ -131,6 +153,7 @@ it.for([
           childAgentId: "main",
           requesterSessionKey: childSessionKey,
           requesterAgentId: "main",
+          requesterOperatorSource: operatorSource,
           completionRequesterSessionId: childSessionId,
           completionRequesterLifecycleRevision: childRevision,
           expectsCompletionMessage: true,
@@ -158,7 +181,7 @@ it.for([
     });
     try {
       await persistRunningSessionsForRestart({ cfg });
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({ operatorSource });
       if (source === "lost") {
         subagentRuns.delete(childRunId);
       }

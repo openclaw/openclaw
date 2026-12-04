@@ -3,12 +3,14 @@ import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/sessi
 import { preparePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import { listLiveAgentRunIds } from "../../../infra/agent-run-registry.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import { listSwarmRunReservationIds } from "../swarm/swarm-scheduler.js";
 import {
   matchesSubagentChildSessionIdentity,
+  matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
   resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
@@ -69,34 +71,42 @@ export async function resolveRootSubagentRequester(
   start: Required<SubagentRootRequester>,
   cfg: OpenClawConfig,
   chatRoots: ReadonlySet<string>,
-): Promise<Required<SubagentRootRequester>> {
+  runId?: string,
+): Promise<{
+  root: Required<SubagentRootRequester>;
+  delegatedSource?: QueuedOperatorRecoverySource;
+}> {
   let root = start;
+  let delegatedSource: QueuedOperatorRecoverySource | undefined;
   const visited = new Set<string>();
   for (;;) {
     const identity = restartSessionOwnerKey(root);
     if (visited.has(identity) || chatRoots.has(identity)) {
-      return root;
+      return { root, delegatedSource };
     }
     visited.add(identity);
-    const entry = latestSubagentRun(getSubagentRunsForChildSession(root.sessionKey, root.agentId));
-    if (!entry) {
-      return root;
+    const entry =
+      root === start && runId
+        ? subagentRuns.get(runId)
+        : latestSubagentRun(getSubagentRunsForChildSession(root.sessionKey, root.agentId));
+    if (!entry || !matchesSubagentChildSessionOwner(entry, root.sessionKey, root.agentId)) {
+      return { root, delegatedSource };
     }
     const authority = getRecordedSubagentChildAuthority(entry);
     if (authority.status === "mismatch") {
-      return root;
+      return { root, delegatedSource };
     }
     const session = await readSessionEntryReadOnlyInWorker({
       ...root,
       projection: "list",
     });
     if (!matchesSubagentChildSessionIdentity(entry, session ?? null)) {
-      return root;
+      return { root, delegatedSource };
     }
     // sessions_send also registers requester edges, but does not create a child.
     const spawnedBy = normalizeOptionalString(session?.spawnedBy);
     if (!spawnedBy && session?.createdVia !== "spawn") {
-      return root;
+      return { root, delegatedSource };
     }
     const parent =
       spawnedBy ??
@@ -108,7 +118,7 @@ export async function resolveRootSubagentRequester(
         ? resolveRecordedRequester(entry)
         : resolveSubagentChildAgentId({ childSessionKey: parent });
     if (!parentAgentId) {
-      return root;
+      return { root, delegatedSource };
     }
     const requester = {
       sessionKey: parent,
@@ -120,18 +130,24 @@ export async function resolveRootSubagentRequester(
             ? entry.controllerStorePath
             : undefined,
     };
+    // Promotion changes the destination, never the original child's requester.
+    delegatedSource ??= entry.requesterOperatorSource ?? {
+      kind: "unavailable",
+      reason: "no-source",
+    };
     root = { ...requester, storePath: await preparePhysicalSessionStorePath(requester, cfg) };
   }
 }
 
 /** Snapshot live delegated inputs; restart selection resolves their ancestry. */
 export function* listLiveSubagentSessions(): Generator<
-  SubagentRootRequester & { sessionId?: string }
+  SubagentRootRequester & { runId: string; sessionId?: string }
 > {
   for (const runId of listLiveAgentRunIds()) {
     const entry = subagentRuns.get(runId);
     if (entry && isSubagentRunLive(entry)) {
       yield {
+        runId,
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
         sessionId: entry.childSessionIdentity?.sessionId,
@@ -200,14 +216,26 @@ export function resolveSubagentYieldWaitSource(
 }
 
 /** Yield owners retain their task across restart, without retaining an execution. */
-export function* listYieldWaitingSessions() {
+export function* listYieldWaitingSessions(): Generator<
+  SubagentRootRequester & {
+    runId?: string;
+    sessionId?: string;
+    parked: true;
+    operatorSource: QueuedOperatorRecoverySource;
+  }
+> {
   for (const entry of getSubagentActivationRuns(subagentRuns)) {
     if (isWaitingSubagentRun(entry)) {
       yield {
+        runId: entry.runId,
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
         sessionId: entry.childSessionIdentity?.sessionId,
         parked: true,
+        operatorSource: entry.requesterOperatorSource ?? {
+          kind: "unavailable",
+          reason: "no-source",
+        },
       };
     }
     if (entry.requesterSettleWake?.requesterYieldBatch) {
@@ -217,6 +245,10 @@ export function* listYieldWaitingSessions() {
         storePath: entry.requesterStorePath,
         sessionId: entry.completionRequesterSessionId,
         parked: true,
+        operatorSource: entry.requesterOperatorSource ?? {
+          kind: "unavailable",
+          reason: "no-source",
+        },
       };
     }
   }

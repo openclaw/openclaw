@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
@@ -77,8 +78,14 @@ export async function selectLiveRestartResumeSessions(
 ): Promise<Map<string, SessionIdentity>> {
   const sessions = new Map<string, SessionIdentity>();
   const chatRoots = new Set<string>();
-  const inputs: Array<Partial<SessionIdentity> & { sessionKey: string }> = [];
-  const add = (input: (typeof inputs)[number]) => inputs.push(input);
+  type Input = Partial<SessionIdentity> & { sessionKey: string; runId?: string };
+  const inputs: Input[] = [];
+  const operationInputs = new Map<ReplyOperation, Input>();
+  const sources = new Map<
+    string,
+    { independent: boolean; source: QueuedOperatorRecoverySource | undefined }
+  >();
+  const add = (input: Input) => inputs.push(input);
   const select = async (input: (typeof inputs)[number]) => {
     const inputAgentId =
       input.agentId ??
@@ -92,10 +99,10 @@ export async function selectLiveRestartResumeSessions(
         cfg,
       ),
     };
-    const root =
+    const { root, delegatedSource } =
       input.parked || input.directChat
-        ? start
-        : await resolveRootSubagentRequester(start, cfg, chatRoots);
+        ? { root: start }
+        : await resolveRootSubagentRequester(start, cfg, chatRoots, input.runId);
     const { agentId, storePath } = root;
     const skip =
       (resolveExplicitIncognitoAgentSqliteTarget(storePath, { agentId })
@@ -109,6 +116,20 @@ export async function selectLiveRestartResumeSessions(
     if (input.directChat) {
       chatRoots.add(key);
     }
+    if (input.needsResume !== false && !input.scheduledAutomation) {
+      const source = input.operatorSource ?? delegatedSource;
+      const independent = root === start && !input.parked;
+      const previous = sources.get(key);
+      if (!previous || (independent && !previous.independent)) {
+        sources.set(key, { independent, source });
+      } else if (
+        independent === previous.independent &&
+        !isDeepStrictEqual(previous.source, source)
+      ) {
+        // One recovery input cannot choose between differently owned unfinished work.
+        previous.source = { kind: "unavailable" };
+      }
+    }
     const existing = sessions.get(key);
     if (!existing) {
       summary.record(agentId, root.sessionKey, "persistence-incomplete");
@@ -121,7 +142,6 @@ export async function selectLiveRestartResumeSessions(
         scheduledAutomation: root === start && input.scheduledAutomation,
         parked: input.parked,
         directChat: input.directChat,
-        operatorSource: root === start ? input.operatorSource : undefined,
       });
     } else {
       existing.scheduledAutomation ||= root === start && input.scheduledAutomation;
@@ -130,7 +150,6 @@ export async function selectLiveRestartResumeSessions(
         (existing.needsResume || (!input.parked && input.needsResume !== false));
       if (root === start) {
         existing.sessionId ??= input.sessionId;
-        existing.operatorSource ??= input.operatorSource;
       }
     }
   };
@@ -166,7 +185,7 @@ export async function selectLiveRestartResumeSessions(
     const scheduledAutomation =
       claim?.sources.some((item) => item.run.scheduledAutomation) &&
       !readReplyOperationAcceptedUserReply(operation);
-    add({
+    const captured: Input = {
       sessionKey: operation.key,
       agentId: operation.agentId,
       sessionId: operation.sessionId,
@@ -179,7 +198,21 @@ export async function selectLiveRestartResumeSessions(
         !scheduledAutomation &&
         (!operation.result || restartAborted) &&
         !hasCommittedReplyOperationOutcome(operation),
-    });
+    };
+    operationInputs.set(operation, captured);
+    add(captured);
+  }
+  const delegatedRuns = new Map(
+    [...listLiveSubagentSessions()].map((input) => [input.runId, input]),
+  );
+  for (const input of delegatedRuns.values()) {
+    const operation = findSessionControllerOperationByRunId(input.runId);
+    const captured = operation && operationInputs.get(operation);
+    if (captured) {
+      captured.runId ??= input.runId;
+    } else {
+      add(input);
+    }
   }
   const liveSources = new Map<string, string | null>();
   const sourceKey = (agentId: string, sessionKey: string, sessionId: string) =>
@@ -194,14 +227,14 @@ export async function selectLiveRestartResumeSessions(
       const key = sourceKey(run.agentId, run.sessionKey, run.sessionId);
       liveSources.set(key, liveSources.has(key) ? null : runId);
     }
-    if (findSessionControllerOperationByRunId(runId)) {
+    if (delegatedRuns.has(runId) || findSessionControllerOperationByRunId(runId)) {
       continue;
     }
     if (run?.sessionKey && !isCronOwnedRestartRun(run)) {
-      add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
+      add({ runId, sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
-  inputs.push(...listLiveSubagentSessions(), ...listYieldWaitingSessions());
+  inputs.push(...listYieldWaitingSessions());
   // Register independent owners with their original custody before resolving delegated edges.
   for (const input of inputs.toSorted(
     (a, b) => Number(Boolean(b.directChat)) - Number(Boolean(a.directChat)),
@@ -214,6 +247,7 @@ export async function selectLiveRestartResumeSessions(
     });
   }
   for (const session of sessions.values()) {
+    session.operatorSource = sources.get(restartSessionOwnerKey(session))?.source;
     // A promoted child has no requester incarnation of its own and cannot donate its tool receipts.
     if (session.sessionId) {
       session.sourceRunId =
