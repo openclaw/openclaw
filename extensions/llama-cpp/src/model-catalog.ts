@@ -260,6 +260,16 @@ export function resolveLlamaCppDiskBudget(
   return { kind: "available", modelDiskBudget, runtimeDiskBytes };
 }
 
+// Keep measured values readable without rounding a refusal up to a whole-GiB threshold.
+function formatMeasuredMemory(bytes: number): string {
+  const gib = bytes / GIB;
+  const rounded = Number(gib.toFixed(2));
+  if (rounded === 0 && bytes > 0) {
+    return "less than 0.01 GiB";
+  }
+  return `${Number.isInteger(rounded) && rounded > gib ? "just under " : ""}${rounded} GiB`;
+}
+
 export function recommendLlamaCppModel(
   hardware: LlamaCppHardware,
   backend: "cpu" | "metal" | "cuda",
@@ -307,15 +317,9 @@ export function recommendLlamaCppModel(
   const minimumSystemMemoryBytes = Math.min(
     ...LLAMA_CPP_MODEL_RECIPES.map((recipe) => recipe.minimumSystemMemoryBytes),
   );
-  const roundedTotalMemory = formatLlamaCppMemory(hardware.totalMemoryBytes);
-  // Do not round a rejected total up to the very floor the refusal explains.
-  const totalMemory =
-    !smallestRecipe && roundedTotalMemory === formatLlamaCppMemory(minimumSystemMemoryBytes)
-      ? `${hardware.totalMemoryBytes / GIB} GiB`
-      : roundedTotalMemory;
   const explanation = [
-    `No recommended model fits the current ${formatLlamaCppMemory(memoryBudgetBytes)} memory budget.`,
-    `Host memory: ${totalMemory} total, ${formatLlamaCppMemory(hardware.availableMemoryBytes)} available now.`,
+    `No recommended model fits the current ${formatMeasuredMemory(memoryBudgetBytes)} memory budget.`,
+    `Usable host memory: ${formatMeasuredMemory(hardware.totalMemoryBytes)} total, ${formatMeasuredMemory(hardware.availableMemoryBytes)} available now.`,
   ];
   if (smallestRecipe) {
     explanation.push(
@@ -323,7 +327,7 @@ export function recommendLlamaCppModel(
     );
     if (hardware.availableMemoryBytes < smallestRecipe.memoryBytes) {
       explanation.push(
-        `It needs about ${formatLlamaCppMemory(smallestRecipe.memoryBytes)} available, ${formatLlamaCppMemory(hardware.availableMemoryBytes)} available now (about ${formatLlamaCppMemory(smallestRecipe.memoryBytes - hardware.availableMemoryBytes)} more). Close other applications and retry.`,
+        `It needs about ${formatLlamaCppMemory(smallestRecipe.memoryBytes)} available (${formatMeasuredMemory(smallestRecipe.memoryBytes - hardware.availableMemoryBytes)} more). Close other applications and retry.`,
       );
     }
     if (backend === "cuda") {

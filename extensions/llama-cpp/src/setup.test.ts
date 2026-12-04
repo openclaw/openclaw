@@ -262,7 +262,7 @@ describe("llama.cpp managed setup", () => {
 
   it.each([
     { total: 4, available: 4, reason: /below every recommended recipe.*Freeing memory cannot/su },
-    { total: 8, available: 3, reason: /needs about 6 GiB available.*3 GiB available now/su },
+    { total: 8, available: 3, reason: /3 GiB available now.*needs about 6 GiB available/su },
   ])(
     "explains the memory refusal without downloading ($total/$available GiB)",
     async ({ total, available, reason }) => {
