@@ -58,12 +58,13 @@ export async function openNodeWorkerGatewayProxy(
   registerManagedProxyGatewayLoopbackBypass(endpoint.url);
   let pinError: GatewayWebSocketTlsPinError | undefined;
   const { url, options } = resolveWorkerConnectionTarget(endpoint, env);
-  const wire = {
+  const wss = new WebSocketServer({
+    noServer: true,
+    clientTracking: false,
     autoPong: false,
     perMessageDeflate: false,
     maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
-  };
-  const wss = new WebSocketServer({ noServer: true, clientTracking: false, ...wire });
+  });
   const server = http.createServer((_req, res) => res.writeHead(404).end());
   const peers = new Set<Socket>();
   server.on("connection", (socket) => {
@@ -79,7 +80,9 @@ export async function openNodeWorkerGatewayProxy(
     // ws supplies a direct dialer by default. Select the host agent, not a worker-side proxy policy.
     const request = {
       ...options,
-      ...wire,
+      autoPong: false,
+      perMessageDeflate: false,
+      maxPayload: WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
       agent: url.startsWith("wss:") ? https.globalAgent : http.globalAgent,
       signal: AbortSignal.timeout(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS),
     };
