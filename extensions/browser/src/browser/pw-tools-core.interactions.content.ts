@@ -46,6 +46,7 @@ import {
   type RawAnnotationInput,
   scaleAnnotations,
 } from "./screenshot-annotate.js";
+import { matchBrowserUrlPattern } from "./url-pattern.js";
 
 const DEFAULT_UPLOAD_MIME_TYPE = "application/octet-stream";
 const PLAYWRIGHT_FILE_PAYLOAD_SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -147,8 +148,16 @@ export async function waitForViaPlaywright(
     if (opts.selector) {
       await waitFor(page.locator(opts.selector).first().waitFor({ state: "visible", timeout }));
     }
-    if (opts.url) {
-      await waitFor(page.waitForURL(opts.url, { timeout }));
+    const urlPattern = opts.url;
+    if (urlPattern) {
+      // A string would reach Playwright's backtracking glob RegExp, which runs
+      // on this event loop against a URL the page chooses.
+      await waitFor(
+        page.waitForURL(
+          (url) => matchBrowserUrlPattern(urlPattern, url.href, { playwright: true }),
+          { timeout },
+        ),
+      );
     }
     if (opts.loadState) {
       await waitFor(page.waitForLoadState(opts.loadState, { timeout }));
