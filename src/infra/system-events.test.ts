@@ -64,8 +64,12 @@ function expectRetired(owner: ReturnType<typeof claim>, cancelled: ReturnType<ty
   expect(() => owner.start()).toThrow("cancelled before admission");
 }
 
-it("an already-enqueued webhook or notify input withholds the peer answer in its own global chat", async () => {
-  for (const enqueueInput of [enqueueRequiredSystemEventEntry, enqueueSystemEventEntry]) {
+it.each([
+  { kind: "webhook", enqueueInput: enqueueRequiredSystemEventEntry },
+  { kind: "notify", enqueueInput: enqueueSystemEventEntry },
+])(
+  "a fresh $kind input withholds the peer answer in its own global chat",
+  async ({ enqueueInput }) => {
     const target = { agentId: "main", sessionKey: "global", sessionId: "source" };
     const reply = expectDefined(
       observeSessionSendExecReply(target, "peer", "peer:user"),
@@ -78,14 +82,18 @@ it("an already-enqueued webhook or notify input withholds the peer answer in its
       });
       const complete = expectDefined(reply.attach("handle"), "command result");
       const pending = reply.take();
-      enqueueInput("unrelated input", withSystemEventOwner({ sessionKey: "global" }, "main"));
+      const event = enqueueInput(
+        "unrelated input",
+        withSystemEventOwner({ sessionKey: "global" }, "main"),
+      );
+      expect(event).not.toBeNull();
       complete("do not forward");
       await expect(pending).resolves.toBeUndefined();
     } finally {
       reply.close();
     }
-  }
-});
+  },
+);
 
 const route = { channel: "telegram", to: "-100123", threadId: "42" };
 
