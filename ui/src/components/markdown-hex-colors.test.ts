@@ -77,7 +77,7 @@ describe("Markdown hex colors", () => {
       ["- #aabbcc\n- #178969\n- #ddeeff", ["#aabbcc", "#178969", "#ddeeff"]],
       ["#178969\n\nAlso rgb(0 0 0)", ["#178969"]],
       ["#178969\n\nAlso hsl(0 0% 0%)", ["#178969"]],
-      ["#178969\n\nAlso #aabbcc", ["#178969", "#aabbcc"]],
+      ["__#178969__\n\nAlso #aabbcc", ["#178969", "#aabbcc"]],
       ["Palette:\n- #178969", ["#178969"]],
     ] as const) {
       for (const html of [
@@ -88,6 +88,17 @@ describe("Markdown hex colors", () => {
           swatches(htmlFragment(html)).map((image) => image.parentElement?.textContent),
         ).toEqual(expected);
       }
+    }
+  });
+
+  it("retains earlier blocks when a later cue confirms a numeric swatch", () => {
+    const prefix = "Earlier notes.\n\n";
+    const key = "late-palette";
+    const [earlier] = toStreamingMarkdownParts(prefix, {}, key);
+    expect(earlier).toContain("Earlier notes.");
+    for (const suffix of ["__#178969__\n\n", "__#178969__\n\nAlso #aabbcc"]) {
+      const [stable] = toStreamingMarkdownParts(prefix + suffix, {}, key);
+      expect(stable).toBe(earlier);
     }
   });
 

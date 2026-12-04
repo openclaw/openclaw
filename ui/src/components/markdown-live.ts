@@ -2,7 +2,7 @@ import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text
 import { truncateText } from "../lib/format.ts";
 import { markdownContentHtml, type MarkdownContent } from "../lib/markdown-content.ts";
 import { markdownHighlightingPending } from "./markdown-code-blocks.ts";
-import { mayNeedMessageColorContext } from "./markdown-parser.ts";
+import { POSSIBLE_COLOR_CONTEXT_RE } from "./markdown-parser.ts";
 import {
   MARKDOWN_PARSE_LIMIT,
   normalizeMarkdownRenderOptions,
@@ -73,14 +73,14 @@ export function toStreamingMarkdownDomParts(
     streamKey,
     truncated.text.length,
   );
-  // A later palette cue can change a number already rendered in the stable prefix.
-  let boundary =
-    candidateBoundary &&
-    renderOptions.mode === "message" &&
-    input.length <= MARKDOWN_PARSE_LIMIT &&
-    mayNeedMessageColorContext(input)
-      ? 0
-      : candidateBoundary;
+  let boundary = candidateBoundary;
+  if (boundary && renderOptions.mode === "message" && input.length <= MARKDOWN_PARSE_LIMIT) {
+    // Keep the first possible palette block mutable for later cues, not the blocks above it.
+    const cue = input.search(POSSIBLE_COLOR_CONTEXT_RE);
+    if (cue >= 0 && cue < boundary) {
+      boundary = Math.min(boundary, splitStableStreamingMarkdown(input.slice(0, cue)).boundary);
+    }
+  }
   const stableMarkdown = input.slice(0, boundary);
   let streamingTail = input.slice(boundary);
   const state = streamingMarkdownState(streamKey);

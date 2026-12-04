@@ -44,13 +44,8 @@ const COLOR_WORD_RADIUS = 80;
 const COLOR_WORD_RE = /\b(?:colou?rs?|palettes?|hex(?:adecimal)?)\b/i;
 const COLOR_FUNCTION_RE = /\b(?:rgba?|hsla?)\([^()\n]*\)/i;
 
-// Only these messages can need color evidence from the other side of a live split.
-export function mayNeedMessageColorContext(source: string): boolean {
-  return (
-    /#\d{6}\b/.test(source) &&
-    (COLOR_WORD_RE.test(source) || COLOR_FUNCTION_RE.test(source) || /#\d{0,5}[a-f]/i.test(source))
-  );
-}
+// Before tokenization, formatting may touch either end of a color or its cue.
+export const POSSIBLE_COLOR_CONTEXT_RE = /#[\da-f]{6}|colou?r|palette|hex|(?:rgba?|hsla?)\(/i;
 
 const DISALLOWED_LINK_SCHEME_RE = /^(?!(?:https?|mailto):)[a-z][a-z0-9+.-]*:/i;
 // Raw CJK suffixes delimit autolinks; percent-encoded URL content stays intact.
