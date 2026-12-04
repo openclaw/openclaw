@@ -185,6 +185,13 @@ pub(crate) struct ChatSendResult {
 }
 
 impl ChatSendResult {
+    pub(crate) fn run_id(&self) -> Option<&str> {
+        match &self.ack {
+            QuickChatAck::Run(run) => Some(&run.run_id),
+            QuickChatAck::Stop { .. } => None,
+        }
+    }
+
     pub(crate) fn completed_run(&self) -> bool {
         matches!(&self.ack, QuickChatAck::Run(run) if run.status == "ok")
     }
