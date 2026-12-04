@@ -129,6 +129,41 @@ it.each(["at", "cron"])("keeps %s notices for the edited slot, not an early run"
   expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
 });
 
+it("keeps interval notices for the shortened slot, not the old cutoff", async () => {
+  const adapter = gateway();
+  const editedAt = Date.parse("2030-01-02T11:00:00Z");
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      cronEnabled: false,
+      defaultAgentId: "main",
+      ...adapter,
+      nowMs: () => editedAt,
+    }),
+  );
+  // A 30-minute reminder anchored half an hour back, so its next slot is editedAt + 30m.
+  const job = await cron.add(
+    cronTestInput({
+      ...receiver,
+      schedule: { kind: "every", everyMs: 30 * 60_000, anchorMs: editedAt - 30 * 60_000 },
+    }),
+  );
+  const oldSlot = job.state.nextRunAtMs!;
+  expect(oldSlot).toBe(editedAt + 30 * 60_000);
+  await adapter.deferSessionEvent("Bring the umbrella", job, undefined, () => {}, oldSlot);
+  // Shortening to 1 minute re-anchors to the edit time, moving the next run earlier.
+  const edited = await cron.update(job.id, { schedule: { kind: "every", everyMs: 60_000 } });
+  const shortenedSlot = Date.parse("2030-01-02T11:01:00Z");
+  expect(edited.state.nextRunAtMs).toBe(shortenedSlot);
+  expect(shortenedSlot).toBeLessThan(oldSlot);
+  expect(await occurrenceNotices(edited, shortenedSlot - 1, false, adapter)).toEqual([]);
+  expect(await occurrenceNotices(edited, shortenedSlot, false, adapter)).toEqual([
+    "Bring the umbrella",
+  ]);
+  resetSystemEventsForTest();
+  expect(await occurrenceNotices(edited, shortenedSlot)).toEqual(["Bring the umbrella"]);
+});
+
 it.each(["disable", "remove", "replace conversation"] as const)(
   "does not deliver a retired notice: %s",
   async (action) => {
