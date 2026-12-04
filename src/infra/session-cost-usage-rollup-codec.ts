@@ -67,6 +67,60 @@ export type UsageCostRollupEnvelope = Omit<UsageCostRollupEntry, "rollup"> & {
   };
 };
 
+/** Envelope facts a reader checks for validity and freshness, stored beside report rows. */
+export type UsageCostRollupFacts = Pick<
+  UsageCostRollupEnvelope,
+  "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
+>;
+
+/** Facts of one rollup update; `updatedAt` binds them to the rollup row they describe. */
+export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedAt: number): string {
+  return JSON.stringify({
+    version: USAGE_COST_ROLLUP_VERSION,
+    format: USAGE_COST_ROLLUP_FORMAT_VERSION,
+    updatedAt,
+    pricingFingerprint: entry.pricingFingerprint,
+    checkpoint: entry.checkpoint,
+    scannedAt: entry.scannedAt,
+    ...(entry.includesTimedUsage ? { includesTimedUsage: true } : {}),
+  });
+}
+
+/**
+ * Facts written with the rollup update `updatedAt` under the current version, or `undefined`
+ * when a reader must check the rollup envelope instead. Pricing follows the envelope rule.
+ */
+export function decodeUsageCostRollupFacts(
+  text: string | null,
+  updatedAt: number,
+  pricingFingerprint: string,
+): UsageCostRollupFacts | undefined {
+  if (text === null) {
+    return undefined;
+  }
+  try {
+    const record: unknown = JSON.parse(text);
+    if (
+      !isRecord(record) ||
+      record.version !== USAGE_COST_ROLLUP_VERSION ||
+      record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
+      record.updatedAt !== updatedAt ||
+      (record.pricingFingerprint !== pricingFingerprint &&
+        record.pricingFingerprint !== USAGE_COST_UNPRICED_FINGERPRINT) ||
+      !isRecord(record.checkpoint) ||
+      (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
+      typeof record.scannedAt !== "number" ||
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true)
+    ) {
+      return undefined;
+    }
+    // SAFETY: The producer above owns the checkpoint shape; the reader validates the envelope.
+    return record as UsageCostRollupFacts;
+  } catch {
+    return undefined;
+  }
+}
+
 export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;

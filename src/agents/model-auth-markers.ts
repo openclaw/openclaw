@@ -3,16 +3,15 @@
  * Distinguishes persisted auth markers, env-var placeholders, OAuth markers,
  * local auth sentinels, and secret-ref header markers without exposing secrets.
  */
-import {
-  normalizeTrimmedStringList,
-  uniqueStrings,
-} from "@openclaw/normalization-core/string-normalization";
+import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { Model, ModelRequestHeaders } from "../llm/types.js";
 import {
   listKnownProviderAuthEnvVarNamesRuntime as listKnownProviderEnvApiKeyNames,
   listOpenClawPluginManifestMetadataRuntime as listOpenClawPluginManifestMetadata,
 } from "../plugins/plugin-metadata-snapshot-required.js";
+import { getCurrentPluginMetadataSnapshotRuntime } from "../plugins/plugin-metadata-snapshot.runtime.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 
@@ -43,8 +42,13 @@ const CORE_NON_SECRET_API_KEY_MARKERS = [
   OLLAMA_LOCAL_AUTH_MARKER,
   NON_ENV_SECRETREF_MARKER,
 ] as const;
-let knownEnvApiKeyMarkersCache: Set<string> | undefined;
-let knownNonSecretApiKeyMarkersCache: string[] | undefined;
+type MarkerCache = {
+  snapshot?: PluginMetadataSnapshot;
+  env?: Set<string>;
+  nonSecret?: Set<string>;
+};
+const ambientMarkers: MarkerCache = {};
+const preparedMarkers = new WeakMap<PluginMetadataSnapshot, MarkerCache>();
 
 // Legacy marker names kept for backward compatibility with existing models.json files.
 const LEGACY_ENV_API_KEY_MARKERS = [
@@ -58,26 +62,46 @@ const LEGACY_ENV_API_KEY_MARKERS = [
   "MINIMAX_CODE_PLAN_KEY",
 ];
 
-function listKnownEnvApiKeyMarkers(): Set<string> {
-  knownEnvApiKeyMarkersCache ??= new Set([
-    ...listKnownProviderEnvApiKeyNames(),
-    ...LEGACY_ENV_API_KEY_MARKERS,
-    ...AWS_SDK_ENV_MARKERS,
-  ]);
-  return knownEnvApiKeyMarkersCache;
+function getMarkerPolicy() {
+  const snapshot = getCurrentPluginMetadataSnapshotRuntime({
+    requireDefaultDiscoveryContext: true,
+  });
+  // A projected inventory cannot classify a marker belonging to an omitted provider.
+  if (!snapshot || snapshot.pluginIds !== undefined) {
+    return ambientMarkers;
+  }
+  let cache = preparedMarkers.get(snapshot);
+  if (!cache) {
+    cache = { snapshot };
+    preparedMarkers.set(snapshot, cache);
+  }
+  return cache;
 }
 
-/** List non-secret auth markers known from core and bundled plugin manifests. */
-function listKnownNonSecretApiKeyMarkers(): readonly string[] {
-  knownNonSecretApiKeyMarkersCache ??= uniqueStrings([
+function listKnownEnvApiKeyMarkers(cache: MarkerCache) {
+  const { snapshot } = cache;
+  return (cache.env ??= new Set([
+    ...listKnownProviderEnvApiKeyNames(snapshot ? { metadataSnapshot: snapshot } : undefined),
+    ...LEGACY_ENV_API_KEY_MARKERS,
+    ...AWS_SDK_ENV_MARKERS,
+  ]));
+}
+
+function listKnownNonSecretApiKeyMarkers(cache: MarkerCache) {
+  const { snapshot } = cache;
+  return (cache.nonSecret ??= new Set([
     ...CORE_NON_SECRET_API_KEY_MARKERS,
-    ...listOpenClawPluginManifestMetadata().flatMap((plugin) =>
-      plugin.origin === "bundled"
-        ? normalizeTrimmedStringList(plugin.manifest.nonSecretAuthMarkers)
-        : [],
-    ),
-  ]);
-  return knownNonSecretApiKeyMarkersCache;
+    ...(snapshot
+      ? [
+          ...snapshot.plugins,
+          ...(snapshot.bundledManifestRegistry?.plugins ?? []).filter(
+            (p) => !snapshot.byPluginId.has(p.id),
+          ),
+        ].flatMap((p) => (p.origin === "bundled" ? (p.nonSecretAuthMarkers ?? []) : []))
+      : listOpenClawPluginManifestMetadata().flatMap(({ origin, manifest }) =>
+          origin === "bundled" ? normalizeTrimmedStringList(manifest.nonSecretAuthMarkers) : [],
+        )),
+  ]));
 }
 
 /** Return true for AWS SDK env marker values that represent ambient auth. */
@@ -88,7 +112,7 @@ function isAwsSdkAuthMarker(value: string): boolean {
 /** Return true for recognized env-var API-key placeholders, excluding AWS SDK markers. */
 export function isKnownEnvApiKeyMarker(value: string): boolean {
   const trimmed = value.trim();
-  return listKnownEnvApiKeyMarkers().has(trimmed) && !isAwsSdkAuthMarker(trimmed);
+  return listKnownEnvApiKeyMarkers(getMarkerPolicy()).has(trimmed) && !isAwsSdkAuthMarker(trimmed);
 }
 
 /** Build the persisted OAuth marker for one provider id. */
@@ -123,9 +147,10 @@ export function isNonSecretApiKeyMarker(
   if (!trimmed) {
     return false;
   }
+  const policy = getMarkerPolicy();
   const isKnownMarker =
     isOAuthApiKeyMarker(trimmed) ||
-    listKnownNonSecretApiKeyMarkers().includes(trimmed) ||
+    listKnownNonSecretApiKeyMarkers(policy).has(trimmed) ||
     isAwsSdkAuthMarker(trimmed) ||
     isSecretRefHeaderValueMarker(trimmed);
   if (isKnownMarker) {
@@ -136,7 +161,7 @@ export function isNonSecretApiKeyMarker(
   }
   // Do not treat arbitrary ALL_CAPS values as markers; only recognize the
   // known env-var markers we intentionally persist for compatibility.
-  return listKnownEnvApiKeyMarkers().has(trimmed);
+  return listKnownEnvApiKeyMarkers(policy).has(trimmed);
 }
 
 /** Explicit no-auth is terminal before any credential lookup or plugin preparation. */
