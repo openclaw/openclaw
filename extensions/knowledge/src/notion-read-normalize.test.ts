@@ -890,7 +890,7 @@ it("12: truncates a long body, marks a page Notion cut, skips what it does not r
   expect(fallback.json).toMatchObject({ ok: true, last_edited_at: "2026-03-14T09:26:41.000Z" });
   expect(noTime.json).toMatchObject({ ok: false, problem: "bad-result", file: "no-time.json" });
   expect(noTime.document).toBeNull();
-  const [big, part, notes, database, gone, down] = await Promise.all([
+  const [big, part, notes, database, gone, down, failed] = await Promise.all([
     readPage(dir, "big", pageResult({ text: long })),
     readPage(dir, "part", pageResult({ truncated: true, unknown_block_count: 3 })),
     readPage(
@@ -922,6 +922,14 @@ it("12: truncates a long body, marks a page Notion cut, skips what it does not r
       "down",
       JSON.stringify({ name: "APIResponseError", status: 503, code: "service_unavailable" }),
     ),
+    readPage(
+      dir,
+      "failed",
+      JSON.stringify({
+        content: [{ type: "text", text: "Could not fetch Fixture secret title" }],
+        isError: true,
+      }),
+    ),
   ]);
   expect(big.json).toMatchObject({ ok: true, truncated: true, partial: false });
   const bigDocument = big.document ?? "";
@@ -946,6 +954,13 @@ it("12: truncates a long body, marks a page Notion cut, skips what it does not r
   expect(gone.code).toBe(2);
   expect(gone.json).toMatchObject({ ok: false, problem: "gone", file: "gone.json" });
   expect(down.json).toMatchObject({ ok: false, problem: "temporary", file: "down.json" });
+  // An MCP error with text content only is a Notion error, not a copy that can't be read.
+  expect(failed.json).toStrictEqual({
+    ok: false,
+    problem: "notion-error",
+    detail: "Notion answered with an error",
+    file: "failed.json",
+  });
 });
 
 it("13: keeps one manifest row per page and flags a page read within ten minutes of its edit", async () => {

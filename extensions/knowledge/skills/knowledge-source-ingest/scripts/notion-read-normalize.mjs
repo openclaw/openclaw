@@ -263,7 +263,8 @@ async function readResult(file, { missingOk = false } = {}) {
     }
     return { result: value.structuredContent, isError: value.isError === true };
   }
-  return { result: value, isError: false };
+  // An MCP error result carries only text content: it is an error whatever the text says.
+  return { result: value, isError: Array.isArray(value.content) && value.isError === true };
 }
 
 const TEMPORARY_CODES = new Set([
