@@ -179,20 +179,12 @@ suite.define(() => {
           });
           await page.locator(".new-session-page__message").fill("use my ready device");
           await openEnvironmentPicker(page);
-          const discovery = (await gateway.getRequests("environments.list")).find(
-            (request) => request.params.includeProfiles !== false,
-          )!;
           if (state === "failed") {
             await page.clock.install();
             await pauseVirtualClock(page);
-            await gateway.rejectDeferred(
-              "environments.list",
-              { message: "Cloud catalog unavailable" },
-              {
-                match: discovery.params,
-                exactParams: true,
-              },
-            );
+            await gateway.rejectDeferred("environments.list", {
+              message: "Cloud catalog unavailable",
+            });
           }
           if (process.env.OPENCLAW_READYNODES_PROOF === "before") {
             await captureReadyDeviceProof(page, state);
