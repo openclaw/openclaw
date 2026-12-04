@@ -3,9 +3,8 @@ import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-wo
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import type { UsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
 import type {
-  UsageOverviewSqlPageRow,
-  UsageOverviewSqlRefusal,
-  UsageOverviewSqlReport,
+  UsageOverviewSqlOperation,
+  UsageOverviewSqlResult,
 } from "./session-cost-usage-overview-sql.worker.js";
 import type { SessionUsageRowsWrite } from "./session-cost-usage-partitions.worker.js";
 import type { UsageCostQuarterBackfillRow } from "./session-cost-usage-quarters.worker.js";
@@ -84,14 +83,7 @@ export type UsageCostWorkerOperation =
       stores: Array<{ agentId: string; storePath: string }>;
       includeUntimestamped?: boolean;
     } & UsageCostWorkerRange)
-  | ({
-      /** The unfiltered overview of this agent's database, summed in SQL. */
-      kind: "overview-sql";
-      pricingFingerprint: string;
-      includeUntimestamped?: boolean;
-      /** Newest sessions to return for the table page. */
-      pageSize: number;
-    } & UsageCostWorkerRange)
+  | UsageOverviewSqlOperation
   | {
       kind: "refresh";
       pricingFingerprint: string;
@@ -122,19 +114,7 @@ export type UsageCostWorkerResult =
       kind: "inventory";
       files: Array<Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "sessionId" | "mtimeMs">>;
     }
-  | {
-      kind: "overview-sql";
-      refusal: UsageOverviewSqlRefusal;
-    }
-  | {
-      kind: "overview-sql";
-      report: UsageOverviewSqlReport;
-      /** One packed row with the usage of every summed session; absent without any. */
-      aggregate?: UsageOverviewBatch;
-      page: UsageOverviewSqlPageRow[];
-      /** Report day dates by day index. */
-      dates: string[];
-    }
+  | UsageOverviewSqlResult
   | {
       kind: "summary";
       summary: CostUsageSummary;

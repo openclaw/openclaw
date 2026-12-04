@@ -185,6 +185,8 @@ export function summarizeUsageOverviewSql(params: {
       const id = JSON.stringify([group.actor, group.channel, group.accountId]);
       let creator = creatorKeys.get(id);
       if (!creator) {
+        // projectUsageCreator reads only `createdActor` and external delivery, which carry
+        // the stored entry's actor, channel, and account as the worker decoded them.
         const entry = {
           ...(group.actor ? { createdActor: JSON.parse(group.actor) } : {}),
           ...(group.channel
@@ -196,7 +198,7 @@ export function summarizeUsageOverviewSql(params: {
                 },
               }
             : {}),
-        } as SessionEntry;
+        } as SessionEntry; // SAFETY: only the creator fields above are read.
         creator = projectUsageCreator(
           {
             key: "",

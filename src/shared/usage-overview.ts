@@ -692,8 +692,7 @@ export function buildSummedUsageOverview(params: {
   const { options } = params;
   const calendar = createUsageCalendar(params.dayBucket);
   const counts = params.filterOptionCounts;
-  // oxlint-disable-next-line unicorn/no-array-sort -- The keys array is private.
-  const sortedKeys = (record: Record<string, number>) => Object.keys(record).sort();
+  const sortedKeys = (record: Record<string, number>) => Object.keys(record).toSorted();
   const overview: SessionsUsageOverview = {
     total: params.population,
     unfilteredSessionCount: params.population,
