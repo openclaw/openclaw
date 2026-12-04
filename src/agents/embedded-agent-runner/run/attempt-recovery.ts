@@ -10,15 +10,11 @@ import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
-import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import {
   findCliTerminalStopError,
   resolveFailoverClassificationFromError,
 } from "../../failover-error.js";
-import {
-  failoverReasonFromClassification,
-  isRefusedProviderRoute,
-} from "../../failover/classification-rules.js";
+import { failoverReasonFromClassification } from "../../failover/classification-rules.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
@@ -450,13 +446,11 @@ export async function recoverEmbeddedRunAttempt(input: {
       data: {
         phase: "retrying",
         message:
-          reason === "route_unavailable" && attemptAssistant
-            ? `${formatUserFacingAssistantErrorText(attemptAssistant, { providerOwner: runtime.providerRuntimeHandle?.plugin })} Retrying…`
-            : reason === "rate_limit"
-              ? `Waiting for rate limit… ${Math.ceil(delayMs / 1_000)}s (attempt ${retryAttempt + 1}/${maxRetries + 1}).`
-              : reason === "output_limit" || reason === DEGENERATE_OUTPUT_ERROR_CODE
-                ? `Retrying… ${retryAttempt + 1}/${maxRetries + 1}`
-                : `Provider temporarily unavailable. Retrying in ${Math.ceil(delayMs / 1_000)}s (${retryAttempt}/${maxRetries}).`,
+          reason === "rate_limit"
+            ? `Waiting for rate limit… ${Math.ceil(delayMs / 1_000)}s (attempt ${retryAttempt + 1}/${maxRetries + 1}).`
+            : reason === "output_limit" || reason === DEGENERATE_OUTPUT_ERROR_CODE
+              ? `Retrying… ${retryAttempt + 1}/${maxRetries + 1}`
+              : `Provider temporarily unavailable. Retrying in ${Math.ceil(delayMs / 1_000)}s (${retryAttempt}/${maxRetries}).`,
         retryAttempt,
         maxRetries,
         delayMs,
@@ -558,9 +552,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     recoveryReason &&
     (await failoverRetryController.maybeRetryTransient({
       reason: recoveryReason,
-      sameModelRetry:
-        (!promptError && isRefusedProviderRoute(failureReason, assistantSignal)) ||
-        (retryFailure?.kind === "reason" ? retryFailure.sameModelRetry : undefined),
+      sameModelRetry: retryFailure?.kind === "reason" ? retryFailure.sameModelRetry : undefined,
       code: retryCode,
       message: retryMessage,
       retryAfterMs: promptError
@@ -623,6 +615,7 @@ export async function recoverEmbeddedRunAttempt(input: {
 
   const overflowRecovery = await recoverEmbeddedRunOverflow({
     ...commonRecoveryInput,
+    requestModel: preparedRuntime.model,
     aborted,
     signalOwnedInterruption,
     promptError,

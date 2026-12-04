@@ -890,6 +890,18 @@ not establish which model a native runtime actually uses. Isolated prompt-only
 completions keep their separate exact-route contract and bind the selected model
 through completion and cleanup.
 
+Talk sessions (`talk.client.create`, and `talk.session.create` in realtime or
+streaming transcription mode) check the realtime voice or transcription model
+the same way when the session starts, whether the request, Talk configuration,
+or the provider default chose it. A denied model is refused with the role
+refusal before any provider session is opened; the Gateway does not substitute
+another model. The `image_generate`, `video_generate`, and `music_generate` tools
+refuse a requested model the role denies, and skip denied models in the
+configured generation chain; a chain with no permitted model is refused. A
+policy without `allow` follows the source agent's text models, which do not
+include voice, transcription, or generation models, so a role that may use them
+lists them in `allow`, for example `openai/gpt-realtime-*` or `openai/gpt-image-*`.
+
 Progress narration uses the turn's role: execution skips utility models the role
 refuses, and a role that refuses every utility model gets no narration. Session
 observer digests use the session owner's role, resolved once when a run's

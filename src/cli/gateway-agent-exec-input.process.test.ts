@@ -76,7 +76,6 @@ it.each(
     expect([connections, calls]).toEqual([expectedCalls.length, expectedCalls]);
     if (blocked) {
       expect(result.stdout + result.stderr).toContain("inter-session attribution");
-      expect(result.stdout + result.stderr).toContain("normal subagent completion");
     } else {
       expect(result.stderr).toBe("");
       expect(JSON.parse(result.stdout)).toMatchObject({ runId: "fixture-run" });

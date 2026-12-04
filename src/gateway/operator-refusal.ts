@@ -70,6 +70,10 @@ const refusalCauses = {
     why: "The access of the person who started it has ended.",
     nextStep: "Ask them or a Gateway admin to restore that access, then start the task again.",
   },
+  "requester-source-unavailable": {
+    why: "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+    nextStep: "Send a new message to start the task with your current permissions.",
+  },
   "invitation-ended": {
     why: "The invitation you joined this session with has ended.",
     nextStep: "Ask the session owner to invite you again.",

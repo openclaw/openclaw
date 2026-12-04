@@ -138,6 +138,11 @@ type CronSessionParams = {
   cfg: OpenClawConfig;
   sessionKey: string;
   sourceSessionKey?: string;
+  /**
+   * Conversation whose session permission a detached run must not exceed. A read-only
+   * ceiling on its current row is applied to the fresh run row; other modes add nothing.
+   */
+  permissionSourceSessionKey?: string;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   nowMs: number;
   agentId: string;
@@ -155,12 +160,17 @@ export async function prepareCronSession(params: CronSessionParams) {
     agentId: params.agentId,
   });
   const sourceSessionKey = params.sourceSessionKey?.trim();
+  const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
   const prepared = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
     storePath,
-    sessionKeys: [params.sessionKey, ...(sourceSessionKey ? [sourceSessionKey] : [])].filter(
-      (sessionKey) => !isInternalSessionEffectsKey(sessionKey),
-    ),
+    sessionKeys: [
+      ...new Set([
+        params.sessionKey,
+        ...(sourceSessionKey ? [sourceSessionKey] : []),
+        ...(permissionSourceSessionKey ? [permissionSourceSessionKey] : []),
+      ]),
+    ].filter((sessionKey) => !isInternalSessionEffectsKey(sessionKey)),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
   });
   return resolveCronSession({
@@ -187,6 +197,7 @@ export function resolveCronSession(
     });
   const store = params.store;
   const sourceSessionKey = params.sourceSessionKey?.trim();
+  const permissionSourceSessionKey = params.permissionSourceSessionKey?.trim();
   const sourceSessionDiffers = Boolean(sourceSessionKey && sourceSessionKey !== params.sessionKey);
   const targetEntry = store[params.sessionKey];
   const entry = store[sourceSessionKey || params.sessionKey];
@@ -252,6 +263,9 @@ export function resolveCronSession(
       ? entry?.lifecycleRevision
       : undefined;
   const lifecycleRevision = reusedLifecycleRevision ?? crypto.randomUUID();
+  const permissionSourceEntry = permissionSourceSessionKey
+    ? store[permissionSourceSessionKey]
+    : undefined;
   const sessionEntry: SessionEntry = {
     // Fresh cron sessions keep user preference/auth overrides but drop resume
     // handles and auto-fallback model overrides that belong to the old run.
@@ -275,6 +289,12 @@ export function resolveCronSession(
       : {}),
     systemSent,
   };
+  // A detached run never runs looser than the conversation that scheduled it. The scheduling
+  // conversation's current read-only ceiling is re-applied on every run, so tightening it later
+  // also constrains jobs it already created; other modes keep the run's own agent defaults.
+  if (permissionSourceEntry?.permissionMode === "read-only") {
+    sessionEntry.permissionMode = "read-only";
+  }
   if (resetBoundaryPending) {
     clearAllCliSessions(sessionEntry);
     sessionEntry.agentHarnessId = undefined;

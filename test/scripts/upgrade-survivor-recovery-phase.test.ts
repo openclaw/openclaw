@@ -250,6 +250,79 @@ repair_fixture_plugin_consent
 });
 
 it.skipIf(process.platform === "win32").each([
+  ["completed", "resident", "auto-auth", 0, true],
+  ["failed", "resident", "auto-auth", 1, false],
+  ["wrong-run", "resident", "auto-auth", 1, false],
+  ["wrong-run", "resident", "manual", 0, true],
+  ["wrong-run", "replacement", "auto-auth", 0, true],
+])(
+  "gates the legacy plugin assertion on %s maintenance (%s, %s)",
+  (status, route, mode, code, asserts) => {
+    const root = dirs.make("survivor-legacy-plugin-maintenance-");
+    writeFileSync(join(root, "update.json"), '{"runId":"selected"}');
+    const wait = source.slice(
+      source.indexOf("await_resident_plugin_maintenance() {"),
+      source.indexOf("assert_managed_membership_warning() {"),
+    );
+    const assertions = source.slice(
+      source.indexOf("run_missing_load_path_fixture post-update\n"),
+      source.indexOf(
+        'if [ "$candidate_install_mode" = "historical-package-replacement" ]; then',
+        source.indexOf("run_missing_load_path_fixture post-update\n"),
+      ),
+    );
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail
+ARTIFACT_ROOT="$1"
+UPDATE_JSON="$1/update.json"
+SCENARIO=legacy-operator-state
+candidate_version=fixture
+COMMAND_TIMEOUT=1
+RECOVERY_PLUGIN_MAINTENANCE_TIMEOUT_SECONDS=0
+STATUS="$2"
+last_update_restart_route="$3"
+UPDATE_RESTART_MODE="$4"
+openclaw_e2e_print_log() { cat "$1"; }
+openclaw_e2e_maybe_timeout() {
+  if [ "$STATUS" = wrong-run ]; then
+    printf '{"lastRun":{"runId":"other","steps":[{"step":"plugins","status":"completed"}]}}'
+  else
+    printf '{"lastRun":{"runId":"selected","steps":[{"step":"plugins","status":"%s"}]}}' "$STATUS"
+  fi
+}
+run_missing_load_path_fixture() { :; }
+phase() {
+  printf '%s\n' "$1"
+  if [ "$1" = await-legacy-plugin-maintenance ]; then shift; "$@"; fi
+}
+${wait}
+${assertions}
+`,
+        "fixture",
+        root,
+        status,
+        route,
+        mode,
+      ],
+      { encoding: "utf8", timeout: 5_000 },
+    );
+    expect(result.status, result.stderr).toBe(code);
+    expect(result.stdout.includes("await-legacy-plugin-maintenance")).toBe(
+      route === "resident" && mode === "auto-auth",
+    );
+    expect(result.stdout.includes("assert-formerly-bundled-plugin")).toBe(asserts);
+    if (code !== 0) {
+      expect(result.stderr).toContain(
+        status === "wrong-run" ? "did not finish" : "maintenance failed",
+      );
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
   { fault: "command", code: 17, stage: "command", checks: [] },
   { fault: "command-one", code: 1, stage: "command", checks: [] },
   { fault: "assertion", code: 1, stage: "result-assertion", checks: ["assertion"] },

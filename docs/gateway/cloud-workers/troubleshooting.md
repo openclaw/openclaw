@@ -7,6 +7,11 @@ read_when: "A cloud dispatch, move, stop, or publication failed and you need the
 
 Symptoms you may see when dispatching to or running on a cloud worker, and the check that resolves each one.
 
+If Linux resume reports `kill EPERM` or a missing `/proc` file, update the Gateway and retry.
+OpenClaw confirms that the saved process is gone before restarting it.
+If OpenClaw cannot verify process ownership, release and reprovision the worker.
+An unreadable live process or a deleted working directory alone never authorizes another launch.
+
 Setup secrets require protected, destination-bound shared-store entries and
 Crabbox's native egress helper on an owned coordinator Linux lease. An unsupported CLI needs an
 update; a missing runtime helper needs reinstalling the matching complete Crabbox

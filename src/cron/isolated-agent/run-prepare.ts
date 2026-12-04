@@ -150,13 +150,18 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     config: modelOwner.config,
     agentConfigOverride,
   });
-  const { baseSessionKey, usesDetachedRunSession, agentSessionKey, sourceSessionKey } =
-    resolveCronRunSessionKeys({
-      job: input.job,
-      sessionKey: input.sessionKey,
-      agentId,
-      cfg: runtimeCfg,
-    });
+  const {
+    baseSessionKey,
+    usesDetachedRunSession,
+    agentSessionKey,
+    sourceSessionKey,
+    permissionSourceSessionKey,
+  } = resolveCronRunSessionKeys({
+    job: input.job,
+    sessionKey: input.sessionKey,
+    agentId,
+    cfg: runtimeCfg,
+  });
   await waitForAgentInputAdmission(agentId, {
     cfg: runtimeCfg,
     sessionKey: agentSessionKey,
@@ -197,6 +202,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,
       sourceSessionKey,
+      permissionSourceSessionKey,
       skillLibrarySelections: input.job.skillLibrarySelections,
       agentId,
       nowMs: now,
