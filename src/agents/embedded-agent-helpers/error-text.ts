@@ -1,3 +1,4 @@
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -338,6 +339,11 @@ export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ): { text: string; providerAuthored?: true } {
+  const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
+  if (localFailure?.error?.message) {
+    // Display the bounded host diagnostic, never provider prose under a lookalike code.
+    return { text: localFailure.error.message };
+  }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }
