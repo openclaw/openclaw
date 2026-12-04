@@ -570,6 +570,9 @@ describe("package release conversion", () => {
         if (outcome.status !== "failed") {
           throw new Error("Expected unsupported-target refusal");
         }
+        expect(
+          outcome.record?.steps.filter((step) => step.status === "failed").map((step) => step.step),
+        ).toEqual(["staging"]);
         expect(outcome.message).not.toContain("~");
         expect(outcome.message).not.toContain(`"${target.checkout}"`);
         expect(await listUpdateRunsAsync()).toMatchObject([{ runId: run.runId, status: "failed" }]);

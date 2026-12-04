@@ -313,11 +313,10 @@ export async function prepareUpdate(params: {
             target.sha,
             remainingMs(),
           );
-        } catch (error) {
+        } catch {
           return await fail(
             "git-target-lookup-failed",
             "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
-            formatErrorMessage(error),
           );
         }
         if (!supported) {
