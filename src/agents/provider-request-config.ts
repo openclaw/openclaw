@@ -365,8 +365,8 @@ function hasCredentialHeader(headers: ModelRequestHeaders | undefined): boolean 
   );
 }
 
-/** Applies provider-prepared runtime auth overrides to a resolved model. */
-export function applyPreparedRuntimeAuthToModel<
+/** Prices buckets the bundled catalog left unpriced when prepared auth quotes them. */
+function applyPreparedFallbackPricing<
   T extends {
     provider: string;
     id?: string;
@@ -385,66 +385,89 @@ export function applyPreparedRuntimeAuthToModel<
   const pricing = preparedAuth?.fallbackPricing;
   const missing = model.cost?.unpriced;
   if (
-    pricing &&
-    missing?.length &&
-    model.cost &&
-    model.provider === pricing.provider &&
-    model.id === pricing.modelId &&
-    (preparedAuth?.baseUrl ?? model.baseUrl) === pricing.baseUrl
+    !pricing ||
+    !missing?.length ||
+    !model.cost ||
+    model.provider !== pricing.provider ||
+    model.id !== pricing.modelId ||
+    (preparedAuth?.baseUrl ?? model.baseUrl) !== pricing.baseUrl
   ) {
-    const overrides = getModelProviderRequestTransport(model);
-    const authOverridden =
-      [overrides, preparedAuth?.request].some(
-        (request) =>
-          (request?.auth && request.auth.mode !== "provider-default") ||
-          hasCredentialHeader(request?.headers),
-      ) || hasCredentialHeader(model.headers);
-    if (!authOverridden) {
-      const cost = { ...model.cost };
-      const unpriced = missing.filter((bucket) => {
-        const rate = pricing.rates[bucket];
-        if (rate === undefined || !Number.isFinite(rate) || rate < 0) {
-          return true;
-        }
-        cost[bucket] = rate;
-        return false;
-      });
-      if (unpriced.length !== missing.length) {
-        if (unpriced.length) {
-          cost.unpriced = unpriced;
-        } else {
-          delete cost.unpriced;
-        }
-        model = { ...model, cost };
-      }
-    }
+    return model;
   }
+  const overrides = getModelProviderRequestTransport(model);
+  const authOverridden =
+    [overrides, preparedAuth?.request].some(
+      (request) =>
+        (request?.auth && request.auth.mode !== "provider-default") ||
+        hasCredentialHeader(request?.headers),
+    ) || hasCredentialHeader(model.headers);
+  if (authOverridden) {
+    return model;
+  }
+  const cost = { ...model.cost };
+  const unpriced = missing.filter((bucket) => {
+    const rate = pricing.rates[bucket];
+    if (rate === undefined || !Number.isFinite(rate) || rate < 0) {
+      return true;
+    }
+    cost[bucket] = rate;
+    return false;
+  });
+  if (unpriced.length === missing.length) {
+    return model;
+  }
+  if (unpriced.length) {
+    cost.unpriced = unpriced;
+  } else {
+    delete cost.unpriced;
+  }
+  return { ...model, cost };
+}
+
+/** Applies provider-prepared runtime auth overrides to a resolved model. */
+export function applyPreparedRuntimeAuthToModel<
+  T extends {
+    provider: string;
+    id?: string;
+    cost?: ModelDefinitionConfig["cost"];
+    api?: RequestApi;
+    baseUrl?: string;
+    headers?: ModelRequestHeaders;
+  },
+>(
+  model: T,
+  preparedAuth:
+    | Pick<ProviderPreparedRuntimeAuth, "baseUrl" | "request" | "fallbackPricing">
+    | null
+    | undefined,
+): T {
+  const pricedModel = applyPreparedFallbackPricing(model, preparedAuth);
   if (!preparedAuth?.baseUrl && !preparedAuth?.request) {
-    return attachProviderAuthAuthority(model, getProviderAuthAuthority(preparedAuth));
+    return attachProviderAuthAuthority(pricedModel, getProviderAuthAuthority(preparedAuth));
   }
   const providerHeaders = preparedAuth.request?.auth
     ? Object.fromEntries(
-        Object.entries(model.headers ?? {}).filter(
+        Object.entries(pricedModel.headers ?? {}).filter(
           ([key]) => !["authorization", "api-key", "x-api-key"].includes(key.toLowerCase()),
         ),
       )
-    : model.headers;
+    : pricedModel.headers;
   const runtimeRequest = sanitizeRuntimeProviderRequestOverrides(preparedAuth.request);
   const request = mergeModelProviderRequestOverrides(
-    getModelProviderRequestTransport(model),
+    getModelProviderRequestTransport(pricedModel),
     runtimeRequest,
   );
   const requestConfig = resolveProviderRequestConfig({
-    provider: model.provider,
-    api: model.api,
-    baseUrl: preparedAuth.baseUrl ?? model.baseUrl,
+    provider: pricedModel.provider,
+    api: pricedModel.api,
+    baseUrl: preparedAuth.baseUrl ?? pricedModel.baseUrl,
     providerHeaders,
     request: runtimeRequest,
     capability: "llm",
     transport: "stream",
   });
   const next = {
-    ...model,
+    ...pricedModel,
     ...(preparedAuth.baseUrl ? { baseUrl: preparedAuth.baseUrl } : {}),
     headers: requestConfig.headers,
   };
@@ -452,7 +475,7 @@ export function applyPreparedRuntimeAuthToModel<
   // Keep authored network policy while replacing credential-bearing request facts.
   return attachProviderAuthAuthority(
     inheritModelProviderRequestRouteFacts(
-      model,
+      pricedModel,
       attachModelProviderRequestTransport(
         next,
         request ? { ...request, headers: requestConfig.headers } : undefined,
