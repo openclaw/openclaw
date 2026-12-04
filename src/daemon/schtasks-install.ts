@@ -678,7 +678,7 @@ async function assertReplacementPortAvailable(params: {
   }
 
   if (params.registeredPort !== undefined) {
-    throw new Error(`Replacement gateway port ${port} is already in use.`);
+    throw new Error(`Port ${port} is already in use. Choose an unused port and retry with --port.`);
   }
   const allowedPids = new Set<number>();
   if (params.fallbackPid) {
