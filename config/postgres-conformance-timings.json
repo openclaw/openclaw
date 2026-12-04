@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "source": "Six successful PostgreSQL conformance jobs from scheduled main runs 40173153410 and 40177240126 (2026-10-25). File seconds are the median of up to two observed occupied-slot estimates from timestamped case intervals, including imports/hooks; configurations run sequentially with three file workers. Preparation is the observed median from job start to first Vitest process, split by runtime preparation; configuration overhead is the median residual after occupied file slots, clamped at zero for timestamp rounding. This is calibration, not a holdout forecast. Unobserved existing files retain prior weights; new targets retain the allocator default. Measurements price work and never select test inventory. The admission-scope.test.ts entry uses the 92.475s first-case-start to last-case-finish span from run 43840855416, job 133209836291, head e3c400d194ebad1c5312068257a5a818e54ec6b9 (2026-11-16). All nine cases passed; this single sample excludes initial import time and the later job timeout is not suite-success evidence. Refreshed doctor-migration.postgres.test.ts, server-database-engine.postgres.test.ts, update-managed-service-handoff-engine.test.ts, and attempt-system-prompt.watched-sessions.postgres.test.ts from successful case spans in PR run 44047359474, job 133917219646 (2026-11-17, head e4fcd2e5f7d3e069f2b7e5b5bbb20c6a7b51c661). All 56 infra files passed before the job reached its overall timeout during commands startup; this is per-file calibration, not a successful job or holdout forecast. These single-sample first-case-start to last-case-finish spans exclude initial import time.",
+  "source": "Six successful PostgreSQL conformance jobs from scheduled main runs 40173153410 and 40177240126 (2026-10-25). File seconds are the median of up to two observed occupied-slot estimates from timestamped case intervals, including imports/hooks; configurations run sequentially with three file workers. Preparation is the observed median from job start to first Vitest process, split by runtime preparation; configuration overhead is the median residual after occupied file slots, clamped at zero for timestamp rounding. This is calibration, not a holdout forecast. Unobserved existing files retain prior weights; new targets retain the allocator default. Measurements price work and never select test inventory. The admission-scope.test.ts entry uses the 92.475s first-case-start to last-case-finish span from run 43840855416, job 133209836291, head e3c400d194ebad1c5312068257a5a818e54ec6b9 (2026-11-16). All nine cases passed; this single sample excludes initial import time and the later job timeout is not suite-success evidence. Refreshed doctor-migration.postgres.test.ts, server-database-engine.postgres.test.ts, update-managed-service-handoff-engine.test.ts, and attempt-system-prompt.watched-sessions.postgres.test.ts from successful case spans in PR run 44047359474, job 133917219646 (2026-11-17, head e4fcd2e5f7d3e069f2b7e5b5bbb20c6a7b51c661). All 56 infra files passed before the job reached its overall timeout during commands startup; this is per-file calibration, not a successful job or holdout forecast. These single-sample first-case-start to last-case-finish spans exclude initial import time. Nine database-engine infra weights use median case spans from successful PostgreSQL 17 shards in scheduled main runs 47273996721 and 47282535032 (2026-12-04), plus 4.25 seconds per file for imports and hooks, fitted to infra project durations from those runs and 47266704532.",
   "workers": 3,
   "preparationSeconds": {
     "base": 140.089,
@@ -286,7 +286,7 @@
     },
     "src/infra/database-engine/cli-oneshot.postgres.test.ts": {
       "group": "infra",
-      "seconds": 264.131
+      "seconds": 154.524
     },
     "src/infra/database-engine/cli-owner.conformance.test.ts": {
       "group": "infra",
@@ -330,7 +330,7 @@
     },
     "src/infra/database-engine/doctor-migration.postgres.test.ts": {
       "group": "infra",
-      "seconds": 890.053
+      "seconds": 621.107
     },
     "src/infra/database-engine/gateway-agent-inspection.conformance.test.ts": {
       "group": "infra",
@@ -346,7 +346,7 @@
     },
     "src/infra/database-engine/git-backup.postgres.test.ts": {
       "group": "infra",
-      "seconds": 92.227
+      "seconds": 174.942
     },
     "src/infra/database-engine/goal-receipts.conformance.test.ts": {
       "group": "infra",
@@ -358,7 +358,7 @@
     },
     "src/infra/database-engine/interactive-setup.integration.test.ts": {
       "group": "infra",
-      "seconds": 423.303
+      "seconds": 303.027
     },
     "src/infra/database-engine/json-values.test.ts": {
       "group": "unit-fast",
@@ -374,7 +374,7 @@
     },
     "src/infra/database-engine/matrix-roots.postgres.test.ts": {
       "group": "infra",
-      "seconds": 431.432
+      "seconds": 264.63
     },
     "src/infra/database-engine/memory-public.postgres.test.ts": {
       "group": "infra",
@@ -454,11 +454,11 @@
     },
     "src/infra/database-engine/port-command.credentials-local.test.ts": {
       "group": "infra",
-      "seconds": 134.755
+      "seconds": 42.126
     },
     "src/infra/database-engine/port-command.credentials.integration.test.ts": {
       "group": "infra",
-      "seconds": 364.385
+      "seconds": 127.273
     },
     "src/infra/database-engine/port-command.integration.test.ts": {
       "group": "infra",
@@ -466,7 +466,7 @@
     },
     "src/infra/database-engine/port-command.mixed.integration.test.ts": {
       "group": "infra",
-      "seconds": 240.365
+      "seconds": 346.291
     },
     "src/infra/database-engine/port-command.postgres.test.ts": {
       "group": "infra",
@@ -582,7 +582,7 @@
     },
     "src/infra/database-engine/session-search-product.postgres.test.ts": {
       "group": "infra",
-      "seconds": 12.09
+      "seconds": 79.855
     },
     "src/infra/database-engine/shared-feature.conformance.test.ts": {
       "group": "infra",
