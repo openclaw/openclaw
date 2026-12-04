@@ -46,6 +46,7 @@ async function createHarness(
   return {
     ref,
     event,
+    request: h.request,
     updates: () => h.sessionUpdate.mock.calls.map(([n]) => n.update),
     start: (text: string) => h.start(sessionId, text),
     chat: (runId: string, state: "delta" | "final", text: string) =>

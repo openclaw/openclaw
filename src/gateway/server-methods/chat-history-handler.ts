@@ -420,10 +420,8 @@ export async function handleChatHistoryRequest({
           sessionInfo.status = activeRunState.status ?? "running";
         }
       }
-      // A native controller turn may have no visible chat RPC source. Omit
-      // activeRunIds to preserve the exact-chat-send identity contract (coordination
-      // gates such as suggestion send-now rely on it being a complete set); the
-      // scoped inFlightRun snapshot below drives UI adoption instead.
+      // Native controller turns may lack chat RPC identity: leave activeRunIds exact.
+      // The scoped inFlightRun snapshot below drives UI adoption.
       const embeddedRecovery = resolveEmbeddedAgentRunRecoverySnapshot({
         ...scopedRuntime,
         chatRunState: context.chatRunState,
@@ -506,9 +504,7 @@ export async function handleChatHistoryRequest({
           ...scopedRuntime,
           chatRunState: context.chatRunState,
           requestedSessionKey: sessionKey,
-          // The agent-scoped canonical key from session load: an unscoped re-resolve
-          // falls back to the default agent for alias keys, misses the abort entry's
-          // stored key, and drops the in-flight snapshot for non-default agents.
+          // Keep the agent-scoped key from session load; unscoped aliases can lose the run.
           canonicalSessionKey: canonicalKey,
           agentId: sessionAgentId,
           defaultAgentId: compatibilityOwnerAgentId,
