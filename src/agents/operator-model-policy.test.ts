@@ -177,7 +177,7 @@ it("captures immutable policy facts and isolates externally restored snapshots",
   expect(restored.allows({ provider: "vendor", model: "new" })).toBe(true);
   expect(restored.allows({ provider: "vendor", model: "restricted-new" })).toBe(false);
   expect(readOperatorModelPolicyMembership(restored)).toBe(
-    '[[],["vendor/*"],[],["vendor/restricted-*"]]',
+    '[[],["vendor/*"],[],["vendor/restricted-*"],"allow"]',
   );
   expect(Object.isFrozen(captureOperatorModelPolicySnapshot(restored)!.denied.wildcards)).toBe(
     true,
@@ -230,6 +230,9 @@ it("admits configured models of every kind under a policy without an allow list,
   );
   expect(relaxed?.allows(requests[0]!)).toBe(true);
   expect(intersectOperatorModelPolicy(source, relaxed)?.allows(requests[0]!)).toBe(false);
+  // A restored ceiling does not know whether the role had an allow list and admits only its set.
+  const restored = restoreOperatorModelPolicySnapshot(captureOperatorModelPolicySnapshot(source)!);
+  expect(intersectOperatorModelPolicy(restored, relaxed)?.allows(requests[0]!)).toBe(false);
 });
 
 it("replaces a denied default with an existing automatic fallback without granting a manual override", () => {

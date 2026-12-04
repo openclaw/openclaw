@@ -48,20 +48,24 @@ export function restoreOperatorModelPolicySnapshot(
   const captured = freezeJsonSnapshot(structuredClone(snapshot));
   const allowed = prepare(captured.allowed);
   const denied = prepare(captured.denied);
-  // The snapshot does not record a missing allow list; the current role policy admits configured defaults.
-  return recordPreparedPolicy(captured, (ref) => matches(allowed, ref) && !matches(denied, ref));
+  // The snapshot does not record a missing allow list, so a restored ceiling admits only its
+  // recorded set: recovered work uses configured defaults only when that set includes them.
+  return recordPreparedPolicy(
+    captured,
+    (ref) => matches(allowed, ref) && !matches(denied, ref),
+    true,
+  );
 }
 
 function recordPreparedPolicy(
   captured: OperatorModelPolicySnapshot,
   allows: PreparedOperatorModelPolicy["allows"],
-  allowList = false,
+  allowList: boolean,
 ): PreparedOperatorModelPolicy {
   const policy = Object.freeze({ models: captured.models, allows });
   modelPolicySnapshots.set(policy, {
     snapshot: captured,
     // An explicit allow list refuses configured defaults that a policy without one admits.
-    // Restored snapshots do not record it and compare like a policy without an allow list.
     membership: JSON.stringify([
       captured.allowed.exact,
       captured.allowed.wildcards,
