@@ -16,11 +16,15 @@ import { withEngineStoreAdmission } from "../../infra/database-engine/admission-
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createCorePluginStateKeyedStore } from "../../plugin-state/plugin-state-store.js";
-import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  closeOpenClawStateDatabaseByPathAsync,
+} from "../../state/openclaw-state-db-cache.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import {
@@ -35,11 +39,13 @@ import {
   setCanonicalUserProfileDisplayName,
   setCanonicalUserProfileRole,
   ensureCanonicalUserProfileForOpenClawIdIdentity,
+  type UserProfileRoleChange,
 } from "../../state/user-profile-writes.js";
+import { onOperatorRolePolicyChanged } from "../operator-role-policy.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { createOpenClawIdAuthority } from "./authority.js";
-import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
+import { clawStoreRows, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { createDiscoveryClient } from "./discovery-client.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
@@ -630,6 +636,237 @@ it("settles named-person work after a signed member role reduction", async ({ st
   }
 });
 
+it("settles first-membership reductions even when the existing role name is unchanged", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const previous = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({ gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } } });
+  const store = { read: readStoredClaw, write: writeStoredClaw };
+  const claw = await linkedClaw(store);
+  const stopped: string[] = [];
+  const authority = createOpenClawIdAuthority(
+    store,
+    () => true,
+    async (id) => {
+      expect((await readStoredClaw())?.authority?.members).toBeDefined();
+      stopped.push(id);
+    },
+  );
+  const invalidated: string[] = [];
+  let approvingAccount: string | undefined;
+  const release = onOperatorRolePolicyChanged((change) => {
+    if (change.kind === "assignment") {
+      expect(authority.current()?.authority?.members[approvingAccount!]).toBeDefined();
+      invalidated.push(change.profileId);
+    }
+  });
+  try {
+    await authority.load();
+    for (const [accountId, initialRole, assignedRole, shouldStop] of [
+      ["new-reader", null, "viewer", true],
+      ["same-reader", "viewer", "viewer", true],
+      ["full-access", "admin", "admin", false],
+    ] as const) {
+      const profile = await ensureCanonicalUserProfileForEmail(`${accountId}@example.test`);
+      if (initialRole) {
+        await setCanonicalUserProfileRole(profile.id, initialRole);
+      }
+      expect(
+        await linkCanonicalOpenClawIdUserProfile({ profileId: profile.id, accountId, email: null }),
+      ).toMatchObject({ ok: true });
+      approvingAccount = accountId;
+      const statement = await signStatement(
+        "MembershipChange",
+        {
+          claw_id: claw.clawId,
+          seq: authority.current()!.authority!.seq + 1,
+          target: {
+            op: "add",
+            account_id: accountId,
+            role: assignedRole,
+            peer_keys: [formatIrohEndpointKey(randomBytes(32))],
+            invite_id: null,
+          },
+          issued_at: Math.floor(Date.now() / 1000),
+        },
+        claw.device,
+      );
+      expect(await authority.submit(statement, "local_operator")).toMatchObject({ ok: true });
+      expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe(assignedRole);
+      expect(stopped.includes(profile.id)).toBe(shouldStop);
+      expect(invalidated.filter((id) => id === profile.id)).toHaveLength(1);
+    }
+    const existing = (await authority.memberProfiles(["same-reader"]))["same-reader"]!;
+    const secondAccount = await ensureCanonicalUserProfileForOpenClawIdIdentity({
+      accountId: "second-reader-account",
+    });
+    await mergeCanonicalUserProfiles(secondAccount.id, existing.id);
+    approvingAccount = "second-reader-account";
+    expect(
+      await authority.submit(
+        await signStatement(
+          "MembershipChange",
+          {
+            claw_id: claw.clawId,
+            seq: authority.current()!.authority!.seq + 1,
+            target: {
+              op: "add",
+              account_id: approvingAccount,
+              role: "viewer",
+              peer_keys: [formatIrohEndpointKey(randomBytes(32))],
+              invite_id: null,
+            },
+            issued_at: Math.floor(Date.now() / 1000),
+          },
+          claw.device,
+        ),
+        "local_operator",
+      ),
+    ).toMatchObject({ ok: true });
+    expect(invalidated.filter((id) => id === existing.id)).toHaveLength(1);
+    expect(stopped).toHaveLength(2);
+  } finally {
+    release();
+    setRuntimeConfigSnapshot(previous ?? {});
+  }
+});
+
+it("settles a first-membership reduction after durable store publication is lost", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const previous = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({ gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } } });
+  const accountId = "receiptless-first-member";
+  const databasePath = resolveOpenClawStateSqlitePath(state.env);
+  let armed = false;
+  let nativeCommits = 0;
+  const roleCommits: UserProfileRoleChange[] = [];
+  let reconciledPostimage = false;
+  let expectedPostimage: Parameters<typeof writeStoredClaw>[0] | undefined;
+  let authority: ReturnType<typeof createOpenClawIdAuthority> | undefined;
+  let releaseInvalidations: (() => void) | undefined;
+  const store = {
+    read: async () => {
+      const stored = await readStoredClaw();
+      if (expectedPostimage) {
+        expect(stored && clawStoreRows(stored)).toEqual(clawStoreRows(expectedPostimage));
+        reconciledPostimage = true;
+      }
+      return stored;
+    },
+    write: async (
+      ...[record, assertCurrent, roles = [], onCommitted]: Parameters<typeof writeStoredClaw>
+    ) => {
+      if (!armed) {
+        return writeStoredClaw(record, assertCurrent, roles, onCommitted);
+      }
+      expect(record.authority?.members[accountId]?.role).toBe("viewer");
+      await writeStoredClaw(
+        record,
+        assertCurrent,
+        roles.map((role) => ({
+          assignment: role.assignment,
+          assertCurrent: role.assertCurrent,
+          settle: role.settle,
+          onRoleCommitted(change: UserProfileRoleChange) {
+            // The real writer published its native receipt, but this store adapter loses
+            // its delivery to the authority's prepared-role owner.
+            roleCommits.push(change);
+          },
+        })),
+        () => {
+          nativeCommits++;
+        },
+      );
+      expect(authority?.current()?.authority?.members[accountId]).toBeUndefined();
+      expectedPostimage = record;
+      throw new Error("store publication lost after durable commit");
+    },
+  };
+  try {
+    const claw = await linkedClaw(store);
+    const profile = await ensureCanonicalUserProfileForEmail(`${accountId}@example.test`);
+    await setCanonicalUserProfileRole(profile.id, "viewer");
+    expect(
+      await linkCanonicalOpenClawIdUserProfile({
+        profileId: profile.id,
+        accountId,
+        email: null,
+      }),
+    ).toMatchObject({ ok: true });
+    const stopped: string[] = [];
+    authority = createOpenClawIdAuthority(
+      store,
+      () => true,
+      async (id) => {
+        expect(reconciledPostimage).toBe(true);
+        expect(nativeCommits).toBe(1);
+        expect(roleCommits).toEqual([{ profileId: id, previousRole: "viewer", role: "viewer" }]);
+        expect(authority?.current()?.authority?.members[accountId]?.role).toBe("viewer");
+        expect((await prepareUserProfileRoleAuthority(id))?.role).toBe("viewer");
+        stopped.push(id);
+      },
+    );
+    await authority.load();
+    const invalidated: string[] = [];
+    releaseInvalidations = onOperatorRolePolicyChanged((change) => {
+      if (armed && change.kind === "assignment") {
+        expect(reconciledPostimage).toBe(true);
+        expect(authority?.current()?.authority?.members[accountId]?.role).toBe("viewer");
+        invalidated.push(change.profileId);
+      }
+    });
+    const statement = await signStatement(
+      "MembershipChange",
+      {
+        claw_id: claw.clawId,
+        seq: authority.current()!.authority!.seq + 1,
+        target: {
+          op: "add",
+          account_id: accountId,
+          role: "viewer",
+          peer_keys: [formatIrohEndpointKey(randomBytes(32))],
+          invite_id: null,
+        },
+        issued_at: Math.floor(Date.now() / 1000),
+      },
+      claw.device,
+    );
+    armed = true;
+    expect(await authority.submit(statement, "local_operator")).toMatchObject({
+      ok: true,
+      status: "applied",
+    });
+    expect(nativeCommits).toBe(1);
+    expect(roleCommits).toEqual([
+      { profileId: profile.id, previousRole: "viewer", role: "viewer" },
+    ]);
+    expect(reconciledPostimage).toBe(true);
+    expect(invalidated).toEqual([profile.id]);
+    expect(stopped).toEqual([profile.id]);
+    expect((await readStoredClaw())?.authority?.members[accountId]?.role).toBe("viewer");
+    armed = false;
+    expectedPostimage = undefined;
+    await closeOpenClawStateDatabaseByPathAsync(databasePath);
+    const reopened = createOpenClawIdAuthority(
+      store,
+      () => true,
+      async (id) => {
+        stopped.push(id);
+      },
+    );
+    await reopened.load();
+    expect(reopened.current()?.authority?.members[accountId]?.role).toBe("viewer");
+    expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("viewer");
+    expect(stopped).toEqual([profile.id]);
+  } finally {
+    releaseInvalidations?.();
+    setRuntimeConfigSnapshot(previous ?? {});
+  }
+});
+
 it("commits signed roles and membership together across rejection, restart, and lost acknowledgement", async ({
   state,
 }) => {
@@ -718,12 +955,17 @@ it("commits signed roles and membership together across rejection, restart, and 
         }
         return result;
       });
+      const read = store.read;
+      store.read = async () => {
+        throw new Error("reconciliation read unavailable");
+      };
       try {
         expect(await service.submitStatement("tunnel", statement)).toMatchObject({
           ok: true,
           status: "applied",
         });
       } finally {
+        store.read = read;
         dispatch.mockRestore();
       }
       expect(await roles()).toEqual({ profile: after, stored: after, resident: after });
