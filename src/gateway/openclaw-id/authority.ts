@@ -113,12 +113,7 @@ export type RedemptionSender = {
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
-    write: (
-      record: StoredClaw,
-      assertCurrent?: () => void,
-      roles?: readonly PreparedMemberRole[],
-      onCommitted?: () => void,
-    ) => Promise<void>;
+    write: typeof writeStoredClaw;
     profiles?: OpenClawIdMemberProfiles;
   } = {
     read: readStoredClaw,
@@ -515,26 +510,20 @@ export function createOpenClawIdAuthority(
         const roleChange = assertMemberRoleDefined(input);
         await assertSandboxGrantReady(input);
         const resolved = resolvedInvite(input);
-        await commit(
-          {
-            ...current,
-            authority: result.state,
-            ...(resolved
-              ? {
-                  invite_reports: resolveReport(
-                    current.invite_reports,
-                    resolved.inviteId,
-                    resolved.resolution,
-                    now,
-                  ),
-                }
-              : {}),
-          },
-          undefined,
+        const candidate = { ...current, authority: result.state };
+        if (resolved) {
+          candidate.invite_reports = resolveReport(
+            current.invite_reports,
+            resolved.inviteId,
+            resolved.resolution,
+            now,
+          );
+        }
+        const requestedRoles =
           roleChange && result.status === "applied"
             ? new Map([[roleChange.account_id, roleChange.role]])
-            : undefined,
-        );
+            : undefined;
+        await commit(candidate, undefined, requestedRoles);
         const reconnect = roleChangeDisconnects(current.authority, result.state);
         return {
           ok: true,
