@@ -154,6 +154,13 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(exec).not.toHaveBeenCalled();
 });
 
+it("rejects a truncated intermediate after a complete CA certificate", async () => {
+  const config = await createConfig(CERT_PEM);
+  const caPath = path.join(path.dirname(config.certPath), "ca.pem");
+  await fs.writeFile(caPath, `${CERT_PEM}\n${CERT_PEM.slice(0, 80)}`);
+  expect((await loadTls({ ...config, caPath })).enabled).toBe(false);
+});
+
 it.each([
   { cert: undefined, key: "existing material", error: "gateway tls: cert/key missing" },
   { cert: "not a certificate\n", key: KEY_PEM, error: "gateway tls: failed to load cert" },
