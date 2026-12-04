@@ -205,7 +205,7 @@ describe("secret egress proxy", () => {
 
   it("exchanges a one-shot private job claim for an independent, origin- and header-bound bearer", async () => {
     const origin = `https://localhost:${originPort}`;
-    const claimUrl = origin + "/.well-known/openclaw-model-job/cbx_test/run";
+    const claimUrl = origin + "/.well-known/openclaw-model-job/run";
     const key = "synthetic-host-only-key";
     const upstreamSentinel = mintSecretSentinel(key, { label: "synthetic-model-job" });
     const job = {
@@ -218,12 +218,12 @@ describe("secret egress proxy", () => {
     const grant = proxy.registerProcess([], undefined, job);
     const request = (options: Parameters<typeof requestThroughProxy>[0]) =>
       requestThroughProxy({ proxyEnv: grant.env, ...options });
-    const path = new URL(claimUrl).pathname;
+    const claimPath = new URL(claimUrl).pathname;
     const authorization = `Bearer ${job.bearer}`;
     expect((await request({ path: "/before-claim", headers: { authorization } })).status).toBe(403);
-    expect((await request({ path: path.replace("cbx_test", "cbx_other") })).status).toBe(403);
-    expect((await request({ path })).body).toBe(job.bearer);
-    expect((await request({ path })).status).toBe(403);
+    expect((await request({ path: claimPath + "-wrong" })).status).toBe(403);
+    expect((await request({ path: claimPath })).body).toBe(job.bearer);
+    expect((await request({ path: claimPath })).status).toBe(403);
     expect((await request({ headers: { "X-Api-Key": job.bearer } })).status).toBe(403);
     expect((await request({ headers: { authorization: "Bearer synthetic-unknown" } })).status).toBe(
       403,
@@ -249,7 +249,7 @@ describe("secret egress proxy", () => {
       claimUrl: claimUrl + "-other",
       bearer: "other-synthetic-bearer",
     });
-    await requestThroughProxy({ proxyEnv: wrong.env, path: path + "-other" });
+    await requestThroughProxy({ proxyEnv: wrong.env, path: claimPath + "-other" });
     expect(
       (await requestThroughProxy({ proxyEnv: wrong.env, headers: { authorization } })).status,
     ).toBe(403);

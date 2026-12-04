@@ -26,7 +26,6 @@ export type ConfiguredModelEgress = {
 };
 
 export type ConfiguredModelEgressOptions = {
-  leaseId: string;
   expiresAt: number;
   config: OpenClawConfig;
   provider: string;
@@ -138,7 +137,6 @@ export async function withConfiguredModelEgress<T>(
       ],
       signal: params.signal,
       modelJob: {
-        leaseId: params.leaseId,
         expiresAt: params.expiresAt,
         origin: new URL(selection.baseUrl).origin,
       },

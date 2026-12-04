@@ -755,7 +755,7 @@ export async function startSecretEgressProxyServer(params: {
     caCertPath: certificates.caCertPath,
     proxyOrigin,
     getCertificateStatus: certificates.getStatus,
-    registerProcess: (bindings = [], isActive = () => true, modelJob) => {
+    registerProcess: (bindings, isActive, modelJob) => {
       if (stopped) {
         throw new Error("Secret egress proxy has stopped");
       }
@@ -763,7 +763,7 @@ export async function startSecretEgressProxyServer(params: {
         modelJob,
         claimed: false,
         sentinelBindings: new Map(
-          bindings.map((binding) => [
+          (bindings ?? []).map((binding) => [
             binding.sentinel,
             {
               allowedHosts: new Set(binding.allowedHosts.map(normalizeHostname)),
@@ -775,7 +775,7 @@ export async function startSecretEgressProxyServer(params: {
         isActive: () =>
           !stopped &&
           registrations.has(registered) &&
-          isActive() &&
+          (isActive?.() ?? true) &&
           (!modelJob || Date.now() < modelJob.expiresAt),
         resolveSentinel: params.resolveSentinel ?? resolveSecretSentinel,
         resources: new Set(),

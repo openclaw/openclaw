@@ -29,7 +29,7 @@ afterEach(() => {
 const execFileAsync = promisify(execFile);
 const capabilityHelp = "  -upstream-proxy-env string\n";
 const egress: ConfiguredModelEgress = {
-  claimUrl: "https://api.example.com/.well-known/openclaw-model-job/cbx_owned/test",
+  claimUrl: "https://api.example.com/.well-known/openclaw-model-job/test",
   baseUrl: "https://api.example.com/v1/",
   model: "example-model",
   allowedHosts: ["api.example.com"],
@@ -40,7 +40,7 @@ async function run(timeout = "60") {
   const program = new Command().exitOverride();
   registerCrabboxModelRunCommand({ program, config: {} });
   await program.parseAsync(
-    `crabbox run --binary crabbox-fixture --id cbx_owned --model example/example-model --timeout ${timeout} -- node test-app.js`.split(
+    `crabbox run --binary crabbox-fixture --id blue-lobster --model example/example-model --timeout ${timeout} -- node test-app.js`.split(
       " ",
     ),
     { from: "user" },
@@ -77,7 +77,7 @@ it("runs an upgraded native job with a host-only proxy grant and claim locator i
   mocks.run.mockImplementation(async (argv: string[], params: CommandOptions) => {
     expect(argv).toEqual([
       binary,
-      ..."egress run --id cbx_owned --allow api.example.com --upstream-proxy-env CRABBOX_MODEL_PROXY --no-sync --no-hydrate --script-stdin -- node test-app.js".split(
+      ..."egress run --id blue-lobster --allow api.example.com --upstream-proxy-env CRABBOX_MODEL_PROXY --no-sync --no-hydrate --script-stdin -- node test-app.js".split(
         " ",
       ),
     ]);

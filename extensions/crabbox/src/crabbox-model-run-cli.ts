@@ -11,7 +11,6 @@ import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveCrabboxBinary } from "./crabbox-binary.js";
 import { ensureManagedCrabboxBinary } from "./crabbox-managed-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";
-import { assertCrabboxLeaseId } from "./crabbox-worker-profile.js";
 
 const UPSTREAM_PROXY_ENV = "CRABBOX_MODEL_PROXY";
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -25,7 +24,7 @@ function shellQuote(value: string): string {
   return shellEscape(value);
 }
 
-function remoteCommandScript(egress: ConfiguredModelEgress, leaseId: string): string {
+function remoteCommandScript(egress: ConfiguredModelEgress): string {
   const delimiter = `MODEL_EGRESS_CA_${randomBytes(12).toString("hex")}`;
   return `#!/bin/bash
 set -euo pipefail
@@ -35,7 +34,6 @@ trap 'rm -rf -- "$egress_dir"' EXIT
 cat > "$egress_dir/ca.pem" <<'${delimiter}'
 ${egress.caBundle}
 ${delimiter}
-test "$CRABBOX_LEASE_ID" = ${shellQuote(leaseId)}
 export OPENAI_BASE_URL=${shellQuote(egress.baseUrl)}
 export OPENAI_MODEL=${shellQuote(egress.model)}
 export HTTPS_PROXY=http://127.0.0.1:3128 HTTP_PROXY=http://127.0.0.1:3128
@@ -98,7 +96,6 @@ export function registerCrabboxModelRunCommand({
             pathEnv: process.env.PATH,
           });
           const { id, model: modelRef, provider } = options;
-          assertCrabboxLeaseId(id);
           const timeoutMs = seconds * 1000;
           const expiresAt = Date.now() + timeoutMs;
           const model = parseModelRef(modelRef, "");
@@ -145,7 +142,6 @@ export function registerCrabboxModelRunCommand({
             {
               config,
               ...model,
-              leaseId: id,
               expiresAt,
               signal,
               onOutput: (text, stream) => {
@@ -170,7 +166,7 @@ export function registerCrabboxModelRunCommand({
                 ],
                 {
                   env: { [UPSTREAM_PROXY_ENV]: egress.hostEnv.HTTPS_PROXY },
-                  input: remoteCommandScript(egress, id),
+                  input: remoteCommandScript(egress),
                   onOutputChunk: egress.onOutputChunk,
                 },
               );

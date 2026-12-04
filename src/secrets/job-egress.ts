@@ -37,7 +37,7 @@ export async function withJobSecretEgress<T>(
     secrets: readonly JobSecret[];
     signal?: AbortSignal;
     allowedHosts?: readonly string[];
-    modelJob?: { leaseId: string; expiresAt: number; origin: string };
+    modelJob?: { expiresAt: number; origin: string };
   },
   run: (egress: JobSecretEgress) => Promise<T>,
 ): Promise<T> {
@@ -49,14 +49,13 @@ export async function withJobSecretEgress<T>(
     assertSecretStoreValue(secret.value, "secret", secret.name);
     const sentinel = sealSecretSentinel(secret.value, { label: `job-egress:${secret.name}` });
     if (params.modelJob) {
-      const { origin, leaseId, expiresAt } = params.modelJob;
+      const { origin, expiresAt } = params.modelJob;
       if (
         params.secrets.length !== 1 ||
         !params.signal ||
         !Number.isSafeInteger(expiresAt) ||
         expiresAt <= Date.now() ||
         expiresAt > Date.now() + 86_400_000 ||
-        !leaseId ||
         secret.allowedHosts.length !== 1 ||
         origin !== `https://${secret.allowedHosts[0]}`
       ) {
@@ -69,7 +68,7 @@ export async function withJobSecretEgress<T>(
         expiresAt,
         bearer,
         upstreamSentinel: sentinel,
-        claimUrl: `${origin}/.well-known/openclaw-model-job/${encodeURIComponent(leaseId)}/${randomUUID()}`,
+        claimUrl: `${origin}/.well-known/openclaw-model-job/${randomUUID()}`,
       };
       // No model-job sentinel is registered for generic URL, header or body substitution.
       return [];

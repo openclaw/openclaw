@@ -93,13 +93,10 @@ published official plugins, not a third-party plugin API.
 
 ```typescript
 const { withConfiguredModelEgress } = await import("openclaw/plugin-sdk/secret-egress-runtime");
-await withConfiguredModelEgress(
-  { config, provider, model, signal, leaseId, expiresAt },
-  async (egress) => {
-    // Keep hostEnv on the host. Redeem claimUrl once through the job’s bridge.
-    await runRemoteAppThroughBridge(egress, signal);
-  },
-);
+await withConfiguredModelEgress({ config, provider, model, signal, expiresAt }, async (egress) => {
+  // Keep hostEnv on the host. Redeem claimUrl once through the job’s bridge.
+  await runRemoteAppThroughBridge(egress, signal);
+});
 ```
 
 The callback receives `claimUrl`, `baseUrl`, `model`, `allowedHosts`, `hostEnv`,
