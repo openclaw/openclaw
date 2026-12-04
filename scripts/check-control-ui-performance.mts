@@ -130,7 +130,9 @@ const controlUiPerformanceBudgets = {
   // 34 CSS PRs measured 348,171 B gzip / 1,792,058 B raw; 512 B / 2,048 B cover the other four.
   // Josh approved moving the OpenClaw ID Access page from its plugin into core (2026-12-03):
   // its stylesheet now counts here. Measured 351,912 B gzip / 1,799,387 B raw, plus 64 B each.
-  totalCssGzipBytes: 351_976,
+  // Peter approved the #198629 widget title overlay (2026-11-20): measured 351,975 B gzip
+  // (+35 B over main 1a327931; its +137 B raw fits the raw ceiling) plus 64 B.
+  totalCssGzipBytes: 352_039,
   totalCssRawBytes: 1_799_451,
 } satisfies Record<string, number>;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
