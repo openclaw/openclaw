@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { baseStatusOverviewSurface, getStatusOverviewRowValue } from "../status.test-support.ts";
 import { createMacosAppInstallOwner } from "../test-runtime-config-helpers.js";
@@ -61,6 +62,12 @@ describe("status-all format", () => {
     }).toBe(
       "remote (remote.url missing) · fallback ws://127.0.0.1:18789 (missing gateway.remote.url (fallback local)) · misconfigured (remote.url missing)",
     );
+  });
+
+  it("identifies the CLI state directory independently of a reachable Gateway", () => {
+    const stateDir = path.resolve("isolated-model");
+    row("CLI state directory", { env: { OPENCLAW_STATE_DIR: stateDir } }).toContain(stateDir);
+    row("CLI state directory", { env: {} }).toBeUndefined();
   });
 
   it("formats dashboard values consistently", () => {

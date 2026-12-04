@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveGatewayPort } from "../../config/config.js";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { isDefaultStateDir, resolveGatewayPort, resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type { GatewayServiceLoadState } from "../../daemon/service-types.js";
@@ -126,6 +127,7 @@ function formatStatusServiceValue(params: StatusManagedService): string {
 }
 
 export function buildStatusOverviewSurfaceRows(params: {
+  env?: NodeJS.ProcessEnv;
   cfg: Pick<OpenClawConfig, "update" | "gateway" | "telemetry" | "database">;
   update: UpdateCheckResult;
   tailscaleMode: string;
@@ -244,6 +246,12 @@ export function buildStatusOverviewSurfaceRows(params: {
     { Item: "Update", Value: params.updateValue ?? updateSurface.updateLine },
     { Item: "Gateway", Value: gatewayValue },
   );
+  if (params.env && !isDefaultStateDir(params.env)) {
+    rows.push({
+      Item: "CLI state directory",
+      Value: terminalText`${resolveStateDir(params.env)}\nThe Gateway and local service may use a different directory. These checks do not test your model.`,
+    });
+  }
   if (gatewayAuthWarning) {
     rows.push({ Item: "Gateway auth warning", Value: gatewayAuthWarning });
   }
