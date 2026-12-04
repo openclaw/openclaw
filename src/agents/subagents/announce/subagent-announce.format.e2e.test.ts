@@ -554,10 +554,10 @@ describe("subagent announce formatting", () => {
     expect(msg).toContain("Stats:");
     expect(msg).toContain("A completed subagent task is ready for parent review.");
     expect(msg).toContain(
-      "This completion ends one child run, not necessarily the original user request.",
+      "The child run ended. Continue the original assignment within the existing authorization, including fixable findings.",
     );
     expect(msg).toContain(
-      "Reviews, failed checks, and other in-scope fixable blockers require continued work",
+      "Report a concrete blocker only when progress needs a new decision or authority.",
     );
     expect(msg).toContain("Keep this internal context private");
     expect(call.params?.internalEvents?.[0]?.type).toBe("task_completion");

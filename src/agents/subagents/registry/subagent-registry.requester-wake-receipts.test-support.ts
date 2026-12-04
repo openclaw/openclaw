@@ -471,10 +471,10 @@ export function registerRequesterWakeReceiptBoundaryTests({
       // Yielded batches must retain the same outcome/blocked boundary as
       // individual completions, not downgrade failed checks to a final update.
       expect(wakeMessage).toContain(
-        "Reviews, failed checks, and other in-scope fixable blockers require continued work",
+        "Continue the original assignment within the existing authorization, including fixable findings.",
       );
       expect(wakeMessage).toContain(
-        "report a blocker only when progress needs new user authority or an unavailable external decision",
+        "Report a concrete blocker only when progress needs a new decision or authority.",
       );
       expect(wakeMessage).toContain(
         "Keep this runtime-authored model-route change notice internal on this shared surface.",
