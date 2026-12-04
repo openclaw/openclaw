@@ -45,7 +45,7 @@ import {
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
 } from "./model-auth-runtime-shared.js";
-import { isExplicitLocalProviderHostname, isLocalProviderBaseUrl } from "./model-provider-local.js";
+import { EXPLICIT_LOCAL_HOSTNAMES, isLocalProviderBaseUrl } from "./model-provider-local.js";
 import type { ProviderAuthAliasLookupParams } from "./provider-auth-aliases.js";
 
 export function projectResolvedProfileAuth(params: {
@@ -215,9 +215,7 @@ export function resolveUsableCustomProviderApiKey(params: {
     customProviderConfig &&
     (customProviderConfig.api === "openai-completions" || customProviderConfig.api === "ollama") &&
     customProviderConfig.baseUrl &&
-    isLocalProviderBaseUrl(customProviderConfig.baseUrl, (host) =>
-      isExplicitLocalProviderHostname(host, { apiKey: customKey }),
-    )
+    isLocalProviderBaseUrl(customProviderConfig.baseUrl, EXPLICIT_LOCAL_HOSTNAMES, customKey)
   ) {
     return {
       apiKey: customProviderConfig.api === "ollama" ? customKey : CUSTOM_LOCAL_AUTH_MARKER,
@@ -278,7 +276,7 @@ export function hasSyntheticLocalProviderAuthConfig(params: {
     typeof route.api === "string" &&
     route.api.trim().length > 0 &&
     typeof route.baseUrl === "string" &&
-    isLocalProviderBaseUrl(route.baseUrl, isExplicitLocalProviderHostname)
+    isLocalProviderBaseUrl(route.baseUrl, EXPLICIT_LOCAL_HOSTNAMES)
   );
 }
 

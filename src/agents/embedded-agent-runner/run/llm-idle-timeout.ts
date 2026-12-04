@@ -22,7 +22,8 @@ import type { SessionControllerWatchdogAttempt } from "../../../sessions/session
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
 import { getLastToolActivityMs, onToolActivity } from "../../../shared/tool-activity-heartbeat.js";
 import {
-  isExplicitLocalProviderHostname,
+  EXPLICIT_LOCAL_HOSTNAMES,
+  isBareLocalProviderHostname,
   isLocalProviderHostname,
   isSelfHostedProviderId,
 } from "../../model-provider-local.js";
@@ -83,7 +84,15 @@ function resolveRuntimeModelLocality(params?: LlmTimeoutParams) {
     isSelfHostedRuntimeModel:
       notCloudModel &&
       (isSelfHostedProviderId(params?.model?.provider) ||
-        Boolean(hostname && isExplicitLocalProviderHostname(hostname, providerConfig))),
+        Boolean(
+          hostname &&
+          (EXPLICIT_LOCAL_HOSTNAMES.has(hostname) ||
+            isBareLocalProviderHostname(
+              hostname,
+              providerConfig?.apiKey,
+              Boolean(providerConfig?.localService),
+            )),
+        )),
   };
 }
 
