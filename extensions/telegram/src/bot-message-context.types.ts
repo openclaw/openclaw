@@ -6,17 +6,9 @@ import type {
   ResolvedChannelMessageIngress,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type { OpenClawConfig, DmPolicy } from "openclaw/plugin-sdk/config-contracts";
-import type { recordInboundSession } from "openclaw/plugin-sdk/conversation-runtime";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
-import type { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
-import type { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
-import type {
-  readAmbientTranscriptWatermarkAsync,
-  readSessionUpdatedAtAsync,
-  resolveAmbientTranscriptWatermarkKey,
-  resolveStorePath,
-} from "openclaw/plugin-sdk/session-store-runtime";
+import type { TelegramSessionStoreRuntime } from "./bot-message.js";
 import type { TelegramMediaKind } from "./bot/body-helpers.js";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import type { StickerMetadata, TelegramContext } from "./bot/types.js";
@@ -80,15 +72,8 @@ type TelegramMessageContextRuntimeOverrides = Partial<
   typeof import("./bot-message-context.runtime.js")
 >;
 
-export type TelegramMessageContextSessionRuntime = {
+export type TelegramMessageContextSessionRuntime = TelegramSessionStoreRuntime & {
   buildChannelInboundEventContext: typeof buildChannelInboundEventContext;
-  readAmbientTranscriptWatermarkAsync: typeof readAmbientTranscriptWatermarkAsync;
-  readSessionUpdatedAtAsync: typeof readSessionUpdatedAtAsync;
-  resolveAmbientTranscriptWatermarkKey: typeof resolveAmbientTranscriptWatermarkKey;
-  resolveStorePath: typeof resolveStorePath;
-  recordInboundSession: typeof recordInboundSession;
-  resolveInboundLastRouteSessionKey: typeof resolveInboundLastRouteSessionKey;
-  resolvePinnedMainDmOwnerFromAllowlist: typeof resolvePinnedMainDmOwnerFromAllowlist;
 };
 
 export type BuildTelegramMessageContextParams = {

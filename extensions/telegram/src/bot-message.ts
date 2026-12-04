@@ -124,22 +124,23 @@ export function resolveTelegramMessageTurnSettings(params: {
     ),
   };
 }
+const sessionStoreRuntime = {
+  readSessionUpdatedAtAsync,
+  readAmbientTranscriptWatermarkAsync,
+  recordInboundSession,
+  resolveAmbientTranscriptWatermarkKey,
+  resolveInboundLastRouteSessionKey,
+  resolvePinnedMainDmOwnerFromAllowlist,
+  resolveStorePath,
+};
+export type TelegramSessionStoreRuntime = typeof sessionStoreRuntime;
 
 export const createTelegramMessageProcessor = (
   deps: TelegramMessageProcessorDeps,
 ): RegisterTelegramHandlerParams["processMessage"] => {
   const { runtime, buildContext, opts, ...contextOptions } = deps;
   const { bot, account } = contextOptions;
-  const sessionRuntime = {
-    buildChannelInboundEventContext: buildContext,
-    readSessionUpdatedAtAsync,
-    readAmbientTranscriptWatermarkAsync,
-    recordInboundSession,
-    resolveAmbientTranscriptWatermarkKey,
-    resolveInboundLastRouteSessionKey,
-    resolvePinnedMainDmOwnerFromAllowlist,
-    resolveStorePath,
-  };
+  const sessionRuntime = { ...sessionStoreRuntime, buildChannelInboundEventContext: buildContext };
   const resolveDirectAvatar = createTelegramDirectAvatarResolver({
     api: bot.api,
     abortSignal: opts.fetchAbortSignal,

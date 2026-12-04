@@ -30,6 +30,9 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
     .implicitMentionKindWhen,
   logInboundDrop: (await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>())
     .logInboundDrop,
+  buildChannelInboundEventContext: (
+    await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()
+  ).buildChannelInboundEventContext,
   buildMentionRegexes: () => [],
   isChannelPartialDeliveryError: (error: unknown) =>
     Boolean(

@@ -1,4 +1,5 @@
 import { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } from "openclaw/plugin-sdk/approval-handler-adapter-runtime";
+import type { ChannelRuntimeSurface } from "openclaw/plugin-sdk/channel-contract";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import type { OpenClawConfig, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
@@ -100,7 +101,7 @@ export type MonitorDiscordOpts = {
   config?: OpenClawConfig;
   readConfig?: () => OpenClawConfig;
   runtime?: RuntimeEnv;
-  channelRuntime: PluginRuntime["channel"];
+  channelRuntime?: ChannelRuntimeSurface;
   abortSignal?: AbortSignal;
   mediaMaxMb?: number;
   historyLimit?: number;
@@ -412,7 +413,8 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     if (opts.abortSignal?.aborted) {
       return;
     }
-    const pluginChannelRuntime = opts.channelRuntime;
+    // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
+    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
     const accountContext = {
       readPolicy,
       cfg,

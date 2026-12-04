@@ -256,11 +256,17 @@ describe("iMessage plugin payload attachments", () => {
         }
         return nativeClient as never;
       });
+      // Only the host context builder comes from the plugin runtime; delivery stays real.
+      const pluginRuntime = createPluginRuntimeMock().channel;
+      const channelRuntime = {
+        runtimeContexts: pluginRuntime.runtimeContexts,
+        inbound: { buildContext: channelInbound.buildChannelInboundEventContext },
+      };
 
       try {
         await withPluginRuntimeRegistryScope(registry, () =>
           monitorIMessageProvider({
-            channelRuntime: createPluginRuntimeMock().channel,
+            channelRuntime,
             scheduler: createTestPluginServiceScheduler(),
             config: {
               plugins: { slots: { memory: "none" } },
