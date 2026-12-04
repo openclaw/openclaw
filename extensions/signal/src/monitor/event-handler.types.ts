@@ -152,3 +152,4 @@ export type SignalEventHandlerDeps = {
     chatType?: "direct" | "group";
   }) => Promise<void>;
 };
+// CI probe: selects the same test shard as #212170.

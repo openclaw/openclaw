@@ -1150,3 +1150,4 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     }
   };
 }
+// CI probe: selects the same test shard as #212170.

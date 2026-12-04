@@ -381,3 +381,4 @@ export function installSignalToolResultTestHooks() {
     signalToolResultSessionStore.path = "";
   });
 }
+// CI probe: selects the same test shard as #212170.

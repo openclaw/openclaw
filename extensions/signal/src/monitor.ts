@@ -526,3 +526,4 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     opts.abortSignal?.removeEventListener("abort", onAbort);
   }
 }
+// CI probe: selects the same test shard as #212170.
