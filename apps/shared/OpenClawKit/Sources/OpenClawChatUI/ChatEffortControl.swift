@@ -199,7 +199,8 @@ public struct OpenClawChatEffortControl: View {
                 .padding(.horizontal, 4)
                 .accessibilityHidden(true)
             } else if let option = self.thinkingOptions.first {
-                let optionIsSelected = self.selectedIndex == 0 && !(self.keepsSessionDefaultVisible && self.thinkingIsInherited)
+                let optionIsSelected = self
+                    .selectedIndex == 0 && !(self.keepsSessionDefaultVisible && self.thinkingIsInherited)
                 Button {
                     self.commitThinking(0)
                 } label: {
