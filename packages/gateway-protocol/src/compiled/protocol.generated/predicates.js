@@ -827,7 +827,7 @@ var External = [
     /(^sessionKey$|^agentId$|^query$)/u,
     /(^agentId$|^visibility$|^query$)/u,
     /(^users$|^truncated$)/u,
-    /(^profileId$|^displayName$|^avatarUrl$|^online$|^inviteAccessOptions$)/u,
+    /(^profileId$|^displayName$|^avatarUrl$|^online$|^invitePending$|^inviteAccessOptions$)/u,
     /(^ids$)/u,
     /(^gatewayInstanceId$|^revision$|^items$)/u,
     /(^id$|^senderProfileId$|^senderLabel$|^senderAvatarUrl$|^sessionKey$|^agentId$|^sessionTitle$|^messageId$|^createdAt$|^expiresAt$|^excerpt$)/u,
@@ -849,7 +849,7 @@ var External = [
     /(^requestId$)/u,
     IsUuid,
     /(^profile$)/u,
-    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^isGuest$|^roleSource$)/u,
+    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^isGuest$|^roleSource$|^invitePending$)/u,
     /(^host$|^login$|^profileUrl$|^avatarUrl$)/u,
     /(^name$|^email$)/u,
     /\S/u,
@@ -5517,6 +5517,9 @@ var External = [
     check_40(value.displayName) &&
     (value.avatarUrl === void 0 || !("avatarUrl" in value) || check_629(value.avatarUrl)) &&
     check_99(value.online) &&
+    (value.invitePending === void 0 ||
+      !("invitePending" in value) ||
+      check_332(value.invitePending)) &&
     (value.inviteAccessOptions === void 0 ||
       !("inviteAccessOptions" in value) ||
       check_702(value.inviteAccessOptions)),
@@ -5840,7 +5843,10 @@ var External = [
       !("effectiveRole" in value) ||
       check_776(value.effectiveRole)) &&
     (value.isGuest === void 0 || !("isGuest" in value) || check_64(value.isGuest)) &&
-    (value.roleSource === void 0 || !("roleSource" in value) || check_777(value.roleSource)),
+    (value.roleSource === void 0 || !("roleSource" in value) || check_777(value.roleSource)) &&
+    (value.invitePending === void 0 ||
+      !("invitePending" in value) ||
+      check_332(value.invitePending)),
   check_762 = (value) => check_763(value) || check_14(value),
   check_763 = (value) =>
     typeof value == "string" &&
