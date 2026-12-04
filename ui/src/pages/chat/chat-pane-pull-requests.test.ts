@@ -351,6 +351,68 @@ it("renders an arriving personal confirmation without an unrelated pane redraw",
   });
 });
 
+it("presents each child publication in its originating chat and confirms the selected task", async () => {
+  const { pane, request } = createPublicationPane();
+  const children = Array.from({ length: 4 }, (_, index) => ({
+    key: `agent:main:dashboard:publication-${index}`,
+    sessionId: `publication-${index}`,
+    kind: "direct" as const,
+    createdSurface: "github-publication" as const,
+    parentSessionKey: "agent:main:publication",
+  }));
+  const pending = children.map((_, index) => ({
+    ...interrupted,
+    result: { ...interrupted.result, requestId: `request-${index}` },
+    confirmation: { ...confirmation, branch: `feature/change-${index}` },
+  }));
+  request.mockImplementation(async (method, params) => {
+    // SAFETY: publication RPCs below all carry the same session target contract.
+    const target = params as { sessionKey: string; requestId?: string };
+    const index = children.findIndex((row) => row.key === target.sessionKey);
+    if (method === "sessions.github.options") {
+      return { ...publicationOptions, pendingPersonal: pending[index] ?? null };
+    }
+    if (method === "sessions.github.confirm") {
+      return {
+        ...pending[index]!.result,
+        status: "published",
+        url: "https://github.com/team/demo/pull/1",
+      };
+    }
+    return { subscribed: true };
+  });
+  Reflect.set(pane.swarm, "hydrator", {
+    rows: children,
+    hydrated: true,
+    childrenRead: true,
+    dispose: () => {},
+  });
+  mountSolid(() => {
+    createEffect(
+      () => pane.render(),
+      () => {},
+    );
+    return null;
+  });
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks).toHaveLength(4);
+    expect(
+      pane.chatProps?.githubPublicationTasks?.map((view) => view.confirmation?.branch),
+    ).toEqual(["feature/change-0", "feature/change-1", "feature/change-2", "feature/change-3"]);
+  });
+  await pane.chatProps!.githubPublicationTasks![2]!.onConfirm?.();
+  expect(request).toHaveBeenCalledWith("sessions.github.confirm", {
+    sessionKey: children[2]!.key,
+    agentId: "main",
+    requestId: "request-2",
+    account,
+    generation,
+    requestDigest: confirmation.requestDigest,
+  });
+  Reflect.set(pane.swarm, "hydrator", null);
+});
+
 it("retires hidden publication feedback while retaining the admitted write and its result", async () => {
   const { pane, request, responses, publications, settled } = createPublicationPane();
   const response = Promise.withResolvers<unknown>();

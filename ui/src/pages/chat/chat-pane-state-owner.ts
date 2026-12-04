@@ -22,7 +22,7 @@ import type {
 } from "../../lib/board/provider.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
-import { projectGitHubPublication } from "../../lib/reactive/github-publication.ts";
+import * as githubPublication from "../../lib/reactive/github-publication.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   readSessionProgressCard,
@@ -203,6 +203,7 @@ export abstract class ChatPaneStateOwner {
     this.chatState.dispose();
     this.publication.binding?.detach();
     this.publication.dispose();
+    this.publicationTasks.dispose();
     this.isConnected = false;
     this.transcript.dispose();
     this.stopBoardSubscriptions?.();
@@ -667,7 +668,8 @@ export abstract class ChatPaneStateOwner {
   protected sessionSuggestionTargetSignature = "";
   protected readonly typingActors = new Map<string, ChatTypingActorState>();
   protected readonly typingTimers = new Map<string, number>();
-  readonly publication = projectGitHubPublication();
+  readonly publication = githubPublication.projectGitHubPublication();
+  readonly publicationTasks = githubPublication.projectGitHubPublicationTasks();
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];

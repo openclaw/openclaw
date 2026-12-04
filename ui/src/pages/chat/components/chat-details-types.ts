@@ -132,4 +132,5 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     onDismissPullRequest?: ChatPullRequestsProps["onDismiss"];
     onDismissPullRequestsBranch?: (branch: ControlUiSessionBranch) => void;
     githubPublication?: GitHubPublicationView;
+    githubPublicationTasks?: GitHubPublicationView[];
   };
