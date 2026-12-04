@@ -70,17 +70,10 @@ async function resolvePowerShellPath(): Promise<string> {
   return "powershell.exe";
 }
 
-// Non-interactive placeholder shells that reject "-c"-style invocations.
-// macOS LaunchDaemon service users commonly use /usr/bin/false so login sessions
-// cannot be opened; honoring SHELL in that case causes every exec to exit 1.
-const NON_INTERACTIVE_SHELLS = new Set(["false", "nologin"]);
-
-function isNonInteractiveShell(shellPath: string): boolean {
-  if (!shellPath) {
-    return false;
-  }
-  return NON_INTERACTIVE_SHELLS.has(path.basename(shellPath));
-}
+// SHELL values exec never runs commands with. Service users get placeholder shells
+// (macOS LaunchDaemons /usr/bin/false, Linux /usr/sbin/nologin) that exit 1 for every
+// command, and fish rejects the bash syntax models write.
+const UNUSABLE_EXEC_SHELLS = new Set(["false", "nologin", "fish"]);
 
 function getPosixShellArgs(shellPath: string): string[] {
   switch (path.basename(shellPath)) {
@@ -88,8 +81,6 @@ function getPosixShellArgs(shellPath: string): string[] {
       return ["--noprofile", "--norc", "-c"];
     case "zsh":
       return ["-f", "-c"];
-    case "fish":
-      return ["--no-config", "-c"];
     default:
       return ["-c"];
   }
@@ -200,17 +191,13 @@ export async function getShellConfig(): Promise<ShellConfig> {
     ]);
   }
 
-  const rawEnvShell = process.env.SHELL?.trim();
-  let shell = rawEnvShell && !isNonInteractiveShell(rawEnvShell) ? rawEnvShell : undefined;
-  // Fish rejects common bashisms used by tools, so prefer bash when detected.
-  if (shell && path.basename(shell) === "fish") {
-    shell =
-      (await resolveShellFromPathAsync("bash")) ?? (await resolveShellFromPathAsync("sh")) ?? shell;
-  }
-  // Placeholder SHELL (or unset): prefer a resolved sh/bash on PATH so we do not
-  // re-invoke the placeholder and get a spurious exitCode=1.
-  shell ??=
-    (await resolveShellFromPathAsync("sh")) ?? (await resolveShellFromPathAsync("bash")) ?? "sh";
+  const envShell = process.env.SHELL?.trim();
+  const shell =
+    envShell && !UNUSABLE_EXEC_SHELLS.has(path.basename(envShell))
+      ? envShell
+      : ((await resolveShellFromPathAsync("bash")) ??
+        (await resolveShellFromPathAsync("sh")) ??
+        "sh");
   return createArgvShellConfig(shell, getPosixShellArgs(shell));
 }
 
@@ -294,63 +281,15 @@ function normalizeShellName(value: string): string {
     .replace(/[^a-zA-Z0-9_-]/g, "");
 }
 
-export function detectRuntimeShell(): string | undefined {
-  const overrideShell = process.env.OPENCLAW_SHELL?.trim();
-  if (overrideShell) {
-    const name = normalizeShellName(overrideShell);
-    if (name) {
-      return name;
-    }
-  }
-
-  if (process.platform === "win32") {
-    if (process.env.POWERSHELL_DISTRIBUTION_CHANNEL) {
-      return "pwsh";
-    }
-    return "powershell";
-  }
-
-  const envShell = process.env.SHELL?.trim();
-  if (envShell && !isNonInteractiveShell(envShell)) {
-    const name = normalizeShellName(envShell);
-    if (name) {
-      return name;
-    }
-  }
-
-  if (process.env.POWERSHELL_DISTRIBUTION_CHANNEL) {
-    return "pwsh";
-  }
-  if (process.env.BASH_VERSION) {
-    return "bash";
-  }
-  if (process.env.ZSH_VERSION) {
-    return "zsh";
-  }
-  if (process.env.FISH_VERSION) {
-    return "fish";
-  }
-  if (process.env.KSH_VERSION) {
-    return "ksh";
-  }
-  if (process.env.NU_VERSION || process.env.NUSHELL_VERSION) {
-    return "nu";
-  }
-
-  return undefined;
-}
-
-/** Headless sessions may have no shell hints even though exec selects a shell. */
+/** Names the shell host exec runs; a container or paired node shell is not visible here. */
 export async function resolveRuntimeShell(
   params: {
     execHost?: ExecTarget;
     sandboxed?: boolean;
   } = {},
 ): Promise<string | undefined> {
-  const detected = detectRuntimeShell();
-  // The Gateway's fallback says nothing about a container or paired node's shell.
-  if (detected || params.sandboxed || params.execHost === "sandbox" || params.execHost === "node") {
-    return detected;
+  if (params.sandboxed || params.execHost === "sandbox" || params.execHost === "node") {
+    return undefined;
   }
   return normalizeShellName((await getShellConfig()).shell);
 }
