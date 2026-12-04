@@ -56,9 +56,18 @@ function readLauncher(root) {
   return null;
 }
 
+/** Consumes the single-hop release-launcher loop guard so child processes forward normally. */
+export function clearReleaseLauncherForwardGuard(env = process.env) {
+  if (env[FORWARDED_ENV] === "1") {
+    delete env[FORWARDED_ENV];
+    return true;
+  }
+  return false;
+}
+
 /** Imports the launcher and returns true when this tree should not run itself. */
 export async function forwardToReleaseLauncher(rootUrl) {
-  if (process.env[FORWARDED_ENV] === "1") {
+  if (clearReleaseLauncherForwardGuard()) {
     return false;
   }
   const root = fileURLToPath(rootUrl);

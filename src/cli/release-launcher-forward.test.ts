@@ -1,9 +1,13 @@
+import { spawnSync } from "node:child_process";
 import type * as NodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
-import { forwardToReleaseLauncher } from "../../release-launcher-forward.mjs";
+import {
+  clearReleaseLauncherForwardGuard,
+  forwardToReleaseLauncher,
+} from "../../release-launcher-forward.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 const metadata = vi.hoisted(() => ({ unsafePath: "", foreignOwner: false, writable: false }));
@@ -73,4 +77,43 @@ it.skipIf(process.platform === "win32").each([
   } finally {
     process.argv.splice(0, process.argv.length, ...argv);
   }
+});
+
+it("consumes OPENCLAW_RELEASE_LAUNCHER_FORWARDED so child processes forward to the release launcher", async () => {
+  const root = dirs.make("release-forward-guard-");
+  const packageRoot = path.join(root, "stale-package");
+  const launcher = path.join(root, "launcher.mjs");
+  const childEntry = path.join(packageRoot, "entry.mjs");
+  await fs.mkdir(packageRoot);
+  await fs.writeFile(launcher, 'console.log("ACTIVE_RELEASE");\n');
+  await fs.writeFile(path.join(packageRoot, ".openclaw-launcher"), `${launcher}\n`);
+  await fs.writeFile(
+    childEntry,
+    `import { forwardToReleaseLauncher } from ${JSON.stringify(new URL("../../release-launcher-forward.mjs", import.meta.url).href)};
+if (!(await forwardToReleaseLauncher(new URL("./", import.meta.url)))) {
+  console.log("STALE_PACKAGE");
+}
+`,
+  );
+
+  vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", "1");
+  expect(await forwardToReleaseLauncher(pathToFileURL(packageRoot + path.sep))).toBe(false);
+  expect(process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED).toBeUndefined();
+
+  const child = spawnSync(process.execPath, [childEntry], {
+    encoding: "utf8",
+    env: { ...process.env, NODE_OPTIONS: "" },
+  });
+  expect(child.status).toBe(0);
+  expect(child.stdout.trim()).toBe("ACTIVE_RELEASE");
+});
+
+it("clearReleaseLauncherForwardGuard deletes only the active single-hop guard", () => {
+  const env: NodeJS.ProcessEnv = { OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1", KEEP: "yes" };
+  expect(clearReleaseLauncherForwardGuard(env)).toBe(true);
+  expect(env).toEqual({ KEEP: "yes" });
+  expect(clearReleaseLauncherForwardGuard(env)).toBe(false);
+  const nonMatching: NodeJS.ProcessEnv = { OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "0" };
+  expect(clearReleaseLauncherForwardGuard(nonMatching)).toBe(false);
+  expect(nonMatching).toEqual({ OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "0" });
 });

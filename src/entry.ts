@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
 import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
+import { clearReleaseLauncherForwardGuard } from "../release-launcher-forward.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
@@ -132,6 +133,10 @@ if (isEntryMain) {
 }
 
 async function runEntryMain(): Promise<void> {
+  // The release launcher imports dist/entry.js directly with the loop guard set; clear it so
+  // CLI child processes invoking the original PATH entry forward to the active release.
+  clearReleaseLauncherForwardGuard();
+  clearReleaseLauncherForwardGuard(inheritedRuntimeEnv);
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
   watchCliRespawnParent();
   if (isUpdateAdmissionInvocation(resolveCliArgvInvocation(process.argv))) {

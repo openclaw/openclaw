@@ -115,7 +115,7 @@ const resolveCompileCacheRespawnLauncher = () => {
   return moduleLauncher;
 };
 
-const respawnWithoutCompileCacheIfNeeded = () => {
+const respawnWithoutCompileCacheIfNeeded = (releaseForwardSuppressed = false) => {
   if (!isSourceCheckoutLauncher() || isForegroundGatewayRunArgv(process.argv)) {
     return false;
   }
@@ -129,6 +129,7 @@ const respawnWithoutCompileCacheIfNeeded = () => {
     ...process.env,
     NODE_DISABLE_COMPILE_CACHE: "1",
     [COMPILE_CACHE_DISABLED_RESPAWNED_ENV]: "1",
+    ...(releaseForwardSuppressed ? { OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" } : {}),
   };
   delete env.NODE_COMPILE_CACHE;
   return runRespawnedChild(
@@ -139,22 +140,25 @@ const respawnWithoutCompileCacheIfNeeded = () => {
   );
 };
 
-const respawnWithPackagedCompileCacheIfNeeded = (directory) => {
+const respawnWithPackagedCompileCacheIfNeeded = (directory, releaseForwardSuppressed = false) => {
   const foregroundGateway = isForegroundGatewayRunArgv(process.argv);
   const env = resolveOpenClawCompileCacheRespawnEnv({ directory, foregroundGateway });
   if (!env) {
     return false;
   }
+  const respawnEnv = releaseForwardSuppressed
+    ? { ...env, OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" }
+    : env;
   const { command, args } = resolveOpenClawCliInvocation({
     entryPath: resolveCompileCacheRespawnLauncher(),
   });
   if (foregroundGateway && process.platform !== "win32" && process.execve) {
-    process.execve(command, [command, ...args], env);
+    process.execve(command, [command, ...args], respawnEnv);
   }
   return runRespawnedChild(
     resolveOpenClawCliRespawn({
       entryPath: resolveCompileCacheRespawnLauncher(),
-      env,
+      env: respawnEnv,
     }),
   );
 };
@@ -639,11 +643,14 @@ if (isBrowserNativeHostInvocation) {
     // Fail closed without falling through to config loading or text on protocol stdout.
     process.exitCode = 1;
   }
-} else if (!(await forwardToReleaseLauncher(new URL("./", import.meta.url)))) {
-  await runLauncher();
+} else {
+  const releaseForwardSuppressed = process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED === "1";
+  if (!(await forwardToReleaseLauncher(new URL("./", import.meta.url)))) {
+    await runLauncher(releaseForwardSuppressed);
+  }
 }
 
-async function runLauncher() {
+async function runLauncher(releaseForwardSuppressed = false) {
   // Resolve Node before loading pending package lifecycle code or any built runtime modules.
   const waitingForNodeUpdateRespawn = await ensureSupportedRuntimeVersion();
   if (waitingForNodeUpdateRespawn) {
@@ -711,8 +718,11 @@ async function runLauncher() {
     (!isNodeHostLauncherChild() &&
       !isForegroundGmailRunInvocation(process.argv) &&
       !(process.platform !== "win32" && isNativeHookRelayInvocation(process.argv)) &&
-      ((await respawnWithoutCompileCacheIfNeeded()) ||
-        (await respawnWithPackagedCompileCacheIfNeeded(compileCacheDirectory))));
+      ((await respawnWithoutCompileCacheIfNeeded(releaseForwardSuppressed)) ||
+        (await respawnWithPackagedCompileCacheIfNeeded(
+          compileCacheDirectory,
+          releaseForwardSuppressed,
+        ))));
 
   // https://nodejs.org/api/module.html#module-compile-cache
   if (!waitingForCompileCacheRespawn && module.enableCompileCache) {

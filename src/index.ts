@@ -34,6 +34,7 @@ if (isMain) {
 }
 const packageRootUrl = new URL("../", import.meta.url);
 // A converted install's older entry points run the current release through its launcher.
+const releaseForwardSuppressed = isMain && process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED === "1";
 const handledAdmission =
   isMain &&
   ((await forwardToReleaseLauncher(packageRootUrl)) ||
@@ -153,18 +154,21 @@ const compileCacheRespawnEnv =
       })
     : undefined;
 if (compileCacheRespawnEnv) {
+  const respawnEnv = releaseForwardSuppressed
+    ? { ...compileCacheRespawnEnv, OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" }
+    : compileCacheRespawnEnv;
   const { command, args } = resolveOpenClawCliInvocation({
     entryPath: fileURLToPath(import.meta.url),
   });
   // External supervisors require the serving Gateway to retain its listener PID.
   if (process.platform !== "win32" && process.execve && isForegroundGatewayRunArgv(process.argv)) {
-    process.execve(command, [command, ...args], compileCacheRespawnEnv);
+    process.execve(command, [command, ...args], respawnEnv);
   }
   const { runRespawnedChild } = await import("../node-runtime-recovery.mjs");
   await runRespawnedChild(
     resolveOpenClawCliRespawn({
       entryPath: fileURLToPath(import.meta.url),
-      env: compileCacheRespawnEnv,
+      env: respawnEnv,
     }),
   );
 }
