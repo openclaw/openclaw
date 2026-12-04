@@ -6442,7 +6442,7 @@ var External = [
       check_64(value.suppressCommandInterpretation)) &&
     (value.widgetPrompt === void 0 ||
       !("widgetPrompt" in value) ||
-      check_331(value.widgetPrompt)) &&
+      check_332(value.widgetPrompt)) &&
     (value.expectedLeafEntryId === void 0 ||
       !("expectedLeafEntryId" in value) ||
       check_19(value.expectedLeafEntryId)) &&
@@ -15894,18 +15894,12 @@ var External = [
     (value.timeoutMs === void 0 || !("timeoutMs" in value) || check_432(value.timeoutMs)) &&
     (value.task === void 0 || !("task" in value) || check_277(value.task)) &&
     (value.message === void 0 || !("message" in value) || check_277(value.message)) &&
-<<<<<<< HEAD
+    (value.widgetPrompt === void 0 ||
+      !("widgetPrompt" in value) ||
+      check_332(value.widgetPrompt)) &&
     (value.mentions === void 0 || !("mentions" in value) || check_869(value.mentions)) &&
     (value.attachments === void 0 || !("attachments" in value) || check_892(value.attachments)) &&
     (value.projectId === void 0 || !("projectId" in value) || check_2390(value.projectId)) &&
-=======
-    (value.widgetPrompt === void 0 ||
-      !("widgetPrompt" in value) ||
-      check_331(value.widgetPrompt)) &&
-    (value.mentions === void 0 || !("mentions" in value) || check_868(value.mentions)) &&
-    (value.attachments === void 0 || !("attachments" in value) || check_891(value.attachments)) &&
-    (value.projectId === void 0 || !("projectId" in value) || check_2389(value.projectId)) &&
->>>>>>> origin/main
     (value.projectGitUrl === void 0 ||
       !("projectGitUrl" in value) ||
       check_2391(value.projectGitUrl)) &&
