@@ -54,7 +54,7 @@ describe("MCP Gateway tool policy", () => {
     });
 
     expect(response).toMatchObject({
-      result: { content: [{ type: "text", text: refusal }], isError: false },
+      result: { content: [{ type: "text", text: refusal }], isError: true },
     });
     expect(onToolCallResult).toHaveBeenCalledExactlyOnceWith({
       toolName: tool.name,

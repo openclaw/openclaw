@@ -174,7 +174,7 @@ export async function handleMcpJsonRpc(params: {
             result,
             jsonRpcResult(id, {
               content: normalizeToolCallContent(result),
-              isError: false,
+              isError: true,
             }),
           );
         }

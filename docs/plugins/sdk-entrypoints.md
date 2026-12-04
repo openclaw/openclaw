@@ -341,9 +341,10 @@ Use `isAgentToolExecutionAvailable(tool)` from `openclaw/plugin-sdk/agent-harnes
 to check whether an assembled tool can execute on this turn. A listed tool can
 retain its definition while its executor returns a refusal. Don't infer execution
 permission from tool presence or remove refused definitions from the model's tool list.
-Both bridges skip tool-call hooks for refused calls and carry no execution or side-effect evidence.
-The MCP HTTP bridge returns refusal guidance with `isError: false` and reports
+These bridges skip tool-call hooks for refused calls and carry no execution or side-effect evidence.
+The MCP HTTP bridge returns refusal guidance with `isError: true` and reports
 `blocked` to observers. The Codex bridge returns `success: false`.
+Standalone `tools.invoke` calls return `ok: false` with a forbidden error.
 
 ## Agent workspace context
 

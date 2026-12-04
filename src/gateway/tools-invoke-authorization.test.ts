@@ -1,6 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -83,6 +88,54 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     headers: { "content-type": "application/json", "x-openclaw-scopes": scopes },
     body: JSON.stringify(body),
   });
+
+it.each(["HTTP", "WebSocket"] as const)(
+  "reports a gated tool as blocked before hooks over %s",
+  async (transport) => {
+    await withToolsInvokeTestState({ label: "turn-refused-tool" }, async () => {
+      const source: AnyAgentTool = {
+        name: "session_status",
+        label: "Session status",
+        description: "Read session status",
+        parameters: Type.Object({}),
+        execute: vi.fn(async () => ({
+          content: [{ type: "text" as const, text: "executed" }],
+          details: {},
+        })),
+      };
+      const refusal = "This tool is unavailable for this turn.";
+      const tool = markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(source, gateAgentToolExecution(source, refusal)),
+      );
+      runtime.createTools.mockResolvedValueOnce([tool]);
+      const input = { name: tool.name };
+      if (transport === "HTTP") {
+        const response = await postToolsInvoke(input);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({
+          ok: false,
+          error: { type: "tool_call_blocked", message: refusal },
+        });
+      } else {
+        const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+          buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
+        });
+        await dispatcher.dispatch(
+          { type: "req", id: "turn-refused-tool", method: "tools.invoke", params: input },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+        const response = await awaitResponseFrame("turn-refused-tool");
+        expect(response).toMatchObject({
+          ok: true,
+          payload: { ok: false, error: { code: "forbidden", message: refusal } },
+        });
+        expect(response).not.toHaveProperty("payload.requiresApproval");
+      }
+      expect(runtime.beforeHook).not.toHaveBeenCalled();
+      expect(source.execute).not.toHaveBeenCalled();
+    });
+  },
+);
 
 it("refuses tool execution when its memory session closes during the before-tool hook", async () => {
   await withToolsInvokeTestState({ label: "memory-tool-closure" }, async () => {
