@@ -7,6 +7,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
 import type { OAuthProviderInterface } from "../../llm/utils/oauth/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  captureProfileDefaultBindings,
+  captureProfileDefaultSources,
+  restoreProfileDefaultBindings,
+} from "../../plugins/provider-manifest-defaults.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
@@ -28,6 +33,7 @@ import {
   type PersistedPluginModelCatalog,
   type PluginModelCatalogMetadataSnapshot,
 } from "../plugin-model-catalog.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import { getAuthStorageOAuthProviderRegistry } from "./auth-storage-oauth-registry.js";
 import type { AuthStatus, AuthStorage } from "./auth-storage.core.js";
 import {
@@ -65,12 +71,27 @@ import {
   type ResolvedRequestAuth,
 } from "./model-registry-sources.js";
 import type { ProviderConfigInput } from "./provider-config.js";
-import { BUILT_IN_PROVIDER_DISPLAY_NAMES } from "./provider-display-names.js";
 
 export type { ProviderConfigInput } from "./provider-config.js";
 export type { ResolvedRequestAuth } from "./model-registry-sources.js";
 
 const log = createSubsystemLogger("agents/model-registry");
+
+/** Clone mutable registry rows without losing the default source selected by catalog merging. */
+function cloneRegistryModels(models: Model[]): Model[] {
+  const targets = models.map((model) => model.compat);
+  const sources = captureProfileDefaultSources(targets);
+  // Unmarked catalogs clone directly; only marked rows need bindings and a wrapper.
+  if (sources.length === 0) {
+    return structuredClone(models);
+  }
+  const cloned = structuredClone({
+    models,
+    bindings: captureProfileDefaultBindings(targets, sources),
+  });
+  restoreProfileDefaultBindings(sources, cloned.bindings);
+  return cloned.models;
+}
 
 type ModelRegistryOptions = {
   config?: OpenClawConfig;
@@ -175,7 +196,7 @@ export class ModelRegistry {
 
   private captureCatalogSnapshot(): ModelRegistryCatalogSnapshot {
     return {
-      models: structuredClone(this.models),
+      models: cloneRegistryModels(this.models),
       providerRequestConfigs: cloneMapValues(this.providerRequestConfigs),
       modelRequestHeaders: cloneMapValues(this.modelRequestHeaders),
       loadError: this.loadError,
@@ -195,7 +216,7 @@ export class ModelRegistry {
       : -1;
     const model = source.models[index];
     this.modelScope = selected ? { source: source.models, index } : undefined;
-    this.models = structuredClone(selected ? (model ? [model] : []) : source.models);
+    this.models = cloneRegistryModels(selected ? (model ? [model] : []) : source.models);
     this.providerRequestConfigs = cloneMapValues(source.providerRequestConfigs);
     this.modelRequestHeaders = cloneMapValues(source.modelRequestHeaders);
     this.loadError = source.loadError;
@@ -600,7 +621,7 @@ export class ModelRegistry {
     if (this.modelScope) {
       // A completion owns one row until a consumer requests mutable catalog access.
       // Keep its already-exposed row alive when expanding to the captured inventory.
-      const models = structuredClone(this.modelScope.source);
+      const models = cloneRegistryModels(this.modelScope.source);
       const selected = this.models[0];
       if (selected) {
         models[this.modelScope.index] = selected;
@@ -686,16 +707,15 @@ export class ModelRegistry {
     return { configured: true, source: "models_json_key" };
   }
 
+  /** Released through plugin-sdk/agent-sessions; instance registrations keep their precedence. */
   getProviderDisplayName(provider: string): string {
     const registeredProvider = this.registeredProviders.get(provider);
     const oauthProvider = this.authStorage.getOAuthProviders().find((p) => p.id === provider);
-
     return (
       registeredProvider?.name ??
       registeredProvider?.oauth?.name ??
       oauthProvider?.name ??
-      BUILT_IN_PROVIDER_DISPLAY_NAMES[provider] ??
-      provider
+      resolveProviderDisplayName(provider, { config: this.config ?? {}, owners: {} })
     );
   }
 

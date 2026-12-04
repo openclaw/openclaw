@@ -133,6 +133,7 @@ export function makeTerminalInput(input: TerminalInputOverrides = {}): TerminalI
       recoveredFinalAssistantPayloadsAfterPromptTimeout: undefined,
       finalAssistantRawText: undefined,
       attemptToolSummary: undefined,
+      runToolSummary: undefined,
       failureSignal: undefined,
       replyDeliveryState: "missing",
       sourceReplyDeliveryState: "missing",

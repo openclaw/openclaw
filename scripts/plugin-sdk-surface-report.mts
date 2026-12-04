@@ -350,7 +350,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +20: shared native embedding codecs expose 15 functions, two constants, and three types (#191874).
       // +1: listSessionEntriesByKeyAsync bounds session metadata reads before worker transfer.
       // +2: approved account-qualified command owner resolution and Doctor warnings.
-      3955,
+      // +2: approved provider model-profile class and extra-parameter context types.
+      3957,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(

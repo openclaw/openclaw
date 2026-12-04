@@ -8,6 +8,7 @@ import {
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { contact } from "./test-helpers/chat-transcript-native.tsx";
 
 const page = (seq: number, nextOffset: number, hasMore = true): ChatHistoryResult => ({
   messages: [nativeHistoryMessage(seq)],
@@ -94,6 +95,22 @@ it.each(["failure", "exhaustion"] as const)("stops automatic fills after %s", as
   if (outcome === "failure") {
     expect(pane.historyAutoLoadBlocked).toBe(true);
   }
+});
+
+it("pages on a vertical pull but not a sideways swipe with downward drift", async () => {
+  const { pane, thread, request, setHeight } = setup();
+  setHeight(2000);
+  const swipe = (clientX: number) => {
+    const start = contact(1, thread, 200, 100);
+    pane.handleTranscriptHistoryIntent(new TouchEvent("touchstart", { touches: [start] }));
+    const end = contact(1, thread, clientX, 112);
+    pane.handleTranscriptHistoryIntent(new TouchEvent("touchmove", { touches: [end] }));
+  };
+  swipe(85);
+  expect(request).not.toHaveBeenCalled();
+  swipe(200);
+  expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
+  await pane.loadOlderMessages();
 });
 
 it("reopens a trimmed cache boundary before its single automatic fill", async () => {

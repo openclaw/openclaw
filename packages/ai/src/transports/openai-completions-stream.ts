@@ -9,6 +9,7 @@ import type {
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
 import {
   asNonNegativeFiniteNumber,
+  asNonNegativeInteger,
   asPositiveFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -65,7 +66,14 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
     // Some compatible providers stream a complete message in place of delta.
     message?: ChatCompletionChunk["choices"][number]["delta"];
   })[];
-  timings?: { prompt_ms?: number; predicted_ms?: number; predicted_per_second?: number } | null;
+  timings?: {
+    prompt_n?: number;
+    predicted_n?: number;
+    cache_n?: number;
+    prompt_ms?: number;
+    predicted_ms?: number;
+    predicted_per_second?: number;
+  } | null;
 };
 
 function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
@@ -422,7 +430,27 @@ export async function processCompletionsStream(
     }
     const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-    const usage = chunk.usage || choice?.usage;
+    let usage = chunk.usage || choice?.usage;
+    if (
+      !usage &&
+      chunk.timings &&
+      output.usage.usageReport?.state !== "available" &&
+      (choice?.finish_reason || (finishReason && chunk.choices?.length === 0))
+    ) {
+      const prompt = asNonNegativeInteger(chunk.timings.prompt_n);
+      const completion = asNonNegativeInteger(chunk.timings.predicted_n);
+      const cached = asNonNegativeInteger(chunk.timings.cache_n);
+      if (prompt !== undefined && completion !== undefined) {
+        // llama.cpp's prompt_n excludes reused tokens; OpenAI's prompt_tokens includes them.
+        const promptTokens = prompt + (cached ?? 0);
+        usage = {
+          prompt_tokens: promptTokens,
+          completion_tokens: completion,
+          total_tokens: promptTokens + completion,
+          prompt_tokens_details: cached === undefined ? undefined : { cached_tokens: cached },
+        };
+      }
+    }
     const rawChoiceDelta = choice?.delta ?? choice?.message;
     // Transport heartbeats can carry placeholder ids/models. Attribute only
     // chunks with response evidence, before buffering or hiding reasoning.

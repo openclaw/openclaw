@@ -216,6 +216,15 @@ describe("cron view run history", () => {
     expect(body().querySelector("script")).toBeNull();
   });
 
+  it("lists a run in progress before it has a history entry", async () => {
+    const container = await renderView(
+      { editingJob: createCronViewJob("job-1", { state: { runningAtMs: 1 } }), runsState: "ready" },
+      "job",
+    );
+    expect(entryText(container.querySelector(".cron-run-entry")!, "status")).toBe("Running");
+    expect(container.textContent).not.toContain("No activity yet.");
+  });
+
   it("shows empty guidance only for settled history and offers recovery after failure", async () => {
     for (const runsState of ["idle", "pending", "failed"] as const) {
       for (const runsQuery of ["", "fail"]) {

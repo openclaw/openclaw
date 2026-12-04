@@ -114,13 +114,23 @@ Direct generation example:
 
 ## Supported providers
 
-| Provider   | Default model                | Reference inputs | Supported controls                                    | Auth                                   |
-| ---------- | ---------------------------- | ---------------- | ----------------------------------------------------- | -------------------------------------- |
-| ComfyUI    | `workflow`                   | Up to 1 image    | Workflow-defined music or audio                       | `COMFY_API_KEY`, `COMFY_CLOUD_API_KEY` |
-| fal        | `fal-ai/minimax-music/v2.6`  | None             | `lyrics`, `instrumental`, `durationSeconds`, `format` | `FAL_KEY` or `FAL_API_KEY`             |
-| Google     | `lyria-3-clip-preview`       | Up to 10 images  | `lyrics`, `instrumental`, `format`                    | `GEMINI_API_KEY`, `GOOGLE_API_KEY`     |
-| MiniMax    | `music-2.6`                  | None             | `lyrics`, `instrumental`, `format` (mp3 only)         | `MINIMAX_API_KEY` or MiniMax OAuth     |
-| OpenRouter | `google/lyria-3-pro-preview` | Up to 1 image    | `lyrics`, `instrumental`, `durationSeconds`, `format` | `OPENROUTER_API_KEY`                   |
+<!-- openclaw-plugin-inventory:music-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve music generation, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer music providers` to see providers on this host.
+
+| Provider id      | Plugin                                      | Availability                                                |
+| ---------------- | ------------------------------------------- | ----------------------------------------------------------- |
+| `comfy`          | [comfy](/plugins/reference/comfy)           | [Install separately](/plugins/reference/comfy#distribution) |
+| `fal`            | [fal](/plugins/reference/fal)               | Included in OpenClaw                                        |
+| `google`         | [google](/plugins/reference/google)         | Included in OpenClaw                                        |
+| `minimax`        | [minimax](/plugins/reference/minimax)       | Included in OpenClaw                                        |
+| `minimax-portal` | [minimax](/plugins/reference/minimax)       | Included in OpenClaw                                        |
+| `openrouter`     | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                        |
+
+<!-- openclaw-plugin-inventory:music-end -->
 
 MiniMax registers two provider ids sharing the same models: `minimax` for
 API-key auth and `minimax-portal` for OAuth. Model refs follow the auth path
@@ -137,16 +147,8 @@ wav. MiniMax also exposes `music-2.6-free`, `music-3.0`, `music-3.0-free`,
 
 ### Capability matrix
 
-The explicit mode contract used by `music_generate`, contract tests, and the
-shared live sweep:
-
-| Provider   | `generate` | `edit` | Edit limit | Shared live lanes                                                         |
-| ---------- | :--------: | :----: | ---------- | ------------------------------------------------------------------------- |
-| ComfyUI    |     ✓      |   ✓    | 1 image    | Not in the shared sweep; covered by `extensions/comfy/comfy.live.test.ts` |
-| fal        |     ✓      |   —    | None       | `generate`                                                                |
-| Google     |     ✓      |   ✓    | 10 images  | `generate`, `edit`                                                        |
-| MiniMax    |     ✓      |   —    | None       | `generate`                                                                |
-| OpenRouter |     ✓      |   ✓    | 1 image    | `generate`, `edit`                                                        |
+Reference inputs, edit modes, and output controls depend on the selected provider and model.
+Use `music_generate action=list` to inspect runtime capabilities.
 
 ## Tool parameters
 

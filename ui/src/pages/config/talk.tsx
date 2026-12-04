@@ -19,6 +19,7 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsStatus,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
@@ -72,6 +73,8 @@ type TalkViewProps = {
   catalogScope?: object | null;
   modelDefaultPending?: boolean;
   configBusy: boolean;
+  /** False when config.get sent only the public projection: Talk config values are undisclosed. */
+  settingsDisclosed?: boolean;
   agentSettings?: JSX.Element;
   splitVoice?: (catalog: () => TalkCatalogState) => JSX.Element;
   liveTuning?: JSX.Element;
@@ -644,26 +647,35 @@ export function Talk(props: TalkViewProps) {
   return (
     <section class="talk-page" onClick={scrollToExpandedTalkContent}>
       <SettingsPage>
-        <SettingsSection title={t("talkPage.revamp.modeSection")}>
-          <SettingsSelectRow
-            setting={configSettingId(["talk", "realtime", "mode"])}
-            title={t("talkPage.revamp.mode")}
-            value={props.selection.mode ?? "realtime"}
-            options={[
-              { value: "realtime", label: t("talkPage.revamp.live") },
-              { value: "stt-tts", label: t("talkPage.revamp.split") },
-              { value: "transcription", label: t("talkPage.transcription.title") },
-            ]}
-            disabled={props.configBusy || !props.onModeChange}
-            onChange={(mode) => {
-              if (mode === "realtime" || mode === "stt-tts" || mode === "transcription") {
-                props.onModeChange?.(mode);
-              }
-            }}
-          />
-          {readinessRows()}
-        </SettingsSection>
-        {props.agentSettings}
+        <Show
+          when={props.settingsDisclosed !== false}
+          fallback={
+            <SettingsSection>
+              <SettingsUnavailable message={t("configView.readRestricted")} />
+            </SettingsSection>
+          }
+        >
+          <SettingsSection title={t("talkPage.revamp.modeSection")}>
+            <SettingsSelectRow
+              setting={configSettingId(["talk", "realtime", "mode"])}
+              title={t("talkPage.revamp.mode")}
+              value={props.selection.mode ?? "realtime"}
+              options={[
+                { value: "realtime", label: t("talkPage.revamp.live") },
+                { value: "stt-tts", label: t("talkPage.revamp.split") },
+                { value: "transcription", label: t("talkPage.transcription.title") },
+              ]}
+              disabled={props.configBusy || !props.onModeChange}
+              onChange={(mode) => {
+                if (mode === "realtime" || mode === "stt-tts" || mode === "transcription") {
+                  props.onModeChange?.(mode);
+                }
+              }}
+            />
+            {readinessRows()}
+          </SettingsSection>
+          {props.agentSettings}
+        </Show>
         <DeviceTalk
           capability={props.nativeDeviceSettings}
           snapshot={props.nativeDeviceSnapshot}
@@ -679,22 +691,26 @@ export function Talk(props: TalkViewProps) {
             onRetry={props.voiceWake.onRetry}
           />
         )}
-        <Show when={speechToTextMode()} fallback={liveSettings()}>
-          {splitSettings(true, splitMode())}
-        </Show>
-        <SettingsDisclosure
-          info
-          sections
-          title={t(speechToTextMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
-        >
-          <Show when={speechToTextMode()} fallback={splitSettings(false, true)}>
-            {liveVoiceSettings()}
+        <Show when={props.settingsDisclosed !== false}>
+          <Show when={speechToTextMode()} fallback={liveSettings()}>
+            {splitSettings(true, splitMode())}
           </Show>
-        </SettingsDisclosure>
+          <SettingsDisclosure
+            info
+            sections
+            title={t(speechToTextMode() ? "talkPage.voiceSection.title" : "talkPage.revamp.split")}
+          >
+            <Show when={speechToTextMode()} fallback={splitSettings(false, true)}>
+              {liveVoiceSettings()}
+            </Show>
+          </SettingsDisclosure>
+        </Show>
       </SettingsPage>
-      <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
-        {props.editor}
-      </SettingsDisclosure>
+      <Show when={props.settingsDisclosed !== false}>
+        <SettingsDisclosure info sections title={t("talkPage.revamp.advanced")}>
+          {props.editor}
+        </SettingsDisclosure>
+      </Show>
     </section>
   );
 }
