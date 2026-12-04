@@ -381,7 +381,7 @@ export async function runExecProcess({
       session.cursorKeyMode = sequence === "?1h" ? "application" : "normal";
     } else if (
       (usingPty || (opts.sandbox && opts.usePty)) &&
-      /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence)
+      (sequence === "\x1bc" || /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence))
     ) {
       session.bracketedPasteEnabled = sequence.endsWith("h");
     } else if (usingPty && (sequence === "6n" || sequence === "?6n")) {
