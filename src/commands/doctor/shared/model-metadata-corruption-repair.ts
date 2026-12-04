@@ -82,7 +82,7 @@ export function repairSnapshotModelMetadata(
   });
 }
 
-export function repairGeneratedModelMetadataCorruption(params: {
+function repairGeneratedModelMetadataCorruption(params: {
   config: OpenClawConfig;
   plannedConfig?: OpenClawConfig;
   authoredRoot: unknown;
