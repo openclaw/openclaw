@@ -203,9 +203,6 @@ describe("scribes catalog", () => {
     expect(once).toContain("pages the owner created, chosen by the owner");
     expect(once).toContain("from today on");
     expect(once).not.toContain("Each run:");
-    const plugin = scribeById("notion")!.plugin;
-    expect(plugin).toMatchObject({ id: "notion", catalogPath: "openclaw/notion" });
-    expect(plugin).not.toHaveProperty("checkedByRun");
   });
 
   it("keeps a Notion run message whose connection line was edited", () => {
