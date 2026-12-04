@@ -1,6 +1,6 @@
 import { brotliCompressSync, constants } from "node:zlib";
 import { gzip } from "libdeflate";
-import { isControlUiChatLocalePreloadAsset } from "../../scripts/lib/control-ui-optional-assets.ts";
+import { isControlUiChatLocalePreloadAsset } from "./control-ui-chat-locale-preloads.ts";
 
 // Small deferred scripts use identity responses to keep the installed tree below
 // the published-updater budget without removing startup or stylesheet sidecars.

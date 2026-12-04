@@ -1,33 +1,5 @@
 import { CONTROL_UI_LOCALE_ENTRIES } from "./control-ui-i18n-config.ts";
 
-export const CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES: readonly string[] = [
-  "runtimeErrors",
-  "filePreview",
-  "mcpApp",
-  "worktrees",
-  "newSession",
-  "sessionsView",
-  "mcpServers",
-  "mcpPage",
-  "profilePage",
-  "connection",
-  "attention",
-  "chat",
-];
-
-const chatLocaleNamespaceAsset = new RegExp(
-  `^assets/locale-namespace-[^/]+-(?:${CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.join("|")})-[\\w-]{8}\\.js$`,
-  "u",
-);
-
-export function isControlUiChatLocalePreloadAsset(file: string): boolean {
-  return (
-    /^assets\/locale-errors-[^/]+-[\w-]{8}\.js$/u.test(file) ||
-    chatLocaleNamespaceAsset.test(file) ||
-    controlUiLocaleAssetIdentity(file)?.kind === "base"
-  );
-}
-
 // The opaque Mermaid sandbox loads one self-contained classic script only when
 // a diagram is viewed. Keep its size visible without relaxing ordinary chunks.
 export const MERMAID_RENDERER_ASSET = /^assets\/pele\.min-[\w-]+\.js$/u;
