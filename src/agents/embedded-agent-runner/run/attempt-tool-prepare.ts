@@ -20,6 +20,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { listSessionOAuthRequesterMcpServers } from "../../agent-bundle-mcp-runtime-config.js";
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
@@ -149,6 +150,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolsAllowWithForcedRuntimeTools = toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
+  // A memory flush keeps its own narrow list; other session turns list the session's set.
+  const fixedListing = attempt.trigger !== "memory" && listsFixedToolSet(attempt.sessionKey);
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
       runtimePlan: attempt.runtimePlan,
@@ -176,6 +179,18 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           : undefined,
       // The attempt's deferred-tool resolver loads on-demand tools on their first direct call.
       loadsOnDemandTools: true,
+      listPinnedRequesterMcpServers: fixedListing
+        ? () => {
+            const metadata = params.setup.getCurrentAttemptPluginMetadataSnapshot();
+            return listSessionOAuthRequesterMcpServers({
+              cfg: attempt.config,
+              workspaceDir: params.setup.effectiveWorkspace,
+              toolOverrides: attempt.toolOverrides,
+              manifestRegistry:
+                metadata?.pluginIds === undefined ? metadata?.manifestRegistry : undefined,
+            });
+          }
+        : undefined,
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
@@ -196,8 +211,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
   // A run's allowlist refuses what it does not name instead of narrowing a fixed listing.
-  // A memory flush keeps its own narrow list; every other session turn lists the session's set.
-  const fixedListing = attempt.trigger !== "memory" && listsFixedToolSet(attempt.sessionKey);
   const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
   const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
     disableTools: attempt.disableTools,

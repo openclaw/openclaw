@@ -105,6 +105,8 @@ export type ToolSearchCatalogTelemetry = Omit<ToolSearchCatalogSession, "entries
 
 export type ToolSearchCatalogRef = {
   current?: ToolSearchCatalogSession;
+  /** Direct mode: only these personal MCP servers use the catalog for tools learned after sign-in. */
+  requesterMcpServers?: ReadonlySet<string>;
   /**
    * Set by a runner that loads an on-demand tool on its first direct call by name. Without it,
    * compaction keeps on-demand tools direct, like direct-only ones.

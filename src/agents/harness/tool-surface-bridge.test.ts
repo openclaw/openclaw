@@ -19,7 +19,7 @@ import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
 import * as builtInModelProfiles from "../model-profiles/built-in.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
-import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import { createMcpStubTool, createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { TOOL_CALL_RAW_TOOL_NAME, createToolSearchTools } from "../tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../tool-surface-plan.js";
@@ -94,6 +94,27 @@ afterEach(() => {
 });
 
 describe("createAgentHarnessToolSurfaceRuntime", () => {
+  it("limits discovery in a direct session to its granted personal MCP tools", async () => {
+    const runtime = createRuntime(
+      { tools: { toolSearch: false, codeMode: false } },
+      { listPinnedRequesterMcpServers: () => ["personal"] },
+    );
+    const live = [
+      createMcpStubTool("personal", "read"),
+      createMcpStubTool("shared", "read"),
+      createStubTool("local"),
+    ];
+    // If tool policy removed the controls, compaction must not put them back.
+    expect(runtime.compactTools(live).tools.map((tool) => tool.name)).toEqual(toolNames(live));
+    const surface = runtime.compactTools([...searchTools(runtime), ...live]);
+    expect(catalogNames(runtime)).toEqual(["personal__read"]);
+    surface.promptToolPolicy.apply({ toolsAllow: ["local"] });
+    const dispatch = getTool(surface.tools, "dispatch_action");
+    await expect(
+      dispatch.execute("denied", { id: "mcp:personal:personal__read", args: {} }),
+    ).rejects.toThrow("Unknown tool id");
+  });
+
   it.each(["code-mode", "tool-search"] as const)(
     "does not count a hidden catalog behind execution-denied %s controls",
     async (mode) => {

@@ -392,7 +392,14 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           : undefined;
       const promoted = onDemand.filter((tool) => pinnedNames?.has(tool.name)).map((t) => t.name);
       let mcpChanged = false;
-      if (catalogRef?.current && hasMcp) {
+      if (catalogRef?.current && catalogRef.requesterMcpServers) {
+        // Direct mode lists every tool on the first request. Only later arrivals need dispatch;
+        // existing pins (including ones without controls) retain their original direct bindings.
+        if (pinnedNames?.has(TOOL_CALL_RAW_TOOL_NAME)) {
+          catalogRef.sessionPinnedToolNames = pinnedNames;
+          mcpChanged = catalogRef.current.entries.some((entry) => !pinnedNames.has(entry.name));
+        }
+      } else if (catalogRef?.current && hasMcp) {
         // Only a runner that pins the session's tool listing declares MCP tools directly: the
         // established pin owns the set, and a series' first request chooses it by size.
         catalogRef.sessionPinnedToolNames =

@@ -85,6 +85,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
           toolSearchProfileDefaults: undefined,
           toolSearchRuntimeConfig: params.config,
+          requesterMcpCatalog: undefined,
         }
       : resolveAgentToolSurfacePlan({
           ...params,
@@ -113,6 +114,9 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
   } = plan;
   const toolSearchCatalogRef =
     toolSearchControlsEnabled || codeModeControlsEnabled ? createToolSearchCatalogRef() : undefined;
+  if (toolSearchCatalogRef && plan.requesterMcpCatalog) {
+    toolSearchCatalogRef.requesterMcpServers = plan.requesterMcpCatalog;
+  }
   if (toolSearchCatalogRef && params.loadsOnDemandTools === true) {
     toolSearchCatalogRef.loadsOnDemandTools = true;
   }
@@ -170,6 +174,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     const createControls = codeModeControlsEnabled
       ? createCodeModeTools
       : toolSearchControlsEnabled &&
+          !plan.requesterMcpCatalog &&
           !effectiveTools.some((tool) => TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
         ? createToolSearchTools
         : undefined;

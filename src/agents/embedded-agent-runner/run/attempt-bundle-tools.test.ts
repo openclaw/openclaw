@@ -52,6 +52,7 @@ vi.mock("../effective-tool-policy.js", () => ({
 
 import { prepareEmbeddedAttemptBundleTools as prepare } from "./attempt-bundle-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
+import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 
 describe("prepareEmbeddedAttemptBundleTools", () => {
   beforeEach(() => {
@@ -216,6 +217,24 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       const result = await prepare(input);
 
       expect(toolNames(result.uncompactedEffectiveTools)).toEqual([`${second}__click`]);
+    },
+  );
+
+  it.each([false, true])(
+    "does not grant a client the host dispatcher's allowlist (host live: %s)",
+    async (hostLive) => {
+      const input = createInput([], hostLive ? [createStubTool("dispatch_action")] : []);
+      const allow = attachToolAllowlistIntersection(["read", "dispatch_action"], [["*"], ["read"]]);
+      input.attempt.toolsAllow = allow;
+      input.preparedToolBase.effectiveToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(allow, {
+        forceToolNames: ["dispatch_action"],
+      });
+      input.attempt.clientTools = ["dispatch_action", "read"].map(createClientToolDefinition);
+      const result = await prepare(input);
+      expect(result.clientTools?.map((tool) => tool.function.name)).toEqual(["read"]);
+      expect(toolNames(result.uncompactedEffectiveTools)).toEqual(
+        hostLive ? ["dispatch_action"] : [],
+      );
     },
   );
 

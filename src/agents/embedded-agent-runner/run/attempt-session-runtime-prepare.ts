@@ -173,7 +173,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
   const toolSurface = codeModeControlsEnabledForRun
     ? "code-mode"
-    : toolBase.toolSearchControlsEnabledForRun
+    : toolBase.toolSearchControlsEnabledForRun && !toolSearchCatalogRef?.requesterMcpServers
       ? toolSearchConfig.mode
       : "direct";
   // A move ends the default-workspace series, retiring its guidance and tool pin.

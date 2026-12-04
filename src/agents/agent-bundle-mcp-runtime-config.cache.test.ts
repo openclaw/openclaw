@@ -11,6 +11,7 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
+  listSessionOAuthRequesterMcpServers,
   loadSessionMcpConfig,
   resolveSessionMcpConfigSummary,
 } from "./agent-bundle-mcp-runtime-config.js";
@@ -104,6 +105,32 @@ it("reuses bundle file facts across MCP, LSP, settings, and live session policy"
     expect([settings.hideThinkingBlock, settings.shellPath]).toEqual([true, undefined]);
     probes.forEach((probe) => expect(probe).not.toHaveBeenCalled());
   });
+});
+
+it("selects personal servers from the effective bundle and session declarations", async () => {
+  const bundle = await createBundle();
+  const personal = {
+    url: "https://mcp.example.test",
+    auth: "oauth",
+    oauth: { identity: "per-requester" },
+  } as const;
+  await bundle.write(".mcp.json", { mcpServers: { bundled: personal, shadowed: personal } });
+  const params = {
+    ...bundle.params,
+    cfg: {
+      ...bundle.cfg,
+      mcp: {
+        servers: { optional: { ...personal, enabled: false }, shadowed: { command: "shared" } },
+      },
+    },
+  };
+  expect(listSessionOAuthRequesterMcpServers(params)).toEqual(["bundled"]);
+  expect(
+    listSessionOAuthRequesterMcpServers({
+      ...params,
+      toolOverrides: { mcpServers: { bundled: false, optional: true } },
+    }),
+  ).toEqual(["optional"]);
 });
 
 it("reports only MCP plugin owners that survive configured and session overrides", async () => {

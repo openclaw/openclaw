@@ -244,6 +244,7 @@ export function applyToolSearchCatalog(params: {
   // Configured selectors already choose which MCP tools are deferred. Without a session pin's
   // choice, every MCP tool stays deferred so the tool list never follows one run's inventory.
   const pinnedToolNames = params.catalogRef?.sessionPinnedToolNames;
+  const requesterMcpCatalog = params.catalogRef?.requesterMcpServers;
   const directMcpToolNames =
     config.include || config.exclude || !pinnedToolNames
       ? new Set<string>()
@@ -254,10 +255,22 @@ export function applyToolSearchCatalog(params: {
     ...params,
     enabled: config.enabled,
     selection: config,
+    shouldCatalogTool: requesterMcpCatalog
+      ? (tool) => {
+          const mcp = classifyAgentToolSource(tool).mcp;
+          return (
+            mcp !== undefined &&
+            requesterMcpCatalog.has(mcp.serverName) &&
+            (params.shouldCatalogTool?.(tool) ?? true)
+          );
+        }
+      : params.shouldCatalogTool,
     isVisibleControlTool: (tool) => shouldExposeControlTool(tool.name, config.mode),
     isVisibleCatalogTool: (tool) =>
-      isDirectVisibleCatalogTool(tool, directToolNames) ||
-      (directMcpToolNames.has(tool.name) && classifyAgentToolSource(tool).source === "mcp"),
+      requesterMcpCatalog
+        ? !pinnedToolNames || pinnedToolNames.has(tool.name)
+        : isDirectVisibleCatalogTool(tool, directToolNames) ||
+          (directMcpToolNames.has(tool.name) && classifyAgentToolSource(tool).source === "mcp"),
   });
 }
 

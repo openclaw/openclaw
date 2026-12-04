@@ -101,10 +101,9 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       true;
   const participationCeiling = readRunOperatorAuthority(params.attempt)?.participationCeiling;
   let clientTools = auxiliaryToolsEnabled ? params.attempt.clientTools : undefined;
-  // Client functions share the attempt's authority; filter before their names
-  // can reserve bundled tools or enter deferred catalogs and provider requests.
-  if (clientTools && effectiveToolsAllow) {
-    const matchesRuntime = createRuntimeToolMatcher(effectiveToolsAllow);
+  // Host-required discovery/delivery names are not grants to caller-supplied functions.
+  if (clientTools && params.attempt.toolsAllow) {
+    const matchesRuntime = createRuntimeToolMatcher(params.attempt.toolsAllow);
     clientTools = clientTools.filter((definition) => matchesRuntime(definition.function.name));
   }
   if (clientTools && participationCeiling) {

@@ -154,6 +154,12 @@ The per-requester flow is sender-driven:
 2. OpenClaw returns a sign-in link for that sender instead of exposing another sender's credentials.
 3. The provider redirects through the Gateway callback. After the callback succeeds, the sender retries the tool call with their connected account.
 
+For a personal server enabled in `mcp.servers`, embedded chat keeps the same
+tool definitions before and after sign-in. With Tool Search off, the agent can
+still discover and call that server's newly available tools; unrelated tools
+stay direct. If the chat started before this discovery path was available, use
+`/compact` to refresh its tool list without starting a new chat.
+
 In authenticated Control UI chat, ask the agent to connect the server to get
 an OAuth link for your current verified profile. Verified people using Gateway
 chat through a trusted proxy or calling the OpenAI-compatible APIs use the same

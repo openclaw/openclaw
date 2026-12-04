@@ -4,6 +4,7 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
@@ -102,6 +103,39 @@ export function loadSessionMcpConfig(params: {
       }),
     ),
   };
+}
+
+/** Declared personal servers, independent of this turn's sender or live tools/list. */
+export function listSessionOAuthRequesterMcpServers(
+  params: Pick<
+    Parameters<typeof loadSessionMcpConfig>[0],
+    "workspaceDir" | "cfg" | "manifestRegistry" | "toolOverrides"
+  >,
+): string[] {
+  const registry =
+    params.cfg?.plugins?.enabled === false
+      ? { plugins: [] }
+      : (params.manifestRegistry ??
+        loadPluginManifestRegistryForPluginRegistry({
+          config: params.cfg,
+          workspaceDir: params.workspaceDir,
+          includeDisabled: true,
+        }));
+  // The manifest index tells us which bundles can declare MCP without opening each bundle.
+  const plugins = registry.plugins.filter((record) =>
+    record.format === "bundle"
+      ? record.bundleCapabilities?.includes("mcpServers") !== false
+      : record.mcpServers !== undefined,
+  );
+  if (!plugins.length && !Object.keys(params.cfg?.mcp?.servers ?? {}).length) {
+    return [];
+  }
+  const { loaded } = loadSessionMcpConfig({
+    ...params,
+    manifestRegistry: { plugins },
+    logDiagnostics: false,
+  });
+  return partitionMcpServersByConnectionScope(loaded.mcpServers).oauthRequesterServerNames;
 }
 
 /**

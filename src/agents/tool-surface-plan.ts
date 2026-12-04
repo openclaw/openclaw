@@ -34,6 +34,8 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
+  /** An embedded session with pinned definitions resolves declared personal servers only in direct mode. */
+  listPinnedRequesterMcpServers?: () => readonly string[];
   /** Restore only the restricted catalog of a memory flush on its source's Tool Search pin. */
   memoryFlushToolSearch?: boolean;
   toolsEnabled: boolean;
@@ -139,13 +141,37 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     !completionPrivateMessageOnly;
   const codeModeControlsEnabled =
     toolsAvailable && !isMemoryFlushRun && isCodeModeEngagedForModel(codeModeConfig, params.model);
+  // A personal server can require consent even to list its tools. Keep discovery for
+  // those servers alone when the rest of a pinned session uses direct definitions.
+  const requesterMcpServers =
+    toolsAvailable &&
+    !isMemoryFlushRun &&
+    !disablesToolSearch &&
+    !codeModeControlsEnabled &&
+    !toolSearchConfig.enabled
+      ? params.listPinnedRequesterMcpServers?.()
+      : undefined;
+  const requesterMcpCatalog = requesterMcpServers?.length
+    ? new Set(requesterMcpServers)
+    : undefined;
   const toolSearchControlsEnabled =
-    toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
+    toolsAvailable &&
+    !codeModeControlsEnabled &&
+    (toolSearchConfig.enabled || requesterMcpCatalog !== undefined);
   return {
     codeModeConfig,
     codeModeControlsEnabled,
     toolSearchControlsEnabled,
-    toolSearchConfig,
+    requesterMcpCatalog,
+    toolSearchConfig: requesterMcpCatalog
+      ? {
+          ...toolSearchConfig,
+          enabled: true,
+          mode: "tools" as const,
+          include: [{ source: "mcp" as const }],
+          exclude: undefined,
+        }
+      : toolSearchConfig,
     toolSearchProfileDefaults: toolSearchDefaults,
     toolSearchRuntimeConfig,
     toolSearchOrigins,

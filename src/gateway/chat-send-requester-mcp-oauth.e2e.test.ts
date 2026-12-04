@@ -230,9 +230,10 @@ async function startAccountsServer() {
   };
 }
 
-/** Calls the account tool when it is offered, else its sign-in tool, then reports the result. */
+/** Calls the offered account tool, directly or via a fresh search, else its sign-in tool. */
 async function startModel() {
   let held: { entered: () => void; release: Promise<void> } | undefined;
+  let lastDefinitions: unknown;
   const server = createServer((request, response) => {
     void (async () => {
       if (request.method !== "POST" || request.url !== "/v1/responses") {
@@ -240,7 +241,7 @@ async function startModel() {
         return;
       }
       const body = JSON.parse(await readProviderBody(request)) as {
-        input?: Array<{ type?: string; output?: unknown }>;
+        input?: Array<{ type?: string; call_id?: string; name?: string; output?: unknown }>;
         tools?: Array<{ name?: string }>;
       };
       const last = body.input?.at(-1);
@@ -250,13 +251,28 @@ async function startModel() {
           messageId: `msg_${randomUUID()}`,
           responseId: `resp_${randomUUID()}`,
         });
+      const tools = new Set(body.tools?.map((tool) => tool.name));
       if (last?.type === "function_call_output") {
+        const call = body.input?.findLast(
+          (item) => item.type === "function_call" && item.call_id === last.call_id,
+        );
+        if (call?.name === "tool_search" && typeof last.output === "string") {
+          const hit = last.output.match(/"id":"(mcp:accounts:accounts__whoami)"/u);
+          if (hit && tools.has("dispatch_action")) {
+            writeToolCall(response, "dispatch_action", { id: hit[1], args: {} });
+            return;
+          }
+          if (tools.has(`${SERVER}__connect`)) {
+            writeToolCall(response, `${SERVER}__connect`, {});
+            return;
+          }
+        }
         text(
           `tool said: ${typeof last.output === "string" ? last.output : JSON.stringify(last.output)}`,
         );
         return;
       }
-      const tools = new Set(body.tools?.map((tool) => tool.name));
+      lastDefinitions = body.tools;
       if (held) {
         // The turn's tools, credentials included, are ready before the model answers.
         const hold = held;
@@ -266,6 +282,8 @@ async function startModel() {
       }
       if (tools.has(`${SERVER}__whoami`)) {
         writeToolCall(response, `${SERVER}__whoami`, {});
+      } else if (tools.has("dispatch_action") && tools.has("tool_search")) {
+        writeToolCall(response, "tool_search", { query: `${SERVER}__whoami`, limit: 1 });
       } else if (tools.has(`${SERVER}__connect`)) {
         writeToolCall(response, `${SERVER}__connect`, {});
       } else {
@@ -278,6 +296,7 @@ async function startModel() {
   const baseUrl = await listenProvider(server);
   return {
     baseUrl,
+    definitions: () => lastDefinitions,
     /** Holds the next turn's first answer until released. */
     holdNextTurn() {
       const entered = createDeferred();
@@ -515,6 +534,7 @@ it.each(["backend", "browser"] as const)(
       aliceSession,
       await ask(alice, aliceSession, "Which account am I using?"),
     );
+    const beforeConsent = model.definitions();
     await signInLink(bob, bobSession, await ask(bob, bobSession, "Which account am I using?"));
 
     // Bob's sign-in started later; a shared requester would have replaced Alice's pending one.
@@ -523,6 +543,13 @@ it.each(["backend", "browser"] as const)(
     expect(await ask(alice, aliceSession, "Which account am I using?")).toContain(
       "signed in as alice-account",
     );
+    expect(beforeConsent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "tool_search" }),
+        expect.objectContaining({ name: "dispatch_action" }),
+      ]),
+    );
+    expect(model.definitions()).toEqual(beforeConsent);
     // Alice's sign-in serves only Alice: Bob is still asked to connect his own account.
     const bobRetry = await ask(bob, bobSession, "Which account am I using?");
     expect(bobRetry).not.toContain("alice-account");
