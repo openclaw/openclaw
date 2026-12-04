@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { installMockGateway, type MockGatewayControls } from "../test-helpers/control-ui-e2e.ts";
 import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { literalSessionSearches } from "./session-ui.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "sessions-navigation-identity" });
 const targetId = "12345678-aaaa-4000-8000-000000000001";
@@ -113,7 +114,7 @@ suite.define(() => {
           ? page.locator(`.session-data-row .session-link[href$="${targetId.replaceAll("-", "")}"]`)
           : page.locator(".sessions-transcript-search__result");
         await selected.waitFor({ state: "visible" });
-        const searchRequests = await gateway.getRequests("sessions.search");
+        const searchRequests = await literalSessionSearches(gateway);
         expect(searchRequests).toHaveLength(scenario.source ? 0 : 1);
         if (!scenario.source) {
           expect(searchRequests[0]?.params).toMatchObject({

@@ -4,11 +4,18 @@ import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchText,
 } from "../../../src/shared/session-search-text.ts";
+import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
+import {
+  SEMANTIC_SESSION_SEARCH_MIN_CHARS,
+  searchVisibleSessionsSemantic,
+  selectRelatedSessionHits,
+  type VisibleSessionSemanticSearchResult,
+} from "../lib/sessions/transcript-search.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
@@ -167,4 +174,100 @@ export function buildCommandPaletteSessionItems(params: {
       session: row,
     }));
   return [...live, ...archived];
+}
+
+/**
+ * Appends sessions related by meaning below the literal results. Sessions the
+ * literal groups already show are skipped, so each session appears once.
+ */
+export function appendCommandPaletteRelatedItems(
+  literalItems: readonly CommandPaletteItem[],
+  semanticResult: VisibleSessionSemanticSearchResult | null,
+): readonly CommandPaletteItem[] {
+  if (!semanticResult) {
+    return literalItems;
+  }
+  const shownKeys = new Set(
+    literalItems.flatMap((item) => (item.session ? [item.session.key] : [])),
+  );
+  const related = selectRelatedSessionHits(semanticResult, shownKeys);
+  if (related.length === 0) {
+    return literalItems;
+  }
+  return [
+    ...literalItems,
+    ...related.map<CommandPaletteItem>(({ hit, row }) => ({
+      id: `related-${row.key}`,
+      label: resolveSessionDisplayName(row.key, row),
+      icon: "messageSquare",
+      category: "related",
+      action: `${SESSION_ACTION_PREFIX}${row.key}`,
+      session: row,
+      description: clampText(
+        hit.snippet.replace(/\s+/gu, " ").trim(),
+        SESSION_SEARCH_SNIPPET_MAX_CHARS,
+      ),
+    })),
+  ];
+}
+
+/** One palette's session results: literal groups, then sessions related by meaning. */
+export class CommandPaletteSessionResults {
+  items: readonly CommandPaletteItem[] = [];
+  private literalItems: readonly CommandPaletteItem[] = [];
+  private semanticResult: VisibleSessionSemanticSearchResult | null = null;
+  private related:
+    | { isCurrent: () => boolean; read: Promise<VisibleSessionSemanticSearchResult | null> }
+    | undefined;
+
+  clear() {
+    this.items = [];
+    this.literalItems = [];
+    this.semanticResult = null;
+    this.related = undefined;
+  }
+
+  /** Rebuilds the literal groups, keeping the accepted related group below them. */
+  setLiteral(matches: Parameters<typeof buildCommandPaletteSessionItems>[0]) {
+    this.publish(buildCommandPaletteSessionItems(matches));
+  }
+
+  private publish(literalItems: readonly CommandPaletteItem[]) {
+    this.literalItems = literalItems;
+    this.items = appendCommandPaletteRelatedItems(literalItems, this.semanticResult);
+  }
+
+  /** Starts meaning-based recall for a search; any failure only omits its group. */
+  searchRelated(client: GatewayBrowserClient, search: string, isCurrent: () => boolean) {
+    this.related =
+      search.length >= SEMANTIC_SESSION_SEARCH_MIN_CHARS
+        ? {
+            isCurrent,
+            read: searchVisibleSessionsSemantic({
+              client,
+              query: search,
+              listOptions: SESSION_SEARCH_SCOPE,
+              isCurrent,
+            }).catch(() => null),
+          }
+        : undefined;
+  }
+
+  /**
+   * Called once the literal groups for the same search have settled, so the related
+   * group is deduplicated against them and always appends below them.
+   */
+  followRelated(isCurrent: () => boolean, published: () => void) {
+    const related = this.related;
+    if (related?.isCurrent !== isCurrent) {
+      return;
+    }
+    void related.read.then((result) => {
+      if (isCurrent()) {
+        this.semanticResult = result;
+        this.publish(this.literalItems);
+        published();
+      }
+    });
+  }
 }

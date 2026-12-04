@@ -25,6 +25,9 @@ describe("session transcript search protocol", () => {
         sessionKeys: ["agent:work:main", "agent:work:other"],
         limit: 25,
       }),
+      search({ scope: {}, mode: "semantic" }),
+      search({ scope: {}, mode: "literal" }),
+      search({ agentId: "work", mode: "literal" }),
     ]) {
       expect(validateSessionsSearchParams(value)).toBe(true);
     }
@@ -50,6 +53,9 @@ describe("session transcript search protocol", () => {
         sessionKeys: Array.from({ length: 201 }, (_, index) => `session-${index}`),
       }),
       search({ limit: 26 }),
+      search({ mode: "semantic" }),
+      search({ agentId: "work", mode: "semantic" }),
+      search({ scope: {}, mode: "fuzzy" }),
       { query: "" },
       { query: "x".repeat(4097) },
     ]) {

@@ -29,6 +29,8 @@ export {
   SessionsSearchHitSchema,
   SessionsSearchParamsSchema,
   SessionsSearchResultSchema,
+  SessionsSearchSemanticHitSchema,
+  SessionsSearchSemanticStatusSchema,
   SessionsCleanupParamsSchema,
   SessionsStorageParamsSchema,
   SessionsStorageStatusResultSchema,

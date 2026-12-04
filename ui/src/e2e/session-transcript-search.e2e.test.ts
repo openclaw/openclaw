@@ -9,7 +9,10 @@ import {
   type MockGatewayWindow,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { waitForSessionText as waitText } from "./session-ui.test-support.ts";
+import {
+  waitForSessionText as waitText,
+  literalSessionSearches,
+} from "./session-ui.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI session transcript search",
@@ -160,13 +163,13 @@ suite.define(() => {
 
     await input.fill("  nebula launch  ");
     await captureUiProof("02-query.png");
-    expect(await gateway.getRequests("sessions.search")).toHaveLength(0);
+    expect(await literalSessionSearches(gateway)).toHaveLength(0);
 
     await input.press("Enter");
     const result = page.locator(".sessions-transcript-search__result");
     await result.waitFor({ state: "visible", timeout: 10_000 });
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(1);
-    expect((await gateway.getRequests("sessions.search"))[0]?.params).toEqual({
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(1);
+    expect((await literalSessionSearches(gateway))[0]?.params).toEqual({
       limit: 25,
       query: "nebula launch",
       scope: searchScope,
@@ -180,12 +183,12 @@ suite.define(() => {
     await search.getByRole("button", { name: "Clear" }).click();
     await expect.poll(() => input.inputValue()).toBe("");
     await expect.poll(() => result.count()).toBe(0);
-    expect(await gateway.getRequests("sessions.search")).toHaveLength(1);
+    expect(await literalSessionSearches(gateway)).toHaveLength(1);
 
     await input.fill("nebula launch");
     await input.press("Enter");
     await result.waitFor({ state: "visible", timeout: 10_000 });
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(2);
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(2);
 
     const after = await gateway.deferNext("sessions.search");
     await input.press("Enter");
@@ -245,7 +248,7 @@ suite.define(() => {
     await input.fill("Release notes");
     await input.press("Enter");
     await waitText(page, "Release notes from the active task.");
-    expect((await gateway.getRequests("sessions.search"))[0]?.params).toMatchObject({
+    expect((await literalSessionSearches(gateway))[0]?.params).toMatchObject({
       scope: {
         agentId: "main",
         includeGlobal: true,
@@ -267,8 +270,8 @@ suite.define(() => {
     expect(await input.inputValue()).toBe("Release notes");
     // Keep the active hit in the fixture: the Gateway must exclude it from the archived scope.
     await input.press("Enter");
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(2);
-    expect((await gateway.getRequests("sessions.search"))[1]?.params).toMatchObject({
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(2);
+    expect((await literalSessionSearches(gateway))[1]?.params).toMatchObject({
       scope: { agentId: "main", archived: true },
     });
     await waitText(page, "No messages match your search.");
@@ -313,8 +316,8 @@ suite.define(() => {
     const match = page.locator(".sessions-transcript-search__result");
     await waitText(match, "the recovered launch code");
     expect(await match.textContent()).toContain("Earlier launch planning");
-    expect(await gateway.getRequests("sessions.search")).toHaveLength(1);
-    expect((await gateway.getRequests("sessions.search"))[0]?.params).toEqual({
+    expect(await literalSessionSearches(gateway)).toHaveLength(1);
+    expect((await literalSessionSearches(gateway))[0]?.params).toEqual({
       limit: 25,
       query: "launch code",
       scope: searchScope,
@@ -343,19 +346,19 @@ suite.define(() => {
     await input.fill("   ");
     await expect.poll(() => submit.isEnabled()).toBe(true);
     await input.press("Enter");
-    expect(await gateway.getRequests("sessions.search")).toHaveLength(0);
+    expect(await literalSessionSearches(gateway)).toHaveLength(0);
 
     await gateway.deferNext("sessions.search");
     await input.fill("old phrase");
     await expect.poll(() => submit.isEnabled()).toBe(true);
     await input.press("Enter");
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(1);
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(1);
     await input.press("Escape");
     await input.waitFor({ state: "hidden" });
     await submit.click();
     expect(await input.inputValue()).toBe("old phrase");
     await input.press("Enter");
-    expect(await gateway.getRequests("sessions.search")).toHaveLength(1);
+    expect(await literalSessionSearches(gateway)).toHaveLength(1);
     await input.fill("new phrase");
     await resolveDeferredAndDrain(page, "sessions.search", {
       results: [searchHit("stale", "stale result must stay hidden", "user")],
@@ -364,13 +367,13 @@ suite.define(() => {
     await input.press("Enter");
     await indexing.waitFor({ state: "visible", timeout: 10_000 });
     await captureUiProof("04-search-completeness-unconfirmed.png");
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(2);
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(2);
     expect(await page.getByText("No messages match your search.").count()).toBe(0);
 
     await gateway.setMethodResponse("sessions.search", { results: [] });
     await gateway.deferNext("sessions.search");
     await retry.click();
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(3);
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(3);
     expect(await retry.isDisabled()).toBe(true);
     await gateway.resolveDeferred("sessions.search", { results: [] });
     await empty.waitFor({ state: "visible", timeout: 10_000 });
@@ -378,7 +381,7 @@ suite.define(() => {
 
     await gateway.deferNext("sessions.search");
     await submit.click();
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(4);
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(4);
     await gateway.rejectDeferred("sessions.search", {
       code: "UNAVAILABLE",
       message: "Search service unavailable",
@@ -389,7 +392,7 @@ suite.define(() => {
       .waitFor({ state: "visible", timeout: 10_000 });
     await captureUiProof("05-search-request-error.png");
     await retry.click();
-    await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(5);
+    await expect.poll(async () => literalSessionSearches(gateway)).toHaveLength(5);
     await empty.waitFor({ state: "visible" });
     expect(await page.getByText(/Couldn’t search messages. Try again.:/).count()).toBe(0);
   });

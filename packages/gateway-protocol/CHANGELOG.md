@@ -8,6 +8,8 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
+- `sessions.search` accepts optional `mode: "literal" | "semantic"`; `semantic` requires `scope`. A semantic search returns empty `results` plus `semanticResults` (`{ sessionKey, sessionId, snippet, score }`, at most 25, one per session, no message anchor) and `semantic: "ok" | "partial" | "disabled" | "unavailable"`, drawn from the selected agents' session-memory index and limited to the scope's visible rows. Requests without `mode` keep the previous shape. Additive; protocol stays v4.
+
 - Clients advertising `session-search-match-lines` may receive optional `matchLines` on scoped `sessions.search` hits: zero-based locations in the indexed message text. For the same clients, saved commentary segments in `chat.history` and `chat.startup` can carry the corresponding half-open `startLine`/`endLine` range on `openclawStreamFallback`. Clients that do not opt in retain the previous search and history response shapes. The message remains a valid navigation target without line locations.
 
 - `agents.create` accepts an optional `locale` for its saved introduction and onboarding conversation. Additive; protocol stays v4.

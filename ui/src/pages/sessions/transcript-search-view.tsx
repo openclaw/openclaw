@@ -3,6 +3,7 @@ import { createDeferred } from "@solidjs/signals";
 import {
   createMemo,
   createSignal,
+  createUniqueId,
   Errored,
   For,
   isPending,
@@ -10,6 +11,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationNavigationOptions } from "../../app/context.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -20,6 +22,10 @@ import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { messageSearchDestination } from "../../lib/sessions/message-search-destination.ts";
+import {
+  resolveSessionPreferredFace,
+  sessionNavigationTarget,
+} from "../../lib/sessions/route-navigation.ts";
 import {
   TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
   type TranscriptSearchState,
@@ -41,7 +47,14 @@ type TranscriptSearchViewProps = TranscriptSearchProps & {
   agentId: string;
   mainKey?: string | null;
   onNavigateToMessage: (options: ApplicationNavigationOptions) => void;
+  onNavigateToChat: (sessionKey: string) => void;
 };
+
+function transcriptSessionTitle(row: GatewaySessionRow) {
+  return [row.label, row.displayName, row.derivedTitle]
+    .map(normalizeOptionalString)
+    .find((name) => name && name !== row.key);
+}
 
 export function TranscriptSearchForm(props: TranscriptSearchProps) {
   let input: HTMLInputElement | undefined;
@@ -175,6 +188,8 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
           }
         >
           <TranscriptSearchContent {...props} />
+          {/* One boundary: related sessions arrive with the literal matches, never after them. */}
+          <TranscriptRelatedResults {...props} />
         </Loading>
       </Errored>
     </section>
@@ -190,9 +205,7 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
     const firstKeyByTitle = new Map<string, string>();
     const duplicateTitles = new Set<string>();
     for (const row of resultState()?.sessions ?? []) {
-      const title = [row.label, row.displayName, row.derivedTitle]
-        .map(normalizeOptionalString)
-        .find((name) => name && name !== row.key);
+      const title = transcriptSessionTitle(row);
       if (title) {
         titles.set(row.key, title);
         const first = firstKeyByTitle.get(title);
@@ -298,5 +311,54 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
         </div>
       ) : undefined}
     </div>
+  );
+}
+
+function TranscriptRelatedResults(props: TranscriptSearchViewProps) {
+  // A repeated search keeps the settled related sessions until its answer arrives.
+  const related = createDeferred(() => props.transcriptRelatedSearch);
+  const entries = createMemo(() => related() ?? []);
+  const headingId = createUniqueId();
+  return (
+    <Show when={entries().length > 0}>
+      <div class="sessions-transcript-search__results" role="group" aria-labelledby={headingId}>
+        <div class="sessions-transcript-search__summary">
+          <strong id={headingId}>{t("sessionsView.transcriptSearchRelated")}</strong>
+        </div>
+        <div class="sessions-transcript-search__list">
+          <For each={entries()}>
+            {(entry) => {
+              // Semantic matches have no message anchor: open the session like its row.
+              const href = createMemo(
+                () =>
+                  sessionNavigationTarget({
+                    face: resolveSessionPreferredFace(entry.row),
+                    sessionKey: entry.row.key,
+                    fallbackAgentId: props.agentId,
+                    basePath: props.basePath,
+                    row: entry.row,
+                    mainKey: props.mainKey,
+                  }).href,
+              );
+              const label = createMemo(() => transcriptSessionTitle(entry.row) ?? entry.row.key);
+              return (
+                <a
+                  class="sessions-transcript-search__result"
+                  href={href()}
+                  onClick={(event: MouseEvent) =>
+                    handleNavigationClick(event, () => props.onNavigateToChat(entry.row.key))
+                  }
+                >
+                  <span class="sessions-transcript-search__result-header">
+                    <strong>{label()}</strong>
+                  </span>
+                  <span class="sessions-transcript-search__snippet">{entry.hit.snippet}</span>
+                </a>
+              );
+            }}
+          </For>
+        </div>
+      </div>
+    </Show>
   );
 }

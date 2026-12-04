@@ -48,7 +48,8 @@ export type CommandPaletteItem = {
     | "chats"
     | "archived"
     | "more"
-    | "messages";
+    | "messages"
+    | "related";
   action: string;
   session?: GatewaySessionRow;
   messageHit?: SessionsSearchHit;
@@ -79,6 +80,7 @@ const CATEGORY_LABEL_KEYS = new Map([
   ["archived", "palette.archived"],
   ["more", "palette.categories.more"],
   ["messages", "palette.categories.messages"],
+  ["related", "palette.categories.related"],
 ]);
 
 export function commandPaletteCategoryLabel(category: string): string {
@@ -194,7 +196,7 @@ export function filterCommandPaletteItems(params: {
   const sessions = (category: CommandPaletteItem["category"]) =>
     params.sessionItems.filter((item) => item.category === category);
   // Commands you named, your sessions, archived sessions, loose command matches by
-  // description or keyword, then message text.
+  // description or keyword, message text, then sessions related by meaning.
   return [
     ...commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
     ...sessions("chats"),
@@ -206,6 +208,8 @@ export function filterCommandPaletteItems(params: {
         Object.assign({}, item, { category: "more" as const }),
       ),
     ...sessions("messages"),
+    // Meaning-based matches trail every literal group so their late arrival never moves it.
+    ...sessions("related"),
   ];
 }
 

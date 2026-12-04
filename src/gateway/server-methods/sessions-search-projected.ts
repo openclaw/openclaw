@@ -25,6 +25,11 @@ import {
   prepareProjectedSessionList,
   prepareSessionSearchIdentityNames,
 } from "../session-utils-list.js";
+import {
+  admitSemanticCandidates,
+  searchSessionMemoryCandidates,
+  type SemanticSearchPage,
+} from "./sessions-search-semantic.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 /** Search all selected resident metadata; only matching rows cross the wire. */
@@ -32,6 +37,8 @@ export async function searchProjectedSessionTranscripts(params: {
   query: string;
   limit?: number;
   scope: NonNullable<SessionsSearchParams["scope"]>;
+  /** `semantic` replaces full-text retrieval with session-memory search over the same rows. */
+  mode?: SessionsSearchParams["mode"];
   personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
@@ -106,6 +113,37 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
+  const semanticMatchingHits = (
+    selected: ReturnType<typeof select>,
+    pages: readonly SemanticSearchPage[],
+  ) =>
+    pages
+      .flatMap(({ storePath, hits }) =>
+        hits.flatMap((hit) => {
+          const row = selected.stores.get(storePath)?.rows.get(hit.sessionKey);
+          // A replaced transcript is a different conversation; never attribute its passage.
+          return row && row.entry.sessionId === hit.sessionId ? [{ hit, row }] : [];
+        }),
+      )
+      // oxlint-disable-next-line unicorn/no-array-sort -- flatMap returns a fresh, private array.
+      .sort(
+        (left, right) =>
+          right.hit.score - left.hit.score ||
+          left.hit.sessionKey.localeCompare(right.hit.sessionKey),
+      );
+  // Embedding the query can be slow, so it never runs while the roster selection is held.
+  // Retries after a scope change reuse these passages and only repeat the cheap admission.
+  const semanticCandidates =
+    params.mode === "semantic"
+      ? await searchSessionMemoryCandidates({
+          cfg: params.context.getRuntimeConfig(),
+          client: params.client,
+          query: params.query,
+          agentId: params.scope.agentId,
+          signal: getAsyncWorkSignal(),
+          log: params.context.logGateway,
+        })
+      : undefined;
   return projection.withSelectionPreparation(async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       do {
@@ -122,9 +160,23 @@ export async function searchProjectedSessionTranscripts(params: {
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
       const selected = select();
+      const semanticPages =
+        semanticCandidates &&
+        admitSemanticCandidates(
+          semanticCandidates,
+          Array.from(selected.stores, ([storePath, { target, rows }]) => ({
+            agentId: target.agentId,
+            storePath,
+            sessionKeysBySessionId: new Map(
+              [...rows.values()]
+                .filter((row) => !isIncognitoSessionKey(row.key) && row.entry.sessionId)
+                .map((row) => [row.entry.sessionId, row.key] as const),
+            ),
+          })),
+        );
       // Filter every physical store before LIMIT. Never dispatch an empty key set.
       const pages = await Promise.all(
-        Array.from(selected.stores, async ([path, { target, rows }]) => ({
+        Array.from(semanticPages ? [] : selected.stores, async ([path, { target, rows }]) => ({
           path,
           page: await searchSessionTranscripts(
             {
@@ -157,7 +209,9 @@ export async function searchProjectedSessionTranscripts(params: {
       if (!sameSelection(selected, current)) {
         continue;
       }
-      const hits = matchingHits(current, pages);
+      const literalHits = matchingHits(current, pages);
+      const semanticHits = semanticPages ? semanticMatchingHits(current, semanticPages) : [];
+      const hits = semanticPages ? semanticHits : literalHits;
       const matches = hits.slice(0, limit);
       const matchedRows = new Set(matches.map(({ row }) => row));
       // Resolve only missing titles for distinct, admitted hits on the globally ranked page.
@@ -270,7 +324,13 @@ export async function searchProjectedSessionTranscripts(params: {
             0,
           );
           params.onResult({
-            results: matches.map((match) => match.hit),
+            results: literalHits.slice(0, limit).map((match) => match.hit),
+            ...(semanticCandidates
+              ? {
+                  semanticResults: semanticHits.slice(0, limit).map((match) => match.hit),
+                  semantic: semanticCandidates.status,
+                }
+              : {}),
             sessions,
             ...(pages.some(({ page }) => page.indexing) ? { indexing: true } : {}),
             ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),

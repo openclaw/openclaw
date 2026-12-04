@@ -81,6 +81,42 @@ Ungrouped spawned sessions and subagent runs remain excluded from the palette.
 Groups do not grant access to private conversations or include incognito or
 archived sessions in active search.
 
+### Related by meaning
+
+Literal search needs the words of the conversation. When an agent's memory index holds its
+session transcripts, the command palette and Threads page also show a **Related by meaning**
+group: conversations whose content matches the query semantically, for example another
+grammatical form of the same word or a description of the topic. Memory indexes an agent's
+transcripts when [remember across conversations](/concepts/session#remember-across-conversations)
+applies to it, or when `experimental.sessionMemory` is enabled with the `sessions` source; see
+[session memory search](/concepts/memory-search#session-memory-search). Semantic search uses
+that existing configuration and adds no setting of its own. The memory index covers the
+conversations that configuration admits, so group and channel conversations may be missing
+from it. When no selected agent indexes transcripts, the group does not appear and literal
+search is unchanged.
+
+These matches come from a separate `sessions.search` request with `mode: "semantic"`. The
+command palette shows literal results first and adds the group when it arrives. The Threads
+page shows both together so the session list does not move; it waits at most 750 ms after the
+literal results, and drops semantic matches that arrive later. A `semantic: "disabled"` answer
+costs no embedding and applies only to the agents in that request's scope. The Gateway applies
+the same session filters and visibility rules as literal search before it uses any memory hit:
+it keeps a hit only when it belongs to the current transcript of a conversation in the
+caller's selected scope.
+Transcripts replaced by a reset or deletion, conversations outside that scope, other agents'
+transcripts and memory notes are dropped. Each conversation appears once, with its
+best-matching passage. Opening a match opens the conversation; semantic matches do not
+point at one message.
+
+Each request embeds the query once per agent that indexes transcripts, at most four agents
+at a time, and stops waiting for an agent after 10 seconds. The command palette waits for at
+least three characters before it asks for semantic matches.
+
+If an agent's embedding provider or memory index is unavailable or too slow, that agent
+contributes no semantic matches, the Gateway logs a warning, and the response reports
+`semantic: "partial"` or `"unavailable"`; literal results are not affected. Memory search may
+fall back to keyword matching when embeddings are not configured.
+
 Search returns a bounded set of the best matches. More matches than the result limit is
 normal, not a search-completeness warning; refine the query to narrow the results. Unconfirmed
 search completeness and cold archived transcripts excluded from search have separate status

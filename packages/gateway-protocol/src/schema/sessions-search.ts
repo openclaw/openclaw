@@ -64,6 +64,12 @@ export const SessionsSearchParamsSchema = Object.assign(
     ),
     query: Type.String({ minLength: 1, maxLength: 4096 }),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 25 })),
+    /**
+     * `literal` (default) is full-text transcript search. `semantic` asks the agents'
+     * memory search for meaning-based matches from the session-memory corpus, limited
+     * to the visible roster selected by `scope`.
+     */
+    mode: Type.Optional(stringLiteralUnion(["literal", "semantic"])),
   }),
   {
     allOf: [
@@ -83,6 +89,14 @@ export const SessionsSearchParamsSchema = Object.assign(
           anyOf: [{ required: ["agentId"] }, { required: ["sessionKeys"] }],
         },
       },
+      // Semantic matching is offered only for roster scopes.
+      {
+        not: {
+          required: ["mode"],
+          properties: { mode: { const: "semantic" } },
+          not: { required: ["scope"] },
+        },
+      },
     ],
   },
 );
@@ -100,9 +114,35 @@ export const SessionsSearchHitSchema = closedObject({
   score: Type.Number(),
 });
 
+/**
+ * One meaning-based session match. Memory search ranks transcript passages, not saved
+ * messages, so a semantic hit names the session and an excerpt without a message anchor.
+ */
+export const SessionsSearchSemanticHitSchema = closedObject({
+  sessionKey: NonEmptyString,
+  sessionId: NonEmptyString,
+  snippet: Type.String(),
+  score: Type.Number(),
+});
+
+/**
+ * Outcome of a `semantic` search. `disabled`: no selected agent has session memory
+ * search enabled. `unavailable`: every enabled agent's memory search failed.
+ * `partial`: some enabled agents failed or reported incomplete coverage.
+ */
+export const SessionsSearchSemanticStatusSchema = stringLiteralUnion([
+  "ok",
+  "partial",
+  "disabled",
+  "unavailable",
+]);
+
 /** Full-text search response; indexing marks a still-running first-use reconcile. */
 export const SessionsSearchResultSchema = closedObject({
   results: Type.Array(SessionsSearchHitSchema),
+  /** Present only for `mode: "semantic"`; `results` is then empty. */
+  semanticResults: Type.Optional(Type.Array(SessionsSearchSemanticHitSchema, { maxItems: 25 })),
+  semantic: Type.Optional(SessionsSearchSemanticStatusSchema),
   /** Scope searches include only the visible rows referenced by returned matches. */
   sessions: Type.Optional(Type.Array(SessionRowSchema, { maxItems: 25 })),
   indexing: Type.Optional(Type.Boolean()),
@@ -112,4 +152,6 @@ export const SessionsSearchResultSchema = closedObject({
 
 export type SessionsSearchParams = Static<typeof SessionsSearchParamsSchema>;
 export type SessionsSearchHit = Static<typeof SessionsSearchHitSchema>;
+export type SessionsSearchSemanticHit = Static<typeof SessionsSearchSemanticHitSchema>;
+export type SessionsSearchSemanticStatus = Static<typeof SessionsSearchSemanticStatusSchema>;
 export type SessionsSearchResult = Static<typeof SessionsSearchResultSchema>;

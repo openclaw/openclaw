@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { literalSessionSearches } from "./session-ui.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "command palette avatars" });
 const avatarSvg = (fill: string) =>
@@ -163,7 +164,7 @@ suite.define(() => {
           )
           .toBe(4);
         await waitForControlUiProofSurface(page.locator(".cmd-palette"), [results]);
-        const transcriptRequests = await gateway.getRequests("sessions.search");
+        const transcriptRequests = await literalSessionSearches(gateway);
         expect(transcriptRequests).toHaveLength(1);
         expect(transcriptRequests[0]?.params).toEqual({
           query: "missing errors",
@@ -215,9 +216,7 @@ suite.define(() => {
           truncated: true,
         });
         await input.fill("missing errors ");
-        await expect
-          .poll(async () => (await gateway.getRequests("sessions.search")).length)
-          .toBe(2);
+        await expect.poll(async () => (await literalSessionSearches(gateway)).length).toBe(2);
         await expect.poll(() => results.getAttribute("aria-busy")).toBe("false");
         await expect.poll(() => results.getByRole("option").count()).toBe(3);
         expect(

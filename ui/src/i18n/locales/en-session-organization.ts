@@ -74,6 +74,7 @@ const enSessionOrganization = {
     transcriptSearchEmpty: "No messages match your search.",
     transcriptSearchMatches: "Message matches: {count}",
     transcriptSearchTruncated: "Showing the first 25 matches.",
+    transcriptSearchRelated: "Related by meaning",
     clearSearch: "Clear search",
     user: en.sessionsView.user,
     assistant: en.sessionsView.assistant,

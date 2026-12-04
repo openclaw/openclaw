@@ -107,6 +107,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           query,
           limit: params.limit,
           scope: params.scope,
+          mode: params.mode,
           context,
           client: client ?? null,
           onResult: (result) => {

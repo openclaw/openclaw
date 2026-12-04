@@ -1,6 +1,12 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { buildCommandPaletteSessionItems } from "./command-palette-session-search.ts";
+import type { VisibleSessionSemanticSearchResult } from "../lib/sessions/transcript-search.ts";
+import { filterCommandPaletteItems } from "./command-palette-catalog-search.ts";
+import { matchesFilter } from "./command-palette-matches.ts";
+import {
+  appendCommandPaletteRelatedItems,
+  buildCommandPaletteSessionItems,
+} from "./command-palette-session-search.ts";
 
 it("fills a missing title without replacing the listed session or borrowing an older title", () => {
   const row: GatewaySessionRow = {
@@ -132,4 +138,105 @@ it("adds at most three archived sessions whose titles match, in their own group"
     ["Voice draft", "archived"],
     ["Voice memo", "archived"],
   ]);
+});
+
+describe("related sessions", () => {
+  const session = (key: string, displayName: string): GatewaySessionRow => ({
+    key: `agent:main:${key}`,
+    kind: "direct",
+    sessionId: key,
+    displayName,
+    updatedAt: 1,
+  });
+  const literalRows = [session("listed", "Heating schedule"), session("message", "Boiler notes")];
+  const literalItems = buildCommandPaletteSessionItems({
+    visibleRows: [literalRows[0]!],
+    visibleKeys: new Set([literalRows[0]!.key]),
+    transcriptResult: {
+      results: [
+        {
+          sessionKey: literalRows[1]!.key,
+          sessionId: "message",
+          messageId: "match",
+          role: "user",
+          score: 1,
+          snippet: "the heating starts at six",
+          timestamp: 1,
+        },
+      ],
+      sessions: [literalRows[1]!],
+    },
+    search: "heating",
+  });
+  const semantic = (
+    status: VisibleSessionSemanticSearchResult["semantic"],
+    rows: GatewaySessionRow[],
+  ): VisibleSessionSemanticSearchResult => ({
+    results: [],
+    semantic: status,
+    semanticResults: rows.map((row, index) => ({
+      sessionKey: row.key,
+      sessionId: row.sessionId!,
+      snippet: `  Radiator   plan for ${row.displayName}  `,
+      score: 1 - index / 100,
+    })),
+    sessions: rows,
+  });
+
+  it("appends up to five unseen sessions in their own group", () => {
+    const related = Array.from({ length: 7 }, (_, index) =>
+      session(`related-${index}`, `Warm rooms ${index}`),
+    );
+    const items = appendCommandPaletteRelatedItems(
+      literalItems,
+      semantic("ok", [...literalRows, ...related]),
+    );
+
+    expect(items.slice(0, literalItems.length)).toEqual(literalItems);
+    expect(items.slice(literalItems.length)).toEqual(
+      related.slice(0, 5).map((row) => ({
+        id: `related-${row.key}`,
+        label: row.displayName,
+        icon: "messageSquare",
+        category: "related",
+        action: `session:${row.key}`,
+        session: row,
+        description: `Radiator plan for ${row.displayName}`,
+      })),
+    );
+  });
+
+  it.each(["disabled", "unavailable"] as const)(
+    "adds nothing when semantic search is %s",
+    (status) => {
+      const items = appendCommandPaletteRelatedItems(
+        literalItems,
+        semantic(status, [session("related", "Warm rooms")]),
+      );
+      expect(items).toBe(literalItems);
+    },
+  );
+
+  it("adds nothing after a failed semantic search", () => {
+    expect(appendCommandPaletteRelatedItems(literalItems, null)).toBe(literalItems);
+  });
+
+  it("places related sessions after every literal group and filters them with messages", () => {
+    const items = appendCommandPaletteRelatedItems(
+      literalItems,
+      semantic("partial", [session("related", "Warm rooms")]),
+    );
+    const ordered = filterCommandPaletteItems({
+      query: "heating",
+      includeSlashCommands: false,
+      sessionItems: items,
+      catalogItems: [],
+      desktopAvailable: false,
+      custodianAvailable: false,
+    });
+    expect(ordered.map((item) => item.category)).toEqual(["chats", "messages", "related"]);
+    const related = ordered.at(-1)!;
+    expect(matchesFilter(related, "messages")).toBe(true);
+    expect(matchesFilter(related, "sessions")).toBe(false);
+  });
 });

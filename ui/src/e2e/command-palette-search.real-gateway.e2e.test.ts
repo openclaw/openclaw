@@ -495,7 +495,14 @@ suite.define(() => {
               .getByRole("status")
               .allTextContents();
             const traffic = rpc.slice(start);
-            const searches = traffic.filter((entry) => entry.method === "sessions.search");
+            const searches = traffic.filter(
+              (entry) => entry.method === "sessions.search" && entry.params.mode === undefined,
+            );
+            // Meaning-based recall is a separate request; this Gateway has no memory plugin,
+            // so it must answer without adding a group or a notice.
+            const semantic = traffic.filter(
+              (entry) => entry.method === "sessions.search" && entry.params.mode === "semantic",
+            );
             // The sidebar can fetch lineage concurrently; identify this query
             // by its metadata-search intent, not by arrival time alone.
             const listRequests = traffic.filter((entry) => entry.method === "sessions.list");
@@ -509,6 +516,10 @@ suite.define(() => {
             // before-fix evidence when run against the original regression.
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
             expect(searches).toHaveLength(1);
+            expect(semantic).toHaveLength(1);
+            expect(semantic[0]!.params).toEqual({ query, limit: 25, scope, mode: "semantic" });
+            expect(semantic[0]!.ok).toBe(true);
+            expect(await palette.getByText("Related by meaning").count()).toBe(0);
             const response = searches[0]!;
             expect(response.params).toEqual({ query, limit: 25, scope });
             expect(response.ok).toBe(true);
@@ -724,7 +735,7 @@ suite.define(() => {
             await input.waitFor({ state: "hidden" });
           }
           expect(rpc.filter((metric) => metric.method === "sessions.search")).toHaveLength(
-            queryCount,
+            queryCount * 2,
           );
           expect(
             rpc.filter((metric) =>

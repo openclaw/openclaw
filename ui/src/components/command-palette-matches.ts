@@ -29,7 +29,13 @@ function prepare<Inputs extends readonly unknown[], Result>(
 }
 
 export function matchesFilter(item: CommandPaletteItem, filter: PaletteFilter) {
-  const category = item.category === "archived" ? "chats" : item.category;
+  // Archived rows are sessions; meaning-based matches come from message text.
+  const category =
+    item.category === "archived"
+      ? "chats"
+      : item.category === "related"
+        ? "messages"
+        : item.category;
   return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
 }
 
