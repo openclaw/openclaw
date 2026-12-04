@@ -356,7 +356,7 @@ it("keeps completed batches after exhausting the report allowance", async () => 
   }
 });
 
-it("keeps completed agent overviews after exhausting time", async () => {
+it("keeps completed agent overviews past 20,000 instances after exhausting time", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const started = createDeferred();
   const release = createDeferred();
@@ -365,7 +365,7 @@ it("keeps completed agent overviews after exhausting time", async () => {
   const originalOverview = overview.getMockImplementation()!;
   discovery.mockImplementation(async ({ agentId }) =>
     agentId === "main"
-      ? discoveredRows("budget-main", 256, true)
+      ? discoveredRows("budget-main", 20_000, true)
       : agentId === "opus"
         ? discoveredRows("budget-opus", 1)
         : [],
@@ -395,8 +395,8 @@ it("keeps completed agent overviews after exhausting time", async () => {
     const result = readResult(await pending);
     // Each agent reads its overview in one worker pass; a finished agent keeps its subtotal.
     expect(result).toMatchObject({
-      totals: { totalTokens: 256 * 7 },
-      cacheStatus: { status: "partial", cachedFiles: 256, pendingFiles: 1 },
+      totals: { totalTokens: 20_000 * 7 },
+      cacheStatus: { status: "partial", cachedFiles: 20_000, pendingFiles: 1 },
     });
     expect(result.sessions).toHaveLength(50);
     expect(result.partial?.reason).toBe("time-budget");
