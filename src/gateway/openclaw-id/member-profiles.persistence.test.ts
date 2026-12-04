@@ -662,6 +662,63 @@ it("deletes a placeholder once its last invite is denied or swept", async ({ sta
   }
 });
 
+it("cleans up a swept placeholder when a committed membership's Stop fails", async ({ state }) => {
+  state.applyEnv();
+  const previous = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({ gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } } });
+  try {
+    const store = { read: readStoredClaw, write: writeStoredClaw };
+    const claw = await linkedClaw(store);
+    const lapsed = await ownerInvite(claw, { email: "expired@example.test", expiresIn: 60 });
+    const registered = await claw.authority.registerInvite(
+      { cap: lapsed.cap, proofKey: lapsed.proofKey, placeholder: true },
+      "tunnel",
+    );
+    const placeholderId = registered.ok ? registered.profileId : undefined;
+    expect(placeholderId).toEqual(expect.any(String));
+    const accountId = "stop-failed-member";
+    const holder = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId });
+    await setCanonicalUserProfileRole(holder.id, "viewer");
+    const stopped: string[] = [];
+    const authority = createOpenClawIdAuthority(
+      store,
+      () => true,
+      async (id) => {
+        expect(authority.current()?.authority?.members[accountId]?.role).toBe("viewer");
+        stopped.push(id);
+        throw new Error("Stop unavailable");
+      },
+    );
+    await authority.load();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 361_000);
+    const statement = await signStatement(
+      "MembershipChange",
+      {
+        claw_id: claw.clawId,
+        seq: authority.current()!.authority!.seq + 1,
+        target: {
+          op: "add",
+          account_id: accountId,
+          role: "viewer",
+          peer_keys: [formatIrohEndpointKey(randomBytes(32))],
+          invite_id: null,
+        },
+        issued_at: Math.floor(Date.now() / 1000),
+      },
+      claw.device,
+    );
+    await expect(authority.submit(statement, "local_operator")).rejects.toThrow("Stop unavailable");
+    expect(stopped).toEqual([holder.id]);
+    expect((await readStoredClaw())?.authority?.members[accountId]?.role).toBe("viewer");
+    expect(await prepareUserProfileRoleAuthority(placeholderId!)).toBeUndefined();
+    expect((await prepareUserProfileRoleAuthority(holder.id))?.role).toBe("viewer");
+  } finally {
+    vi.useRealTimers();
+    setRuntimeConfigSnapshot(previous ?? {});
+  }
+});
+
 // A personal profile without an OpenClaw ID subject row is never linked by a matching email:
 // not by member sign-in, another profile's link, invite approval or tunnel admission.
 it("never binds an unlinked profile to an account that reports its email", async ({ state }) => {

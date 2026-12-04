@@ -279,9 +279,12 @@ export function createOpenClawIdAuthority(
       install();
     } finally {
       // Admission observes the committed membership before invalidation or Stop can yield.
-      await settleRoles(prepared.roles, recoveredCommit);
-      if (committed) {
-        await deleteEndedInvitePlaceholders(previous, next, profiles);
+      try {
+        await settleRoles(prepared.roles, recoveredCommit);
+      } finally {
+        if (committed) {
+          await deleteEndedInvitePlaceholders(previous, next, profiles);
+        }
       }
     }
   };
