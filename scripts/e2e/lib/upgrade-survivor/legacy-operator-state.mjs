@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isStableReleaseVersionAtLeast } from "../../../lib/release-version.mjs";
 import { assertAgentReplyContainsMarker } from "../agent-turn-output.mjs";
 import { readTcpPortEnv } from "../env-limits.mjs";
 import { readJson } from "../fixtures/common.mjs";
@@ -552,9 +553,15 @@ export function seedLegacyOperatorGatewayState() {
   assert.equal(seeded.jobs?.length, 1, "baseline default-owner cron seed missing");
   seeded.jobs.push(seedCronJob(JOBS[1]));
   // Older baselines can reject listing the now-ownerless first job. Keep
-  // their historical-owner migration assertion; the 12.1 baseline instead
-  // publishes the ownerless job as unresolved on its explicit, markerless roster.
-  if (process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION === "2026.12.1") {
+  // their historical-owner migration assertion. Starting with 2026.12.1,
+  // capture and verify the stable baseline's unresolved owner on its explicit,
+  // markerless roster before requiring the candidate to preserve it.
+  if (
+    isStableReleaseVersionAtLeast(
+      process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION ?? "",
+      "2026.12.1",
+    )
+  ) {
     const { agents } = readJson(requiredEnv("OPENCLAW_CONFIG_PATH"));
     assert.equal(agents?.ownership, "explicit", "expected an explicit baseline roster");
     assert.equal(agents.defaults?.systemAgent, undefined, "baseline has a cron fallback owner");

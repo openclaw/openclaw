@@ -70,9 +70,10 @@ afterEach(() => {
   vi.mocked(spawnSync).mockImplementation(originalChildProcess.spawnSync);
 });
 
-it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
+it.each(["2026.9.4", "2026.9.6", "2026.12.1", "2026.12.2"])(
   "seeds native run rows only through the %s CLI",
   async (version) => {
+    const recordsUnresolvedOwner = version === "2026.12.1" || version === "2026.12.2";
     const root = dirs.make("survivor-cron-reader-seed-");
     const baselinePath = path.join(root, "legacy-operator-baseline.json");
     writeJson(baselinePath, {});
@@ -108,7 +109,7 @@ it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
         return reply({ ok: true });
       }
       if (args[1] === "list") {
-        expect(version).toBe("2026.12.1");
+        expect(recordsUnresolvedOwner).toBe(true);
         expect(args).toEqual(["cron", "list", "--all", "--json"]);
         return reply({ jobs: [{ ...jobs[0], effectiveAgentId: null }, jobs[1]] });
       }
@@ -131,7 +132,7 @@ it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
     );
     const saved = readJson(baselinePath);
     expect(saved.jobs).toHaveLength(2);
-    if (version === "2026.12.1") {
+    if (recordsUnresolvedOwner) {
       expect(saved.defaultCronOwner).toBeNull();
     } else {
       expect(saved).not.toHaveProperty("defaultCronOwner");
