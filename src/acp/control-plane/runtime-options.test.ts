@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import {
   buildRuntimeConfigOptionPairs,
+  inferRuntimeOptionPatchFromConfigOption,
+  isThinkingConfigKey,
   mergeRuntimeOptions,
+  resolveRuntimeConfigOptionKey,
   validateRuntimeOptionPatch,
 } from "./runtime-options.js";
 
@@ -67,4 +70,23 @@ it("emits model and thinking but omits unadvertised timeout", () => {
     ["model", "claude-sonnet-4.6"],
     ["thinking", "high"],
   ]);
+});
+
+it("maps thinking to advertised thinking_level and normalizes thinking_level sets", () => {
+  expect(isThinkingConfigKey("thinking_level")).toBe(true);
+  expect(resolveRuntimeConfigOptionKey("thinking", ["model", "thinking_level"])).toBe(
+    "thinking_level",
+  );
+  expect(
+    buildRuntimeConfigOptionPairs({ model: "gemini-4-neon", thinking: "low" }, [
+      "model",
+      "thinking_level",
+    ]),
+  ).toEqual([
+    ["model", "gemini-4-neon"],
+    ["thinking_level", "low"],
+  ]);
+  expect(inferRuntimeOptionPatchFromConfigOption("thinking_level", "low")).toEqual({
+    thinking: "low",
+  });
 });
