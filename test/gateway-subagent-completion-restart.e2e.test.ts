@@ -686,11 +686,14 @@ it
           refusedRequesterRunId = crashedRequesterRunId;
         } else if (kind === "nested" || preparingAnnounce) {
           const stoppedRequester = readRestartSession(instance.state.agentDir("main"), rootKey);
-          if (stoppedRequester?.resumeAfterRestart?.operatorSource?.kind === "unavailable") {
+          const stoppedSource = asRecord(
+            asRecord(stoppedRequester?.resumeAfterRestart)?.operatorSource,
+          );
+          if (stoppedSource?.kind === "unavailable") {
             // The child owns its completion, not the yielded root's generic restart.
             // A completion that has not acquired the root lifecycle cannot donate its source.
-            expect(stoppedRequester.lifecycleRunId).toBe(root.runId);
-            expect(stoppedRequester.resumeAfterRestart.operatorSource).toEqual({
+            expect(stoppedRequester?.lifecycleRunId).toBe(root.runId);
+            expect(stoppedSource).toEqual({
               kind: "unavailable",
               reason: "no-source",
             });
@@ -805,7 +808,13 @@ it
               for (const notice of notices) {
                 expect(notice).toMatchObject({
                   content: expect.stringContaining(MISSING_REQUESTER_NOTICE),
-                  openclawRunError: { runId: `restart-resume:${refusedRequesterRunId}` },
+                  openclawRunError: {
+                    // Startup can select the child-result continuation after the
+                    // stopped root marker; both use the normal recovery refusal.
+                    runId: refusesInterruptedAnnounce
+                      ? `restart-resume:${refusedRequesterRunId}`
+                      : expect.stringMatching(/^restart-resume:/),
+                  },
                 });
               }
               refusalNoticeCount = notices.length;
