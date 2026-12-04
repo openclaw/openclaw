@@ -135,7 +135,7 @@ export function resolveTelegramToken(
     : resolveNormalizedAccountEntry(telegramCfg?.accounts, accountId, normalizeAccountId);
 
   // Unknown accounts may inherit the single-bot token, but must not select
-  // another bot's credentials in a multi-bot setup (#53876).
+  // another bot's credentials in a multi-bot setup.
   if (
     accountId !== DEFAULT_ACCOUNT_ID &&
     !accountCfg &&

@@ -424,12 +424,14 @@ export function normalizePluginToolMetadata(
   return normalizeNamedMetadataRecord(value, (rawMetadata) => {
     const providerMetadata = normalizeCapabilityProviderMetadataEntry(rawMetadata);
     const profiles = normalizeTrimmedStringList(rawMetadata.profiles).filter(isPluginToolProfile);
+    const readOnlyActions = normalizeOptionalTrimmedStringList(rawMetadata.readOnlyActions);
     const metadata = {
       ...providerMetadata,
       ...(rawMetadata.optional === true ? { optional: true } : {}),
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(readOnlyActions ? { readOnlyActions } : {}),
     } satisfies PluginManifestToolMetadata;
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   });

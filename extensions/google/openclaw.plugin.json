@@ -25,6 +25,11 @@
   },
   "enabledByDefault": true,
   "providers": ["google", "google-gemini-cli", "google-vertex"],
+  "providerNames": {
+    "google": "Google AI Studio",
+    "google-gemini-cli": "Gemini CLI",
+    "google-vertex": "Google Vertex AI"
+  },
   "providerCatalogEntry": "./provider-discovery.ts",
   "autoEnableWhenConfiguredProviders": ["google", "google-gemini-cli", "google-vertex"],
   "modelIdNormalization": {
@@ -1150,7 +1155,7 @@
       "choiceLabel": "Sign in with Google (AI Ultra)",
       "choiceHint": "Use your Google AI Ultra plan",
       "groupId": "google",
-      "groupLabel": "Google (Google AI Ultra plan or Gemini API key)",
+      "groupLabel": "Google",
       "groupHint": "Sign in with Google to use Gemini models",
       "assistantPriority": -10,
       "personalAccount": true,
@@ -1167,7 +1172,7 @@
       "choiceLabel": "Gemini API key",
       "choiceHint": "Supported API-key access from aistudio.google.com/apikey",
       "groupId": "google",
-      "groupLabel": "Google (Google AI Ultra plan or Gemini API key)",
+      "groupLabel": "Google",
       "groupHint": "Sign in with Google to use Gemini models",
       "onboardingFeatured": true,
       "optionKey": "geminiApiKey",

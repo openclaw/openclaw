@@ -95,7 +95,7 @@ it("names the running announce turn, not a follow-up queued behind it", async ()
       canonicalSessionKey: sessionKey,
       agentId: "main",
     });
-    expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper", sessionAbortable: true });
+    expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper" });
   } finally {
     detachActiveEmbeddedRun(sessionId, handle);
   }
@@ -197,7 +197,6 @@ it.each(["native", "quiet-native", "rpc"] as const)(
         expect(projectInFlightRunSnapshot({ chatRunState, ...selected })).toMatchObject({
           runId: `${kind}-local`,
           text: "local partial",
-          ...(kind === "native" ? { sessionAbortable: true } : {}),
         });
       }
       expect(resolve({ ...params, physicalPaths: undefined })).toBeUndefined();

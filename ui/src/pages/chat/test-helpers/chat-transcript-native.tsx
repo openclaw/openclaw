@@ -39,7 +39,12 @@ function Content(props: { value: NativeContent }) {
     <>
       <Show when={fixture()?.search && fixture()}>
         {(value) => (
-          <TranscriptSearch search={getTranscriptState(value().paneId).search} chat={{}} />
+          <TranscriptSearch
+            search={getTranscriptState(value().paneId).search}
+            chat={{
+              transcript: value().thread?.transcript ?? createTestTranscript(value().paneId),
+            }}
+          />
         )}
       </Show>
       <Show when={fixture()?.thread}>
@@ -226,15 +231,15 @@ export function numberedContentRows(
   }));
 }
 
-export const contact = (identifier: number, target: EventTarget): Touch => ({
+export const contact = (identifier: number, target: EventTarget, x = 0, y = 100): Touch => ({
   identifier,
   target,
-  clientX: 0,
-  clientY: 100,
-  pageX: 0,
-  pageY: 100,
-  screenX: 0,
-  screenY: 100,
+  clientX: x,
+  clientY: y,
+  pageX: x,
+  pageY: y,
+  screenX: x,
+  screenY: y,
   radiusX: 1,
   radiusY: 1,
   rotationAngle: 0,

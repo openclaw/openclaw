@@ -737,7 +737,7 @@ var External = [
     /(^message$|^agentId$|^provider$|^model$|^to$|^replyTo$|^sessionId$|^sessionKey$|^createSessionIfMissing$|^expectedExistingSessionId$|^expectedExistingSessionLifecycleRevision$|^thinking$|^deliver$|^attachments$|^channel$|^replyChannel$|^accountId$|^replyAccountId$|^threadId$|^groupId$|^groupChannel$|^groupSpace$|^timeout$|^bestEffortDeliver$|^lane$|^cwd$|^cleanupBundleMcpOnRunEnd$|^modelRun$|^promptMode$|^extraSystemPrompt$|^bootstrapContextMode$|^bootstrapContextRunKind$|^acpTurnSource$|^internalRuntimeHandoffId$|^execApprovalFollowupExpectedSessionId$|^internalEvents$|^inputProvenance$|^suppressPromptPersistence$|^sessionEffects$|^sourceReplyDeliveryMode$|^disableMessageTool$|^swarmCollector$|^swarmOutputSchema$|^voiceWakeTrigger$|^idempotencyKey$|^label$)/u,
     /(^type$|^source$|^childSessionKey$|^childSessionId$|^announceType$|^taskLabel$|^status$|^statusLabel$|^result$|^noVisibleResult$|^modelRouteChange$|^attachments$|^mediaUrls$|^statsLine$|^replyInstruction$)/u,
     /(^type$|^path$|^url$|^mediaUrl$|^filePath$|^mimeType$|^name$|^sizeBytes$|^durationMs$|^width$|^height$)/u,
-    /(^kind$|^originSessionId$|^sourceSessionKey$|^sourceChannel$|^sourceTool$|^sourceRole$|^sourceRelation$|^sourcePromptPrefix$|^jobId$|^runId$)/u,
+    /(^kind$|^originSessionId$|^sourceSessionKey$|^sourceChannel$|^sourceTool$|^sourceRole$|^sourceRelation$|^sourcePromptPrefix$|^sourceSummary$|^jobId$|^runId$)/u,
     /^.*$/u,
     /(^agentId$|^sessionKey$)/u,
     /(^runId$|^timeoutMs$)/u,
@@ -848,7 +848,7 @@ var External = [
     /(^requestId$)/u,
     IsUuid,
     /(^profile$)/u,
-    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^roleSource$)/u,
+    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^isGuest$|^roleSource$)/u,
     /(^host$|^login$|^profileUrl$|^avatarUrl$)/u,
     /(^name$|^email$)/u,
     /\S/u,
@@ -4259,6 +4259,9 @@ var External = [
     (value.sourcePromptPrefix === void 0 ||
       !("sourcePromptPrefix" in value) ||
       check_277(value.sourcePromptPrefix)) &&
+    (value.sourceSummary === void 0 ||
+      !("sourceSummary" in value) ||
+      check_277(value.sourceSummary)) &&
     (value.jobId === void 0 || !("jobId" in value) || check_277(value.jobId)) &&
     (value.runId === void 0 || !("runId" in value) || check_277(value.runId)),
   check_452 = (value) =>
@@ -5831,6 +5834,7 @@ var External = [
     (value.effectiveRole === void 0 ||
       !("effectiveRole" in value) ||
       check_775(value.effectiveRole)) &&
+    (value.isGuest === void 0 || !("isGuest" in value) || check_64(value.isGuest)) &&
     (value.roleSource === void 0 || !("roleSource" in value) || check_776(value.roleSource)),
   check_761 = (value) => check_762(value) || check_14(value),
   check_762 = (value) =>
@@ -16323,7 +16327,7 @@ var External = [
       check_65(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
-      check_65(value.expectedLifecycleRevision)) &&
+      check_19(value.expectedLifecycleRevision)) &&
     (value.expectedPermissionMode === void 0 ||
       !("expectedPermissionMode" in value) ||
       check_897(value.expectedPermissionMode)) &&
@@ -16657,7 +16661,7 @@ var External = [
       check_65(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
-      check_65(value.expectedLifecycleRevision)) &&
+      check_19(value.expectedLifecycleRevision)) &&
     (value.expectedSandboxMode === void 0 ||
       !("expectedSandboxMode" in value) ||
       check_2438(value.expectedSandboxMode)) &&

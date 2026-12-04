@@ -17,7 +17,7 @@ import {
   rejectUnsafeExecControlShellCommand,
   rejectUnsafeExecLiveStateSqliteShellCommand,
 } from "../infra/exec-control-command-guard.js";
-import { captureExecRequestOwners, readExecRequestOwners } from "../infra/exec-request-context.js";
+import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
@@ -75,6 +75,7 @@ import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
+import { resolveExecTitle } from "./tool-display-exec.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
 import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -83,12 +84,7 @@ type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>
 export function createExecTool(defaults?: ExecToolDefaults) {
   const secretEgressEnabled = isSecretEgressProxyActive();
   const cleanupMs = defaults?.cleanupMs;
-  const requestOwners =
-    (defaults && readExecRequestOwners(defaults)) ??
-    captureExecRequestOwners({
-      runId: defaults?.runId,
-      sessionId: defaults?.sessionId,
-    });
+  const processOwnership = captureExecRequestProcessOwnership(defaults);
   const preparedRunEnvironment = resolveExecPreparedRunEnvironment(defaults);
   let subagentExecutionPromise: Promise<boolean> | undefined;
   const resolveSubagentExecution = () =>
@@ -500,6 +496,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              pty: params.pty,
               workdir,
               executionContext,
               requestedNode: params.node?.trim(),
@@ -543,9 +540,11 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           },
         ]);
 
+        const title = resolveExecTitle(params);
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            title,
             legacyScratchRequestedEnv,
             workdir,
             secretEgressBindings,
@@ -590,6 +589,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         await admitShellDispatch?.();
         run = await runExecProcess({
           command: params.command,
+          title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
           workdir,
@@ -611,8 +611,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           subagentSession,
           sessionsYieldAvailable: defaults?.sessionsYieldAvailabilityRef?.value === true,
           notifyOnExitEmptySuccess,
-          requestOwners: params.background === true ? undefined : requestOwners,
-          independentService: params.background === true,
+          ...processOwnership(params.background === true),
           scopeKey: defaults?.scopeKey,
           sessionKey: notifySessionKey,
           agentId,
@@ -651,7 +650,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       const onAbortSignal = () => {
         // Immediately suppress onUpdate calls so that any late stdout/stderr
         // from the still-running process cannot push a rejected Promise into
-        // agent runtime's updateEvents after the agent run has ended (#62520).
+        // agent runtime's updateEvents after the agent run has ended.
         // Intentionally placed *before* the yielded/backgrounded guard: the
         // agent run is ending regardless, so no consumer exists for further
         // tool_execution_update events even for backgrounded sessions (which

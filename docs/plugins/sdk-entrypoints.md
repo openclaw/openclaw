@@ -375,6 +375,16 @@ the original identity: short references can collide and must never be used
 for routing, authorization, deduplication, or lifecycle keys. Native harnesses
 should pass their actual worker/thread ID, not infer a session ID from a path.
 
+## Subagent depth policy
+
+`resolveSubagentCapabilities({ depth, maxSpawnDepth })` from
+`openclaw/plugin-sdk/agent-harness-runtime` returns the normalized depth, role
+(`main`, `orchestrator`, or `leaf`), and control scope (`children` or `none`).
+Native harnesses can pass a captured session's spawn depth and the current
+`agents.defaults.subagents.maxSpawnDepth` to enforce the same depth cap as
+OpenClaw subagent tools. Omit `maxSpawnDepth` to use the host default.
+Do not substitute a stored role or scope for the current configured depth policy.
+
 ## Tool failure diagnostics
 
 Agent harnesses can import `readToolOperatorHint(error)` from
@@ -438,7 +448,23 @@ available from `native-command-registry`. Their synchronous compatibility APIs
 remain deprecated through 2026-12-31. See
 [session and command preparation](/plugins/sdk-migration#session-and-command-preparation).
 
-For descriptive metadata, use `listSessionEntriesAsync`. For bounded disclosure
+For descriptive metadata, use `listSessionEntriesAsync`.
+Use `listSessionEntriesByKeyAsync` from `session-store-runtime` or
+`runtime.agent.session` when you can identify sessions by their persisted keys.
+Pass one `keySelection`:
+
+- `{ kind: "exact", keys }` matches persisted keys by equality.
+- `{ kind: "segment", segment }` matches a complete colon-delimited segment after
+  the first colon, ignoring case.
+- `{ kind: "agent-rest", rests }` matches exact strings after the agent prefix
+  across the store's agent namespaces.
+- `{ kind: "agent-namespace", namespace }` matches an agent-key prefix followed
+  by a colon across the store's agent namespaces.
+
+The worker selects keys in the store and returns public metadata in key order
+for SQLite. The read uses the same agent and store selection as the full listing.
+
+For bounded disclosure
 after awaited preparation, use
 `runtime.agent.session.withSessionEntriesAsync` (also exported by
 `session-store-runtime`) with `stores: [{ agentId, storePath, sessionKeys }]`.

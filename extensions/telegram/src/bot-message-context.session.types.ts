@@ -47,5 +47,5 @@ export type BuildTelegramInboundContextPayloadParams = {
   dmAllowFrom?: Array<string | number>;
   effectiveGroupAllow?: NormalizedAllowFrom;
   topicName?: string;
-  sessionRuntime?: TelegramMessageContextSessionRuntime;
+  sessionRuntime: TelegramMessageContextSessionRuntime;
 };

@@ -526,8 +526,7 @@ retain their existing diagnostics.
 
 Official version-bound runtime plugins installed through ClawHub use their
 declared ClawHub source for the new core release cohort. The released 2026.9.4
-catalog omitted that source for Codex; the correction is on main in
-[#148518](https://github.com/openclaw/openclaw/pull/148518).
+catalog omitted that source for Codex. The catalog on main includes it.
 
 ### Missing temporary plugin captures
 
@@ -579,6 +578,10 @@ disable/update/enable sequence: a new candidate cannot replace the parser alread
 running in the installed updater. Version 2026.9.6 admits retained `import.meta`
 syntax. Current snapshot inventory also records unparseable entries as named
 plugin warnings instead of aborting the snapshot.
+
+If `candidate-snapshot-failed` lists Workboard card-child rows referencing missing
+`workboard_cards`, stop the Gateway, run `openclaw doctor --fix` with Workboard
+enabled on a build with the [Workboard repair](/reference/database-schemas/integrity-and-recovery#workboard-orphaned-card-rows), then retry the update.
 
 ### Snapshot cleanup could not be confirmed
 
@@ -683,9 +686,7 @@ Windows host-wide legacy capture cleanup remains report-only.
   same installed updater can repeat them. Install the target once with the
   [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun).
   This manual install bypasses the installed updater once. Releases 2026.9.5 and later contain both
-  fixes ([#145282](https://github.com/openclaw/openclaw/pull/145282) and
-  [#144758](https://github.com/openclaw/openclaw/pull/144758)), so later
-  `openclaw update` runs use the repaired updater.
+  fixes, so later `openclaw update` runs use the repaired updater.
   Other causes show the package manager's error:
   `EACCES`, `EPERM`, or a prefix mismatch mean the global prefix is custom or
   not writable by the invoking user; fix ownership and permissions, then retry.

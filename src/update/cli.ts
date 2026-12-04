@@ -36,6 +36,7 @@ import { defaultRuntime } from "../runtime.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
+import { markForwarding } from "./attach-launcher.js";
 import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
@@ -44,7 +45,7 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { PREPARE_DEADLINE_MS, markForwarding, prepareUpdate } from "./run.js";
+import { PREPARE_DEADLINE_MS, prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
 import { resolveTarget } from "./target.js";
 
@@ -344,10 +345,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   }
-  requireUpdateBudget(deadline);
-  if (channel) {
-    await writeUpdateChannel(channel);
-  }
   // The protocol names the tracked upstream with the commit; the install status already reads it.
   const upstreamRef = opts.sha
     ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
@@ -361,6 +358,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.sha && upstreamRef
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
+  requireUpdateBudget(deadline);
+  if (channel) {
+    await writeUpdateChannel(channel);
+  }
   // Explicit package targets stay local: update.run cannot carry them without a protocol change.
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
   let request =

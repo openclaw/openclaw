@@ -15,6 +15,7 @@ import {
   deleteSessionMembersForRepair,
 } from "../config/sessions/session-accessor.sqlite-node-artifacts.js";
 import { replaceSessionOwnerInTransaction } from "../config/sessions/session-accessor.sqlite-owner.js";
+import { UnreadableInputCompletionError } from "../config/sessions/session-accessor.sqlite-pending-inputs-repair.js";
 import { collectSessionStateIdsForEntry } from "../config/sessions/session-accessor.sqlite-references.js";
 import { resolveSqliteTranscriptArchiveDirectory } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
@@ -605,6 +606,7 @@ export async function repairCanonicalSessionKeys(params: {
   let plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
   const foundGroups = plan.groups.length;
   const removedRows = plan.groups.reduce((total, group) => total + group.removedRows, 0);
+  const skipped = new Set<string>();
   if (params.apply) {
     while (plan.groups.length > 0) {
       const candidateGroups = plan.groups.slice(0, CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT);
@@ -651,21 +653,43 @@ export async function repairCanonicalSessionKeys(params: {
       }
       const directories = singleDatabaseGroup
         ? await repairCanonicalSessionGroupsInSingleDatabase(batch)
-        : await repairCanonicalSessionGroup(candidates, { cfg: params.cfg, env });
+        : await repairCanonicalSessionGroup(candidates, { cfg: params.cfg, env }).catch(
+            (error: unknown) => {
+              if (!(error instanceof UnreadableInputCompletionError)) {
+                throw error;
+              }
+              return null;
+            },
+          );
+      if (directories === null) {
+        skipped.add(candidateGroups[0]!.groupKey);
+        plan.groups.shift();
+        continue;
+      }
       for (const directory of directories) {
         archivedTranscriptDirectories.add(directory);
       }
       repairBatches += 1;
       repairedGroups += singleDatabaseGroup ? batch.length : 1;
       plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
+      if (skipped.size) {
+        plan.groups = plan.groups.filter((group) => !skipped.has(group.groupKey));
+      }
     }
+  }
+  const localPlacementKeys = await repairCanonicalLocalPlacementKeys(plan.placementKeys, {
+    apply: params.apply,
+    env,
+  });
+  if (skipped.size) {
+    throw new Error(
+      `Unreadable saved input result. Session groups repaired: ${repairedGroups}; skipped: ${skipped.size}. ` +
+        'Keep both copies and ask for help before retrying. Learn more: openclaw docs "Get support"',
+    );
   }
   return {
     archivedTranscriptDirectories: [...archivedTranscriptDirectories].toSorted(),
-    localPlacementKeys: await repairCanonicalLocalPlacementKeys(plan.placementKeys, {
-      apply: params.apply,
-      env,
-    }),
+    localPlacementKeys,
     foundGroups,
     repairBatches,
     removedRows,

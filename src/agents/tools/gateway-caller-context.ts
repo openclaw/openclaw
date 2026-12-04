@@ -41,12 +41,14 @@ import {
   type AdmittedRunContext,
   type OperationalRunInstanceRef,
 } from "../admitted-run-context.js";
+import { runOutsideSessionMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
 import type { WebchatMcpRequester } from "../agent-bundle-mcp-webchat-requester.types.js";
 import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
 import {
   captureActiveEmbeddedRunPersonalToolParticipants,
   type EmbeddedRunToolAuthorityBinding,
 } from "../embedded-agent-runner/run-state.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import {
   captureRequesterOrigin,
   requesterCreatorProfileId,
@@ -79,11 +81,13 @@ type GatewayToolCallerIdentity = {
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
+  /** The producing turn's model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
   /** Host-held current delegation grant. A posture boolean alone never authorizes a write. */
-  assertAutoApproveChangesCurrent?: () => void;
+  assertAutoApproveChangesCurrent?: () => void | Promise<void>;
   operationalRunInstance?: OperationalRunInstanceRef;
   embeddedRunToolAuthorityBinding?: EmbeddedRunToolAuthorityBinding;
   /** Exact run authority used to fence delegated system-agent approvals. */
@@ -170,6 +174,8 @@ type AdmittedGatewayToolCallerParams = {
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
+  /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   sessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
@@ -221,6 +227,7 @@ export function createAdmittedGatewayToolCallerIdentity(
       params.receiptAuthority,
     ),
     ...(params.receiptAdmission ? { receiptAdmissions: [params.receiptAdmission] } : {}),
+    ...(params.sessionEventModel ? { sessionEventModel: params.sessionEventModel } : {}),
     ...(params.approvalSignals?.length ? { approvalSignals: params.approvalSignals } : {}),
     ...(params.mintCronRequesterGrant
       ? { mintCronRequesterGrant: params.mintCronRequesterGrant }
@@ -244,7 +251,7 @@ export function captureGatewayForkRequester(sessionKey: string, agentId: string)
   }
   return {
     userEntryId: caller.userTurnEntryId,
-    runId: caller.agentId === agentId ? caller.operationalRunInstance?.runId : undefined,
+    run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
   };
 }
 
@@ -440,7 +447,7 @@ export async function prepareGatewayToolCallerAssertion(): Promise<{
 
 /** Process-owned work must not retain the turn that authorized its launch. */
 export function withoutGatewayToolCallerIdentity<T>(run: () => T): T {
-  return gatewayToolCallerStorage.exit(run);
+  return gatewayToolCallerStorage.exit(() => runOutsideSessionMcpToolCallAuthority(run));
 }
 
 export async function withGatewayToolCallerIdentity<T>(
@@ -522,6 +529,7 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      sessionEventModel: inheritedValue("sessionEventModel"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
@@ -543,8 +551,10 @@ export async function withGatewayToolCallerIdentity<T>(
       assertAutoApproveChangesCurrent:
         inheritedOwner?.assertAutoApproveChangesCurrent || identity.assertAutoApproveChangesCurrent
           ? () => {
-              inheritedOwner?.assertAutoApproveChangesCurrent?.();
-              identity.assertAutoApproveChangesCurrent?.();
+              const inheritedApproval = inheritedOwner?.assertAutoApproveChangesCurrent?.();
+              return inheritedApproval instanceof Promise
+                ? inheritedApproval.then(() => identity.assertAutoApproveChangesCurrent?.())
+                : identity.assertAutoApproveChangesCurrent?.();
             }
           : undefined,
       operationalRunInstance: inheritedValue("operationalRunInstance"),

@@ -72,6 +72,75 @@ afterEach(async () => {
 });
 
 describe("preparing the selected Git release", () => {
+  it.each(["committed", "rolled-back"] as const)(
+    "settles a %s trial before replacing its only receipt",
+    async (phase) => {
+      const fixture = await selectedRelease();
+      const committed = phase === "committed";
+      const previous = await createUpdateRunAsync({
+        trigger: "cli",
+        after: { version: committed ? servingVersion : targetVersion, buildId: "candidate-build" },
+      });
+      await writeTrial({
+        v: 2,
+        runId: previous.runId,
+        phase,
+        target: path.relative(fixture.prefix, committed ? fixture.serving : fixture.updater),
+        previous: path.relative(fixture.prefix, fixture.serving),
+        version: committed ? servingVersion : targetVersion,
+        buildId: committed ? "serving-build" : "candidate-build",
+        createdAt: 0,
+        attempts: 1,
+        reported: true,
+        outcome: {
+          status: committed ? "succeeded" : "rolled-back",
+          reason: committed ? undefined : "candidate failed to start",
+          stderrTail: committed ? undefined : "candidate startup failed",
+          at: Date.now(),
+        },
+      });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+
+      expect(
+        await prepareUpdate({
+          runId: run.runId,
+          runningRoot: fixture.updater,
+          runningVersion: targetVersion,
+          channel: "dev",
+          sha: fixture.targetSha,
+          node,
+        }),
+      ).toMatchObject({ status: "pending" });
+
+      expect(await readTrial()).toMatchObject({ runId: run.runId, phase: "pending" });
+      const finished = await getUpdateRunAsync(previous.runId);
+      expect(finished).toMatchObject({
+        status: committed ? "succeeded" : "failed",
+        phase: "finished",
+        after: {
+          version: committed ? servingVersion : targetVersion,
+          buildId: committed ? "serving-build" : "candidate-build",
+        },
+      });
+      expect(finished?.verification.booted).toBeUndefined();
+      expect(finished?.verification.serviceRunning).toBeUndefined();
+      expect(finished?.verification.coreReady).toBeUndefined();
+      if (!committed) {
+        expect(finished?.reason).toContain("candidate failed to start");
+        expect(finished?.steps).toContainEqual(
+          expect.objectContaining({
+            step: "diagnostic:startup",
+            detail: "candidate startup failed",
+          }),
+        );
+      }
+      expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.serving);
+      expect(await fs.readFile(path.join(fixture.checkout, "local-work.txt"), "utf8")).toBe(
+        "uncommitted owner work\n",
+      );
+    },
+  );
+
   it.each(["implicit", "merge", "conflicting tip", "pinned"] as const)(
     "prepares the %s dev target without rewriting local branches",
     async (selection) => {

@@ -85,7 +85,7 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
       processId: session.id,
       instanceId: processSessionInstanceId(session),
       name: truncateUtf16Safe(
-        deriveSessionName(session.command) || session.command,
+        session.title || deriveSessionName(session.command) || session.command,
         SESSION_PROCESS_NAME_MAX_CHARS,
       ),
       status: isConfirmedRequestedStop(session) ? "killed" : (session.terminalStatus ?? "running"),

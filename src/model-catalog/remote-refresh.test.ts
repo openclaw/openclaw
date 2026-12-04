@@ -22,11 +22,11 @@ import { resolveRemoteCatalogUrl } from "./remote-config.js";
 import { refreshRemoteModelCatalog as refreshCatalog } from "./remote-refresh.js";
 import {
   markRemoteModelCatalogCheckedAsync as markChecked,
-  readRemoteModelCatalog as readCatalog,
   readRemoteModelCatalogAsync as readAsync,
   writeRemoteModelCatalogAsync as writeCatalog,
   type RemoteModelCatalogCheck,
 } from "./remote-store.js";
+import { readRemoteModelCatalog as readCatalog } from "./remote-store.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const defaultUrl = resolveRemoteCatalogUrl({});

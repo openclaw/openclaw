@@ -20,9 +20,9 @@ import { ensureClientVoiceAgentSessionEntry } from "../../../talk/client-voice-s
 import {
   projectInternalRealtimeVoicePublicConfig,
   resolveInternalRealtimeVoiceGatewayRelayLaunchError,
-  resolveRealtimeVoiceProviderBrain,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
+import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../../operator-scopes.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
@@ -51,6 +51,7 @@ import {
   buildTalkRealtimeConfig,
   buildTalkTranscriptionConfig,
   resolveConfiguredRealtimeTranscriptionProvider,
+  resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
 } from "../session-config.js";
 import {
@@ -278,7 +279,11 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           return respondInvalidRequest(respond, launchError);
         }
         const capabilities = resolution.capabilities;
-        const effectiveBrain = resolveRealtimeVoiceProviderBrain(capabilities);
+        // Shipped clients request agent-consult even for direct providers.
+        const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
+          capabilities,
+          "gateway-relay",
+        );
         if (brain === "none" && effectiveBrain !== "none") {
           return respondInvalidRequest(
             respond,
@@ -291,14 +296,6 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             "This realtime provider does not support forced agent consult routing",
           );
         }
-        // Existing clients send agent-consult for every realtime relay. For a
-        // direct provider, keep accepting it but report the actual brain used.
-        const controlSource =
-          effectiveBrain === "none"
-            ? "none"
-            : capabilities?.handlesAgentConsult === true
-              ? "delegation"
-              : "transcript";
         const providerInstructions = await resolveTalkRealtimeProviderInstructions({
           config: runtimeConfig,
           agentId,
@@ -363,6 +360,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           hasCurrentClientAuthority,
         }).then((runAuthority) => {
           try {
+            // The realtime model runs on the Gateway's provider credential under the caller's role.
+            if (runAuthority.operatorAuthority?.modelPolicy) {
+              admitOperatorTurnModel(
+                runAuthority.operatorAuthority,
+                model ? { provider: resolution.provider.id, model } : undefined,
+              );
+            }
             assertEnsuredTargetCurrent();
             runAuthority.accept();
             return createTalkRealtimeRelaySession({
@@ -469,6 +473,27 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               requestedModel: normalizeOptionalString(params.model),
               defaultModel: transcriptionConfig.model,
             });
+        // The streaming transcription model runs on the Gateway's provider credential under the caller's role.
+        if ("provider" in resolution) {
+          const runAuthority = await retainTalkClientRunAuthority({
+            client,
+            context,
+            hasCurrentClientAuthority,
+          });
+          try {
+            if (runAuthority.operatorAuthority?.modelPolicy) {
+              const model =
+                normalizeOptionalString(resolution.providerConfig.model) ??
+                resolution.provider.defaultModel;
+              admitOperatorTurnModel(
+                runAuthority.operatorAuthority,
+                model ? { provider: resolution.provider.id, model } : undefined,
+              );
+            }
+          } finally {
+            runAuthority.release();
+          }
+        }
         assertCurrent();
         const releaseAuthority = sessionMutationAuthorization?.retain?.();
         let session: ReturnType<typeof createTalkTranscriptionRelaySession>;

@@ -160,9 +160,11 @@ export function prepareInternalGetReplyOptions(
   opts: GetReplyOptions | undefined,
   context?: MsgContext,
 ): InternalGetReplyOptions | undefined {
+  // A denied requester carries no authority; dispatch and getReply refuse its turn before start.
+  const requester = context && getRequesterProfile(context)?.operatorAuthority;
   const channelAuthority =
     context &&
-    (getRequesterProfile(context)?.operatorAuthority ??
+    ((requester && !("refusal" in requester) ? requester : undefined) ??
       getCommandOwnerAuthority(context)?.operatorAuthority);
   if (!opts && !channelAuthority) {
     return undefined;

@@ -366,8 +366,8 @@ export async function installScheduledTask(
         }
       }
 
-      // Re-apply the full XML so existing tasks inherit both false battery flags (#59299).
-      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs (#59299).
+      // Re-apply the full XML so existing tasks inherit both false battery flags.
+      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs.
       const xmlPath = await writeTaskXmlTempFile(expectedXml);
       let create: Awaited<ReturnType<typeof execSchtasks>>;
       try {
