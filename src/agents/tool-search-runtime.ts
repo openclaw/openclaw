@@ -547,14 +547,15 @@ export class ToolSearchRuntime {
           cwd: readStringValue(asOptionalRecord(candidate.details)?.cwd),
           isError: failureKind !== undefined,
         };
+        // MCP guests read an owned snapshot, not the model-facing result; scrub it too
+        // (one middleware pass per view). Detach it first: the model-facing result can share
+        // objects with it, and middleware may mutate by reference.
+        const guestBefore =
+          entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
         const update = await this.applyToolResultMiddleware({
           ...middlewareEvent,
           result: candidate,
         });
-        // MCP guests read an owned snapshot, not the model-facing result; scrub it too
-        // (one middleware pass per view).
-        const guestBefore =
-          entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
         const guestAfter =
           guestBefore === undefined
             ? undefined
