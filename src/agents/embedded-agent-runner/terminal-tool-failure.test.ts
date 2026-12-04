@@ -81,4 +81,38 @@ describe("resolveEmbeddedRunTerminalToolFailure", () => {
       ),
     ).toEqual(unknownTool("exec"));
   });
+
+  const dispatchMiss = (id: string) =>
+    `Unknown tool id: ${id}. Did you mean: granola__get_meetings, plaud__list_files? Use tool_search to find a tool, then dispatch_action with the exact id or name.`;
+  const dispatch = (error: string, toolsAllow?: string[]) =>
+    resolveEmbeddedRunTerminalToolFailure({
+      trigger: "cron",
+      lastToolError: { toolName: "dispatch_action", error },
+      toolsAllow,
+    });
+
+  it("names a Tool Search miss of a tool the run's allowlist still lists", () => {
+    expect(
+      dispatch(dispatchMiss("mcp:granola:granola__list_meetings"), [
+        "read",
+        "granola__list_meetings",
+      ]),
+    ).toEqual({
+      source: "tool",
+      toolName: "dispatch_action",
+      code: "UNKNOWN_TOOL_ID",
+      configuredToolName: "granola__list_meetings",
+    });
+  });
+
+  it("keeps a Tool Search miss generic when the name is only model text", () => {
+    const secretShaped = dispatchMiss("mcp:granola:sk_test_abcdefghijklmnopqrstuvwxyz");
+    expect(dispatch(secretShaped, ["granola__list_meetings"])).toBeUndefined();
+    expect(dispatch(secretShaped)).toBeUndefined();
+    expect(
+      dispatch(`${dispatchMiss("mcp:granola:granola__list_meetings")} private output`, [
+        "granola__list_meetings",
+      ]),
+    ).toBeUndefined();
+  });
 });
