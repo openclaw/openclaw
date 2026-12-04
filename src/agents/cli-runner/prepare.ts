@@ -80,6 +80,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { bindRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
@@ -217,6 +218,7 @@ async function prepareCliRunContextWithinReadFence(
       onContextEngineTurnCandidate: undefined,
     };
   }
+  bindRunTurnTaintOwner(params.admittedRunContext?.operationalRunInstance);
   const runConfig = params.config!;
   const sessionOwner = normalizeAgentId(
     parseAgentSessionKey(params.sessionKey)?.agentId ||
@@ -1607,6 +1609,7 @@ async function prepareCliRunContextWithinReadFence(
         workspaceResolution.agentId,
       );
       bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+      bindRunTurnTaintOwner(preparedParams.admittedRunContext.operationalRunInstance);
       if (!isControlOperation) {
         recordAdmittedModelRoutingDecision({
           admittedRunContext: preparedParams.admittedRunContext,
