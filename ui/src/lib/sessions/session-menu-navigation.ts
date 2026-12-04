@@ -16,7 +16,7 @@ registerSessionOrganizationSharedEnglish();
 
 export type SessionNavigationTarget<TRouteId extends string> = {
   context: ApplicationContext<TRouteId>;
-  session: Pick<GatewaySessionRow, "key" | "sessionId">;
+  session: Pick<GatewaySessionRow, "key" | "sessionId" | "boardFace">;
   agentId?: string;
   sourceSessionKey?: string;
   isCurrent: () => boolean;
@@ -104,11 +104,10 @@ export async function runSessionNavigationAction<TRouteId extends string>(
       });
       return;
     }
-    const face = resolveSessionPreferredFaceForKey(
-      params.context,
-      params.session.key,
-      params.agentId,
-    );
+    // A resolved pin can have a saved face even when it is outside the loaded roster.
+    const face =
+      params.session.boardFace ??
+      resolveSessionPreferredFaceForKey(params.context, params.session.key, params.agentId);
     const gateway = params.context.gateway;
     const copyLink = kind === "copy-session-link" || kind === "copy-session-preview-link";
     // Shared links belong to the Gateway; the UI document may be a local SSH

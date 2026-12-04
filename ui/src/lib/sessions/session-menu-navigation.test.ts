@@ -88,6 +88,22 @@ it.each([false, true])("copies credential-free session links (preview=%s)", asyn
   );
 });
 it.each([false, true])(
+  "copies Dashboard links for a session outside the roster (preview=%s)",
+  async (preview) => {
+    const resolved = {
+      key: "agent:research:off-page",
+      sessionId: "session-2",
+      boardFace: "dashboard",
+    };
+    params.session = resolved;
+    params.context.gateway.connection.gatewayUrl = "wss://gateway.example.test/remote?token=secret";
+    await run(preview ? "copy-session-preview-link" : "copy-session-link");
+    expect(copyToClipboard).toHaveBeenCalledWith(
+      `https://gateway.example.test/remote${preview ? "/share" : ""}/dashboard/research/off-page`,
+    );
+  },
+);
+it.each([false, true])(
   "copies claw-address links for claw members (preview=%s)",
   async (preview) => {
     Object.assign(params.context.gateway.snapshot.hello!, {

@@ -1,12 +1,20 @@
 import { expect, it } from "vitest";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  createControlUiMockBootstrapConfig,
+  createControlUiMockGatewayInitScript,
+  waitForControlUiRoute,
+} from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   createSessionManagementE2eSuite,
   controlUiSessionUrl,
   installMockGateway,
+  openSessionMenuSubmenu,
   sessionsListResponse,
+  waitForSessionRosterHydration,
 } from "./session-management.test-support.ts";
 import { chooseSidebarOwner } from "./sidebar-session-menu.test-support.ts";
 
@@ -133,6 +141,58 @@ suite.define(() => {
       },
     );
   });
+
+  it.each(["New tab", "New window"])("opens an off-page Dashboard pin through %s", (action) =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 900 } },
+      async ({ context, page }) => {
+        const current = createControlUiSessionRow(key, "Current conversation", 2);
+        const pin = createControlUiSessionRow(
+          "agent:main:dashboard:764afcea-290c-4f4a-9f1f-c210b7631827",
+          "Release checklist",
+          1,
+          { boardFace: "dashboard" },
+        );
+        const scenario = {
+          sessionKey: current.key,
+          sessions: [current, pin],
+          featureMethods: ["board.get"],
+          methodResponses: {
+            "sessions.list": sessionsListResponse([current], { hasMore: true, nextOffset: 1 }),
+            "board.get": { sessionKey: pin.key, revision: 1, tabs: [], widgets: [] },
+          },
+        };
+        await context.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, (route) =>
+          route.fulfill({ json: createControlUiMockBootstrapConfig(scenario) }),
+        );
+        await context.addInitScript({ content: createControlUiMockGatewayInitScript(scenario) });
+        const sourceUrl = controlUiSessionUrl(suite.server.baseUrl, current.key);
+        await page.goto(sourceUrl);
+        await waitForControlUiRoute(page, { routeId: "chat" });
+        await waitForSessionRosterHydration(page);
+        await evaluateControlUiContext(
+          page,
+          ({ navigation }, entry) => navigation.update({ sidebarEntries: [entry] }),
+          `session:${pin.key}`,
+        );
+        const row = page.locator(
+          `[data-session-section="pinned"] [data-session-key="${pin.key}"] a`,
+        );
+        await row.click({ button: "right" });
+        await openSessionMenuSubmenu(page, "Open in");
+        const [popup] = await Promise.all([
+          context.waitForEvent("page"),
+          page.getByRole("menuitem", { name: action, exact: true }).click(),
+        ]);
+        await popup.waitForURL((url) => /^\/(chat|dashboard)\/main\//u.test(url.pathname));
+        const targetUrl = controlUiSessionUrl(suite.server.baseUrl, pin.key, "dashboard");
+        expect(popup.url()).toBe(targetUrl);
+        await waitForControlUiRoute(popup, { routeId: "dashboard" });
+        await popup.locator('[data-panel-slot="dashboard"]:visible').waitFor();
+        expect(page.url()).toBe(sourceUrl);
+      },
+    ),
+  );
 
   it("keeps a readable pin out of Other when the Involving me roster excludes it", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
