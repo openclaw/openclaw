@@ -298,6 +298,22 @@ function buildFunctionDeclarations(
   return declarations;
 }
 
+function normalizeGoogleTranscriptionLanguage(value: unknown): string | undefined {
+  const language = normalizeOptionalString(value)?.replaceAll("_", "-");
+  if (!language) {
+    return undefined;
+  }
+  // Google Live documents language hints as BCP-47. The shared UI's English
+  // default is intentionally provider-neutral (`en`); use an explicit locale
+  // for Live's transcription configuration.
+  return language.toLowerCase() === "en" ? "en-US" : language;
+}
+
+function buildGoogleInputAudioTranscription(language?: string) {
+  const normalizedLanguage = normalizeGoogleTranscriptionLanguage(language);
+  return normalizedLanguage ? { languageCodes: [normalizedLanguage] } : {};
+}
+
 function buildGoogleLiveConnectConfig(
   config: GoogleRealtimeLiveConfig,
   model: string,
@@ -306,7 +322,7 @@ function buildGoogleLiveConnectConfig(
   const voice = config.voice ?? (translating ? undefined : GOOGLE_REALTIME_DEFAULT_VOICE);
   const audioConfig = {
     responseModalities: [Modality.AUDIO],
-    inputAudioTranscription: {},
+    inputAudioTranscription: translating ? {} : buildGoogleInputAudioTranscription(config.language),
     outputAudioTranscription: {},
     ...(voice
       ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
@@ -1210,7 +1226,7 @@ async function createGoogleRealtimeBrowserSession(
   const apiVersion =
     isGemini4LiveModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
   const liveConfig = buildGoogleLiveConnectConfig(
-    { ...config, apiKey, voice, instructions: req.instructions, tools: req.tools },
+    { ...config, apiKey, voice, instructions: req.instructions, language: req.language, tools: req.tools },
     model,
   );
   const nowMs = Date.now();
@@ -1262,7 +1278,9 @@ async function createGoogleRealtimeBrowserSession(
             ? { thinkingConfig: liveConfig.thinkingConfig }
             : {}),
         },
-        inputAudioTranscription: {},
+        inputAudioTranscription: isGoogleLiveTranslateModel(model)
+          ? {}
+          : buildGoogleInputAudioTranscription(req.language),
         outputAudioTranscription: {},
       },
     },

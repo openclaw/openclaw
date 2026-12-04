@@ -555,6 +555,39 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
   });
 
+  it("forwards browser session language hints to Google Live input transcription", async () => {
+    const result = await buildGoogleRealtimeVoiceProvider().createBrowserSession?.({
+      providerConfig: { apiKey: "gemini-key", model: "gemini-live-2.5-flash-preview" },
+      instructions: "Speak briefly.",
+      language: "en",
+    });
+    expect(createTokenMock).toHaveBeenCalledWith({
+      config: expect.objectContaining({
+        liveConnectConstraints: expect.objectContaining({
+          config: expect.objectContaining({
+            inputAudioTranscription: { languageCodes: ["en-US"] },
+          }),
+        }),
+      }),
+    });
+    expect(result?.initialMessage).toMatchObject({
+      setup: {
+        inputAudioTranscription: { languageCodes: ["en-US"] },
+      },
+    });
+
+    createTokenMock.mockClear();
+    const localized = await buildGoogleRealtimeVoiceProvider().createBrowserSession?.({
+      providerConfig: { apiKey: "gemini-key", model: "gemini-live-2.5-flash-preview" },
+      language: "es_MX",
+    });
+    expect(localized?.initialMessage).toMatchObject({
+      setup: {
+        inputAudioTranscription: { languageCodes: ["es-MX"] },
+      },
+    });
+  });
+
   it("builds thinking config per model family", () => {
     expect(buildThinkingConfig({}, EXTENDED)).toBeUndefined();
     expect(buildThinkingConfig({ thinkingLevel: "minimal" }, EXTENDED)).toEqual({
