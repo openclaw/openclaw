@@ -572,9 +572,10 @@ it
       const conflict = await exec(
         mirrorBackend,
         "test ! -e host-link && test ! -L host-link && test ! -e links/nested/link && test ! -L links/nested/link && rm -rf links/removed links/conflict && printf remote-file > links/conflict && printf remote-write > links/hardlinked.txt && ln -s /etc/passwd links/remote-link",
-      ).catch((error: unknown) => String(error));
-      expect(conflict).toContain('OpenShell mirror conflict at "links/conflict"');
-      const saved = /sandbox version was saved at (.+)\.$/u.exec(String(conflict))?.[1];
+      ).catch((error: unknown) => error);
+      expect.assert(conflict instanceof Error);
+      expect(conflict.message).toContain('OpenShell mirror conflict at "links/conflict"');
+      const saved = /sandbox version was saved at (.+)\.$/u.exec(conflict.message)?.[1];
       await expectHostLinks();
       await expect(fs.readFile(hostLinkTarget, "utf8")).resolves.toBe("host-only-link-target\n");
       await expectFile(mirrorWorkspaceDir, "links/hardlinked.txt", "remote-write");
