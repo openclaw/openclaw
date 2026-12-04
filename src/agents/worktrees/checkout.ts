@@ -19,7 +19,7 @@ import {
 } from "./checkout-policy-key.js";
 import { takeWarmWorktree } from "./checkout-pool.js";
 import type { WorktreeSourceProfile } from "./checkout-profiles.js";
-import { hasWorktreeUnknownOutcome, releaseCheckoutTemplateReader } from "./errors.js";
+import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
@@ -38,7 +38,7 @@ import {
   setWorktreePreparationTemplate,
   timeWorktreePreparationPhase,
 } from "./preparation-timing.js";
-import { prepareWorktreeTemplate } from "./template-cache.js";
+import { prepareWorktreeTemplate, releaseCheckoutTemplateReader } from "./template-cache.js";
 import { readTemplateAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
 import type { WorktreeWaitBudget } from "./types.js";

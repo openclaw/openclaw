@@ -3,10 +3,7 @@ import {
   extractErrorCode,
 } from "@openclaw/normalization-core/error-coercion";
 import type { PreservedSessionWorktree } from "../../../packages/gateway-protocol/src/schema/sessions-delete.js";
-import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
-import type { GitResult } from "./git.js";
-import type { PreparedWorktreeTemplate } from "./template-cache.js";
 import type { WorktreeRegistryPredicate } from "./types.js";
 
 /** Worker and child-process uncertainty both retain artifacts until native settlement. */
@@ -17,34 +14,6 @@ export function hasWorktreeUnknownOutcome(error: unknown): boolean {
       (cause) => extractErrorCode(cause) === "outcome-unknown",
     )
   );
-}
-
-export async function releaseCheckoutTemplateReader(
-  reader: Pick<PreparedWorktreeTemplate, "release"> | undefined,
-  outcome: { result: GitResult } | { error: unknown },
-): Promise<void> {
-  try {
-    await reader?.release("error" in outcome ? outcome.error : undefined);
-  } catch (releaseError) {
-    const result = "result" in outcome ? outcome.result : undefined;
-    // Preserve native settlement and lease errors, even if their cause is a database lock.
-    if (
-      result?.termination === "exit" &&
-      result.code !== null &&
-      result.code !== 0 &&
-      result.cleanup !== "uncertain" &&
-      isSqliteLockError(releaseError) &&
-      !hasWorktreeUnknownOutcome(releaseError)
-    ) {
-      throw new Error(
-        `Git checkout exited with code ${result.code} and template reader release failed`,
-        {
-          cause: releaseError,
-        },
-      );
-    }
-    throw releaseError;
-  }
 }
 
 export class WorktreeRepositoryError extends Error {

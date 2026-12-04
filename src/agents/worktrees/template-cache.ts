@@ -8,6 +8,7 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
@@ -28,6 +29,7 @@ import {
   requireGit,
   worktreePathExists,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
+  type GitResult,
 } from "./git.js";
 import {
   setWorktreePreparationTemplate,
@@ -104,6 +106,34 @@ export async function retainWorktreeTemplate(
   } catch (error) {
     await release(error);
     throw error;
+  }
+}
+
+export async function releaseCheckoutTemplateReader(
+  reader: Pick<PreparedWorktreeTemplate, "release"> | undefined,
+  outcome: { result: GitResult } | { error: unknown },
+): Promise<void> {
+  try {
+    await reader?.release("error" in outcome ? outcome.error : undefined);
+  } catch (releaseError) {
+    const result = "result" in outcome ? outcome.result : undefined;
+    // Preserve native settlement and lease errors, even if their cause is a database lock.
+    if (
+      result?.termination === "exit" &&
+      result.code !== null &&
+      result.code !== 0 &&
+      result.cleanup !== "uncertain" &&
+      isSqliteLockError(releaseError) &&
+      !hasWorktreeUnknownOutcome(releaseError)
+    ) {
+      throw new Error(
+        `Git checkout exited with code ${result.code} and template reader release failed`,
+        {
+          cause: releaseError,
+        },
+      );
+    }
+    throw releaseError;
   }
 }
 
