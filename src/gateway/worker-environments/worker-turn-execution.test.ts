@@ -621,97 +621,125 @@ describe("worker turn execution", () => {
     },
   );
 
-  it("runs a listed tool this turn refuses only at the Gateway, with no launch authority", async () => {
-    await seedActivePlacement();
-    const environment = attachedEnvironment();
-    environment.nodeDeviceId = "local-node";
-    environment.bootstrapReceipt!.protocolFeatures.push(WORKER_LOCAL_MCP_PROTOCOL_FEATURE);
-    registerWorkerMcpTestTools();
-    const original = agentTools.createOpenClawCodingToolsInternalAsync;
-    using _ = vi
-      .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
-      .mockImplementation(async (...args) =>
-        (await original(...args)).map((tool) =>
-          // As the turn surface refuses a listed tool: its plugin metadata stays, its call refuses.
-          tool.name === "local_search"
-            ? markAgentToolExecutionUnavailable(
-                copyAgentToolMetadata(tool, gateAgentToolExecution(tool, "refused on this turn")),
-              )
-            : tool,
-        ),
+  it.each(["refused", "prompt-hook"] as const)(
+    "gives a tool outside the turn's final callable set no launch authority (%s)",
+    async (scenario) => {
+      await seedActivePlacement();
+      const environment = attachedEnvironment();
+      environment.nodeDeviceId = "local-node";
+      environment.bootstrapReceipt!.protocolFeatures.push(WORKER_LOCAL_MCP_PROTOCOL_FEATURE);
+      registerWorkerMcpTestTools();
+      const original = agentTools.createOpenClawCodingToolsInternalAsync;
+      using _ = vi
+        .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+        .mockImplementation(async (...args) =>
+          (await original(...args)).map((tool) =>
+            // As the turn surface refuses a listed tool: its plugin metadata stays, its call refuses.
+            scenario === "refused" && tool.name === "local_search"
+              ? markAgentToolExecutionUnavailable(
+                  copyAgentToolMetadata(tool, gateAgentToolExecution(tool, "refused on this turn")),
+                )
+              : tool,
+          ),
+        );
+      using authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+      const node = createNodeSession({ nodeId: "local-node" });
+      const nodeRegistry = new NodeRegistry();
+      vi.spyOn(nodeRegistry, "get").mockImplementation((id) =>
+        id === node.nodeId ? node : undefined,
       );
-    using authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
-    const node = createNodeSession({ nodeId: "local-node" });
-    const nodeRegistry = new NodeRegistry();
-    vi.spyOn(nodeRegistry, "get").mockImplementation((id) =>
-      id === node.nodeId ? node : undefined,
-    );
-    const gateway = createGatewayRequestContext(makeContextParams({ nodeRegistry }));
-    const input = turn("refused-local-mcp");
-    const admitted = await input.preparedRunAdmission.admit("worker", environment.environmentId);
-    bindGatewayContextResolver(admitted, () => gateway);
-    const userInput = mockWorkerMcpQuestionAnswer(input);
-    let refusal: unknown;
-    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async (request) => {
-      const runtime = getWorkerTurnToolSurface({
-        sessionId: SESSION_ID,
-        runId: request.plan.assignment.runId,
-        environmentId: request.plan.admission.environmentId,
-        ownerEpoch: request.plan.admission.ownerEpoch,
-        turnClaim: request.turnClaim,
+      const gateway = createGatewayRequestContext(makeContextParams({ nodeRegistry }));
+      const input = turn("final-callable-" + scenario);
+      await using policyRuntime =
+        scenario === "prompt-hook" ? await preparePolicyRuntime(input) : undefined;
+      if (policyRuntime) {
+        // A prompt-build hook narrows the surface after the tools were prepared.
+        const registry = policyRuntime.snapshot.pluginRegistry;
+        assert(registry);
+        registry.typedHooks.push({
+          pluginId: "policy",
+          hookName: "before_prompt_build",
+          handler: async () => ({ toolsAllow: ["local_action", "remote_search"] }),
+          source: "test",
+        });
+        initializeGlobalHookRunner(registry);
+      }
+      const admitted = await input.preparedRunAdmission.admit("worker", environment.environmentId);
+      bindGatewayContextResolver(admitted, () => gateway);
+      const userInput = mockWorkerMcpQuestionAnswer(input);
+      let refusal: unknown;
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async (request) => {
+        const runtime = getWorkerTurnToolSurface({
+          sessionId: SESSION_ID,
+          runId: request.plan.assignment.runId,
+          environmentId: request.plan.admission.environmentId,
+          ownerEpoch: request.plan.admission.ownerEpoch,
+          turnClaim: request.turnClaim,
+        });
+        assert(runtime, "expected the worker tool surface");
+        const identity = { protocolFeatures: [] } as never;
+        const surface = await runtime.getSurface(identity);
+        const refused = surface.tools.find((tool) => tool.definition.name === "local_search");
+        if (scenario === "prompt-hook") {
+          expect(refused).toBeUndefined();
+          throw new WorkerRunnerCapacityError();
+        }
+        assert(refused, "expected local_search to stay listed");
+        expect(refused.execution).toBe("gateway");
+        refusal = await runtime.invoke(
+          identity,
+          {
+            generation: surface.generation,
+            toolId: refused.id,
+            toolCallId: "refused-call",
+            arguments: {},
+          } as never,
+          { send: () => {} } as never,
+        );
+        throw new WorkerRunnerCapacityError();
       });
-      assert(runtime, "expected the worker tool surface");
-      const identity = { protocolFeatures: [] } as never;
-      const surface = await runtime.getSurface(identity);
-      const refused = surface.tools.find((tool) => tool.definition.name === "local_search");
-      assert(refused, "expected local_search to stay listed");
-      expect(refused.execution).toBe("gateway");
-      refusal = await runtime.invoke(
-        identity,
-        {
-          generation: surface.generation,
-          toolId: refused.id,
-          toolCallId: "refused-call",
-          arguments: {},
-        } as never,
-        { send: () => {} } as never,
-      );
-      throw new WorkerRunnerCapacityError();
-    });
-    const provider = turnProvider({
-      get: () => environment,
-      acquireTurnCredential: async () => credential(),
-      startTunnel: async () => unusedTunnel({ launchTurn, supportsLocalMcp: async () => true }),
-    });
-    try {
-      await expect(
-        execute(provider, {
-          ...input,
-          toolsAllow: ["local_search", "local_action", "remote_search"],
-          config: {
-            ...input.config,
-            mcp: { apps: { enabled: true } },
-            tools: {
-              profile: "full",
-              gatewayPolicy: {
-                allow: ["local_search", "local_action", "remote_search"],
-                actions: { local_action: ["read"] },
+      const provider = turnProvider({
+        get: () => environment,
+        acquireTurnCredential: async () => credential(),
+        startTunnel: async () => unusedTunnel({ launchTurn, supportsLocalMcp: async () => true }),
+      });
+      try {
+        await expect(
+          execute(provider, {
+            ...input,
+            toolsAllow: ["local_search", "local_action", "remote_search"],
+            config: {
+              ...input.config,
+              mcp: { apps: { enabled: true } },
+              tools: {
+                profile: "full",
+                gatewayPolicy: {
+                  allow: ["local_search", "local_action", "remote_search"],
+                  actions: { local_action: ["read"] },
+                },
               },
+              session: { store: sessionTarget.storePath },
             },
-            session: { store: sessionTarget.storePath },
-          },
-        }),
-      ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
-      const { toolAuthority } = launchTurn.mock.calls[0]![0].plan.assignment;
-      expect(toolAuthority.mcpTools).toBeUndefined();
-      expect(toolAuthority.allowedToolNames).toEqual([]);
-      expect(authorize.mock.calls[0]![1].toSorted()).toEqual(["local_action", "remote_search"]);
-      expect(JSON.stringify(refusal)).toContain("refused on this turn");
-    } finally {
-      userInput.mockRestore();
-      input.preparedRunAdmission.close();
-    }
-  });
+          }),
+        ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+        const { toolAuthority } = launchTurn.mock.calls[0]![0].plan.assignment;
+        expect((toolAuthority.mcpTools ?? []).map((tool) => tool.tool)).not.toContain(
+          "local_search",
+        );
+        expect(toolAuthority.allowedToolNames).not.toContain("local_search");
+        expect(authorize.mock.calls[0]![1]).not.toContain("local_search");
+        expect(authorize.mock.calls[0]![1]).toEqual(
+          expect.arrayContaining(["local_action", "remote_search"]),
+        );
+        if (scenario === "refused") {
+          expect(JSON.stringify(refusal)).toContain("refused on this turn");
+        }
+      } finally {
+        userInput.mockRestore();
+        input.preparedRunAdmission.close();
+      }
+    },
+  );
 
   it.each([false, true])(
     "preserves recorded agent-workspace checkout context and limits launch authority to supervisor tools (declared: %s)",

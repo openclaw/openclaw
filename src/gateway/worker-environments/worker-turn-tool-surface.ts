@@ -89,8 +89,8 @@ type WorkerLaunchToolSetup = Pick<
   "admittedRunContext" | "capability" | "runtimeIdentity" | "assertActive"
 > & {
   surface: WorkerToolSurface;
-  /** Names of the retained tools this turn may call; refused tools stay listed in `surface`. */
-  callableToolNames: readonly string[];
+  /** Retained tools this turn may call; refused tools stay listed in `surface`. */
+  callableToolNames: ReadonlySet<string>;
   localMcpNodeId?: string;
   exec: WorkerToolAuthority["exec"];
   memoryBoundary?: "sandbox";
@@ -118,7 +118,10 @@ export async function prepareWorkerLaunchTools(params: WorkerLaunchToolSetup) {
       throw new Error("Worker MCP policy changed while preparing its launch");
     }
   };
-  const allowedToolNames = [...params.callableToolNames];
+  // The final surface already reflects prompt-build narrowing; refused tools stay listed in it.
+  const allowedToolNames = surface.tools
+    .map((tool) => tool.definition.name)
+    .filter((name) => params.callableToolNames.has(name));
   await params.placements.authorizeWorkerTurnTools(
     runtimeIdentity.workerTurnClaim,
     allowedToolNames,

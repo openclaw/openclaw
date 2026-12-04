@@ -316,7 +316,7 @@ export async function executeWorkerTurn(
       };
       const skillLibrary = skillLibraryAuthoring && createSkillLibraryTool(skillLibraryAuthoring);
       // Launch authority covers the tools this turn may call, not every listed definition.
-      let callableToolNames: string[] = [];
+      let callableToolNames: ReadonlySet<string> = new Set();
       toolRuntime = createWorkerGatewayToolRuntime({
         assertCurrent: assertToolSurfaceCurrent,
         signal,
@@ -398,9 +398,9 @@ export async function executeWorkerTurn(
             agentId: placement.agentId,
             runPrepared,
           });
-          callableToolNames = retained
-            .filter(isAgentToolExecutionAvailable)
-            .map((tool) => tool.name);
+          callableToolNames = new Set(
+            retained.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          );
           return {
             policy: toolPolicy,
             presentation,
