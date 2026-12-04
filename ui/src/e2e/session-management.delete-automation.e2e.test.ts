@@ -77,7 +77,7 @@ suite.define(() => {
           }
           await ui.menuItem(page, "Advanced").click();
           await gateway.setMethodDelay("users.list", null);
-          await openingFrame?.evaluate((style) => style.remove());
+          await openingFrame?.evaluate((style) => style.parentNode?.removeChild(style));
           await support.activateSelfRemovingControl(
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );
