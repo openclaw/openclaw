@@ -83,6 +83,7 @@ import {
 import {
   createConfiguredOllamaCompatStreamWrapper,
   resolveConfiguredOllamaProviderConfig,
+  resolveOllamaConfiguredNumCtx,
 } from "./src/stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./src/stream-contract.js";
 import { createLazyConfiguredOllamaStreamFn } from "./src/stream-registration.js";
@@ -837,6 +838,29 @@ export default definePluginEntry({
       resolveSyntheticAuth: ollamaProviderDiscovery.resolveSyntheticAuth,
       shouldDeferSyntheticProfileAuth: ({ resolvedApiKey }) =>
         resolvedApiKey?.trim() === OLLAMA_DEFAULT_API_KEY,
+      preferRuntimeResolvedModel: (ctx) => {
+        if (resolveCurrentPluginConfig(ctx.config).discovery?.enabled === false) {
+          return false;
+        }
+        const provider = resolveConfiguredOllamaProviderConfig({
+          config: ctx.config,
+          providerId: ctx.provider,
+        });
+        const model = provider?.models?.find((entry) => entry.id === ctx.modelId);
+        const baseUrl = readProviderBaseUrl(provider);
+        // A configured row can resolve before discovery. Consult the live model
+        // only for the same native route when no explicit context cap is set.
+        return Boolean(
+          model &&
+          !isHostedOllamaCloud(baseUrl) &&
+          !isOllamaCloudModel(model.id) &&
+          (model.api ?? provider?.api ?? "ollama") === "ollama" &&
+          (!model.baseUrl ||
+            resolveOllamaApiBase(model.baseUrl) === resolveOllamaApiBase(baseUrl)) &&
+          model.contextTokens === undefined &&
+          resolveOllamaConfiguredNumCtx(model) === undefined,
+        );
+      },
       prepareDynamicModel: async (ctx) => {
         const providerConfig = resolveConfiguredOllamaProviderConfig({
           config: ctx.config,
@@ -887,10 +911,19 @@ export default definePluginEntry({
         };
         const discoveredModel = dynamicProvider.models?.find((model) => model.id === ctx.modelId);
         if (discoveredModel) {
+          const configuredWindow = providerConfig?.models?.find(
+            (model) => model.id === ctx.modelId,
+          )?.contextWindow;
           return toDynamicOllamaModel({
             provider: ctx.provider,
             providerConfig: dynamicProvider,
-            model: discoveredModel,
+            model:
+              configuredWindow !== undefined && discoveredModel.contextTokens !== undefined
+                ? {
+                    ...discoveredModel,
+                    contextTokens: Math.min(discoveredModel.contextTokens, configuredWindow),
+                  }
+                : discoveredModel,
           });
         }
         return await resolveRequestedDynamicOllamaModel({

@@ -1190,3 +1190,39 @@ describe("ollama plugin", () => {
     });
   });
 });
+
+describe("Ollama runtime context discovery", () => {
+  it.each([
+    { name: "only keep_alive", model: {}, expected: true },
+    { name: "explicit contextTokens", model: { contextTokens: 8_192 }, expected: false },
+    { name: "explicit num_ctx", model: { params: { num_ctx: 6_144 } }, expected: false },
+    {
+      name: "different model endpoint",
+      model: { baseUrl: "http://localhost:12434" },
+      expected: false,
+    },
+    { name: "a compatible route", model: { api: "openai-completions" as const }, expected: false },
+    { name: "disabled discovery", model: {}, disabled: true, expected: false },
+  ])("opts in configured native models without a context cap: $name", (testCase) => {
+    const provider = expectDefined(registerProvider());
+    const config = {
+      ...ollamaConfig({
+        baseUrl: localBaseUrl,
+        api: "ollama",
+        models: [
+          { id: "qwen-tool", name: "qwen-tool", params: { keep_alive: "15m" }, ...testCase.model },
+        ],
+      }),
+      ...(testCase.disabled
+        ? { plugins: { entries: { ollama: { config: { discovery: { enabled: false } } } } } }
+        : {}),
+    };
+    expect(
+      provider.preferRuntimeResolvedModel?.({
+        provider: "ollama",
+        modelId: "qwen-tool",
+        config,
+      }),
+    ).toBe(testCase.expected);
+  });
+});
