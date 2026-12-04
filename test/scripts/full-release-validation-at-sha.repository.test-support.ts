@@ -97,11 +97,14 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
     for (const path of [
       ".github/workflows/openclaw-release-prepare.yml",
       "scripts/lib/release-qualification-coverage.json",
-      "scripts/lib/upgrade-survivor-scenarios.json",
       "scripts/lib/release-validation-waivers.json",
     ]) {
       write(path, readFileSync(path));
     }
+    // The fixture models the main-line registry baseline policy, not Q's frozen release line.
+    const scenarioPath = "scripts/lib/upgrade-survivor-scenarios.json";
+    const scenarioPolicy = JSON.parse(readFileSync(scenarioPath, "utf8"));
+    write(scenarioPath, JSON.stringify({ ...scenarioPolicy, oldestSupportedBaseline: null }));
   }
   const workflowSha = commit("test: trusted workflow contract");
   const trustedWorkflowTag = `release-publish/${workflowSha.slice(0, 12)}-123`;
