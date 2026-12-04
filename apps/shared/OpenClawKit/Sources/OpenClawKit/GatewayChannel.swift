@@ -1402,9 +1402,16 @@ extension GatewayChannelActor {
     public func request(
         method: String,
         params: [String: AnyCodable]?,
-        timeoutMs: Double? = nil) async throws -> Data
+        timeoutMs: Double? = nil,
+        reportDeferredIdentityRejection: Bool = false) async throws -> Data
     {
         try Task.checkCancellation()
+        if reportDeferredIdentityRejection, self.shouldReconnect, !self.connected,
+           let rejection = self.connectFailureBackoff.deferredIdentityRejection
+        {
+            // Report the observed denial without bypassing the transport backoff.
+            throw rejection
+        }
         try await self.connect()
         try Task.checkCancellation()
         let connectionGeneration = self.connectionGeneration

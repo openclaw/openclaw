@@ -251,7 +251,8 @@ enum RemoteGatewayProbe {
                         method: GatewayConnection.Method.health.rawValue,
                         params: nil,
                         timeoutMs: 0,
-                        retryTransportFailures: false)
+                        retryTransportFailures: false,
+                        reportDeferredIdentityRejection: true)
                     return await connection.authSource()
                 })
             return .ready(RemoteGatewayProbeSuccess(authSource: authSource))
