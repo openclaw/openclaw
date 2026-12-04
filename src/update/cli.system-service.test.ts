@@ -83,11 +83,11 @@ vi.mock("../process/exec.js", async (original) => {
 });
 vi.mock("../daemon/systemd-exec.js", async (original) => ({
   ...(await original<typeof import("../daemon/systemd-exec.js")>()),
-  execSystemctl: async (args: string[]) =>
+  execSystemctl: async (args: string[], env: NodeJS.ProcessEnv) =>
     args.includes("restart")
       ? native.restart()
       : args.includes("show")
-        ? native.started()
+        ? native.started(args, env)
         : native.active(),
 }));
 vi.mock("../infra/package-update-steps.js", async (original) => ({
@@ -253,10 +253,14 @@ it.each([
     stderr: "",
   });
   const installedAt = (await fs.lstat(native.root)).ctimeMs;
-  native.started.mockResolvedValueOnce({
-    code: 0,
-    stdout: row.offsetMs === null ? "n/a" : new Date(installedAt + row.offsetMs).toISOString(),
-    stderr: "",
+  native.started.mockImplementationOnce((args: string[], env: NodeJS.ProcessEnv) => {
+    const utc = args.includes("--timestamp=us+utc") && env.LC_ALL === "C";
+    const start = new Date(installedAt + (row.offsetMs ?? 0) + (utc ? 0 : 19_800_000));
+    const timestamp = `${start.toUTCString().slice(0, 3)} ${start
+      .toISOString()
+      .replace("T", " ")
+      .replace("Z", utc ? "000 UTC" : "000 IST")}`;
+    return { code: 0, stdout: row.offsetMs === null ? "n/a" : timestamp, stderr: "" };
   });
 
   await updateCommand({ yes: true, json: true });

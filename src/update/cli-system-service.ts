@@ -235,9 +235,9 @@ export async function updateSystemServicePackage(
             unit.unitName,
             "--property=ExecMainStartTimestamp",
             "--value",
-            "--timestamp=us",
+            "--timestamp=us+utc",
           ],
-          process.env,
+          { ...process.env, LC_ALL: "C" },
           remaining(),
         );
         // Linux rename refreshes ctime but preserves mtime.
