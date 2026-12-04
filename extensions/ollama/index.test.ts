@@ -1236,7 +1236,7 @@ describe("Ollama runtime context discovery", () => {
     { name: "a compatible route", model: { api: "openai-completions" as const }, expected: false },
     { name: "disabled discovery", model: {}, disabled: true, expected: false },
   ])("opts in configured native models without a context cap: $name", (testCase) => {
-    const provider = expectDefined(registerProvider());
+    const provider = expectDefined(registerProvider(), "Ollama provider");
     const config = {
       ...ollamaConfig({
         baseUrl: localBaseUrl,
