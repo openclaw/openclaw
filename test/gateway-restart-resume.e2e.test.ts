@@ -722,8 +722,9 @@ it.skipIf(process.platform === "win32")(
         expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toEqual([]);
         expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
         elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
+        // The other agent's refusal can finish before main settles its stale run.
+        await vi.waitFor(() => expectSettled(staleKey, staleRun), { timeout: 15_000 });
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
-        expectSettled(staleKey, staleRun);
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
 
         provider.prepare();
