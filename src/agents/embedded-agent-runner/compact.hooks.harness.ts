@@ -493,7 +493,7 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   onInternalSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onInternalSessionTranscriptUpdate;
 }> {
   vi.resetModules();
-  // Retain the real availability owner shared by fixture tools across the module reset.
+  // mock-isolation: Keep the real availability owner that fixture tools share across the module reset.
   vi.doMock("../agent-tool-availability.js", () => agentToolAvailability);
   if (options.durableSession) {
     vi.doUnmock("./server-endpoint-compaction.js");

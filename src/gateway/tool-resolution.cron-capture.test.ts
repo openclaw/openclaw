@@ -130,7 +130,7 @@ it("captures only callable plugin authority while retaining offered definitions"
   expect(options.cronCreatorToolAllowlist).toEqual([
     { name: "callable_plugin", pluginId: "fixture" },
   ]);
-  await scoped.captureFinalCronCreatorTools?.(new Set(["callable_plugin", "refused_plugin"]));
+  scoped.captureFinalCronCreatorTools?.(new Set(["callable_plugin", "refused_plugin"]));
   expect(options.cronCreatorToolAllowlist).toEqual([
     { name: "callable_plugin", pluginId: "fixture" },
   ]);

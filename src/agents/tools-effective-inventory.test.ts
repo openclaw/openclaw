@@ -193,8 +193,8 @@ it("does not report retained refused tools as effective access", async () => {
     tools: [pluginTool("lookup", "Lookup", "Search docs", "docs"), refused],
   });
   expect(result.groups.flatMap((group) => group.tools.map((tool) => tool.id))).toEqual(["lookup"]);
-  expect(result.toolAccess.tools.find((tool) => tool.id === "lookup")?.status).toBe("available");
-  expect(result.toolAccess.tools.find((tool) => tool.id === "exec")?.status).toBe("unavailable");
+  expect(result.toolAccess?.tools.find((tool) => tool.id === "lookup")?.status).toBe("available");
+  expect(result.toolAccess?.tools.find((tool) => tool.id === "exec")?.status).toBe("unavailable");
 });
 
 it("groups core, plugin, and channel tools from the effective runtime set", async () => {
