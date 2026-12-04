@@ -7,6 +7,7 @@ import { resolveGatewayService } from "../daemon/service.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   createUpdateRunAsync,
@@ -67,6 +68,17 @@ export async function publishAppRelease(
       runId = inFlight.runId;
     } else {
       await settleTrialHistory(inFlight, undefined, env);
+    }
+    if (
+      lock.reclaimedRunId &&
+      lock.reclaimedRunId !== runId &&
+      (await getUpdateRunAsync(lock.reclaimedRunId, { env }))?.status === "running"
+    ) {
+      await finishUpdateRunAsync(
+        lock.reclaimedRunId,
+        { status: "failed", reason: "interrupted" },
+        { env },
+      );
     }
     await createUpdateRunAsync(
       { runId, trigger: "cli", target: { kind: "package", version: VERSION } },

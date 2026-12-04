@@ -1,9 +1,15 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as durability from "../infra/directory-durability.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import {
+  createUpdateRunAsync,
+  recordUpdateRunPhaseAsync,
+} from "../infra/update-run-write.async.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -186,4 +192,30 @@ it("keeps a published trial running when directory sync fails after its rename",
   } finally {
     spy.mockRestore();
   }
+});
+
+it("fails a reclaimed preparer's run before publishing its replacement", async () => {
+  const { env, prefix } = await seedPublication();
+  const abandoned = await createUpdateRunAsync({ trigger: "cli" }, { env });
+  await recordUpdateRunPhaseAsync(abandoned.runId, "staging", {}, { env });
+  const owner = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  await once(owner, "exit");
+  await fs.mkdir(path.join(prefix, "releases"), { recursive: true });
+  await fs.writeFile(
+    path.join(prefix, "releases", ".update.lock"),
+    JSON.stringify({
+      runId: abandoned.runId,
+      pid: owner.pid,
+      startedAt: Date.now(),
+      deadlineMs: 60_000,
+    }),
+  );
+  const trial = await publishAppRelease(env);
+  expect(await getUpdateRunAsync(abandoned.runId, { env })).toMatchObject({
+    status: "failed",
+    reason: "interrupted",
+  });
+  expect(await listUpdateRunsAsync({ active: true, limit: 10 }, { env })).toMatchObject([
+    { runId: trial.runId, status: "running" },
+  ]);
 });
