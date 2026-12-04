@@ -2,7 +2,6 @@ import type { Model } from "@openclaw/ai/types";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { buildGoogleProvider } from "../../extensions/google/api.js";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { streamSimpleGoogleInteractions } from "../../packages/ai/src/providers/google-interactions.js";
 import { buildRuntimeContextCustomMessage } from "./embedded-agent-runner/run/runtime-context-prompt.js";
@@ -59,22 +58,12 @@ describe("Google Interactions stream recovery", () => {
         "first context",
       ),
     ];
-    const wrapped = expectDefined(
-      await buildGoogleProvider().wrapStreamFn?.({
-        provider: "google",
-        modelId: model.id,
-        streamFn: (selectedModel, context, options) =>
-          streamSimpleGoogleInteractions(
-            { ...selectedModel, api: "google-interactions" },
-            context,
-            options,
-          ),
-      }),
-      "Google stream wrapper",
-    );
-    const send = async () =>
-      (
-        await wrapped(model, { messages: convertToLlm(transcript) }, { apiKey: "synthetic-key" })
+    const nativeOptions = { apiKey: "synthetic-key", supportsSystemInput: true };
+    const send = () =>
+      streamSimpleGoogleInteractions(
+        model,
+        { messages: convertToLlm(transcript) },
+        nativeOptions,
       ).result();
     const firstReply = await send();
     expect(firstReply.stopReason).toBe("toolUse");
@@ -126,24 +115,6 @@ describe("Google Interactions stream recovery", () => {
       },
       { type: "user_input", content: [{ type: "text", text: "Which project now?" }] },
     ]);
-    await (
-      await wrapped(
-        { ...model, id: "gemini-3.5-flash-lite" },
-        { messages: convertToLlm(transcript) },
-        { apiKey: "synthetic-key" },
-      )
-    ).result();
-    const legacy = requestSchema.parse(requests.at(-1));
-    expect(legacy.input.some((step) => step.type === "system_input")).toBe(false);
-    expect(legacy.input).toContainEqual({
-      type: "user_input",
-      content: [
-        {
-          type: "text",
-          text: expect.stringContaining("The current project is cobalt, not amber."),
-        },
-      ],
-    });
   });
 
   it.each(["EOF", "[DONE]"])(
