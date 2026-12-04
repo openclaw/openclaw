@@ -14,25 +14,6 @@ const extended = (version) => {
   return parsed !== null && classifyReleaseTrain(parsed) === "extended-stable";
 };
 
-/** Validate the CLI result against the durable status and resolve the installed tree. */
-export function verifyPublishedDriverUpdate({ result, recorded, version, packageRoot, state }) {
-  assert(recorded, "Update omitted its durable run");
-  const legacy = result.status === "ok";
-  if (!legacy) {
-    assert.equal(result.status, "succeeded");
-    assert.equal(result.phase, "finished");
-  }
-  const runId = legacy ? result.run?.runId : result.runId;
-  assert(runId, "Update omitted its run ID");
-  assert.equal(recorded.runId, runId, "Status read a different update run");
-  assert.equal(recorded.phase, "finished");
-  assert.equal(recorded.status, "succeeded");
-  assert.equal(result.after?.version, version);
-  // The original npm package remains as a frontend after conversion. The budget
-  // walker also rejects symlink roots, so pass the actual selected directory.
-  return fs.realpathSync(legacy ? packageRoot : path.join(state, "git-install/openclaw"));
-}
-
 export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
   const comparison = compareReleaseVersions(candidateVersion, driverVersion);
   if (comparison <= 0 && extended(driverVersion)) {
@@ -42,6 +23,42 @@ export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
     return `${driver.year}.${driver.month}.${driver.patch + 1}`;
   }
   return comparison < 0 ? driverVersion : candidateVersion;
+}
+
+/**
+ * @param {import("../../../../src/infra/update-run-record.js").UpdateRunRecord["verification"] | undefined} verification
+ * @param {{version: string, buildId?: string}} build
+ */
+export function assertPublishedDriverResidentVerification(verification, build) {
+  assert(
+    verification?.booted &&
+      verification.serviceRunning &&
+      verification.coreReady &&
+      verification.versionMatch,
+    "Resident update did not verify the managed Gateway",
+  );
+  assert.equal(
+    verification.runningVersion,
+    build.version,
+    "Resident update verified the wrong version",
+  );
+  assert(
+    build.buildId && verification.runningBuildId === build.buildId,
+    "Resident update did not verify the candidate serving build",
+  );
+}
+
+export function readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun }) {
+  let backupPath = configPath + ".pre-update";
+  if (reportsRun) {
+    // v2026.12.1: state-upgrade-restore.ts records config preimages in the target's .restore.
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(packageRoot), ".restore"), "utf8"),
+    );
+    backupPath = manifest.files.find((entry) => entry.live === configPath)?.preimage;
+    assert(backupPath, "Update restore manifest lost the original config backup");
+  }
+  return JSON.parse(fs.readFileSync(backupPath, "utf8"));
 }
 
 // Keep the published updater's channel policy intact. Only its registry I/O is

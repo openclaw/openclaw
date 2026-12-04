@@ -84,6 +84,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
   "src/gateway/server-reload-hot.cron-lazy.test.ts",
   "src/gateway/server.beam-owned-view.test.ts",
+  "src/gateway/server.config-patch.test.ts",
   "src/gateway/server.cron-schedule-validation.test.ts",
   "src/gateway/server.cron.test.ts",
   "src/gateway/server.plugin-reload-send-continuation.product.test.ts",
@@ -160,6 +161,8 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/ci-changed-node-test-plan.integration.test.ts",
   "test/scripts/ci-failed-tests.test.ts",
   "test/scripts/ci-workflow-cost.test.ts",
+  "test/scripts/ci-workflow-complete.test.ts",
+  "test/scripts/ci-test-runtime-trial.test.ts",
   "test/scripts/ci-test-timings.test.ts",
   "test/scripts/ci-ui-e2e-selection.test.ts",
   "test/scripts/database-worker-compat.test.ts",
@@ -208,6 +211,7 @@ export function resolveCiVitestWorkerPreset(
   const supports = (
     files: typeof areRuntimeOnlyVitestUnitFiles,
     selection: typeof shouldUseRuntimeOnlyVitestWorkers,
+    allowRuntimeBuild = false,
   ) =>
     !hasExtraArgs &&
     plans.length > 0 &&
@@ -219,7 +223,8 @@ export function resolveCiVitestWorkerPreset(
             (plan.includePatterns == null &&
               plan.configs[0] === "test/vitest/vitest.boundary.config.ts")) &&
           !plan.requiresDist &&
-          plan.pretestBuildMode === undefined &&
+          (plan.pretestBuildMode === undefined ||
+            (allowRuntimeBuild && plan.pretestBuildMode === "runtime")) &&
           selection(
             plan.configs[0]!,
             [],
@@ -235,6 +240,7 @@ export function resolveCiVitestWorkerPreset(
         files.length > 0 &&
         files.every((file) => runtimeOnlyUnitFiles.has(file) || runtimeOnlyE2eFiles.has(file)),
       shouldUseRuntimeOnlyVitestWorkers,
+      true,
     ),
     supports(areToolingOnlyVitestUnitFiles, shouldUseToolingOnlyVitestWorkers),
   );

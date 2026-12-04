@@ -7,11 +7,17 @@ struct ChatSessionApproval: View {
     @Environment(NodeAppModel.self) private var appModel
     @State private var reviewedItem: NodeAppModel.ExecApprovalInboxItem?
     @State private var submitting = false
+    @State private var systemReview: NodeAppModel.ExecApprovalPrompt?
     let sessionKey: String
     let agentID: String?
     let agentName: String
 
     var body: some View {
+        ZStack { self.card }
+            .sheet(item: self.$systemReview) { SystemApprovalDetail(prompt: $0) }
+    }
+
+    @ViewBuilder private var card: some View {
         if let item = self.item {
             let isSelected = NodeAppModel.execApprovalInboxKey(self.appModel.pendingExecApprovalPrompt) == item.id
             let outcome = isSelected ? self.appModel.pendingExecApprovalPromptResolvedText : nil
@@ -23,6 +29,7 @@ struct ChatSessionApproval: View {
                 error: isSelected && !self.appModel.pendingExecApprovalFailedUnreachable
                     ? self.appModel.pendingExecApprovalPromptErrorText : nil,
                 outcome: outcome,
+                reviewSystemApproval: { self.systemReview = item.prompt },
                 decide: { decision in
                     guard !self.submitting else { return }
                     self.submitting = true
@@ -62,6 +69,7 @@ private struct SessionApprovalCard: View {
     let isResolving: Bool
     let error: String?
     let outcome: String?
+    let reviewSystemApproval: () -> Void
     let decide: (ApprovalDecision) -> Void
     let dismiss: () -> Void
 
@@ -146,9 +154,15 @@ private struct SessionApprovalCard: View {
                     .foregroundStyle(.secondary)
                     .accessibilityElement(children: .combine)
                 }
-                ViewThatFits(in: .horizontal) {
-                    self.actions(HStackLayout(spacing: 6))
-                    self.actions(VStackLayout(alignment: .trailing, spacing: 4))
+                Group {
+                    if self.prompt.kind == ApprovalKind.systemAgent.rawValue {
+                        SystemApprovalReviewButton(prompt: self.prompt, open: self.reviewSystemApproval)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            self.actions(HStackLayout(spacing: 6))
+                            self.actions(VStackLayout(alignment: .trailing, spacing: 4))
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .controlSize(.regular)
@@ -208,9 +222,6 @@ private struct SessionApprovalCard: View {
 
     private func actions(_ layout: some Layout) -> some View {
         layout {
-            if self.prompt.kind == ApprovalKind.systemAgent.rawValue {
-                ApprovalDashboardReviewButton(prompt: self.prompt)
-            }
             if self.prompt.allowsDeny {
                 self.action("Deny") { self.decide(.deny) }
                     .buttonStyle(.plain)
@@ -237,63 +248,5 @@ private struct SessionApprovalCard: View {
                 .font(OpenClawType.captionMedium)
                 .frame(minHeight: 30)
         }
-    }
-}
-
-struct ApprovalDashboardReviewButton: View {
-    @Environment(NodeAppModel.self) private var appModel
-    @State private var review: NodeAppModel.ExecApprovalPrompt?
-    let prompt: NodeAppModel.ExecApprovalPrompt
-
-    var body: some View {
-        Group {
-            if self.canReview(self.prompt) {
-                Button {
-                    guard self.canReview(self.prompt) else { return }
-                    self.review = self.prompt
-                } label: {
-                    Text("Review in web app")
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .accessibilityIdentifier("approval-dashboard-review")
-            } else {
-                Text("Open OpenClaw on an authorized device to review this approval.")
-                    .font(OpenClawType.footnote)
-            }
-        }
-        .sheet(item: self.$review) { prompt in
-            Group {
-                if self.canReview(prompt), let id = AuthenticatedControlUI.percentEncodedPathSegment(prompt.id) {
-                    DashboardPageScreen(
-                        path: "/approve/\(id)",
-                        title: String(localized: "Review approval"),
-                        onClose: { self.review = nil })
-                } else {
-                    NavigationStack {
-                        Text("This approval is no longer available.")
-                            .font(OpenClawType.body)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding()
-                            .navigationTitle("Review approval")
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar {
-                                ToolbarItem(placement: .topBarTrailing) {
-                                    Button { self.review = nil } label: {
-                                        Text("Done").font(OpenClawType.subheadSemiBold)
-                                    }
-                                }
-                            }
-                    }
-                }
-            }
-            .openClawSheetHeaderEdge()
-        }
-    }
-
-    private func canReview(_ prompt: NodeAppModel.ExecApprovalPrompt) -> Bool {
-        self.appModel.hasOperatorAdminScope &&
-            self.appModel.currentApprovalSource(for: prompt) != nil &&
-            self.appModel.pendingExecApprovalInboxItems.contains { $0.prompt == prompt }
     }
 }

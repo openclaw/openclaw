@@ -715,13 +715,39 @@ describe("cross-OS manual gateway lane evidence", () => {
     it("activates the prepared candidate on the first Gateway start", async () => {
       arrangePreparedUpdate({ runId: "run-1", phase: "finished", status: "succeeded" });
 
-      const result = await runUpgradeLane(upgradeParams());
+      const installOrder: string[] = [];
+      const settledStatus = mocks.runCommand.getMockImplementation()!;
+      mocks.runCommand.mockImplementation(async (command, args, options) => {
+        if (args.slice(1).join(" ") === "update status --json") {
+          installOrder.push("settled update");
+        }
+        return settledStatus(command, args, options);
+      });
+      const preparedCli = mocks.runOpenClaw.getMockImplementation()!;
+      mocks.runOpenClaw.mockImplementation(async (call) => {
+        if (call.args[0] === "plugins") {
+          expect(call.cliPath).toMatch(/[\\/]git-install[\\/]openclaw[\\/]openclaw\.mjs$/u);
+          if (call.args.includes("npm-pack:/candidate-codex.tgz")) {
+            installOrder.push("installed companion");
+          }
+        }
+        return preparedCli(call);
+      });
+      mocks.runAgentTurn.mockImplementation(async () => {
+        installOrder.push("agent turn");
+        return commandResult("OK");
+      });
+      const result = await runUpgradeLane({
+        ...upgradeParams(),
+        companions: [{ name: "@openclaw/codex", tarballPath: "/candidate-codex.tgz" }],
+      });
 
       expect(result).toMatchObject({
         status: "pass",
         installedVersion: candidate.candidateVersion,
         installedCommit: candidate.sourceSha,
       });
+      expect(installOrder).toEqual(["settled update", "installed companion", "agent turn"]);
       expectPhases(result, { "start-gateway": "pass", "verify-prepared-activation": "pass" });
       // The baseline package directory is intentionally left in place.
       expect(mocks.readInstalledMetadata).not.toHaveBeenCalled();

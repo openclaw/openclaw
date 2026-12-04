@@ -393,25 +393,33 @@ export async function runUpgradeLane(
       );
       installed = readInstalledMetadata(lane.prefixDir);
       verifyInstalledCandidate(installed, params.build);
+      await installLaneCompanions({ ...params, lane, env });
     }
 
-    await installLaneCompanions({ ...params, lane, env });
     const agent = await runPackagedGatewaySmoke({
       ...params,
       lane,
       env,
       cleanup,
       afterGatewayReady: preparedRunId
-        ? () =>
-            runTimedLanePhase(lane, "verify-prepared-activation", async () => {
-              installed = await verifyPreparedReleaseActivation({
-                lane,
-                env,
-                runId: preparedRunId,
-                logPath: join(params.logsDir, "upgrade-activation-status.log"),
-              });
-              verifyInstalledCandidate(installed, params.build);
-            })
+        ? async () => {
+            const activated = await runTimedLanePhase(
+              lane,
+              "verify-prepared-activation",
+              async () => {
+                const release = await verifyPreparedReleaseActivation({
+                  lane,
+                  env,
+                  runId: preparedRunId,
+                  logPath: join(params.logsDir, "upgrade-activation-status.log"),
+                });
+                verifyInstalledCandidate(release, params.build);
+                return release;
+              },
+            );
+            installed = activated;
+            await installLaneCompanions({ ...params, lane, env, cliPath: activated.cliPath });
+          }
         : undefined,
     });
     if (!installed) {
@@ -500,7 +508,11 @@ async function verifyPreparedReleaseActivation(params: {
       `Prepared update ${params.runId} did not settle as finished/succeeded after Gateway start: ${JSON.stringify(lastRun ?? null)}`,
     );
   }
-  return readInstalledMetadataFromPackageRoot(realpathSync(residentRoot));
+  const packageRoot = realpathSync(residentRoot);
+  return {
+    ...readInstalledMetadataFromPackageRoot(packageRoot),
+    cliPath: join(packageRoot, "openclaw.mjs"),
+  };
 }
 
 async function runPackagedGatewaySmoke(

@@ -210,7 +210,7 @@ describe("setupChannels", () => {
   });
 
   it.each<[string, boolean, boolean, string[] | undefined, string[] | undefined]>([
-    ["explicitly confirmed", true, true, undefined, ["discord:123456789012345678"]],
+    ["explicitly confirmed", true, true, undefined, ["account:discord:default:123456789012345678"]],
     ["skipped", false, false, undefined, undefined],
     ["declined at confirmation", true, false, undefined, undefined],
     ["already configured", true, true, ["telegram:existing-owner"], ["telegram:existing-owner"]],
@@ -286,7 +286,7 @@ describe("setupChannels", () => {
         expect(vi.mocked(prompter.text).mock.calls[0]?.[0].initialValue).toBeUndefined();
         expect(prompter.confirm).toHaveBeenCalledWith({
           message:
-            "This is my account: allow discord:123456789012345678 to administer this installation?",
+            "This is my account: allow account:discord:default:123456789012345678 to administer this installation?",
           initialValue: false,
         });
       }

@@ -339,6 +339,7 @@ const UPDATE_URL = "http://candidate.invalid/openclaw.tgz";
 function runUpdateJson(
   payload: {
     status: string;
+    phase?: string;
     runId?: string;
     reason?: string;
     before: { version: string; buildId?: string };
@@ -1631,6 +1632,32 @@ fs.readFileSync = (file, ...args) => {
     };
     const result = runUpdateJson(payload, { UPDATE_EXPECT_OUTCOME: outcome });
     expect(result.status, result.stderr).toBe(expectedExit);
+  });
+
+  it.each([
+    ["finished", "selected-build", 0],
+    ["activating", "selected-build", 1],
+    ["finished", "wrong-build", 1],
+    ["finished", "", 1],
+  ])("checks release-aware installer no-op identity: %s/%s", (phase, buildId, exit) => {
+    const buildInfo = join(tempDirs.make("install-smoke-resident-build-"), "build-info.json");
+    writeFileSync(buildInfo, JSON.stringify({ buildId: "selected-build" }));
+    const payload = {
+      phase,
+      runId: "resident-noop",
+      status: "skipped",
+      reason: "already-current",
+      before: { version: "2026.9.3", buildId },
+      after: { version: "2026.9.3" },
+      target: { version: "2026.9.3" },
+      steps: [{ step: "prepare:pack", status: "completed" }],
+    };
+    const result = runUpdateJson(payload, {
+      UPDATE_EXPECT_OUTCOME: "already-current",
+      BUILD_INFO: buildInfo,
+      INSTALLED_BUILD_BEFORE: "selected-build",
+    });
+    expect(result.status, result.stderr).toBe(exit);
   });
 
   it("accepts one automatic recovery cleanup after an already-current update", () => {

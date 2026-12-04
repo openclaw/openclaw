@@ -1,5 +1,6 @@
 /** Transcript-backed prompt projection state cached by an embedded session lifecycle. */
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
+import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -22,6 +23,7 @@ import {
   type CacheTtlCheckpoint,
   type CacheTtlProjectionInput,
 } from "./cache-ttl-checkpoint.js";
+import { log } from "./logger.js";
 import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
@@ -342,25 +344,76 @@ export function prepareSessionPublicationToolListing(
   );
 }
 
-/** The series' first request pins tools and definitions; unbuilt pinned tools refuse calls. */
+const reportedToolDefinitionDrift = resolveGlobalSingleton(
+  Symbol.for("openclaw.embeddedSessionToolDefinitionDrift"),
+  () => new Map<string, Set<string>>(),
+);
+
+/** Names the definition fields a turn built differently from the session pin. */
+function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): string[] {
+  const fields = pin.description === tool.description ? [] : ["description"];
+  if (!sameToolParameters(pin.parameters, tool.parameters)) {
+    const pinned = isRecord(pin.parameters) ? pin.parameters : {};
+    const built = isRecord(tool.parameters) ? tool.parameters : {};
+    const pinnedProperties = isRecord(pinned.properties) ? pinned.properties : {};
+    const builtProperties = isRecord(built.properties) ? built.properties : {};
+    const properties = [
+      ...new Set([...Object.keys(pinnedProperties), ...Object.keys(builtProperties)]),
+    ].filter(
+      (name) => stableStringify(pinnedProperties[name]) !== stableStringify(builtProperties[name]),
+    );
+    fields.push(
+      ...(properties.length > 0
+        ? properties.map((name) => `parameters.properties.${name}`)
+        : ["parameters"]),
+    );
+  }
+  return fields;
+}
+
+/**
+ * The series' first request pins tools and definitions; unbuilt pinned tools refuse calls.
+ * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
+ */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { admitNewTools?: boolean },
+  params: ToolSurfaceInput & { admitNewTools?: boolean; sessionId?: string },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
   const previous = new Map(known?.tools?.map((pin) => [pin.name, pin]));
-  // Surfaces that still filter per turn admit new tools and changed schemas, as before.
+  // Surfaces that still filter per turn admit tools the pin lacks. A pinned name keeps the
+  // definition its series first sent until compaction, a route or tool policy change.
   const admitted =
     !known?.tools || params.admitNewTools
-      ? params.tools.filter(
-          (tool) =>
-            !previous.has(tool.name) ||
-            // Computer discovery supplies live facts, never a new session definition. A promoted
-            // on-demand tool keeps the definition its first direct call sent.
-            (tool.name !== "computer" &&
-              tool.catalogMode !== "on-demand" &&
-              !sameToolParameters(previous.get(tool.name)?.parameters, tool.parameters)),
-        )
+      ? params.tools.filter((tool) => !previous.has(tool.name))
       : [];
+  const reported = params.sessionId
+    ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
+    : new Set<string>();
+  for (const tool of params.tools) {
+    const pin = previous.get(tool.name);
+    // Computer discovery supplies live facts, never a new session definition. A promoted
+    // on-demand tool keeps the definition its first direct call sent.
+    if (
+      !pin ||
+      tool.name === "computer" ||
+      tool.catalogMode === "on-demand" ||
+      reported.has(tool.name)
+    ) {
+      continue;
+    }
+    const fields = describeToolDefinitionDrift(pin, tool);
+    if (fields.length > 0) {
+      reported.add(tool.name);
+      log.info(
+        `[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=${tool.name} fields=${fields.join(",")}${params.sessionId ? ` sessionId=${params.sessionId}` : ""}`,
+      );
+    }
+  }
+  if (params.sessionId && reported.size > 0) {
+    reportedToolDefinitionDrift.delete(params.sessionId);
+    reportedToolDefinitionDrift.set(params.sessionId, reported);
+    pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
+  }
   let pinned = known?.tools;
   if (!pinned || admitted.length > 0) {
     const definitions = new Map([

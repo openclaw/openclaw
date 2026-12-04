@@ -132,6 +132,12 @@ describe("acpx plugin", () => {
     });
   });
 
+  it("declares Kilo Code catalog identity before discovery", () => {
+    const { getHarness } = createHarnessApi();
+    expect(getHarness("kilocode").modelCatalogProviderIds).toEqual(["acp-kilocode"]);
+    expect(createServiceMock).not.toHaveBeenCalled();
+  });
+
   it("declares setup auto-enable reasons for ACPX-owned ACP config", () => {
     const registerAutoEnableProbe = vi.fn<OpenClawPluginApi["registerAutoEnableProbe"]>();
     setupPlugin.register(createTestPluginApi({ registerAutoEnableProbe }));
@@ -232,6 +238,9 @@ describe("acpx plugin", () => {
       modelProvider: { endpointOverrides: "none" },
     } as const;
     expect(opencode.supports(selection).supported).toBe(true);
+    const defaultRuntime = { ...selection, requestedRuntime: "auto" } as const;
+    expect(opencode.supports(defaultRuntime).supported).toBe(true);
+    expect(opencode.supports({ ...defaultRuntime, provider: "other" }).supported).toBe(false);
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],

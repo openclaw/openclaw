@@ -1213,6 +1213,10 @@ the reason and next step; the bounded failure report includes the same public
 description without publishing local paths or registry response text. Existing
 updaters cannot gain these diagnostics until the candidate has been installed.
 
+After the built-in updater converts a global npm install, run `openclaw update
+--dry-run` from the selected release. The preview uses that release’s version
+and verifies that the original npm package forwards to the same launcher.
+
 `--dry-run --json` reports the known installed version in `currentVersion` for
 package and Git installs, including a saved dev channel that selects conversion
 to Git. If the target version is unresolved, `targetVersion` remains `null` and

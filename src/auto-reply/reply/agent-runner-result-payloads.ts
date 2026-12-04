@@ -666,7 +666,7 @@ export async function prepareReplyAgentPayloads(state: {
       hasUnbackedReminderCommitment(payload.text),
   );
   // Suppress the guard note when an existing cron job (created in a prior
-  // turn) already covers the commitment — avoids false positives (#32228).
+  // turn) already covers the commitment — avoids false positives.
   const coveredByExistingCron =
     hasReminderCommitment && successfulCronAdds === 0
       ? await hasSessionRelatedCronJobs(sessionKey)

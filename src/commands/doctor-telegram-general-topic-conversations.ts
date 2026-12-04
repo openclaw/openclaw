@@ -1,4 +1,4 @@
-/** Doctor repair for Telegram General-topic conversation identities written before #113063. */
+/** Doctor repair for Telegram General-topic rows that stored `:topic:1` in the peer ID and delivery target. */
 import {
   readExactSessionEntryRow,
   writeSessionEntry,

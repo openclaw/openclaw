@@ -103,9 +103,7 @@ suite.define(() => {
       });
       expect(await gateway.getRequests("sessions.describe")).toHaveLength(0);
       expect(
-        (await gateway.getRequests("sessions.list")).filter(
-          ({ params }) => params?.limit === 50 && params?.includeDerivedTitles === true,
-        ),
+        await gateway.getRequests("sessions.list", { limit: 50, includeDerivedTitles: true }),
       ).toHaveLength(1);
     });
   });

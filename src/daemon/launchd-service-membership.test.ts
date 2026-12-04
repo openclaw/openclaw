@@ -62,6 +62,13 @@ it.each([
   expect(state.launchctlCalls).toContainEqual(expected);
 });
 
+it("reloads a preserved LaunchAgent when only WorkingDirectory changes", async () => {
+  setLegacyGatewayLaunchAgentPlist(PLIST, ["<key>WorkingDirectory</key><string>/new</string>"]);
+  state.printOutput = "working directory = /old\narguments = {\n\tnode\n\tgateway.js\n}";
+  await restartLaunchAgent(control({ preserveDefinition: true }));
+  expect(state.launchctlCalls).toContainEqual(["bootstrap", DOMAIN, PLIST]);
+});
+
 it("does not mistake a co-located Gateway port for the node-host port during restart", async () => {
   const env = {
     ...ENV,

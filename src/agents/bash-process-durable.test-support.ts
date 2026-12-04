@@ -7,8 +7,10 @@ import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
-import { readExecRequestOwners } from "../infra/exec-request-context.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { enqueueSystemEvent, peekSystemEventEntries } from "../infra/system-events.js";
 import {
   resetGatewayWorkAdmission,
@@ -58,6 +60,39 @@ assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer b
 after(shutdownProcessSupervisor);
 const sessionKey = "agent:main:durable-proof";
 const sessionId = "durable-session";
+
+function retiredOutputKey(id: string): string | undefined {
+  const process = getFinishedSession(id) ?? getSession(id);
+  return process && `exec:${processSessionInstanceId(process)}`;
+}
+
+async function readRetiredOutput(key: string | undefined): Promise<string | undefined> {
+  if (!key) {
+    return undefined;
+  }
+  const scope = { agentId: "main", sessionKey, sessionId };
+  const row = (await listSessionPendingInputs(scope)).items.find(
+    (item) => item.message.idempotencyKey === key,
+  );
+  if (!row || row.state === "queued") {
+    return undefined;
+  }
+  assert.equal(row.state, "cancelled");
+  assert.equal(row.endCause, "restart-unrecoverable");
+  const reports = (await loadTranscriptEvents(scope))
+    .filter(isIndexedSessionEntry)
+    .filter(
+      (event) =>
+        event.type === "custom_message" && event.customType === `legacy-owed-exec-result:${row.id}`,
+    );
+  assert.equal(reports.length, 1);
+  const report = reports[0]!;
+  assert.ok(report.type === "custom_message");
+  assert.equal(report.display, true);
+  assert.equal(report.excludeFromContext, true);
+  assert.ok(typeof report.content === "string");
+  return report.content;
+}
 
 // Independent external-manager fixture: production invokes these actual executables.
 // The fixture records synthetic unit facts, never host credentials or command env values.
@@ -295,6 +330,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       tool.execute("running", { action: "poll", sessionId: id }),
     );
     assert.doesNotMatch(JSON.stringify(running.content), /completion wake is unavailable/);
+    await fs.appendFile(record.logPath, "x".repeat(adopted.maxOutputChars));
     await tool.execute("kill", { action: "kill", sessionId: id });
     await waitForExecSession(adopted);
     const poll = await runWithSpawnBroker(undefined, () =>
@@ -304,6 +340,9 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       status: "completed",
       exitReason: "manual-cancel",
     });
+    assert.ok(
+      poll.content.some((item) => item.type === "text" && item.text.includes(record.logPath)),
+    );
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")), null);
     assert.partialDeepStrictEqual((await store.list())[0], {
       cancellationRequested: true,
@@ -312,7 +351,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
   });
 });
 
-void it("records a downtime exit and queues one unattributed session completion", async () => {
+void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
     const { id, content } = await launch(state, true);
@@ -329,7 +368,7 @@ void it("records a downtime exit and queues one unattributed session completion"
         finalOutput: "worker final output\\n",
       }),
     );
-    // Hold real event admission so the fixture observes the queued wake without a model request.
+    // Hold real event admission so an accidental wake remains visible to this fixture.
     const suspended = tryBeginGatewaySuspendAdmission(() => {});
     assert.ok(suspended?.commit());
     try {
@@ -346,21 +385,20 @@ void it("records a downtime exit and queues one unattributed session completion"
         result: { exitCode: 7 },
         notificationSettled: true,
       });
-      const events = peekSystemEventEntries(sessionKey);
-      assert.equal(events.length, 1);
-      assert.match(events[0]!.text, /code 7/);
-      assert.match(events[0]!.text, /worker final output/);
-      assert.equal(readExecRequestOwners(events[0]!), undefined);
+      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
+      const outputKey = retiredOutputKey(id);
+      const output = await readRetiredOutput(outputKey);
+      assert.ok(output);
+      assert.match(output, /code 7/);
+      assert.match(output, /worker final output/);
       await disposeDurableProcesses();
       resetProcessRegistryForTests();
       await initializeDurableProcesses();
       const reAdopted = getSession(id)!;
       await tool.execute("retained", { action: "poll", sessionId: id });
       await waitForExecSession(reAdopted);
-      assert.equal(peekSystemEventEntries(sessionKey).length, 1);
-      // Retire the queued occurrence before reopening admission; no inference is needed for queue proof.
-      const { consumeSelectedSystemEventEntries } = await import("../infra/system-events.js");
-      consumeSelectedSystemEventEntries(sessionKey, events);
+      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
+      assert.equal(await readRetiredOutput(outputKey), output);
     } finally {
       suspended!.release("fixture complete");
     }
@@ -409,10 +447,8 @@ void it("recovers a memory-limit completion before its notification settles", as
       await adopted.durable!.observe();
       await waitForExecSession(adopted);
       assert.equal(getFinishedSession(session.id)?.exitReason, "memory-limit");
-      const events = peekSystemEventEntries(sessionKey);
-      assert.equal(events.length, 1);
-      const { consumeSelectedSystemEventEntries } = await import("../infra/system-events.js");
-      consumeSelectedSystemEventEntries(sessionKey, events);
+      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
+      assert.match((await readRetiredOutput(retiredOutputKey(session.id)))!, /memory/);
     } finally {
       suspended!.release("fixture complete");
     }
@@ -511,21 +547,22 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           }),
         );
         const notice = async (session: ProcessSession) => {
-          // The notice is keyed by the adopted process instance (its owed result id).
-          const matching = () => {
-            const adopted = getFinishedSession(session.id) ?? getSession(session.id);
-            const contextKey = adopted && `exec:${processSessionInstanceId(adopted)}`;
-            return peekSystemEventEntries(sessionKey).filter(
-              (event) => contextKey !== undefined && event.contextKey === contextKey,
-            );
-          };
+          // Select the atomic display report by the adopted process's exact owed input.
+          let outputKey = retiredOutputKey(session.id);
+          let output = await readRetiredOutput(outputKey);
           // Reporting runs after startup without holding durable adoption.
-          for (let turn = 0; turn < 500 && matching().length === 0; turn++) {
+          for (let turn = 0; turn < 500 && output === undefined; turn++) {
             await delay(10);
+            outputKey ??= retiredOutputKey(session.id);
+            output = await readRetiredOutput(outputKey);
           }
-          const events = matching();
-          assert.equal(events.length, 1);
-          return events[0]!.text;
+          assert.ok(outputKey);
+          assert.ok(output);
+          assert.equal(
+            peekSystemEventEntries(sessionKey).some((event) => event.contextKey === outputKey),
+            false,
+          );
+          return output;
         };
         // Linux stops ordinary commands with a killed Gateway; macOS can leave one running.
         assert.match(
@@ -536,6 +573,12 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         );
         assert.match(await notice(stopped), /was stopped when the Gateway shut down/);
         assert.match(await notice(sandboxed), /It may still be running/);
+        assert.equal(
+          peekSystemEventEntries(sessionKey).filter(
+            (event) => event.contextKey === "exec:unrelated-process",
+          ).length,
+          1,
+        );
         await disposeDurableProcesses();
         assert.deepEqual(await store.list(), []);
         const { consumeSelectedSystemEventEntries } = await import("../infra/system-events.js");

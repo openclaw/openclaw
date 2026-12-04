@@ -91,7 +91,7 @@ describe("renderSidebarMentionItem", () => {
     return params;
   }
 
-  it("expands the thread-titled mention and opens its session without dismissing it", async () => {
+  it("expands the thread-titled mention and delegates opening and manual dismissal separately", async () => {
     vi.useFakeTimers({ now: mention.createdAt + 5 * 60_000 });
     const excerpt = '<img src="about:blank" onerror="alert(1)"> & **release notes**';
     const { onNavigate, onDismiss } = renderMention({ mention: { ...mention, excerpt } });

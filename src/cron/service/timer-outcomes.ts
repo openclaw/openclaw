@@ -1,4 +1,3 @@
-import { buildProviderReauthCommand } from "../../agents/provider-reauth-command.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
@@ -9,7 +8,6 @@ import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
 import type { CronJob, CronStoredJob, CronTriggerEvalOutcome } from "../types.js";
-import { autoDisableCronJob } from "./auto-disable.js";
 import {
   finalizeCronFailureNotifications,
   resolveFailureIncident,
@@ -20,6 +18,7 @@ import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
   isJobEnabled,
+  isRecurringTimeSchedule,
   normalizeConsecutiveErrors,
   recordScheduleComputeError,
   resolveNextRunAtMsOrDisable,
@@ -125,7 +124,10 @@ export function applyJobResult(
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  // A recurring edit keeps its first slot even when the retired run records an error.
+  if (result.status !== "error" || !isRecurringTimeSchedule(job.schedule)) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;
@@ -271,16 +273,8 @@ export function applyJobResult(
       // A failed check has not consumed the paced occurrence; its backoff retry still owns it.
       job.state.pacedNextRunAtMs = job.state.nextRunAtMs;
     }
-    // A removed, signed-out or replaced account can never run this job as written, so it is
-    // disabled once, with the auto-disable notice in place of the failure alert. A forced run
-    // that preserves a one-shot occurrence leaves that occurrence and its enablement alone.
-    const accountUnavailable =
-      runFailed &&
-      !preserveOneShotSchedule &&
-      result.errorClassification?.kind === "permanent" &&
-      result.failureNotificationDetail?.kind === "inference-account-retired";
     // A parent pause is not a failure: its own notice below replaces the skipped-run alert.
-    if (!result.parentUnavailable && !accountUnavailable) {
+    if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
         job,
         alertConfig,
@@ -290,20 +284,6 @@ export function applyJobResult(
         pendingTransientRetry,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
-      });
-    }
-    // A newer operator edit owns enablement, so a stale result changes nothing.
-    if (accountUnavailable && ownsSchedule && previousScheduleState.enabled) {
-      autoDisableCronJob({
-        job,
-        atMs: result.endedAt,
-        consecutiveErrors: normalizeConsecutiveErrors(job.state.consecutiveErrors),
-        // A replayed outcome records the fact without sending its notice again.
-        deferredNotifications: opts.replay ? [] : opts.deferredNotifications,
-        reason: "account-unavailable",
-        enabledAtAdmission: previousScheduleState.enabled,
-        signInCommand:
-          job.inferenceBinding && buildProviderReauthCommand(job.inferenceBinding.provider),
       });
     }
     // The notice belongs to the pause, sent once while the job was still enabled.
@@ -359,10 +339,8 @@ export function applyJobResult(
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
       (isPluginCommandCronJob(job) || job.operatorSource) &&
-      // Missing account configuration does not revoke the job creator's authority, and a gone
-      // account pauses through its own notice below.
-      result.failureNotificationDetail?.kind !== "inference-account-unrecorded" &&
-      result.failureNotificationDetail?.kind !== "inference-account-retired"
+      // Missing account configuration does not revoke the job creator's authority.
+      result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
     ) {
       // A permanent error here means a retired plugin or a refused operator source:
       // the job can never run again as written.
@@ -392,7 +370,7 @@ export function applyJobResult(
       );
     } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
       if (result.status === "ok" || result.status === "skipped") {
-        // One-shot done or skipped: disable to prevent tight-loop (#11452).
+        // One-shot done or skipped: disable to prevent tight-loop.
         job.enabled = false;
         job.state.nextRunAtMs = undefined;
       } else if (result.status === "error") {
@@ -498,7 +476,7 @@ export function applyJobResult(
       ) {
         normalNext = computeNormalNext();
         if (normalNext === undefined) {
-          // Preserve the unresolved-cron guard (#66019): do not synthesize a
+          // Preserve the unresolved-cron guard: do not synthesize a
           // retry when the schedule cannot produce a next scheduled slot.
         } else {
           const retryNextRunAtMs = scheduleNextRun(
@@ -594,7 +572,7 @@ export function applyJobResult(
         // Safety net: ensure the next fire is at least MIN_REFIRE_GAP_MS
         // after the current run ended.  Prevents spin-loops when the
         // schedule computation lands in the same second due to
-        // timezone/croner edge cases (see #17821).
+        // timezone/croner edge cases.
         // Trigger schedules obey the operator floor even when a cron expression
         // would otherwise refire sooner after a successful payload run.
         const minNext =

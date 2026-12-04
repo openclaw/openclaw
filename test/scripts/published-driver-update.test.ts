@@ -1,10 +1,16 @@
-import { mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
+  inspectPublishedDriverSqlite,
+  publishedDriverSqliteTargets,
+} from "../../scripts/e2e/lib/upgrade-survivor/published-driver-sqlite.mjs";
+import {
+  assertPublishedDriverResidentVerification,
   publishedDriverFixtureVersion,
-  verifyPublishedDriverUpdate,
+  readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
 } from "../../scripts/e2e/lib/upgrade-survivor/published-driver-update.mjs";
 import { resolveExtendedStablePackage } from "../../src/infra/update-check.js";
@@ -13,42 +19,23 @@ import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("verifies the finished release run and resolves the serving tree rather than the npm frontend", () => {
-  const state = dirs.make("published-driver-resident-");
-  const packageRoot = path.join(state, "npm", "openclaw");
-  const prefix = path.join(state, "git-install");
-  const release = path.join(prefix, "releases", "candidate", "openclaw");
-  mkdirSync(packageRoot, { recursive: true });
-  mkdirSync(release, { recursive: true });
-  symlinkSync(path.relative(prefix, release), path.join(prefix, "openclaw"), "dir");
-  const version = "2026.12.2";
-  const result = {
-    runId: "release-run",
-    phase: "finished",
-    status: "succeeded",
-    after: { version },
+it("requires durable resident verification of the exact candidate build", () => {
+  const build = { version: "2026.12.2", buildId: "candidate-build" };
+  const verification = {
+    booted: true,
+    serviceRunning: true,
+    coreReady: true,
+    versionMatch: true,
+    runningVersion: build.version,
+    runningBuildId: build.buildId,
   };
-  const verify = (recorded = result, cliResult = result) =>
-    verifyPublishedDriverUpdate({ result: cliResult, recorded, version, packageRoot, state });
-
-  expect(verify()).toBe(realpathSync(release));
-  expect(() => verify({ ...result, runId: "stale-run" })).toThrow("different update run");
-  expect(() => verify(result, { ...result, phase: "activating", status: "running" })).toThrow();
-});
-
-it("keeps legacy in-place updates on the original install, including linked roots", () => {
-  const state = dirs.make("published-driver-legacy-");
-  const release = path.join(state, "linked-release");
-  const packageRoot = path.join(state, "npm-package");
-  mkdirSync(release);
-  symlinkSync(release, packageRoot, "dir");
-  const version = "2026.10.33";
-  const recorded = { runId: "legacy-run", phase: "finished", status: "succeeded" };
-  const result = { status: "ok", run: recorded, after: { version } };
-
-  expect(verifyPublishedDriverUpdate({ result, recorded, version, packageRoot, state })).toBe(
-    realpathSync(release),
-  );
+  expect(() => assertPublishedDriverResidentVerification(verification, build)).not.toThrow();
+  expect(() =>
+    assertPublishedDriverResidentVerification(
+      { ...verification, runningBuildId: "old-build" },
+      build,
+    ),
+  ).toThrow("candidate serving build");
 });
 
 it.each([
@@ -59,6 +46,54 @@ it.each([
   ["2026.10.1", "2026.10.2", "2026.10.2"],
 ])("selects fixture %s from driver %s as %s", (candidate, driver, expected) => {
   expect(publishedDriverFixtureVersion(candidate, driver)).toBe(expected);
+});
+
+it.each([false, true])(
+  "reads the driver's original config backup (release trial: %s)",
+  (reportsRun) => {
+    const root = dirs.make("published-driver-config-");
+    const configPath = path.join(root, "openclaw.json");
+    const packageRoot = path.join(root, "releases", "candidate", "openclaw");
+    mkdirSync(packageRoot, { recursive: true });
+    const original = {
+      plugins: { entries: { "memory-wiki": { config: { ingest: { maxConcurrentJobs: 4 } } } } },
+    };
+    writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
+    writeFileSync(configPath + ".pre-update", JSON.stringify(reportsRun ? {} : original));
+    if (reportsRun) {
+      const preimage = configPath + ".pre-candidate-build";
+      writeFileSync(preimage, JSON.stringify(original));
+      writeFileSync(
+        path.join(path.dirname(packageRoot), ".restore"),
+        JSON.stringify({
+          v: 1,
+          runId: "published-driver-update",
+          files: [
+            { live: path.join(root, "unrelated.sqlite"), preimage: null },
+            { live: configPath, preimage },
+          ],
+        }),
+      );
+    }
+    expect(readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun })).toEqual(
+      original,
+    );
+  },
+);
+
+it("does not substitute a legacy backup when the trial receipt omits the config", () => {
+  const root = dirs.make("published-driver-missing-config-");
+  const configPath = path.join(root, "openclaw.json");
+  const packageRoot = path.join(root, "releases", "candidate", "openclaw");
+  mkdirSync(packageRoot, { recursive: true });
+  writeFileSync(configPath + ".pre-update", "{}");
+  writeFileSync(
+    path.join(path.dirname(packageRoot), ".restore"),
+    JSON.stringify({ v: 1, runId: "published-driver-update", files: [] }),
+  );
+  expect(() =>
+    readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun: true }),
+  ).toThrow("Update restore manifest lost the original config backup");
 });
 
 it("resolves the exact candidate through the extended-stable selector without a tag or channel override", async () => {
@@ -138,3 +173,87 @@ it.each([
     expect(result).toBe(17);
   },
 );
+
+it("compares logical transcripts after SQLite reallocates their physical rowids", () => {
+  const root = dirs.make("published-driver-transcript-");
+  const sessionId = "published-driver-reclamation";
+  const header = {
+    type: "session",
+    id: "published-driver-bootstrap",
+    version: 3,
+    timestamp: "2026-09-01T00:00:00.000Z",
+    cwd: "/home/appuser",
+  };
+  const targets = publishedDriverSqliteTargets(root);
+  for (const target of targets) {
+    mkdirSync(path.dirname(target.path), { recursive: true });
+    const db = new DatabaseSync(target.path);
+    try {
+      db.exec(`
+        CREATE TABLE published_driver_retained(id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE published_driver_discarded(id INTEGER PRIMARY KEY, value BLOB);
+      `);
+      db.prepare("INSERT INTO published_driver_retained VALUES(41,?)").run(
+        "published update keeps π \0 雪",
+      );
+      if (!("agentId" in target)) {
+        db.exec("CREATE TABLE node_worker_launches(launch_id TEXT PRIMARY KEY)");
+        continue;
+      }
+      db.exec(`
+        CREATE TABLE session_nodes(session_key TEXT PRIMARY KEY, current_session_id TEXT);
+        CREATE TABLE session_windows(session_id TEXT, session_key TEXT);
+        CREATE TABLE transcript_events(session_id TEXT, seq INTEGER, event_json TEXT,
+          PRIMARY KEY(session_id,seq));
+        CREATE VIRTUAL TABLE session_transcript_fts USING fts5(text,session_id UNINDEXED,message_id UNINDEXED);
+        CREATE TABLE session_transcript_fts_rows(id INTEGER PRIMARY KEY,session_id TEXT,message_id TEXT);
+      `);
+      db.prepare("INSERT INTO session_nodes VALUES(?,?)").run(
+        `agent:${target.agentId}:bootstrap`,
+        header.id,
+      );
+      db.prepare(
+        "INSERT INTO transcript_events(rowid,session_id,seq,event_json) VALUES(1,?,0,?)",
+      ).run(header.id, JSON.stringify(header));
+      const key = `agent:${target.agentId}:reclamation`;
+      db.prepare("INSERT INTO session_nodes VALUES(?,?)").run(key, sessionId);
+      db.prepare("INSERT INTO session_windows VALUES(?,?)").run(sessionId, key);
+      const insert = db.prepare(
+        "INSERT INTO transcript_events(rowid,session_id,seq,event_json) VALUES(?,?,?,?)",
+      );
+      insert.run(40, sessionId, 0, JSON.stringify({ ...header, id: sessionId }));
+      insert.run(
+        41,
+        sessionId,
+        7,
+        JSON.stringify({
+          type: "message",
+          id: "reclamation-kept",
+          message: { role: "assistant", content: [{ type: "text", text: "saffronquasar 雪" }] },
+        }),
+      );
+      db.prepare(
+        "INSERT INTO session_transcript_fts(rowid,text,session_id,message_id) VALUES(-17,?,?,?)",
+      ).run("saffronquasar 雪", sessionId, "reclamation-kept");
+      db.prepare("INSERT INTO session_transcript_fts_rows VALUES(-17,?,?)").run(
+        sessionId,
+        "reclamation-kept",
+      );
+    } finally {
+      db.close();
+    }
+  }
+  const before = inspectPublishedDriverSqlite(root, 0);
+  for (const target of targets.filter((candidate) => "agentId" in candidate)) {
+    const db = new DatabaseSync(target.path);
+    try {
+      db.exec("UPDATE transcript_events SET rowid=rowid+100");
+    } finally {
+      db.close();
+    }
+  }
+  const after = inspectPublishedDriverSqlite(root, 0);
+  expect(after.map(({ transcript, logicalSha256 }) => ({ transcript, logicalSha256 }))).toEqual(
+    before.map(({ transcript, logicalSha256 }) => ({ transcript, logicalSha256 })),
+  );
+});

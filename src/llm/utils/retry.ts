@@ -22,8 +22,8 @@ import {
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
   TOOL_REPEAT_LIMIT_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
-  // Blank tool-call output is a model fault, not a transport one: the turn ends with a
-  // clear reason, and the person or the parent run decides whether to send again.
+  // Blank tool-call output is a model fault, not a transport one. Only the embedded
+  // runner can continue it after proving earlier tool results are settled.
   DEGENERATE_OUTPUT_ERROR_CODE,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,

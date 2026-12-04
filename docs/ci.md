@@ -107,8 +107,9 @@ job. Open the page that matches your task.
 Storage-engine PRs, scheduled main runs, and manual CI validations include six PostgreSQL 17
 [conformance shards](/help/testing/suites#postgresql-conformance), required by the CI gate when selected.
 They run in parallel with separate databases and unchanged three-worker test limits,
-with a 30-minute job budget each. The conformance runner models sequential configuration processes, three parallel file
-workers within each process, and the shared runtime preparation paid by each job.
+with a 30-minute job budget each. The conformance runner estimates each job's preparation time
+and adds the time for each Vitest project. It models three file workers in parallel projects
+and one in the serial CLI process project.
 Committed `config/postgres-conformance-timings.json` measurements price file work,
 configuration startup, and preparation; they never select the test inventory.
 Cold file scheduling follows Vitest's file-size order. The allocator minimizes
@@ -268,6 +269,11 @@ source verifiers in the artifact producer restore that postbuild seed, keyed by
 the existing Node toolchain identity. A missing archive keeps their uncached path;
 an input, topology, runtime, or exact-output-path mismatch still compiles fresh.
 The producer creates no shared cache archive.
+
+Hosted Linux warming also prepares and publishes a separate source-only runtime
+seed after its collection succeeds. Runtime-selected shards restore that smaller
+archive without downloading the full worker graph. Missing or incompatible seeds
+keep the same fresh-compilation fallback and validation checks.
 
 Real-Gateway UI shards have a 30-minute whole-job budget on the normal Blacksmith
 path. Successful 16-class jobs reached 19:04, leaving too little margin under the
@@ -434,9 +440,6 @@ paired-device image is provisioned.
 
 Eligible core-source and core-test PRs use targeted type checks when every selected compiler input exists in the checkout. Deleted Markdown files and UI stylesheets do not prevent narrowing for accompanying code changes. GitHub and hybrid profiles distribute the selected consumers across their existing core stripes; the Blacksmith profile checks them in the central row. Ambiguous ownership and deleted compiler inputs keep the full type-check coverage.
 
-Numeric test-budget records retain full guard coverage without widening an
-otherwise scoped source/test compiler and lint selection.
-
 Qualified source and root-test edits lint the changed files and their transitive
 consumers. Configuration inputs, missing files, and ambient declarations retain the
 full lint fallback. The central row keeps the complete test and root-file
@@ -551,7 +554,10 @@ The first `checks-ui` shard also runs a curated WebKit overlay and composer-focu
 
 Control UI E2E skips Vitest requirement discovery when its selected files cannot
 include a WebKit or Gateway-runtime suite. Matching or unspecified selections
-retain the existing shard discovery before installing WebKit or preparing runtime.
+retain the existing shard discovery before installing WebKit or preparing runtime. The weighted
+sharder keeps the selected WebKit suites on one runner when their combined
+estimated time fits within the average shard. WebKit-heavy selections can still
+use multiple runners.
 
 WebKit system-package downloads retry without the first mirror after a timeout.
 Recovery uses APT's configured local text mirror list, then restores it on success

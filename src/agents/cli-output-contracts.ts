@@ -12,6 +12,7 @@ import type {
   MessagingToolSourceReplyPayload,
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
+import type { McpConnectAction } from "./mcp-connect-action.js";
 
 export type CliUsage = CliBackendJsonlUsage;
 
@@ -106,12 +107,15 @@ export type CliOutput = {
   toolTrustedLocalMedia?: boolean;
   /** Child sessions accepted by the turn-scoped loopback tool capture. */
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
+  /** The latest sign-in button a tool asked the reply to show. */
+  latestMcpConnectAction?: McpConnectAction;
   yielded?: true;
   yieldAcknowledgment?: string;
 };
 
 export type CliStreamingDelta = Pick<CliOutput, "text" | "sessionId" | "usage"> & {
   delta: string;
+  replace?: true;
 };
 
 /** Incremental thinking text emitted while parsing a streaming CLI response. */
@@ -153,7 +157,12 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
   result?: unknown;
 };
 
-export type CliJsonlStreamingParserOptions = {
+export type CliNativeReplyCallbacks = {
+  onNativeReply?: (reply: CliNativeReply) => void;
+  onNativeReplyRejected?: (externalId: string) => void;
+};
+
+export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   backend: CliBackendConfig;
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
@@ -175,8 +184,6 @@ export type CliJsonlStreamingParserOptions = {
   onNativeTools?: (tools: unknown) => void;
   onAssistantMessage?: (message: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
-  /** A completed visible Claude text record, keyed by its native identity. */
-  onNativeReply?: (reply: CliNativeReply) => void;
   onContextTokens?: (tokens: number) => void;
   /** Semantic subagent work for an active parent Agent call. Not a parent-lane event. */
   onAttributedSubagentProgress?: (parentToolUseId: string) => void;

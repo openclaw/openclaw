@@ -235,7 +235,7 @@ disable OpenClaw's preload step:
         baseUrl: "http://localhost:1234/v1",
         api: "openai-completions",
         params: { preload: false },
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -255,7 +255,7 @@ loopback on that machine:
         baseUrl: "http://gpu-box.local:1234/v1",
         apiKey: "lmstudio",
         api: "openai-completions",
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -272,6 +272,11 @@ the default trust.
 ## Troubleshooting
 
 ### Context overflow
+
+For guided app setup, load a tool-capable model with a context length of at
+least 32,768 tokens. OpenClaw uses the loaded instance’s context length, not
+the advertised maximum. If setup asks for more context, reload the model in
+LM Studio with a larger context length, then try again.
 
 When LM Studio rejects a prompt because it exceeds the loaded context, OpenClaw attempts
 [compaction and retry](/concepts/compaction), including for older servers that report

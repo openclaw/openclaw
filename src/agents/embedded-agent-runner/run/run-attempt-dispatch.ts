@@ -125,6 +125,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const runtimePlan = buildAgentRuntimePlan({
     provider,
     modelId,
+    preparedModelProfile: runtime.preparedModelProfile,
+    // Native startup owns the final model/provider; its prompt preparation selects the profile.
+    ...(preparedRuntime.nativeSessionRuntime?.auth === "native" ? { modelProfile: undefined } : {}),
     model: effectiveModel,
     harnessId: runtime.agentHarness.id,
     harnessRuntime: runtime.agentHarness.id,

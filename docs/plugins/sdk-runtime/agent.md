@@ -12,6 +12,18 @@ The agent, session, transcript, and sandbox surfaces of `api.runtime`, plus the 
 
 ## Plugin command runtime helpers
 
+Authenticated commands bound to an admitted conversation may use
+`ctx.runtimeContext.setPermissionModeV1({ permissionMode })`.
+The host binds the requester, exact session ID, and captured lifecycle revision;
+the callback accepts no replacement target or revision. It uses the ordinary Gateway `sessions.patch` authority and
+permission-change owner, including administrator requirements for Full access and
+retirement of a captured native run. The callback expires with the invocation.
+Declare `activeRunSafe: true` on a control command whose handler can run beside
+an active session turn, or use an argument predicate to select only its safe
+subcommands. This lets authorized text invocations reach the same
+control owner as native commands; a result that continues agent work still
+acquires an ordinary turn.
+
 Plugin command handlers receive request-bound capabilities through
 `ctx.runtimeContext`. When the command is bound to a current session,
 `ctx.runtimeContext.compactCurrent()` runs the same manual compaction
@@ -316,8 +328,10 @@ the group. Other messages, background-result placements, compaction, reset, and
 branch-summary boundaries do. Prompt-update carriers retired by a later system-prefix
 restart, compaction, or reset are omitted; retained runtime-context facts remain available.
 Results follow requested ID order, with duplicates returned once. Missing,
-inactive-branch, non-user, and admission-fenced IDs are omitted. Carriers never
-come from another branch or turn. This is an identity-based read, not a text
+inactive-branch, non-user, and admission-fenced IDs are omitted. The admitted
+current turn itself stays readable by its entry ID, so an engine that imported it
+while compacting mid-turn can restore its metadata; entries after it stay fenced.
+Carriers never come from another branch or turn. This is an identity-based read, not a text
 search or permission to restore compacted messages.
 
 The read uses the existing transcript owner, including memory-only sessions,
@@ -426,7 +440,7 @@ Each `SessionTranscriptMessageEntry` contains:
     const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId);
 
     // Get agent identity
-    const identity = api.runtime.agent.resolveAgentIdentity(cfg);
+    const identity = api.runtime.agent.resolveAgentIdentity(cfg, agentId);
 
     // Get default thinking level
     const thinking = api.runtime.agent.resolveThinkingDefault({
@@ -444,7 +458,7 @@ Each `SessionTranscriptMessageEntry` contains:
 
     // Resolve a synchronous create target for a session catalog
     const target = api.runtime.agent.resolveSessionCatalogCreateTarget({
-      config: api.runtime.config.current(),
+      config: cfg,
       requestedAgentId: agentId,
       provider: "example",
       modelIds: ["example-model"],
@@ -452,18 +466,20 @@ Each `SessionTranscriptMessageEntry` contains:
     });
 
     // Get agent timeout
-    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs(cfg);
+    const timeoutMs = api.runtime.agent.resolveAgentTimeoutMs({ cfg });
 
     // Create the workspace if needed
-    await api.runtime.agent.ensureAgentWorkspace(cfg);
+    await api.runtime.agent.ensureAgentWorkspace({ dir: workspaceDir });
 
     // Run an embedded agent turn
     const result = await api.runtime.agent.runEmbeddedAgent({
+      agentId,
+      config: cfg,
       sessionId: "my-plugin:task-1",
       runId: crypto.randomUUID(),
-      workspaceDir: api.runtime.agent.resolveAgentWorkspaceDir(cfg, agentId),
+      workspaceDir,
       prompt: "Summarize the latest changes",
-      timeoutMs: api.runtime.agent.resolveAgentTimeoutMs(cfg),
+      timeoutMs,
     });
     ```
 

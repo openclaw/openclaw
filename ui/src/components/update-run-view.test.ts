@@ -157,6 +157,27 @@ it("keeps machine Doctor receipts out of user-facing steps, details, and reports
   expect(element.querySelectorAll('[data-oracle][data-state="warn"]')).toHaveLength(0);
 });
 
+it("keeps activation notice delivery receipts out of progress details", () => {
+  const receipt = "delivery-target-missing";
+  const { element, text, output, summary } = mount({
+    status: "running",
+    phase: "activating",
+    steps: [
+      makeStep("activating", "in_progress"),
+      makeStep("notice:activating", "skipped", receipt),
+    ],
+  });
+  expect(text("h3")).toContain("OpenClaw update in progress: activating.");
+  expect(summary()).not.toContain("Notice");
+  expect(element.querySelector('[title="notice:activating"]')).toBeNull();
+  expect(element.textContent).not.toContain(receipt);
+  expect(output()).toBe("No step details recorded yet.");
+  expect(element.querySelector('[data-step="activating"]')?.getAttribute("data-status")).toBe(
+    "in_progress",
+  );
+  expect(element.querySelector('[aria-label="Update report"]')).toBeNull();
+});
+
 it("presents diagnostic receipts as readable details without inventing installation steps", () => {
   const staged = "Revision verified.";
   const backup = "Backup needs 18 GiB.";
