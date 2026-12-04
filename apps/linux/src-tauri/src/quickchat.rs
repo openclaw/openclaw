@@ -103,6 +103,7 @@ pub struct QuickChatState {
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
     retry_identity: Arc<Mutex<Option<QuickChatRetryIdentity>>>,
+    acknowledged_reply: Arc<Mutex<Option<ChatSendResult>>>,
     widget_state: QuickChatWidgetState,
 }
 
@@ -120,6 +121,7 @@ impl QuickChatState {
             shortcuts_supported,
             hide_requested: Arc::new(AtomicBool::new(true)),
             retry_identity: Arc::new(Mutex::new(None)),
+            acknowledged_reply: Arc::new(Mutex::new(None)),
             widget_state: QuickChatWidgetState::default(),
         }
     }
@@ -279,7 +281,7 @@ impl QuickChatState {
         let recovered_messages = if result.completed_run() {
             let deadline = Instant::now() + RECOVERY_TIMEOUT;
             let recovered = tokio::time::timeout(
-                RECOVERY_TIMEOUT, self.recover_reply(gateway, &identity, &result, deadline),
+                RECOVERY_TIMEOUT, self.recover_reply(gateway, &result, Some(&identity), deadline),
             ).await.map_err(|_| "Reply recovery timed out.".to_string())
                 .and_then(|result| result)
                 .map_err(|error| format!(
@@ -291,6 +293,12 @@ impl QuickChatState {
         };
         gateway.with_generation(generation, || {
             self.update_retry(&identity, |_| Ok(()))?;
+            if result.run_id().is_some() {
+                *self
+                    .acknowledged_reply
+                    .lock()
+                    .map_err(|_| "Quick Chat reply is unavailable.")? = Some(result.clone());
+            }
             self.clear_send_retry(&identity);
             Ok(QuickChatReply {
                 send: result,
@@ -303,10 +311,11 @@ impl QuickChatState {
     async fn recover_reply(
         &self,
         gateway: &GatewayClient,
-        identity: &QuickChatRetryIdentity,
         result: &ChatSendResult,
+        retry: Option<&QuickChatRetryIdentity>,
         deadline: Instant,
     ) -> Result<Vec<Value>, String> {
+        let run_id = result.run_id().ok_or("No acknowledged Quick Chat run.")?;
         let mut offset = None;
         let mut messages = Vec::new();
         let mut accepted_bytes = 0;
@@ -315,31 +324,25 @@ impl QuickChatState {
             let page = gateway
                 .chat_history(
                     &result.target,
-                    identity.gateway_generation,
+                    result.gateway_generation,
                     offset,
                     deadline,
                 )
                 .await?;
-            gateway.with_generation(identity.gateway_generation, || {
-                self.update_retry(identity, |current| {
-                    if page.session_key != result.target.session_key || page.session_id.is_empty() {
-                        return Err(
-                            "Gateway history returned a different routing target.".to_string()
-                        );
-                    }
-                    if current
-                        .session_id
-                        .as_ref()
-                        .is_some_and(|id| id != &page.session_id)
-                    {
-                        return Err(
-                            "The physical session changed during reply recovery.".to_string()
-                        );
-                    }
-                    current.session_id = Some(page.session_id.clone());
-                    Ok(())
-                })
-            })?;
+            if page.session_key != result.target.session_key || page.session_id.is_empty() {
+                return Err("Gateway history returned a different routing target.".to_string());
+            }
+            if let Some(identity) = retry {
+                gateway.with_generation(result.gateway_generation, || {
+                    self.update_retry(identity, |current| {
+                        if current.session_id.as_ref().is_some_and(|id| id != &page.session_id) {
+                            return Err("The physical session changed during reply recovery.".into());
+                        }
+                        current.session_id = Some(page.session_id.clone());
+                        Ok(())
+                    })
+                })?;
+            }
             let bytes = serde_json::to_vec(&page.messages)
                 .map_err(|_| "Gateway history could not be read.".to_string())?
                 .len();
@@ -348,7 +351,7 @@ impl QuickChatState {
                 return Err("Gateway history exceeded the Quick Chat recovery limit.".to_string());
             }
             let bounds = recovery_page_bounds(&page, offset)?;
-            let current_snapshot = (bounds.source.clone(), bounds.total);
+            let current_snapshot = (page.session_id, bounds.source.clone(), bounds.total);
             if snapshot
                 .as_ref()
                 .is_some_and(|previous| previous != &current_snapshot)
@@ -361,15 +364,11 @@ impl QuickChatState {
             let mut older = page.messages;
             older.append(&mut messages);
             messages = older;
-            match reply_recovery_candidate(&messages, &identity.idempotency_key)? {
+            match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
                 Some(HistoryRecovery::CheckSilentReceipt) => {
-                    if gateway
-                        .confirm_silent_reply(
-                            identity.idempotency_key.clone(),
-                            identity.gateway_generation,
-                        )
-                        .await?
+                    if retry.is_some()
+                        && gateway.confirm_silent_reply(run_id.to_owned(), result.gateway_generation).await?
                     {
                         return Ok(Vec::new());
                     }
@@ -1309,6 +1308,27 @@ pub async fn quickchat_send(
             displayed_agent_id.as_deref(),
             expected_reply,
         )
+        .await
+}
+
+#[tauri::command]
+pub async fn quickchat_recover_reply(
+    webview: Webview,
+    gateway: State<'_, GatewayClient>,
+    state: State<'_, QuickChatState>,
+    run_id: String,
+) -> Result<Vec<Value>, String> {
+    require_quickchat_webview(&webview)?;
+    let reply = state
+        .acknowledged_reply
+        .lock()
+        .map_err(|_| "Quick Chat reply is unavailable.")?
+        .as_ref()
+        .filter(|reply| reply.run_id() == Some(run_id.as_str()))
+        .cloned()
+        .ok_or("No matching Quick Chat reply.")?;
+    state
+        .recover_reply(&gateway, &reply, None, Instant::now() + RECOVERY_TIMEOUT)
         .await
 }
 

@@ -141,6 +141,7 @@ function createQuickChatHarness(
     deferRegistration?: boolean;
     deferReady?: boolean;
     silentRunId?: string;
+    savedReply?: { runId: string; text: string };
   } = {},
 ): Record<string, any> {
   const browserBindingsEnd = quickchatSource.indexOf("elements.input.addEventListener");
@@ -223,6 +224,12 @@ function createQuickChatHarness(
             return new Promise((resolve, reject) => {
               sends.push({ resolve, reject });
             });
+          }
+          if (method === "quickchat_recover_reply") {
+            const saved = options.savedReply;
+            return saved && saved.runId === args?.runId
+              ? Promise.resolve([{ role: "assistant", content: saved.text }])
+              : Promise.reject(new Error("No matching completed reply"));
           }
           if (method === "quickchat_refresh_widget_surface") {
             widgetSurfaceRefreshCount += 1;
@@ -862,6 +869,27 @@ test("a reconnected reply accepts only its own complete final, once", async () =
     replyError: "",
     draft: "Follow-up",
   });
+});
+
+test("a final missed while offline is recovered without sending the next draft", async () => {
+  const harness = readyHarness("First question", {
+    savedReply: { runId: "reply", text: "The complete answer" },
+  });
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "The" } });
+  harness.emitGatewayState({ state: "down" });
+  await harness.advanceTime(450);
+  harness.setMessage("Next question");
+  harness.setGatewayUp();
+  await harness.drain();
+  expectState(harness, {
+    replyText: "The complete answer",
+    replyState: "",
+    replyError: "",
+    draft: "Next question",
+    sendDisabled: false,
+  });
+  expect(harness.sendCount()).toBe(1);
 });
 
 for (const outcome of ["rejected", "accepted"] as const) {

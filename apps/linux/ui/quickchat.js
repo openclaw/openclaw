@@ -358,6 +358,8 @@ function setGatewayState(payload) {
       const final = activeReply.pendingSilentFinal;
       activeReply.pendingSilentFinal = null;
       void applyChatEvent(final);
+    } else {
+      recoverDisconnectedReply();
     }
     void refreshAgents();
   }
@@ -869,18 +871,27 @@ async function applyChatEvent(payload) {
   updateSendButton();
 }
 
-function applyRecoveredReply(result) {
-  if ((activeReply?.terminalState && !activeReply.textIncomplete) || result.status !== "ok") return;
-  if (!Array.isArray(result.recoveredMessages)) {
+function recoverDisconnectedReply() {
+  const reply = activeReply;
+  if (reply?.terminalState !== "disconnected" || reply.gatewayGeneration !== gatewayGeneration ||
+      gatewayState !== "up") return;
+  void invoke("quickchat_recover_reply", { runId: reply.runId }).then((messages) => {
+    if (activeReply === reply && reply.terminalState === "disconnected" &&
+        reply.gatewayGeneration === gatewayGeneration) applyRecoveredReply(reply, messages);
+  }).catch(() => {}); // Without a complete snapshot, keep the interruption and the editable draft.
+}
+
+function applyRecoveredReply(result, messages) {
+  if (!Array.isArray(messages)) {
     throw new Error("The completed reply could not be recovered.");
   }
-  if (result.recoveredMessages.length === 0) {
+  if (messages.length === 0) {
     // The Gateway confirmed silence. There is no history snapshot to replace buffered text.
     applyChatEvent({ ...result, state: "final" });
     return;
   }
   const content = [];
-  for (const message of result.recoveredMessages) {
+  for (const message of messages) {
     const text = chatMessageText(message);
     if (text) content.push({ type: "text", text });
     if (Array.isArray(message.content)) {
@@ -1335,9 +1346,12 @@ async function send(openDashboard) {
       for (const payload of pendingChatEvents) {
         applyChatEvent(payload);
       }
-      applyRecoveredReply(result);
+      if (result.status === "ok" && (!activeReply.terminalState || activeReply.textIncomplete)) {
+        applyRecoveredReply(result, result.recoveredMessages);
+      }
       if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {
         terminalizeDisconnectedReply();
+        recoverDisconnectedReply();
       }
     }
     clearPendingChat();
