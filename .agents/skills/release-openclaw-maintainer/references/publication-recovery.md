@@ -4,7 +4,7 @@ Use `$one-password` before any credential operation, and `$release-private`
 when available for maintainer credential locators. Core package publishing is
 GitHub OIDC trusted publishing; never substitute `NPM_TOKEN` or plugin OTP
 commands. GitHub's `npm-release` environment must be approved by
-`@openclaw/openclaw-release-managers` once on the parent. Its attested approval
+`@openclaw/release-managers-openclaw` once on the parent. Its attested approval
 receipt lets npm and ClawHub children skip their human gates. npm trusted
 publishers use `npm-publish`, which admits only protected `release-publish/*`
 tags. Direct human npm recovery keeps a separate `npm-release` approval job.
@@ -216,9 +216,11 @@ packages recorded as `npm-token-bootstrap` on the approved
 [first-package route](first-package.md); their recovery does not wait on this
 exchange. If no recovered package uses `npm-oidc`, skip this check.
 
-A regular release parent with core npm publication enabled may continue when one or more
-`npm-oidc` matrix entries return the exact npm `ENEEDAUTH` code. Each deferred
-entry uploads a `plugin-npm-deferred-auth-*` checkpoint. Treat every checkpoint
+A regular release parent with core npm publication enabled continues core
+publication, without a rerun or approval, when one or more `npm-oidc` matrix
+entries return the exact npm `ENEEDAUTH` code. Each deferred entry uploads a
+`plugin-npm-deferred-auth-*` checkpoint, and the parent's
+`report_auth_deferred_plugin_npm` job fails so the run finishes red. Treat every checkpoint
 as an unpublished package, not a successful plugin publication. After the npm
 trusted-publisher binding is repaired, run the read-only exchange above for all
 deferred package names, then publish only that selected set:

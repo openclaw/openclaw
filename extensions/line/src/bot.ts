@@ -1,3 +1,4 @@
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
@@ -15,7 +16,7 @@ const DEFAULT_MEDIA_MAX_MB = 10;
 interface LineBotOptions {
   accountId?: string;
   runtime: RuntimeEnv;
-  buildContext?: typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   config: OpenClawConfig;
   onMessage: Parameters<typeof handleLineWebhookEvents>[1]["processMessage"];
 }
