@@ -140,59 +140,74 @@ it("establishes the polite live region before announcing a successful test", asy
   ).toBe(false);
 });
 
-it("announces one failed native send without changing the ordinary control or success region", async () => {
-  const message = "Open System Settings and try again.";
-  const [native, setNative] = createSignal<NonNullable<NotificationProps["nativeNotifications"]>>({
-    permission: "granted",
-    test: null,
-  });
-  const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
-  onTestFinished(() => host.remove());
-  type TestOutcome = NonNullable<NonNullable<NotificationProps["nativeNotifications"]>["test"]>;
-  let completion = createDeferredCore<TestOutcome>();
-  const onSend = vi.fn(() => {
-    setNative({ permission: "granted", test: { state: "pending" } });
-    return completion.promise;
-  });
-  const { container } = renderSection({
-    get nativeNotifications() {
-      return native();
-    },
-    onNativeNotificationsSendTest: onSend,
-  });
-  const button = expectDefined(container.querySelector<HTMLButtonElement>("button"), "send");
-  expect(container.textContent).toContain("Granted");
+it.for([
+  {
+    message: "Notification could not be sent. Check System Settings → Notifications and try again.",
+    toast: "Check System Settings → Notifications and try again.",
+  },
+  {
+    message:
+      "Synthetic private native error detail. Check System Settings → Notifications and try again.",
+    toast: "Couldn’t send the test notification. Try again.",
+  },
+])(
+  "announces one failed native send with only verified recovery copy: $toast",
+  async ({ message, toast }) => {
+    const [native, setNative] = createSignal<NonNullable<NotificationProps["nativeNotifications"]>>(
+      {
+        permission: "granted",
+        test: null,
+      },
+    );
+    const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    onTestFinished(() => host.remove());
+    type TestOutcome = NonNullable<NonNullable<NotificationProps["nativeNotifications"]>["test"]>;
+    let completion = createDeferredCore<TestOutcome>();
+    const onSend = vi.fn(() => {
+      setNative({ permission: "granted", test: { state: "pending" } });
+      return completion.promise;
+    });
+    const { container } = renderSection({
+      get nativeNotifications() {
+        return native();
+      },
+      onNativeNotificationsSendTest: onSend,
+    });
+    const button = expectDefined(container.querySelector<HTMLButtonElement>("button"), "send");
+    expect(container.textContent).toContain("Granted");
 
-  for (const result of [{ state: "error", message }, { state: "sent" }] as const) {
-    button.click();
-    await waitForSolid(() => {
-      expect(container.textContent).not.toContain(message);
-      expect(button.disabled).toBe(true);
-      expect(container.querySelector(".settings-status--accent")?.textContent).toContain(
-        "Sending test",
-      );
-    });
-    button.click();
-    expect(onSend).toHaveBeenCalledTimes(result.state === "error" ? 1 : 2);
-    setNative({ permission: "granted", test: result });
-    completion.resolve(result);
-    await waitForSolid(() => {
-      expect(button.disabled).toBe(false);
-      if (result.state === "error") {
-        expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-        expect(host.textContent).toContain("Couldn’t send the test notification.");
-        expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
-        expect(container.textContent).not.toContain("Not sent");
-      } else {
-        expect(container.textContent).toContain("Test notification queued");
-      }
-      expect(container.querySelector('[role="alert"]')).toBeNull();
-    });
-    completion = createDeferredCore<TestOutcome>();
-    expect(container.querySelector("button")).toBe(button);
-  }
-  expect(onSend).toHaveBeenCalledTimes(2);
-});
+    for (const result of [{ state: "error", message }, { state: "sent" }] as const) {
+      button.click();
+      await waitForSolid(() => {
+        expect(container.textContent).not.toContain(message);
+        expect(button.disabled).toBe(true);
+        expect(container.querySelector(".settings-status--accent")?.textContent).toContain(
+          "Sending test",
+        );
+      });
+      button.click();
+      expect(onSend).toHaveBeenCalledTimes(result.state === "error" ? 1 : 2);
+      setNative({ permission: "granted", test: result });
+      completion.resolve(result);
+      await waitForSolid(() => {
+        expect(button.disabled).toBe(false);
+        if (result.state === "error") {
+          expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+          expect(host.textContent).toContain(toast);
+          expect(host.textContent).not.toContain("Synthetic private native error detail");
+          expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
+          expect(container.textContent).not.toContain("Not sent");
+        } else {
+          expect(container.textContent).toContain("Test notification queued");
+        }
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+      });
+      completion = createDeferredCore<TestOutcome>();
+      expect(container.querySelector("button")).toBe(button);
+    }
+    expect(onSend).toHaveBeenCalledTimes(2);
+  },
+);
 it("saves account mentions with pending gating and a per-browser override", async () => {
   const completion = createDeferred();
   const onUserPreferences = vi.fn(() => completion.promise);

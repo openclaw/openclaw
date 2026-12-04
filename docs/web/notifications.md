@@ -24,7 +24,7 @@ What the Notifications page controls depends on where you opened it:
 
 The macOS app deliberately uses the native permission flow instead of browser push. That is the notification system your Mac already respects.
 
-If a test fails or OpenClaw can’t confirm a notification change, a brief notice appears in the Control UI. Check the last confirmed settings before trying a change again.
+If a notification action fails, a brief notice appears in the Control UI with a next step when the cause is known. If OpenClaw can’t confirm a change that already started, check the last confirmed settings before trying again.
 
 ## Enable browser notifications
 

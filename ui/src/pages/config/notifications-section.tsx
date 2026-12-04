@@ -129,9 +129,16 @@ function NativeNotificationSection(props: {
     await Promise.resolve();
     const [outcome] = await Promise.all([completion, presentTest(completion, retired)]);
     if (outcome?.state === "error" && retired === props.actions.presentationRetired()) {
+      // TestNotificationAction.send() in the Mac app emits this fixed recovery
+      // message, not the underlying system error. No other bridge text is shown.
+      const fallback = errorText("notificationErrors.testFailed");
       showToast({
         severity: "error",
-        message: errorText("notificationErrors.testFailed"),
+        message:
+          outcome.message ===
+          "Notification could not be sent. Check System Settings → Notifications and try again."
+            ? formatUiExternalText(outcome.message, fallback)
+            : fallback,
       });
     }
   };

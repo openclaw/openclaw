@@ -9,6 +9,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import * as toasts from "../lib/toast.ts";
 import { NotificationsSection } from "../pages/config/notifications-section.tsx";
 import { createApplicationGateway } from "../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -569,6 +570,78 @@ describe("web push Gateway reconciliation", () => {
     expect(capability.snapshot.preferences?.user).toEqual(second);
     capability.dispose();
   });
+
+  it.for([
+    ["missing subscription", 0, "Enable notifications before changing notification preferences."],
+    ["failed browser lookup", 0, "Couldn’t start the notification change. Try again."],
+    ["lost write response", 1, "Couldn’t confirm the notification change."],
+    ["failed readback", 1, "Couldn’t confirm the notification change."],
+  ] as const)(
+    "reports the preference outcome after %s",
+    async ([failure, writes, message], { signal }) => {
+      const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+      const initial = notificationPreferences(true);
+      const subscription = existingSubscription([4, 1, 2, 3]);
+      const getSubscription = vi
+        .fn<() => Promise<PushSubscription | null>>()
+        .mockResolvedValue(subscription);
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: { getRegistration: async () => ({ pushManager: { getSubscription } }) },
+      });
+      const rawFailure = new Error("Synthetic private notification provider detail");
+      let setting = false;
+      const request = vi.fn(async (method: string) => {
+        if (method === "push.web.vapidPublicKey") {
+          return { vapidPublicKey: encodedVapidKey([4, 1, 2, 3]) };
+        }
+        if (method === "push.web.preferences.set") {
+          if (failure === "lost write response") {
+            throw rawFailure;
+          }
+          setting = true;
+        }
+        if (method === "push.web.preferences.get") {
+          if (setting && failure === "failed readback") {
+            throw rawFailure;
+          }
+          return preferenceResult(initial);
+        }
+        return {};
+      });
+      const harness = gatewayHarness();
+      const capability = createWebPushCapability(harness.gateway);
+      try {
+        const publication = nextPreferencesPublication(capability, signal);
+        harness.connect({ request } as unknown as GatewayBrowserClient);
+        await publication;
+        if (failure === "missing subscription") {
+          getSubscription.mockResolvedValue(null);
+        } else if (failure === "failed browser lookup") {
+          getSubscription.mockRejectedValue(rawFailure);
+        }
+        await expect(
+          capability.run({
+            kind: "set",
+            scope: "user",
+            preferences: notificationPreferences(false),
+          }),
+        ).rejects.toThrow(failure === "missing subscription" ? message : rawFailure.message);
+        expect(
+          request.mock.calls.filter(([method]) => method === "push.web.preferences.set"),
+        ).toHaveLength(writes);
+        expect(capability.snapshot.preferences?.user).toEqual(initial);
+        expect(toast).toHaveBeenCalledExactlyOnceWith({
+          severity: "error",
+          message: expect.stringContaining(message),
+        });
+        expect(toast.mock.calls[0]?.[0].message).not.toContain(rawFailure.message);
+      } finally {
+        capability.dispose();
+        toast.mockRestore();
+      }
+    },
+  );
 
   it("refreshes routed canonical profile defaults without publishing a stale invalidation", async ({
     signal,

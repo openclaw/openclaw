@@ -4,6 +4,7 @@ import type {
   WebPushNotificationPreferences,
 } from "../../../packages/gateway-protocol/src/schema/push.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { readErrorDisplayOverride, UserFacingError } from "../lib/connection-error.ts";
 import { t } from "../lib/local-error-catalog.ts";
 import { showToast } from "../lib/toast.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
@@ -62,7 +63,11 @@ type WebPushClient = Pick<GatewayBrowserClient, "request"> & {
   assertCanManage: () => void;
 };
 
-function webPushClient(gateway: ApplicationGateway, client: GatewayBrowserClient): WebPushClient {
+function webPushClient(
+  gateway: ApplicationGateway,
+  client: GatewayBrowserClient,
+  onWrite?: () => void,
+): WebPushClient {
   const profileId = gateway.snapshot.selfUser?.id;
   const access = () => {
     if (
@@ -70,13 +75,13 @@ function webPushClient(gateway: ApplicationGateway, client: GatewayBrowserClient
       gateway.snapshot.client !== client ||
       gateway.snapshot.selfUser?.id !== profileId
     ) {
-      throw new Error(t("notificationErrors.gatewayChanged"));
+      throw new UserFacingError(t("notificationErrors.gatewayChanged"));
     }
     return readWebPushAccess(gateway.snapshot);
   };
   const assertCanManage = () => {
     if (!access().canManage) {
-      throw new Error(t("notificationErrors.manageDenied"));
+      throw new UserFacingError(t("notificationErrors.manageDenied"));
     }
   };
   return {
@@ -86,10 +91,17 @@ function webPushClient(gateway: ApplicationGateway, client: GatewayBrowserClient
       const [method] = args;
       if (method === "push.web.preferences.get") {
         if (!access().canReadPreferences) {
-          throw new Error(t("notificationErrors.readDenied"));
+          throw new UserFacingError(t("notificationErrors.readDenied"));
         }
       } else {
         assertCanManage();
+      }
+      if (
+        method === "push.web.subscribe" ||
+        method === "push.web.unsubscribe" ||
+        method === "push.web.preferences.set"
+      ) {
+        onWrite?.();
       }
       return client.request(...args);
     },
@@ -110,7 +122,7 @@ async function resolveGatewayVapidPublicKey(
     {},
   );
   if (!vapidPublicKey) {
-    throw new Error(t("notificationErrors.vapidKey"));
+    throw new UserFacingError(t("notificationErrors.vapidKey"));
   }
   const padding = "=".repeat((4 - (vapidPublicKey.length % 4)) % 4);
   const base64 = (vapidPublicKey + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -320,14 +332,19 @@ export function createWebPushCapabilityRuntime(params: {
       };
       // This command's readback supersedes any earlier passive reconciliation.
       retire();
+      let writeAttempted = false;
+      const noteWrite = () => {
+        writeAttempted = true;
+      };
       const next = (operation?.catch(() => {}) ?? Promise.resolve())
         .then(async () => {
           if (!isCurrent()) {
             return;
           }
           const patch = await runWebPushCapabilityAction(
-            webPushClient(params.gateway, client),
+            webPushClient(params.gateway, client, noteWrite),
             action,
+            noteWrite,
           );
           if (isCurrent()) {
             settleSelection("accepted");
@@ -348,7 +365,7 @@ export function createWebPushCapabilityRuntime(params: {
       operation = next;
       params.publish({ read: undefined, error: null, agentSelections });
       const completion = Promise.race([next, admitted.promise]);
-      void completion.catch(() => {
+      void completion.catch((error: unknown) => {
         if (!isCurrent()) {
           return;
         }
@@ -356,14 +373,19 @@ export function createWebPushCapabilityRuntime(params: {
           settleSelection("failed");
           params.publish({ agentSelections });
         }
-        showToast({
-          severity: "error",
-          message: t(
-            action.kind === "test"
+        // After a write starts, even a failed readback cannot establish its outcome.
+        const fallback = t(
+          writeAttempted
+            ? "notificationErrors.changeUnconfirmed"
+            : action.kind === "test"
               ? "notificationErrors.testFailed"
-              : "notificationErrors.changeUnconfirmed",
-          ),
-        });
+              : "notificationErrors.changeFailed",
+        );
+        const message =
+          !writeAttempted && error instanceof UserFacingError
+            ? (readErrorDisplayOverride(error, fallback) ?? fallback)
+            : fallback;
+        showToast({ severity: "error", message });
       });
       return completion;
     },
@@ -380,23 +402,28 @@ export function createWebPushCapabilityRuntime(params: {
 export async function subscribeToWebPush(
   client: Pick<GatewayBrowserClient, "request">,
   assertCanManage: () => void,
+  onWrite?: () => void,
 ): Promise<WebPushReconcileResult> {
   assertCanManage();
   const permission = await Notification.requestPermission();
   if (permission !== "granted") {
-    throw new Error(t("notificationErrors.permission", { permission }));
+    throw new UserFacingError(
+      permission === "denied"
+        ? t("notificationErrors.permissionDenied")
+        : t("notificationErrors.permission", { permission }),
+    );
   }
 
   const registration = await raceWithTimeout(
     () => navigator.serviceWorker.ready,
     SW_READY_TIMEOUT,
     () => {
-      throw new Error(t("notificationErrors.serviceWorkerTimeout"));
+      throw new UserFacingError(t("notificationErrors.serviceWorkerTimeout"));
     },
   );
   const pushManager = registration.pushManager;
   if (!pushManager) {
-    throw new Error(t("notificationErrors.unavailable"));
+    throw new UserFacingError(t("notificationErrors.unavailable"));
   }
   const vapidPublicKey = await resolveGatewayVapidPublicKey(client);
   const existingSubscription = await pushManager.getSubscription();
@@ -405,6 +432,7 @@ export async function subscribeToWebPush(
   }
   // This browser API creates a push subscription; it does not observe rendering state.
   assertCanManage();
+  onWrite?.();
   const pushSubscription = await pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: vapidPublicKey.buffer as ArrayBuffer,
@@ -451,12 +479,13 @@ function getWebPushPreferences(
 async function runWebPushCapabilityAction(
   client: WebPushClient,
   action: WebPushCapabilityAction,
+  onWrite: () => void,
 ): Promise<WebPushCapabilityPatch> {
   switch (action.kind) {
     case "enable":
       return await resolveWebPushCapabilityPatch(
         client,
-        await subscribeToWebPush(client, client.assertCanManage),
+        await subscribeToWebPush(client, client.assertCanManage, onWrite),
       );
     case "disable":
       await unsubscribeFromWebPush(client);
@@ -468,7 +497,7 @@ async function runWebPushCapabilityAction(
       client.assertCanManage();
       const subscription = await getExistingSubscription();
       if (!subscription) {
-        throw new Error(t("notificationErrors.enableFirst"));
+        throw new UserFacingError(t("notificationErrors.enableFirst"));
       }
       await client.request("push.web.preferences.set", {
         endpoint: subscription.endpoint,
