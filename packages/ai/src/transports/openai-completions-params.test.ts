@@ -909,15 +909,68 @@ describe("OpenAI completions compatibility and tools", () => {
         { ...proxy, compat: { strictMessageKeys: true } },
         { ...historyContext(), tools: [] },
         [
-          { role: "assistant", content: null },
-          { role: "tool", content: "sunny" },
+          {
+            role: "assistant",
+            content:
+              "[tool call id=call_1 name=lookup_weather] {}\n[tool result id=call_1 name=lookup_weather] sunny",
+          },
         ],
       ],
+      ...[false, true].map((requiresStringContent): [Partial<ToolsModel>, Context, unknown[]] => [
+        { ...proxy, compat: { strictMessageKeys: true, requiresStringContent } },
+        {
+          ...emptyContext(),
+          messages: [{ role: "user", content: [{ type: "text", text: "Hello" }], timestamp: 1 }],
+        },
+        [
+          { role: "system", content: "system" },
+          {
+            role: "user",
+            content: requiresStringContent ? "Hello" : [{ type: "text", text: "Hello" }],
+          },
+        ],
+      ]),
     ];
     for (const [model, context, expected] of cases) {
       expect(request(model, undefined, context).messages).toEqual(expected);
     }
   });
+
+  it.each([{}, { strictMessageKeys: false }, { strictMessageKeys: true }])(
+    "preserves tool history while offering tools (%j)",
+    (compat) => {
+      const context = { ...historyContext(), tools: [tool()] };
+      const before = structuredClone(context);
+      const params = request({ ...proxy, compat }, { toolChoice: "required" }, context);
+      expect(params.tools).toMatchObject([{ function: { name: "lookup_weather" } }]);
+      expect(params.tool_choice).toBe("required");
+      expect(params.messages).toEqual(
+        compat.strictMessageKeys
+          ? [
+              {
+                role: "assistant",
+                content:
+                  "[tool call id=call_1 name=lookup_weather] {}\n[tool result id=call_1 name=lookup_weather] sunny",
+              },
+            ]
+          : [
+              {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_1",
+                    type: "function",
+                    function: { name: "lookup_weather", arguments: "{}" },
+                  },
+                ],
+              },
+              { role: "tool", content: "sunny", tool_call_id: "call_1" },
+            ],
+      );
+      expect(context).toEqual(before);
+    },
+  );
 
   it("keeps strict projected tools usable by required choice after quarantining bad schemas", () => {
     const params = request(
