@@ -19,6 +19,30 @@ function complete(owner: ToolActivityPresentation, id: string, hidden = false) {
 const drain = (owner: ToolActivityPresentation) => [...owner.drain()].map((item) => item.itemId);
 
 describe("live activity nesting", () => {
+  it("marks only a visible target of a running dispatcher as a replacement", () => {
+    const owner = new ToolActivityPresentation();
+    const item = (id: string, status: AgentItemEventData["status"] = "running") =>
+      ({
+        itemId: `tool:${id}`,
+        toolCallId: id,
+        title: "Read",
+        status,
+      }) satisfies AgentItemEventData;
+    owner.start("dispatcher", undefined, "tool:dispatcher");
+    owner.start("target", "dispatcher");
+    owner.start("independent");
+
+    const hidden = { ...item("target"), hideFromChannelProgress: true };
+    expect(owner.forChannel(hidden)).toBe(hidden);
+    expect(owner.forChannel(item("independent"))).toEqual(item("independent"));
+    expect(owner.forChannel(item("dispatcher"))).toEqual(item("dispatcher"));
+    expect(owner.forChannel(item("target"))).toMatchObject({
+      replacesProgressItemId: "tool:dispatcher",
+    });
+    complete(owner, "dispatcher");
+    expect(owner.forChannel(item("target"))).toEqual(item("target"));
+  });
+
   it("links late parents and publishes each hidden wrapper once", () => {
     const owner = new ToolActivityPresentation();
     owner.start("leaf", "inner");

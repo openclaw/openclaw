@@ -23,6 +23,7 @@ export function createSubscribedCodeModeHarness(params: {
   agent?: Agent;
   onBlockReplyFlush?: () => Promise<void>;
   onToolResult?: EmbeddedRunAttemptParams["onToolResult"];
+  onAgentEvent?: EmbeddedRunAttemptParams["onAgentEvent"];
   onBlockReply?: EmbeddedRunAttemptParams["onBlockReply"];
   onPartialReply?: EmbeddedRunAttemptParams["onPartialReply"];
   sourceReplyDeliveryMode?: EmbeddedRunAttemptParams["sourceReplyDeliveryMode"];
@@ -71,6 +72,7 @@ export function createSubscribedCodeModeHarness(params: {
       sessionKey,
       replyOperation,
       onToolResult: params.onToolResult,
+      onAgentEvent: params.onAgentEvent,
       observeToolTerminal: params.observeToolTerminal,
       onToolStreamBoundary: params.onToolStreamBoundary,
       onPartialReply: params.onPartialReply,

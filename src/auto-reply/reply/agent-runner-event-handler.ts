@@ -169,8 +169,10 @@ export function createAgentRunEventHandler(params: {
         typeof evt.data.commandBearing === "boolean" ? evt.data.commandBearing : undefined;
       const itemApprovalId = readStringValue(evt.data.approvalId);
       const itemApprovalSlug = readStringValue(evt.data.approvalSlug);
+      const replacesProgressItemId = readStringValue(evt.data.replacesProgressItemId);
       await params.turn.opts?.onItemEvent?.({
         itemId: readStringValue(evt.data.itemId),
+        ...(replacesProgressItemId ? { replacesProgressItemId } : {}),
         kind: readStringValue(evt.data.kind),
         title: readStringValue(evt.data.title),
         phase: itemPhase,

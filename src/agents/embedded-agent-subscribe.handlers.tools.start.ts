@@ -16,6 +16,7 @@ import type {
   ToolHandlerContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
 import type { AgentEvent } from "./runtime/index.js";
+import { isToolCallDispatcherName } from "./tool-display-call.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
@@ -122,11 +123,11 @@ export function emitTrackedItemEvent(
     ctx.state.itemStartedCount += 1;
   }
   // Reply liveness and channel delivery still consume every original callback.
-  if (itemData.phase !== "update" || emitLiveUpdate) {
-    emitToolActivityEvent(ctx, { stream: "item", data: itemData });
-  } else {
-    emitAgentEventCallbackBestEffort(ctx, { stream: "item", data: itemData });
-  }
+  emitToolActivityEvent(
+    ctx,
+    { stream: "item", data: itemData },
+    itemData.phase !== "update" || emitLiveUpdate,
+  );
 }
 
 export function emitAgentEventCallbackBestEffort(
@@ -144,13 +145,23 @@ type ActivityWithoutOwner<T = Parameters<typeof emitAgentActivityEvent>[0]> = T 
   ? Omit<T, "runId" | "sessionKey">
   : never;
 
-export function emitToolActivityEvent(ctx: ToolHandlerContext, event: ActivityWithoutOwner): void {
-  emitAgentActivityEvent({
-    runId: ctx.params.runId,
-    ...(ctx.params.sessionKey ? { sessionKey: ctx.params.sessionKey } : {}),
-    ...event,
-  });
-  emitAgentEventCallbackBestEffort(ctx, { stream: event.stream, data: event.data });
+export function emitToolActivityEvent(
+  ctx: ToolHandlerContext,
+  event: ActivityWithoutOwner,
+  emitLiveUpdate = true,
+): void {
+  if (emitLiveUpdate) {
+    emitAgentActivityEvent({
+      runId: ctx.params.runId,
+      ...(ctx.params.sessionKey ? { sessionKey: ctx.params.sessionKey } : {}),
+      ...event,
+    });
+  }
+  const data =
+    event.stream === "item"
+      ? ctx.state.toolActivityPresentation.forChannel(event.data)
+      : event.data;
+  emitAgentEventCallbackBestEffort(ctx, { stream: event.stream, data });
 }
 
 export function finalizeToolActivity(ctx: ToolHandlerContext): void {
@@ -345,7 +356,6 @@ export function handleToolExecutionStart(
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);
-    ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId);
 
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
     const hideFromChannelProgress =
@@ -361,6 +371,11 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
+    ctx.state.toolActivityPresentation.start(
+      toolCallId,
+      evt.parentToolCallId,
+      isToolCallDispatcherName(toolName) ? itemData.itemId : undefined,
+    );
     emitTrackedItemEvent(ctx, itemData);
     const createStartEvent = () => ({
       stream: "tool" as const,

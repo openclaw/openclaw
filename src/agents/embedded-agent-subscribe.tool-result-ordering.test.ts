@@ -7,6 +7,10 @@ import {
   type AgentActivityItem,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
+import { createAgentRunEventHandler } from "../auto-reply/reply/agent-runner-event-handler.js";
+import type { AgentTurnParams } from "../auto-reply/reply/agent-runner-execution.types.js";
+import { createChannelProgressDraftCompositor } from "../channels/progress-draft-compositor.js";
 import { projectAgentHistoryActivity } from "../infra/agent-activity-events.js";
 import { onAgentEvent as subscribeToAgentEvents } from "../infra/agent-events.js";
 import { summarizeAgentActivity } from "./agent-activity-presentation.js";
@@ -76,8 +80,57 @@ function deliveryHarness(params: Omit<Params, "session" | "runId"> = {}) {
 }
 
 describe("tool result ordering", () => {
-  it("retires accepted dispatcher wrappers before the provider turn ends", async () => {
-    const h = createSubscribedCodeModeHarness({ name: "spawn-progress" });
+  it("shows one dispatched tool row while the target runs and after it finishes", async () => {
+    const deleteCurrent = vi.fn();
+    const draft = createChannelProgressDraftCompositor({
+      active: true,
+      mode: "progress",
+      seed: "spawn-progress",
+      preparedItems: true,
+      entry: { streaming: { mode: "progress", progress: { toolProgress: true } } },
+      update: () => true,
+      deleteCurrent,
+    });
+    const wrapperVisible = createDeferred();
+    const childVisible = createDeferred();
+    let wrapperCompletionObserved = false;
+    const onAgentEvent = createAgentRunEventHandler({
+      turn: {
+        sessionCtx: {},
+        typingSignals: { signalToolStart: async () => {} },
+        opts: {
+          onItemEvent: async (item: Parameters<typeof draft.pushItemEvent>[0]) => {
+            const shown = await draft.pushItemEvent(item);
+            if (item.phase === "start") {
+              (item.itemId === "tool:outer-spawn" ? wrapperVisible : childVisible).resolve();
+            }
+            if (
+              item.itemId === "tool:outer-spawn" &&
+              item.status === "completed" &&
+              !item.hideFromChannelProgress &&
+              !item.suppressChannelProgress
+            ) {
+              wrapperCompletionObserved = true;
+            }
+            return shown;
+          },
+        },
+      } as AgentTurnParams,
+      lifecycleBackstop: createAgentLifecycleTerminalBackstop({
+        runId: "spawn-progress",
+        getLifecycleGeneration: () => "spawn-progress",
+        resolveTerminationFields: () => ({}),
+      }),
+      prepareAgentRunStart: () => {},
+      notifyAgentRunStart: () => {},
+      sourceRepliesAreToolOnly: false,
+      provider: "fixture",
+      model: "fixture",
+      notifyUserAboutCompaction: false,
+      onCompactionCompleted: () => 0,
+      messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
+    });
+    const h = createSubscribedCodeModeHarness({ name: "spawn-progress", onAgentEvent });
     const items: AgentActivityItem[] = [];
     const stop = subscribeToAgentEvents((event) => {
       if (
@@ -94,25 +147,43 @@ describe("tool result ordering", () => {
       childSessionKey: "agent:main:subagent:00000000-0000-4000-8000-000000002633",
       expectsCompletionMessage: true,
     });
+    const release = createDeferred();
     registerHeadlessToolSearchCatalog({
       catalogRef: h.catalogRef,
-      tools: [{ ...createStubTool("sessions_spawn"), execute: async () => receipt }],
+      tools: [
+        {
+          ...createStubTool("sessions_spawn"),
+          execute: async () => {
+            await release.promise;
+            return receipt;
+          },
+        },
+      ],
     });
     const dispatcher = expectDefined(
       createToolSearchTools(h).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
       "dispatcher",
     );
     const args = { id: "sessions_spawn", args: { label: "Verify fixture" } };
+    const run = h.subscription.runToolLifecycle({
+      toolName: dispatcher.name,
+      toolCallId: "outer-spawn",
+      args,
+      execute: async (started) => {
+        started();
+        await wrapperVisible.promise;
+        await draft.start();
+        return dispatcher.execute("outer-spawn", args);
+      },
+    });
     try {
-      const result = await h.subscription.runToolLifecycle({
-        toolName: dispatcher.name,
-        toolCallId: "outer-spawn",
-        args,
-        execute: async (started) => {
-          started();
-          return dispatcher.execute("outer-spawn", args);
-        },
-      });
+      await Promise.race([childVisible.promise, run]);
+      expect(draft.getSnapshot().lines).toEqual([
+        expect.objectContaining({ toolName: "sessions_spawn", status: "running" }),
+      ]);
+      expect(deleteCurrent).not.toHaveBeenCalled();
+      release.resolve();
+      const result = await run;
       expect(result.details).toMatchObject({ tool: { name: "sessions_spawn" }, result: receipt });
       expect(items).toContainEqual(
         expect.objectContaining({
@@ -131,12 +202,22 @@ describe("tool result ordering", () => {
           hideFromChannelProgress: true,
         }),
       );
+      await vi.waitFor(() => {
+        expect(wrapperCompletionObserved).toBe(true);
+        expect(draft.getSnapshot().lines).toEqual([
+          expect.objectContaining({ toolName: "sessions_spawn", status: "completed" }),
+        ]);
+      });
       expect(h.subscription.getItemLifecycle()).toEqual({
         startedCount: 2,
         completedCount: 2,
         activeCount: 0,
       });
     } finally {
+      wrapperVisible.resolve();
+      release.resolve();
+      await Promise.allSettled([run]);
+      draft.cancel();
       stop();
       h.dispose();
     }

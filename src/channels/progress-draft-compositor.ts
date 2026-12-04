@@ -99,6 +99,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     planExplanation,
     planExplanationFormat,
   } = createProgressDraftSnapshotState(params);
+  const replacedProgressItemIds = new Set<string>();
   let progressSuppressed = false;
   let lastRenderedText = "";
   let lastRenderedStatusFormat: "plain" | undefined;
@@ -214,6 +215,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     transferredStatus = undefined;
     transferredDiffStat = undefined;
     lines = [];
+    replacedProgressItemIds.clear();
     toolRuns?.reset();
     lastRenderedText = "";
     lastRenderedStatusFormat = undefined;
@@ -369,9 +371,11 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     return true;
   };
 
+  const removeLine = (lineId: string) =>
+    toolRuns?.remove(lines, lineId) ?? removeChannelProgressDraftLine(lines, lineId);
+
   const clearLine = async (lineId: string) => {
-    const nextLines =
-      toolRuns?.remove(lines, lineId) ?? removeChannelProgressDraftLine(lines, lineId);
+    const nextLines = removeLine(lineId);
     if (nextLines === lines) {
       return false;
     }
@@ -379,8 +383,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     return await renderAfterRetraction();
   };
 
-  const mergeLine = (line: ChannelProgressDraftCompositorLine) =>
-    toolRuns ? toolRuns.merge(lines, line) : mergeUncompactedLine(lines, line);
+  const mergeLine = (line: ChannelProgressDraftCompositorLine, previous = lines) =>
+    toolRuns ? toolRuns.merge(previous, line) : mergeUncompactedLine(previous, line);
 
   const noteProgress = async (
     line?: ChannelProgressDraftCompositorLine,
@@ -403,6 +407,15 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       return false;
     }
     const progressLine = typeof line === "object" ? line : normalized;
+    // Keep the dispatcher's lifecycle available to work trackers without reviving its draft row.
+    if (
+      typeof progressLine === "object" &&
+      progressLine.id &&
+      replacedProgressItemIds.has(progressLine.id) &&
+      (progressLine.status === "running" || progressLine.status === "completed")
+    ) {
+      return false;
+    }
     // Approvals require a user decision; intermediate tool failures belong to the tool log.
     // A channel's reasoning rows are authored text, not tool telemetry: a quiet draft keeps them.
     const shouldStoreLine =
@@ -415,7 +428,14 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       (isChannelProgressPriorityLine(progressLine) ||
         (typeof progressLine === "object" && progressLine.status?.toLowerCase() === "failed"));
     const shouldStartImmediately = shouldStoreLine && isChannelProgressAttentionLine(progressLine);
-    const nextLines = shouldStoreLine ? mergeLine(progressLine) : lines;
+    // Replace the wrapper and admit the target together, even on a one-line draft.
+    const replacesId = shouldStoreLine ? options?.replacesProgressItemId : undefined;
+    let previous = lines;
+    if (replacesId && !replacedProgressItemIds.has(replacesId)) {
+      replacedProgressItemIds.add(replacesId);
+      previous = removeLine(replacesId);
+    }
+    const nextLines = shouldStoreLine ? mergeLine(progressLine, previous) : lines;
     const lineChanged = nextLines !== lines;
     const hasUnconfirmedRender = params.update && formatDraftText(nextLines) !== lastRenderedText;
     const diffStatChanged =
