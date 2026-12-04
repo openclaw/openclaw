@@ -18,6 +18,10 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
       agentId: cfg.agents?.defaults?.systemAgent?.agentId,
     },
     { path: ["talk", "agentId"], agentId: cfg.talk?.agentId },
+    {
+      path: ["gateway", "nodes", "notifications", "agentId"],
+      agentId: cfg.gateway?.nodes?.notifications?.agentId,
+    },
   ] as const;
   for (const target of explicitTargets) {
     if (

@@ -30,12 +30,18 @@ export function resolveMainSessionKey(cfg: OpenClawConfig): string {
   });
 }
 
-/** Resolves the owner and canonical session target for ambient system work. */
-export function resolveSystemMainSessionTarget(cfg: OpenClawConfig): {
+/**
+ * Resolves the owner and canonical session target for ambient system work. A surface's own
+ * configured owner (for example `gateway.nodes.notifications.agentId`) wins over the system agent.
+ */
+export function resolveSystemMainSessionTarget(
+  cfg: OpenClawConfig,
+  surfaceAgentId?: string,
+): {
   agentId: string;
   sessionKey: string;
 } {
-  const agentId = resolveAmbientOwnerAgentId(cfg);
+  const agentId = resolveAmbientOwnerAgentId(cfg, surfaceAgentId);
   return {
     agentId,
     sessionKey: resolveCanonicalMainSessionKey({
