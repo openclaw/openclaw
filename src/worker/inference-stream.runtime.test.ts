@@ -20,7 +20,7 @@ import {
   type WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
-import type { Usage } from "../llm/types.js";
+import type { AssistantMessage, Usage } from "../llm/types.js";
 import { createWorkerInferenceStreamAdapter } from "./inference-stream.runtime.js";
 import { createWorkerImageHistory } from "./replay-images.test-support.js";
 import {
@@ -244,7 +244,43 @@ it("tolerates missing text and thinking blocks after a stream gap", async () => 
   }
 });
 
-it("preserves the provider failure and usage after an oversized partial response", async () => {
+it("preserves large assistant text, signed thinking, and tool calls", async () => {
+  const fixture = createAdapterFixture();
+  const message: AssistantMessage = {
+    role: "assistant",
+    api: "openai-responses",
+    ...modelRef,
+    usage,
+    timestamp: 1,
+    stopReason: "toolUse",
+    content: [
+      { type: "text", text: "answer".repeat(15_000) },
+      {
+        type: "thinking",
+        thinking: "reason".repeat(15_000),
+        thinkingSignature: "s".repeat(80_000),
+      },
+      {
+        type: "toolCall",
+        id: "call_" + "x".repeat(453),
+        name: "write",
+        arguments: { content: "document".repeat(10_000) },
+      },
+    ],
+  };
+  fixture.start.mockResolvedValue({ type: "done", message });
+  try {
+    const result = await fixture
+      .stream({ modelRef, context: { messages: [] }, options: {} })
+      .result();
+    expect(result).toEqual(message);
+    expect(isWorkerTranscriptMessageFrameSafe(result)).toBe(true);
+  } finally {
+    fixture.client.dispose();
+  }
+});
+
+it("preserves the provider failure, partial text, and usage after a large response", async () => {
   const fixture = createAdapterFixture();
   fixture.start.mockImplementation(async (request, handlers) => {
     const events: WorkerInferenceEventParams["event"][] = [
@@ -263,7 +299,7 @@ it("preserves the provider failure and usage after an oversized partial response
       stopReason: "error",
       errorMessage: "429: rate limit exceeded",
       usage,
-      content: [],
+      content: [{ type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) }],
     });
     expect(isWorkerTranscriptMessageFrameSafe(result)).toBe(true);
   } finally {
