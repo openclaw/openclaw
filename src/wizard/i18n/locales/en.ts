@@ -447,6 +447,8 @@ export const en = {
       flowQuickstart: "QuickStart (recommended)",
       flowQuickstartHint: "Recommended local setup. Change details later with {command}.",
       intro: "OpenClaw setup",
+      databaseUpgradeRequired:
+        "Your agent data needs an update. Stop the Gateway and any running agents, run {command}, then restart setup.",
       invalidConfigTitle: "Invalid config",
       keepCurrent: "Keep current values",
       localGateway: "Local gateway (this machine)",
