@@ -1122,6 +1122,7 @@ src/infra/sqlite-readonly-location.worker.ts
 src/infra/sqlite-readonly-native-resource.client.ts
 src/infra/sqlite-readonly-native-resource.types.ts
 src/infra/sqlite-readonly-operation-registry.ts
+src/infra/sqlite-readonly-private-journal.ts
 src/infra/sqlite-readonly-worker-context.ts
 src/infra/sqlite-readonly-worker-pool.ts
 src/infra/sqlite-readonly-worker-protocol.ts
