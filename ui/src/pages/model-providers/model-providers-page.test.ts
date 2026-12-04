@@ -502,6 +502,9 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForProviders(page);
     const originalRequest = request.getMockImplementation()!;
     request.mockImplementation(async (method, params?: { profileId?: string }) => {
+      if (method === "models.authStatus") {
+        return createApiKeyProviderData().authStatus;
+      }
       if (method === "models.authSetApiKey") {
         return { provider: "openai", profileId: "openai:key" };
       }
