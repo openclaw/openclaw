@@ -27,6 +27,7 @@ import {
   buildCodexNativeHookRelayId,
   resolveCodexNativeHookRelayEvents,
 } from "./native-hook-relay.js";
+import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
 import {
   applyCodexNativeSkillIsolation,
   resolveCodexNativeSkillIsolation,
@@ -268,6 +269,7 @@ export async function prepareCanonicalCodexFork(params: {
       appServer.networkProxy?.configPatch,
       buildCodexNativeHookRelayConfig({
         relay,
+        nativeToolNames: buildCodexNativeToolNames(),
         events,
         clearOmittedEvents: true,
         ...(appServer.nativeHookRelay
