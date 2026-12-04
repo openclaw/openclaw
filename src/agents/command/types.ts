@@ -1,5 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
 import type { PromptMode, SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import type {
@@ -183,6 +184,8 @@ export type AgentCommandOpts = {
   privateCompletion?: true;
   /** Input-owner obligation, captured by trusted ingress; never supplied by model output. */
   replyExpectation?: ReplyExpectation;
+  /** Host-captured model of the run that produced this input; used in place of the agent default. */
+  producingRunModel?: ModelRef;
   /** Visible source replies must be sent through the message tool when set. */
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   /** Internal runs can omit the channel message tool entirely. */
@@ -283,6 +286,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   privateCompletion: undefined,
   extraSystemPromptTurnContext: undefined,
   replyExpectation: undefined,
+  producingRunModel: undefined,
   skillLibraryAuthoring: undefined,
   cronCreatorAuthorityCapability: undefined,
   onAdmittedRunContext: undefined,

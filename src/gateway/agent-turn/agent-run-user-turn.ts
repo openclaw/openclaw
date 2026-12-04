@@ -13,6 +13,7 @@ import {
 import type { ExecElevatedDefaults } from "../../agents/bash-tools.exec-types.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
@@ -63,6 +64,7 @@ export type PreparedAgentRunUserTurn = {
   privateCompletion?: true;
   /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
+  producingRunModel?: ModelRef;
   bashElevated?: ExecElevatedDefaults;
   claimedExecApprovalFollowupHandoffId?: string;
   execApprovalFollowupHandoffClaimId: string;
@@ -150,6 +152,7 @@ export async function prepareAgentRunUserTurn(params: {
   onTranscriptCommitted?: (runId: string) => void | Promise<void>;
   privateCompletion?: true;
   replyExpectation?: ReplyExpectation;
+  producingRunModel?: ModelRef;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
   abortSignal?: AbortSignal;
@@ -493,6 +496,7 @@ export async function prepareAgentRunUserTurn(params: {
     return {
       ...(params.privateCompletion ? { privateCompletion: true as const } : {}),
       replyExpectation: params.replyExpectation,
+      producingRunModel: params.producingRunModel,
       ...(releaseProcessingAbortObserver ? { releaseProcessingAbortObserver } : {}),
       ...(execApprovalFollowupRuntimeHandoff?.bashElevated
         ? { bashElevated: execApprovalFollowupRuntimeHandoff.bashElevated }

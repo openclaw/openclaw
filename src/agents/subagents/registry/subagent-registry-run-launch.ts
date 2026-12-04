@@ -374,6 +374,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
                   options.requesterRunInstance
                     ? { runId: options.requesterRunInstance.runId }
                     : undefined,
+                  getGatewayToolCallerIdentity()?.sessionEventModel,
                 );
                 custodyTransferred = true;
               }

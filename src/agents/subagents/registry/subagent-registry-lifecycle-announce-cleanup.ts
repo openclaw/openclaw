@@ -558,6 +558,7 @@ export const startSubagentAnnounceCleanupFlow = (
           params.runSubagentAnnounceFlow({
             ...announceParams,
             controllerInput,
+            producingRunModel: subagentRuns.getProducingRunModel(entry),
             childAgentId: entry.childAgentId,
             childSessionIdentity: entry.childSessionIdentity,
             signal: deadline.signal,

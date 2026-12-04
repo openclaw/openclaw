@@ -422,6 +422,7 @@ async function sendSubagentAnnounceDirectlyBound(
         agentParams: directAgentParams,
         subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,
+        producingRunModel: params.producingRunModel,
         replyExpectation: inputReplyExpectation,
         // A resumed parent has no inbound channel dispatcher to keep activity visible.
         typing:

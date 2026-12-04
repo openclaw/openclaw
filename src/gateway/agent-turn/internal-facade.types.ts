@@ -1,5 +1,6 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -41,6 +42,7 @@ export type InternalAgentTurnDispatchOptions = {
   privateCompletion?: true;
   /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
+  producingRunModel?: ModelRef;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
   /** Refresh the source before dispatch; accepted turns own their later execution. */

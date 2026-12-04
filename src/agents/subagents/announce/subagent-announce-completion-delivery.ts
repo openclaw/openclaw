@@ -20,6 +20,7 @@ import type { SubagentCompletion } from "../../../shared/subagent-completion.js"
 import { hasVisibleAgentPayload } from "../../embedded-agent-runner/message-visibility.js";
 import { hasVisibleCompletionResult } from "../../internal-event-contract.js";
 import { collectAgentInternalEventMedia, type AgentInternalEvent } from "../../internal-events.js";
+import type { ModelRef } from "../../model-ref-shared.js";
 import type { ReplyExpectation } from "../../reply-completion.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import {
@@ -35,6 +36,7 @@ import { dispatchGatewayMethodInProcess } from "./subagent-announce.runtime.js";
 export async function runAnnounceAgentCall(params: {
   agentParams: Record<string, unknown>;
   controllerInput?: SessionControllerInput;
+  producingRunModel?: ModelRef;
   subagentCompletions?: readonly SubagentCompletion[];
   privateCompletion?: true;
   replyExpectation?: ReplyExpectation;
@@ -95,6 +97,7 @@ export async function runAnnounceAgentCall(params: {
         }
         return dispatchGatewayMethodInProcess("agent", params.agentParams, {
           controllerInput: params.controllerInput,
+          producingRunModel: params.producingRunModel,
           subagentCompletions: params.subagentCompletions,
           cancelOnDeadline: true,
           privateCompletion: params.privateCompletion,

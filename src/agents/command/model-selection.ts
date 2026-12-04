@@ -359,6 +359,17 @@ export async function resolveEmbeddedModelSelection(params: {
     provider = normalizedChannelOverride.provider;
     model = normalizedChannelOverride.model;
   }
+  // An event turn continues on its producing run's model where only the agent default applied.
+  const producingRunModel = params.opts.producingRunModel;
+  if (
+    producingRunModel &&
+    !normalizedChannelOverride &&
+    !hasEffectiveStoredOverride &&
+    !isModelSelectionLocked(sessionEntry)
+  ) {
+    provider = producingRunModel.provider;
+    model = producingRunModel.model;
+  }
   if (storedModelOverride) {
     const candidateProvider = storedProviderOverride || defaultProvider;
     const storedRouteCataloged = modelCatalog.some(

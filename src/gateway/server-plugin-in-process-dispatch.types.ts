@@ -1,4 +1,5 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import type { ReplyExpectation } from "../agents/reply-completion.js";
 import type { SubagentCompletionToolHandoffRegistration } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
@@ -36,6 +37,8 @@ export type DispatchGatewayMethodInProcessOptions = {
   privateCompletion?: true;
   /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
+  /** Host-captured model of the run that produced this input; not accepted from the wire. */
+  producingRunModel?: ModelRef;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
   allowSyntheticModelOverride?: boolean;

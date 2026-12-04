@@ -7,6 +7,7 @@ import {
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import {
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
@@ -74,6 +75,8 @@ const targetScopes = resolveGlobalSingleton(
         operatorSource?: RestartRecoveryOperatorSource;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
+        /** The producing run's model; the event turn uses it in place of the agent default. */
+        producingRunModel?: ModelRef;
         /** The captured requester keys the authority, whose source label is shared by owners. */
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
@@ -171,6 +174,7 @@ export async function captureSessionEventTargetForHost(
       lookupCronRunExecSource(callerRunId)?.agentId === agentId)
       ? true
       : undefined;
+  const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
       ? await prepareGatewayToolCallerAssertion()
@@ -287,6 +291,7 @@ export async function captureSessionEventTargetForHost(
       operatorAuthority,
       operatorSource: options.operatorSource,
       scheduledOrigin,
+      producingRunModel,
       ...(options.scheduledRequester ||
       options.operatorSource ||
       (callerAgentMatches &&
@@ -529,6 +534,12 @@ export function readSessionEventTargetScheduledOrigin(
   target: SessionEventTarget,
 ): true | undefined {
   return targetScopes.get(target)?.scheduledOrigin;
+}
+
+export function readSessionEventTargetProducingRunModel(
+  target: SessionEventTarget,
+): ModelRef | undefined {
+  return targetScopes.get(target)?.producingRunModel;
 }
 
 /** A host-recorded requester and the grant the event's start admitted it with. */

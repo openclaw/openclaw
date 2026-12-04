@@ -207,6 +207,41 @@ function createRestrictedFixture() {
   return { ...fixture, operatorAuthority, opts };
 }
 
+describe("completion turn with its producing run's model", () => {
+  const opts = {
+    message: "Process the completion",
+    allowModelOverride: false,
+    producingRunModel: { provider: "custom", model: "child" },
+  };
+  const createCompletionFixture = (entry: SessionEntry) => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.inventory.mockReturnValue(customCatalog("base", "child", "manual"));
+    fixture.store[sessionKey] = entry;
+    return fixture;
+  };
+
+  it("runs on the producing run's model instead of the agent default", async () => {
+    const fixture = createCompletionFixture(sessionEntry());
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("child"));
+    await expect(fixture.unchanged()).resolves.toMatchObject(expectedRoute("base"));
+  });
+
+  it("keeps the session's stored selection", async () => {
+    const fixture = createCompletionFixture(sessionEntry());
+    fixture.userSelection("manual");
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("manual"));
+  });
+
+  it("keeps a locked session off the producing run's model", async () => {
+    const fixture = createCompletionFixture(sessionEntry({ modelSelectionLocked: true }));
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject({
+      provider: "custom",
+      model: "base",
+    });
+  });
+});
+
 describe("command selection with configured model facts", () => {
   it("prepares the selected model profile before returning its thinking selection", async () => {
     const fixture = createFixture();

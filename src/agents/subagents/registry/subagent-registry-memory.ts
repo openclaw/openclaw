@@ -287,6 +287,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     source: SubagentCompletionCustody["authority"],
     requesterRunInstance?: OperationalRunInstanceRef,
     requesterCompletion?: SubagentCompletionCustody["requesterCompletion"],
+    producingRunModel?: SubagentCompletionCustody["producingRunModel"],
   ) {
     const entry = this.currentValue(row);
     const key = getSubagentRunRuntimeKey(entry);
@@ -305,6 +306,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       entry,
       requesterRunInstance,
       requesterCompletion,
+      producingRunModel,
       stop: () => source.signal.removeEventListener("abort", revoked),
     };
     const revoked = () => this.releaseCompletionAuthority(custody.entry);
@@ -334,6 +336,12 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
   getRequesterCompletion(entry: SubagentRunRecord) {
     return isSameSubagentRunOwner(this.get(entry.runId), entry)
       ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.requesterCompletion
+      : undefined;
+  }
+
+  getProducingRunModel(entry: SubagentRunRecord) {
+    return isSameSubagentRunOwner(this.get(entry.runId), entry)
+      ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.producingRunModel
       : undefined;
   }
 

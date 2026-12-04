@@ -5,6 +5,7 @@ import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-tra
 import type { SubagentCompletion } from "../../../shared/subagent-completion.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type { AgentInternalEvent } from "../../internal-events.js";
+import type { ModelRef } from "../../model-ref-shared.js";
 import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-caller-receipt.types.js";
 
 // A "queued" path that did not deliver means a queue or mailbox owns the delivery now.
@@ -80,4 +81,6 @@ export type SubagentAnnounceDirectParams = {
   onBeforeDispatch?: () => void | Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
   controllerInput?: SessionControllerInput;
+  /** The spawning run's model; replaces only the agent default for the completion turn. */
+  producingRunModel?: ModelRef;
 };
