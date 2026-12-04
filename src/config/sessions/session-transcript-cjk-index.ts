@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { sql, type Kysely, type ColumnType } from "kysely";
+import { sql, type Kysely, type ColumnType, type Expression } from "kysely";
 import {
   createSqliteQueryCache,
   prepareSqliteQuerySync,
@@ -53,9 +53,16 @@ function cjkGrams(text: string, forQuery: boolean): Set<number> {
   return grams;
 }
 
-export function transcriptCjkCandidates(db: Kysely<CjkDatabase>, terms: string[]) {
+export function transcriptCjkCandidates(
+  db: Kysely<CjkDatabase>,
+  terms: string[],
+  scopedId?: Expression<number>,
+) {
   const grams = [...cjkGrams(terms.join(" "), true)];
-  const matches = db.selectFrom(TRANSCRIPT_CJK_POSTINGS).select("id");
+  const postings = db.selectFrom(TRANSCRIPT_CJK_POSTINGS).select("id");
+  // A selected window or generation probes its own mapped IDs rather than
+  // grouping every occurrence of a common pair across unrelated sessions.
+  const matches = scopedId ? postings.where("id", "=", scopedId) : postings;
   // Probe the primary key directly for the common one-character or pair search.
   // For longer queries a single bound list intersects postings without a join or
   // SQL predicate per character. Source text verifies order and multiplicity.

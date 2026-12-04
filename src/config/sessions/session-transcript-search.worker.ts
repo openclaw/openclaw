@@ -232,11 +232,13 @@ function* readSessionTranscriptSearch(
   const hasCjk = sqliteCjk && tableExists(connection, TRANSCRIPT_CJK_POSTINGS);
   const cjkPending = sqliteCjk && (!hasCjk || !transcriptCjkIndexCaughtUp(connection));
   let substringTerms: string[] = [];
-  type Candidate = SessionTranscriptSearchResult["hits"][number] & { rowId: string };
+  type Candidate = { hit: SessionTranscriptSearchResult["hits"][number]; rowId: string };
   let wordHits: Candidate[] = [];
   let hits: Candidate[];
   do {
     const indexedSubstring = hasCjk && substringTerms.length > 0;
+    const scopedPostings =
+      indexedSubstring && (params.sessionKeys !== undefined || params.sessionId !== undefined);
     const literalQuery = {
       ...fullQuery,
       clauses: fullQuery.clauses.filter((clause) => !substringTerms.includes(clause.text)),
@@ -251,7 +253,11 @@ function* readSessionTranscriptSearch(
     const ranking = fullText.rank(textIndex, literalQuery);
     const expression = expressionBuilder<DB, "session_transcript_fts">();
     const foldedText = expression.fn<string>("lower", ["text"]);
-    const needles = substringTerms.map((term) => term.toLowerCase());
+    // SQLite's built-in lower() folds ASCII, not all of Unicode. Keep the
+    // literal and source in the same alphabet, including mixed-script terms.
+    const needles = substringTerms.map((term) =>
+      indexedSubstring ? term.replace(/[A-Z]/g, (ch) => ch.toLowerCase()) : term.toLowerCase(),
+    );
     const substringPosition = (needle: string) =>
       engineStringPosition(database.db, foldedText, expression.val(needle));
     // A single scalar or adjacent pair is proven by its posting. Other terms
@@ -266,8 +272,9 @@ function* readSessionTranscriptSearch(
           );
         })
       : needles;
+    const wordMatch = useFts ? fullText.match(textIndex, literalQuery) : undefined;
     const match = expression.and([
-      ...(useFts ? [fullText.match(textIndex, literalQuery)] : []),
+      ...(wordMatch ? [wordMatch] : []),
       ...(indexedSubstring && verify.length > 1
         ? [
             /* kysely-allow-raw: keep arbitrary mixed/long terms in one bound set, not an unbounded SQL expression tree. */ sql<boolean>`NOT EXISTS (SELECT 1 FROM json_each(${JSON.stringify(verify)}) AS needle WHERE instr(${foldedText}, needle.value) = 0)`,
@@ -290,10 +297,15 @@ function* readSessionTranscriptSearch(
             .selectFrom("session_transcript_fts")
             .crossJoin("session_transcript_fts_rows as mapped")
             .crossJoin(selectedWindows.as("window"))
-        : db
-            .selectFrom("session_transcript_fts_rows as mapped")
-            .crossJoin(selectedWindows.as("window"))
-            .crossJoin("session_transcript_fts")
+        : scopedPostings
+          ? db
+              .selectFrom(selectedWindows.as("window"))
+              .crossJoin("session_transcript_fts_rows as mapped")
+              .crossJoin("session_transcript_fts")
+          : db
+              .selectFrom("session_transcript_fts_rows as mapped")
+              .crossJoin(selectedWindows.as("window"))
+              .crossJoin("session_transcript_fts")
     )
       .where("mapped.id", "=", fullText.identity(textIndex))
       .whereRef("window.session_id", "=", "mapped.session_id")
@@ -309,7 +321,11 @@ function* readSessionTranscriptSearch(
       )
       .where(match)
       .$if(indexedSubstring, (builder) =>
-        builder.where("mapped.id", "in", transcriptCjkCandidates(db, substringTerms)),
+        builder.where((eb) =>
+          scopedPostings
+            ? eb.exists(transcriptCjkCandidates(db, substringTerms, eb.ref("mapped.id")))
+            : eb("mapped.id", "in", transcriptCjkCandidates(db, substringTerms)),
+        ),
       )
       // Depend on the scoped window so SQLite cannot read role before excluding sessions.
       .$if(Boolean(params.role), (builder) =>
@@ -429,7 +445,7 @@ function* readSessionTranscriptSearch(
             .selectFrom(ordered.limit(engineUnboundedRowLimit(database.db)).offset(0).as("ordered"))
             .crossJoin("session_transcript_fts")
             .where((eb) => eb(fullText.identity(textIndex), "=", eb.ref("ordered.fts_rowid")))
-            .where(match)
+            .$if(wordMatch !== undefined, (builder) => builder.where(wordMatch!))
             .select([
               "ordered.session_key",
               "ordered.session_id",
@@ -507,31 +523,35 @@ function* readSessionTranscriptSearch(
       const score = ranking.toRank(row.rank);
       return {
         rowId: row.sort_id,
-        sessionKey: row.session_key,
-        sessionId: row.session_id,
-        messageId: row.message_id,
-        role: row.role,
-        timestamp: Number.isFinite(timestamp) ? timestamp : 0,
-        ...preview,
-        // Keep remaining word relevance within the interior tier, including
-        // when the Gateway merges results from multiple stores by score.
-        score: indexedSubstring && useFts ? -1 / (1 + score) : score,
+        hit: {
+          sessionKey: row.session_key,
+          sessionId: row.session_id,
+          messageId: row.message_id,
+          role: row.role,
+          timestamp: Number.isFinite(timestamp) ? timestamp : 0,
+          ...preview,
+          // Keep remaining word relevance within the interior tier, including
+          // when the Gateway merges results from multiple stores by score.
+          score: indexedSubstring && useFts ? -1 / (1 + score) : score,
+        },
       };
     };
     if (filtered) {
       hits = [];
       let batch: Candidate[] = [];
       function* retainBatch(pending: Candidate[]): Generator<string[], void, boolean[]> {
-        const allowed = yield pending.map((hit) => hit.sessionKey);
-        for (const [index, hit] of pending.entries()) {
+        const allowed = yield pending.map(({ hit }) => hit.sessionKey);
+        for (const [index, candidate] of pending.entries()) {
           if (!allowed[index]) {
             continue;
           }
           const position =
             sqliteCjk && params.order === "recent"
               ? -1
-              : hits.findIndex((current) => compareSessionTranscriptSearchHits(hit, current) < 0);
-          hits.splice(position < 0 ? hits.length : position, 0, hit);
+              : hits.findIndex(
+                  (current) => compareSessionTranscriptSearchHits(candidate.hit, current.hit) < 0,
+                );
+          hits.splice(position < 0 ? hits.length : position, 0, candidate);
           if (hits.length > limit + 1) {
             hits.pop();
           }
@@ -539,8 +559,8 @@ function* readSessionTranscriptSearch(
       }
       // Retain only a visibility batch and the authorized top N (plus the truncation witness).
       for (const row of iterateRows(stream)) {
-        const hit = decode(row);
-        if (!hit) {
+        const candidate = decode(row);
+        if (!candidate) {
           continue;
         }
         const last = hits[limit];
@@ -548,12 +568,13 @@ function* readSessionTranscriptSearch(
           (useFts || postgres || indexedSubstring) &&
           last &&
           ((sqliteCjk && params.order === "recent") ||
-            hit.score < last.score ||
-            (hit.score === last.score && hit.timestamp < last.timestamp))
+            candidate.hit.score < last.hit.score ||
+            (candidate.hit.score === last.hit.score &&
+              candidate.hit.timestamp < last.hit.timestamp))
         ) {
           break;
         }
-        batch.push(hit);
+        batch.push(candidate);
         if (batch.length === limit + 1) {
           yield* retainBatch(batch);
           batch = [];
@@ -599,7 +620,7 @@ function* readSessionTranscriptSearch(
           .where((eb) => eb(fullText.identity(textIndex), "=", eb.ref("hits.fts_rowid")))
           // FTS5 needs its MATCH cursor to render snippets. PostgreSQL reads the
           // already-selected row by identity in the same statement snapshot.
-          .$if(!postgres, (builder) => builder.where(match))
+          .$if(!postgres && wordMatch !== undefined, (builder) => builder.where(wordMatch!))
           .select([
             "hits.session_key",
             "session_transcript_fts.session_id",
@@ -634,13 +655,13 @@ function* readSessionTranscriptSearch(
     hits = wordHits.concat(hits.filter((hit) => !seen.has(hit.rowId)));
     if (params.order === "recent") {
       hits.sort(
-        (a, b) => b.timestamp - a.timestamp || (BigInt(a.rowId) < BigInt(b.rowId) ? 1 : -1),
+        (a, b) => b.hit.timestamp - a.hit.timestamp || (BigInt(a.rowId) < BigInt(b.rowId) ? 1 : -1),
       );
     }
   }
   return {
     found: true,
-    hits: hits.slice(0, limit).map(({ rowId: _, ...hit }) => hit),
+    hits: hits.slice(0, limit).map(({ hit }) => hit),
     ...(cjkPending ? { cjkPending: true } : {}),
     truncated: hits.length > limit,
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),

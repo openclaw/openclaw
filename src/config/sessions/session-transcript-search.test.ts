@@ -265,7 +265,7 @@ describe("searchSessionTranscripts", () => {
   });
 
   it("checks the original substring when distinct pairs match out of order or too few times", async () => {
-    await appendUserMessage("keep", "agent:main:keep", "前𠀀東人人人한後");
+    await appendUserMessage("keep", "agent:main:keep", "前𠀀東人人人한後 前É東京後");
     await appendUserMessage("decoy", "agent:main:decoy", "前𠀀東人/人人한後");
     for (const query of ["𠀀", "𠀀東"]) {
       expect(
@@ -278,6 +278,7 @@ describe("searchSessionTranscripts", () => {
       ["𠀀東人人人한", "keep"],
       ["人人人", "keep"],
       ["𠀀東人/人", "decoy"],
+      ["É東京", "keep"],
     ] as const) {
       expect(search(query).hits.map((hit) => hit.sessionId)).toEqual([expected]);
     }
