@@ -427,6 +427,20 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
       metrics,
     );
   };
+  const publishStagedResult = async () => {
+    if (unchanged) {
+      return;
+    }
+    await updateWorkspaceResultRefs(
+      root,
+      [{ ref: stagedResult.ref, objectId: commit }, { ref: candidateRef }],
+      params.request.assertCurrent,
+    );
+    // Preserve the canonical ref on a SQLite failure so recovery can discover it.
+    params.request.assertCurrent?.();
+    await stagedResult.record(stagedResult.ref);
+    params.request.assertCurrent?.();
+  };
   return {
     applyPreparedStagedResult,
     ...(unchanged ? { acceptUnchangedStagedResult: applyPreparedStagedResult } : {}),
@@ -438,23 +452,15 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
       }
       await local.verifyLocalStable();
     },
-    publishStagedResult: async () => {
-      if (unchanged) {
-        return;
-      }
-      await updateWorkspaceResultRefs(
-        root,
-        [{ ref: stagedResult.ref, objectId: commit }, { ref: candidateRef }],
-        params.request.assertCurrent,
-      );
-      // Final fences precede publishing. Preserve the canonical ref on any
-      // SQLite failure so restart recovery can discover the verified result.
-      params.request.assertCurrent?.();
-      await stagedResult.record(stagedResult.ref);
-      params.request.assertCurrent?.();
-    },
+    publishStagedResult,
     discardPreparedStagedResult: async () => {
       if (!unchanged) {
+        if (appliedWorkspaceResult) {
+          // An applied journal forbids rollback. Keep its result discoverable for
+          // recovery to inspect and accept before releasing the interrupted claim.
+          await publishStagedResult();
+          return;
+        }
         await deleteStagedWorkerWorkspaceResult({
           root: params.request.localPath,
           stagedResultRef: candidateRef,

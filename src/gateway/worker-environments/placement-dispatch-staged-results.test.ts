@@ -23,7 +23,10 @@ import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
-import { stagePendingWorkerWorkspaceResult } from "./workspace-recovery.test-support.js";
+import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
+import { sha256, workspaceManifest } from "./workspace-manifest-fixtures.test-support.js";
+import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
+import { gitInit, stagePendingWorkerWorkspaceResult } from "./workspace-recovery.test-support.js";
 import * as workspaceResults from "./workspace-result-staging.js";
 import {
   applyStagedWorkerWorkspaceResult,
@@ -112,6 +115,101 @@ describe("worker placement result recovery", () => {
     );
     return { active, claim };
   }
+
+  it("releases a queued follow-up after an interrupted turn's applied result fails its final fence", async () => {
+    const workspacePath = path.join(root, "applied-before-final-fence");
+    const payload = path.join(root, "worker-payload");
+    await fs.mkdir(workspacePath);
+    await fs.mkdir(payload);
+    await gitInit(workspacePath);
+    await fs.writeFile(path.join(workspacePath, "result.txt"), "base\n");
+    await fs.writeFile(path.join(payload, "result.txt"), "worker\n");
+    const base = workspaceManifest({ "result.txt": "base\n" });
+    const baseRaw = serializeWorkerWorkspaceManifest(base);
+    const current = workspaceManifest({ "result.txt": "worker\n" });
+    const currentRaw = serializeWorkerWorkspaceManifest(current);
+    const currentManifestRef = `sha256:${sha256(currentRaw)}`;
+    const harness = await createHarness(database, placementStore, { workspacePath });
+    const { active, claim } = await seedWorkerTurn(harness);
+    harness.markEnvironmentOwnerEpoch(active.activeOwnerEpoch);
+    harness.markEnvironmentNodeDeviceId("interrupted-worker-node");
+    await placementStore.updateWorkspaceBaseManifest({
+      claim,
+      manifestRef: `sha256:${sha256(baseRaw)}`,
+    });
+    await placementStore.markWorkspaceResultPending(claim);
+    await placementStore.handoffWorkspaceResultRecovery(claim);
+    const tunnel = harness.tunnelHandle(active.activeOwnerEpoch);
+    vi.mocked(tunnel.reconcileWorkspace).mockImplementation(async ({ source, ...request }) => {
+      if (source.kind !== "local") {
+        throw new Error("expected a local workspace source");
+      }
+      const prepare = await prepareLocalWorkspaceReconciliation({
+        request: { ...source, localPath: source.path, ...request },
+        hashMemo: new Map(),
+      });
+      let verifications = 0;
+      return prepare({
+        stagingRoot: payload,
+        base,
+        current,
+        baseRaw,
+        currentRaw,
+        currentManifestRef,
+        manifestRef: () => currentManifestRef,
+        publishAcceptedManifest: async () => {},
+        verifyStable: async () => {
+          if (++verifications === 3) {
+            throw new Error("Cloud workspace changed during final reconciliation");
+          }
+        },
+      });
+    });
+    vi.mocked(harness.environments.startTunnel).mockResolvedValue(tunnel);
+    const cleanup = new AbortController();
+    const followUp = placementStore.waitForTurnClaimRelease(active.sessionId, {
+      signal: cleanup.signal,
+    });
+    void followUp.catch(() => {});
+    const recoverResultsOnly = () =>
+      harness.service.reconcileActive(active.environmentId, async (sessionIds, run) => {
+        expect(sessionIds).toEqual([active.sessionId]);
+        await run("results-only");
+        return true;
+      });
+    const resultPath = path.join(workspacePath, "result.txt");
+    try {
+      await harness.service.reconcileActive(active.environmentId);
+      expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ error: "Cloud workspace changed during final reconciliation" }),
+      );
+      await expect(fs.readFile(resultPath, "utf8")).resolves.toBe("worker\n");
+      const appliedFile = await fs.stat(resultPath);
+      await recoverResultsOnly();
+      expect(harness.placements.current()).toMatchObject({ state: "active", turnClaim: null });
+      expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
+      await followUp;
+      await expect(fs.stat(resultPath)).resolves.toMatchObject({
+        ino: appliedFile.ino,
+        mtimeMs: appliedFile.mtimeMs,
+      });
+      await fs.writeFile(resultPath, "later local edit\n");
+      await recoverResultsOnly();
+      await expect(fs.readFile(resultPath, "utf8")).resolves.toBe("later local edit\n");
+      expect(tunnel.reconcileWorkspace).toHaveBeenCalledOnce();
+      const recovered = harness.placements.current();
+      if (recovered?.state !== "active") {
+        throw new Error("expected the recovered worker placement");
+      }
+      const next = await placementStore.claimTurn(makeClaimInput(recovered, "follow-up"));
+      await placementStore.releaseTurn(next);
+      expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledOnce();
+      expect(harness.environments.destroy).not.toHaveBeenCalled();
+    } finally {
+      cleanup.abort();
+      await followUp.catch(() => {});
+    }
+  });
 
   it("retires an oversized unapplied result while preserving its staged ref", async () => {
     const workspacePath = path.join(root, "rejected-staged-result");
