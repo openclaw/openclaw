@@ -19,7 +19,6 @@ export function resolveCompactionRecoveryLifecycleError(
   }
   return (
     result.meta.finalAssistantVisibleText?.trim() ||
-    result.meta.error.message.trim() ||
     "Auto-compaction failed. Try again or run /compact."
   );
 }

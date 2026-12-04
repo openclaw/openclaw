@@ -1,7 +1,6 @@
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
-import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
 import {
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE,
   renderControlUiAgentFailureCopy,
@@ -102,20 +101,17 @@ export async function settleAgentFallbackCycle(params: {
       },
     });
   };
-  if (
-    userFacingErrorPayload &&
-    (embeddedError?.kind === "context_overflow" || embeddedError?.kind === "compaction_failure") &&
-    isProviderRequestSizeCeilingError(embeddedError.message)
-  ) {
-    emitSettledLifecycleError(new Error(userFacingErrorPayload), {
+  const failureNotice = embeddedError?.notice;
+  if (failureNotice) {
+    emitSettledLifecycleError(new Error(failureNotice), {
       ...terminalMetadata,
-      errorNotice: userFacingErrorPayload,
+      errorNotice: failureNotice,
       summaryAsTitle: true,
     });
     turn.replyOperation?.fail("run_failed", embeddedError);
     return {
       kind: "final",
-      payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
+      payload: markAgentRunFailureReplyPayload({ text: failureNotice }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
   }

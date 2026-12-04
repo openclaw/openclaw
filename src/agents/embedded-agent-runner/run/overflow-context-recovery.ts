@@ -84,6 +84,7 @@ type EmbeddedRunOverflowRecoveryOutcome =
       kind: "compaction_failure" | "context_overflow";
       errorText: string;
       userText: string;
+      notice?: string;
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
@@ -457,16 +458,18 @@ async function recoverContextPressure(
         `livenessState=blocked suggestedAction=${hasChatHistory ? "reset_or_new" : "choose_higher_limit"} kind=${isCompactionFailure ? "compaction_failure" : "context_overflow"} ` +
         `compaction=skipped retry=skipped`,
     );
+    const notice =
+      `This request needs ${ceiling.requested.toLocaleString("en-US")} tokens. Your limit is ${ceiling.limit.toLocaleString("en-US")}. ` +
+      (hasChatHistory
+        ? "Try /reset (or /new) to start a fresh session."
+        : "Try another model or provider.") +
+      renderRecoverySideEffectCaution(input.attempt);
     return {
       action: "surface",
       kind: isCompactionFailure ? "compaction_failure" : "context_overflow",
       errorText,
-      userText:
-        `This request needs ${ceiling.requested.toLocaleString("en-US")} tokens. Your limit is ${ceiling.limit.toLocaleString("en-US")}. ` +
-        (hasChatHistory
-          ? "Try /reset (or /new) to start a fresh session."
-          : "Try another model or provider.") +
-        renderRecoverySideEffectCaution(input.attempt),
+      userText: notice,
+      notice,
     };
   }
 
@@ -706,5 +709,14 @@ async function recoverContextPressure(
         `livenessState=blocked suggestedAction=${unshrinkableRequest ? "reduce_context" : recoveryCompactionFailed ? "retry_or_compact" : "reset_or_new"} kind=${kind}`,
     );
   }
-  return { action: "surface", kind, errorText: failureText, userText };
+  return {
+    action: "surface",
+    kind,
+    errorText: failureText,
+    userText,
+    // Only host-composed recovery guidance is a public failure notice, never a reason string.
+    ...(!isPreflightRecovery && recoveryCompactionFailed && !unshrinkableRequest
+      ? { notice: userText }
+      : {}),
+  };
 }
