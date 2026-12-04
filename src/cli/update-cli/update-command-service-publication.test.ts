@@ -49,6 +49,11 @@ vi.mock("../../daemon/service.js", async (importOriginal) => ({
 const exclusionAdmission = vi.hoisted(() => ({
   notify: null as ((lockPath: string) => void) | null,
 }));
+/** Counts attempts on the profile's machine-wide service lifecycle lock. */
+const lifecycleAdmission = vi.hoisted(() => ({
+  attempts: 0,
+  notify: null as ((attempt: number) => void) | null,
+}));
 // Pass-through wrapper: real lock semantics, plus an observable admission
 // boundary so tests synchronize on the lock attempt instead of sleeping.
 vi.mock("../../infra/file-lock.js", async (importOriginal) => {
@@ -63,6 +68,10 @@ vi.mock("../../infra/file-lock.js", async (importOriginal) => {
       if (filePath.includes("runtime-publication-")) {
         exclusionAdmission.notify?.(filePath);
       }
+      if (filePath.includes("service-lifecycle-")) {
+        lifecycleAdmission.attempts += 1;
+        lifecycleAdmission.notify?.(lifecycleAdmission.attempts);
+      }
       return mod.withFileLock(filePath, options, fn);
     },
   };
@@ -71,6 +80,8 @@ vi.mock("../../infra/file-lock.js", async (importOriginal) => {
 beforeEach(() => {
   mockSystemAccountHome();
   exclusionAdmission.notify = null;
+  lifecycleAdmission.attempts = 0;
+  lifecycleAdmission.notify = null;
   vi.spyOn(systemdServiceFiles, "readSystemdServiceCommandLocation").mockRejectedValue(
     new Error("Location-only observation unavailable in full-state fixtures"),
   );
@@ -695,6 +706,7 @@ it.each(["repository", "existing alias parent", "missing alias parent"])(
 
 it("permits an absent Gateway's output-root replacement and new alias descendants while retaining parent identity", () =>
   withRuntimePublicationFixture(async ({ root, service, databasePath, publish }) => {
+    skipHostBindingDiscovery();
     service.isAbsent = vi.fn(async () => true);
     const runtime = path.join(root, "dist-runtime");
     const previous = path.join(root, "previous-runtime");
@@ -839,6 +851,14 @@ function skipHostBindingDiscovery(): void {
   vi.spyOn(managedBindings, "discoverManagedGatewayBindings").mockResolvedValue([]);
 }
 
+/** Relevance is decided from loaded unit locations, never protected service credentials. */
+function serveLoadedCommand(serving: string): void {
+  vi.mocked(systemdServiceFiles.readSystemdServiceCommandLocation).mockResolvedValue({
+    kind: "command",
+    command: { programArguments: serviceCommand(serving) },
+  });
+}
+
 async function writeServingCheckout(home: string): Promise<string> {
   const serving = path.join(home, "serving-checkout");
   await writeRuntimeRoot(serving);
@@ -852,6 +872,7 @@ it("publishes an independent checkout's rebuild without queueing on the profile 
     const serving = await writeServingCheckout(home);
     // The profile's Gateway serves another installation and is live: this
     // checkout's outputs cannot reach it, so its rebuild must not serialize.
+    serveLoadedCommand(serving);
     vi.mocked(service.readCommand).mockResolvedValue({
       programArguments: serviceCommand(serving),
     });
@@ -880,6 +901,7 @@ it("keeps the served checkout excluded while an independent publication writes",
   withRuntimePublicationFixture(async ({ home, root, service, publish }) => {
     skipHostBindingDiscovery();
     const serving = await writeServingCheckout(home);
+    serveLoadedCommand(serving);
     vi.mocked(service.readCommand).mockResolvedValue({
       programArguments: serviceCommand(serving),
     });
@@ -922,31 +944,81 @@ it("keeps the served checkout excluded while an independent publication writes",
     expect(events).toEqual(["published", "publication-finished", "service-served"]);
   }));
 
-it("publishes a rebuild with no installed Gateway without queueing on the profile service lock", () =>
+it("queues behind the profile service lock when no Gateway is installed", () =>
   withRuntimePublicationFixture(async ({ root, env, service, publish }) => {
     skipHostBindingDiscovery();
+    // Absence is not independence: these publications still take exclusive custody
+    // of the profile's state database, which the profile lock serializes.
     service.isAbsent = vi.fn(async () => true);
     const artifact = path.join(root, "dist-runtime", "published.txt");
     await fs.writeFile(artifact, "original");
     try {
       const events: string[] = [];
-      await withForeignServiceLockHeld(env, events, async (contended) => {
-        let publishedWhileContended = false;
-        const publication = publish(async (assertPublicationCurrent) => {
+      let publication: Promise<unknown> | undefined;
+      await withForeignServiceLockHeld(env, events, async () => {
+        publication = publish(async (assertPublicationCurrent) => {
           await assertPublicationCurrent();
-          publishedWhileContended = contended();
           events.push("published");
           await fs.writeFile(artifact, "candidate");
         });
         publication.catch(() => undefined);
-        await expect(publication).resolves.toBeUndefined();
-        expect(publishedWhileContended).toBe(true);
+        expect(events).toEqual([]);
+        expect(await fs.readFile(artifact, "utf8")).toBe("original");
       });
-      expect(events).toEqual(["published", "foreign-lock-released"]);
+      await expect(publication).resolves.toBeUndefined();
+      expect(events).toEqual(["foreign-lock-released", "published"]);
       expect(await fs.readFile(artifact, "utf8")).toBe("candidate");
     } finally {
       closeOpenClawStateDatabaseForTest();
     }
+  }));
+
+it("queues an interleaved absent-Gateway publication behind the state-database writer", () =>
+  withRuntimePublicationFixture(async ({ home, env, service, databasePath, publish }) => {
+    skipHostBindingDiscovery();
+    service.isAbsent = vi.fn(async () => true);
+    const secondRoot = path.join(home, "checkout-b");
+    await writeRuntimeRoot(secondRoot);
+    await fs.mkdir(path.join(secondRoot, "dist-runtime"));
+    const publishSecond = createPublication(secondRoot, env);
+    const entered = createDeferredCore();
+    const finish = createDeferredCore();
+    const events: string[] = [];
+    const first = publish(async (assertCurrent) => {
+      await assertCurrent();
+      // The state database's exclusive owner is what the second publisher must not
+      // collide with; it is acquired here because absence is not independence.
+      expect(tryAcquireGatewayStateOwner(databasePath)).toBeNull();
+      events.push("first-started");
+      entered.resolve();
+      await finish.promise;
+      events.push("first-finished");
+    });
+    first.catch(() => undefined);
+    await entered.promise;
+    const admitted = createDeferredCore();
+    // Synchronize on the waiter's lock-attempt boundary: the first publication owns
+    // attempt 1, so a second attempt is the interleaved publisher queueing.
+    lifecycleAdmission.notify = (attempt) => {
+      if (attempt === 2) {
+        admitted.resolve();
+      }
+    };
+    const interleaved = publishSecond(async (assertCurrent) => {
+      await assertCurrent();
+      events.push("second-published");
+    });
+    interleaved.catch(() => undefined);
+    await awaitGateBeforeSettlement(
+      admitted.promise,
+      interleaved,
+      "Interleaved absent-Gateway publication settled instead of queueing behind the writer",
+    );
+    expect(events).toEqual(["first-started"]);
+    finish.resolve();
+    await expect(first).resolves.toBeUndefined();
+    await expect(interleaved).resolves.toBeUndefined();
+    expect(events).toEqual(["first-started", "first-finished", "second-published"]);
   }));
 
 it("still queues behind the profile service lock when the Gateway serves this checkout", () =>
@@ -970,11 +1042,12 @@ it("still queues behind the profile service lock when the serving installation m
   withRuntimePublicationFixture(async ({ home, root, env, service, publish }) => {
     skipHostBindingDiscovery();
     const serving = await writeServingCheckout(home);
-    // Only the relevance probe observes the foreign installation; by the time
-    // publication is inspected, the profile's Gateway serves this checkout.
-    vi.mocked(service.readCommand)
-      .mockResolvedValueOnce({ programArguments: serviceCommand(serving) })
-      .mockResolvedValue({ programArguments: serviceCommand(root) });
+    // Only the relevance probe observes the foreign installation's loaded unit; by the
+    // time publication is inspected, the profile's Gateway serves this checkout.
+    serveLoadedCommand(serving);
+    vi.mocked(service.readCommand).mockResolvedValue({
+      programArguments: serviceCommand(root),
+    });
     const artifact = path.join(root, "dist-runtime", "published.txt");
     await fs.writeFile(artifact, "original");
     const events: string[] = [];

@@ -71,29 +71,36 @@ class GatewayServicePublicationRequiresOperationLock extends Error {}
 
 /** Physical relevance decides whether a rebuild must queue behind the profile's
  * machine-wide service lifecycle lock. A checkout the installed Gateway does not
- * resolve inside cannot change what that Gateway runs, and a definitively absent
- * service has no installation to change. Uncertain facts keep the lock. */
+ * resolve inside cannot change what that Gateway runs, and uncertain facts keep the
+ * lock. A definitively absent service is not evidence of independence: such a
+ * publication still takes exclusive custody of the profile's state database, which
+ * is exactly what the profile lock serializes, so it keeps queueing. */
 async function gatewayServicePublicationMayAffectService(
   params: RuntimeArtifactPublicationParams,
 ): Promise<boolean> {
   try {
+    if (process.platform === "linux") {
+      // Loaded artifact locations only: an isolated source build must decide physical
+      // relevance without reading the installed service's protected environment.
+      const location = await readSystemdServiceCommandLocation(params.env);
+      return location.kind === "not-loaded"
+        ? true
+        : (await gatewayServiceCommandOverlapsPhysicalInstallation(
+            params.root,
+            location.command,
+          )) !== false;
+    }
     const state = await readGatewayServiceState(resolveGatewayService(), {
       env: params.env,
       requireEffective: true,
       requireLoadedCommand: true,
       timeoutMs: params.timeoutMs,
     });
-    if (state.command) {
-      return (
-        (await gatewayServiceCommandOverlapsPhysicalInstallation(params.root, state.command)) !==
-        false
-      );
-    }
-    return !(
-      !state.installed &&
-      state.loadState.status === "not-loaded" &&
-      state.runtime?.missingUnit === true
-    );
+    // Only a positively disjoint installation proves this publication independent.
+    return state.command
+      ? (await gatewayServiceCommandOverlapsPhysicalInstallation(params.root, state.command)) !==
+          false
+      : true;
   } catch {
     return true;
   }
@@ -380,9 +387,11 @@ export async function withGatewayRuntimeArtifactPublication<T>(
     const inspect = () => readInspection().catch(inspectionFailed);
     const before = await inspect();
     assertCurrent();
-    if (requireServiceIrrelevance && !before.disjoint && !before.absent) {
+    if (requireServiceIrrelevance && !before.disjoint) {
       // Inspection replaced the probe's facts: this publication can reach the
-      // installed Gateway, so it re-runs under the service lifecycle lock.
+      // installed Gateway — or cannot prove it does not — so it re-runs under the
+      // service lifecycle lock. Shared state-database custody stays serialized here
+      // too, since only a disjoint publication skips that acquisition.
       throw new GatewayServicePublicationRequiresOperationLock();
     }
     if (before.serving && !before.serving.entrypoint.stat) {
