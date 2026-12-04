@@ -472,6 +472,7 @@ describe("executeAgentTurn: lifecycle progress", () => {
         error: {
           kind: "context_overflow",
           message: "413 Request too large on tokens per minute (TPM): Limit 8000, Requested 12444",
+          notice: text,
         },
       },
     });
@@ -481,6 +482,35 @@ describe("executeAgentTurn: lifecycle progress", () => {
       payload: { text },
     });
     expect(terminalData(runId)).toMatchObject({ errorNotice: text, summaryAsTitle: true });
+  });
+
+  it("keeps the rejected summary notice in the lifecycle error and the final reply", async () => {
+    const runId = "run-rejected-summary";
+    const text =
+      "Auto-compaction failed after the provider rejected the prompt. Try again or run /compact.";
+    const { isContextOverflowError } = await vi.importActual<
+      typeof import("../../agents/failover/context-overflow.js")
+    >("../../agents/failover/context-overflow.js");
+    state.isContextOverflowErrorMock.mockImplementation(isContextOverflowError);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        finalAssistantVisibleText: text,
+        livenessState: "blocked",
+        error: {
+          kind: "compaction_failure",
+          message:
+            "Auto-compaction failed after the provider rejected the prompt: context_window_exceeded: summary exceeds model context window (internal detail)",
+          notice: text,
+        },
+      },
+    });
+
+    const reply = await executeTestTurn({ opts: { runId } });
+    expect
+      .soft(terminalData(runId, "main"))
+      .toMatchObject({ phase: "error", error: text, errorNotice: text });
+    expect(reply).toMatchObject({ kind: "final", payload: { text } });
   });
 
   it("reports the recovery failure instead of the precheck's tentative overflow", async () => {

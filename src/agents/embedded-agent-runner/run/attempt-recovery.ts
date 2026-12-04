@@ -273,31 +273,29 @@ export async function recoverEmbeddedRunAttempt(input: {
     });
 
   const completeBlocked = (
-    errorKind: Parameters<typeof buildEmbeddedRunBlockedResult>[0]["errorKind"],
-    errorMessage: string,
-    text = errorMessage,
-    finalPromptText?: string,
+    failure: Pick<
+      Parameters<typeof buildEmbeddedRunBlockedResult>[0],
+      "errorKind" | "errorMessage" | "text" | "notice" | "finalPromptText"
+    >,
   ) => {
     const replayInvalid = resolveReplayInvalidForAttempt();
     setTerminalLifecycleMeta({ replayInvalid, livenessState: "blocked" });
     return {
       action: "complete" as const,
       result: buildEmbeddedRunBlockedResult({
-        text,
-        errorKind,
-        errorMessage,
+        ...failure,
         durationMs: Date.now() - runInput.startedAtMs,
         agentMeta: buildAttemptErrorMeta(),
         attempt,
         replayInvalid,
-        finalPromptText,
       }),
     };
   };
 
   if (promptErrorSource === "hook:before_agent_run" && !terminalInterrupted) {
     recordRecoveryDecision("rejected", "hook_block");
-    return completeBlocked("hook_block", formatErrorMessage(promptError));
+    const text = formatErrorMessage(promptError);
+    return completeBlocked({ errorKind: "hook_block", errorMessage: text, text });
   }
   // A tool-free retry has no new settlement evidence. It neither erases a
   // proven batch nor makes an earlier unproven effect safe to hand off.
@@ -649,12 +647,13 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   if (overflowRecovery.action === "surface") {
     recordRecoveryDecision("rejected", "overflow_unrecoverable");
-    return completeBlocked(
-      overflowRecovery.kind,
-      overflowRecovery.errorText,
-      overflowRecovery.userText,
-      attempt.finalPromptText,
-    );
+    return completeBlocked({
+      errorKind: overflowRecovery.kind,
+      errorMessage: overflowRecovery.errorText,
+      text: overflowRecovery.userText,
+      notice: overflowRecovery.notice,
+      finalPromptText: attempt.finalPromptText,
+    });
   }
   // Profile rotation and original-prompt replay still require replay-safe evidence.
   if (

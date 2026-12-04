@@ -7,6 +7,7 @@ export function buildEmbeddedRunBlockedResult(input: {
   text: string;
   errorKind: NonNullable<EmbeddedAgentRunResult["meta"]["error"]>["kind"];
   errorMessage: string;
+  notice?: string;
   durationMs: number;
   agentMeta: EmbeddedAgentMeta;
   attempt?: Pick<EmbeddedRunAttemptResult, "systemPromptReport" | "agentTerminal" | "terminal">;
@@ -34,7 +35,11 @@ export function buildEmbeddedRunBlockedResult(input: {
       finalPromptText: input.finalPromptText,
       replayInvalid: input.replayInvalid,
       livenessState: "blocked",
-      error: { kind: input.errorKind, message: input.errorMessage },
+      error: {
+        kind: input.errorKind,
+        message: input.errorMessage,
+        ...(input.notice ? { notice: input.notice } : {}),
+      },
     },
   };
 }

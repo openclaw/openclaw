@@ -554,6 +554,7 @@ describe("recoverEmbeddedRunOverflow", () => {
         kind: "compaction_failure",
         errorText: expect.stringContaining(reason),
         userText: expect.stringContaining(summary),
+        ...(source === "prompt" ? { notice: summary + " Try again or run /compact." } : {}),
       });
       if (result.action !== "surface") {
         throw new Error("expected compaction failure");
@@ -835,6 +836,8 @@ describe("recoverEmbeddedRunOverflow", () => {
       action: "surface",
       kind: "context_overflow",
       userText:
+        "This request needs 8,098 tokens. Your limit is 8,000. Try another model or provider.",
+      notice:
         "This request needs 8,098 tokens. Your limit is 8,000. Try another model or provider.",
     });
     expect(mocks.compact).not.toHaveBeenCalled();
