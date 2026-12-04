@@ -526,9 +526,11 @@ export function installSessionToolResultGuard(
         toolName,
         id ?? undefined,
       );
-      // Write hooks see the result as recorded; the bound below runs once, after them.
+      // Write hooks see compact details but the whole text: the text bound runs once, after
+      // them, so a result recorded without the live bound keeps its full text in a file.
       const persistedToolResult = persistMessage(normalizedToolResult, context);
-      const transformed = persistToolResult(persistedToolResult, {
+      const compacted = capToolResultForPersistence(persistedToolResult, Number.POSITIVE_INFINITY);
+      const transformed = persistToolResult(compacted, {
         toolCallId: id ?? undefined,
         toolName,
         isSynthetic: false,
