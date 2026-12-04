@@ -31,6 +31,9 @@ import { convertToLlm } from "../agents/sessions/messages.js";
 import { ModelRegistry } from "../agents/sessions/model-registry.core.js";
 import { DefaultResourceLoader } from "../agents/sessions/resource-loader.js";
 import { createAgentSession } from "../agents/sessions/sdk.js";
+import {
+  createSideEffectBudgetState,
+} from "../../packages/agent-core/src/tool-repeat-guard.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { SettingsManager } from "../agents/sessions/settings-manager.js";
 import { resolveRuntimeShell } from "../agents/shell-utils.js";
@@ -120,6 +123,11 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
     if (params.operationalRunInstance.runId !== params.runId) {
       throw new Error("worker operational run instance disagrees with the admitted turn");
     }
+    // One run-owned completed-effect budget map shared by the worker Agent
+    // session (direct admission/completion accounting) and the Tool Search
+    // catalog controls, so dispatcher indirection cannot evade budgets here
+    // either (#204076 review finding).
+    const sideEffectBudgetState = createSideEffectBudgetState();
     const toolSurface = resources
       ? {
           ...params.toolSurface,
@@ -371,6 +379,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           supportsDeferredToolCalls: false,
           modelToolsEnabled: tools.length > 0,
           model,
+          sideEffectBudgetState,
         });
         const projected = toolSurfaceRuntime
           .compactTools(tools, {
@@ -404,6 +413,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           // The Gateway resolves tools.loopDetection.enabled into the surface policy, and
           // tool definitions carry their own `repeatable` exemptions over the wire.
           toolRepeatPolicy: { enabled: toolSurface.policy.toolRepeatGuard !== false },
+          sideEffectBudgetState,
         });
       } catch (error) {
         throw await disposeTools(toWorkerAgentError(error, "Worker agent setup failed."));

@@ -116,6 +116,7 @@ async function prepareTools(
   const result = await prepareEmbeddedAttemptToolBase({
     attempt,
     agentDir: "/tmp/openclaw-scheduled-tools-allow-agent",
+    sideEffectBudgetState: undefined,
     setup: createAttemptSetupFixture({ sandboxSessionKey: sessionKey }),
     markCoreToolStage: () => {},
     onYield: async () => {},

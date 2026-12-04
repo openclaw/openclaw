@@ -11,13 +11,20 @@ import {
   type AgentEventSink,
 } from "./agent-stream-response.js";
 import { ToolArgumentValidationError } from "./errors.js";
+import { SIDE_EFFECT_BUDGET_CODE } from "./tool-repeat-guard.js";
 import {
   copyInternalToolResultState,
   getInternalToolResultContentSource,
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
-import { appendToolRepeatNote, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import {
+  appendToolRepeatNote,
+  observeSideEffectCompletion,
+  releaseSideEffectReservation,
+  type SideEffectBudgetState,
+  type ToolRepeatVerdict,
+} from "./tool-repeat-guard.js";
 import type {
   AgentContext,
   AgentLoopConfig,
@@ -34,6 +41,10 @@ type ToolOutcomeContext = {
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"];
   signal: AbortSignal | undefined;
   repeatNotes?: readonly ToolRepeatVerdict[];
+  resolved?: ReadonlyMap<AgentToolCall, ResolvedToolCallOutcome>;
+  sideEffectBudgetState?: SideEffectBudgetState;
+  /** Calls admitted with a pending capacity reservation still outstanding. */
+  sideEffectReserved?: Set<AgentToolCall>;
 };
 
 export type ResolvedToolCallOutcome =
@@ -151,6 +162,16 @@ export async function completeStartedToolCall(
   }
 }
 
+/** True when this finalized call was refused before execution by the
+ * completed-effect budget (deniedReason envelope, no execution started). */
+export function isPreExecutionBudgetRefusal(finalized: FinalizedToolCallOutcome): boolean {
+  if (finalized.executionStarted) {
+    return false;
+  }
+  const details = finalized.result.details as { deniedReason?: unknown } | undefined;
+  return details?.deniedReason === SIDE_EFFECT_BUDGET_CODE;
+}
+
 export async function finalizeToolCallOutcome(
   batch: ToolOutcomeContext,
   finalized: FinalizedToolCallOutcome,
@@ -196,6 +217,24 @@ export async function finalizeToolCallOutcome(
       };
     }
   }
+  // Convert any outstanding admission reservation into settled accounting:
+  // the pending unit is always released, and a successful execution below
+  // additionally spends one completed-effect unit. Failures release without
+  // charging so a corrected retry stays within capacity (#204076 P1).
+  if (batch.sideEffectReserved?.delete(finalized.toolCall) && batch.sideEffectBudgetState) {
+    releaseSideEffectReservation(batch.sideEffectBudgetState, finalized.toolCall.name);
+  }
+  if (batch.sideEffectBudgetState && outcome.executionStarted) {
+    const cached = batch.resolved?.get(finalized.toolCall);
+    observeSideEffectCompletion(
+      batch.sideEffectBudgetState,
+      finalized.toolCall.name,
+      cached?.kind === "resolved" ? cached.tool : undefined,
+      { details: outcome.result.details },
+      outcome.isError,
+    );
+  }
+
   const note = batch.repeatNotes?.find((entry) => entry.toolCallId === outcome.toolCall.id);
   return note ? { ...outcome, result: appendToolRepeatNote(outcome.result, note) } : outcome;
 }

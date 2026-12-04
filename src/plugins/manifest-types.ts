@@ -663,7 +663,12 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   replaySafe?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
+  /** Manifest-declared read-only actions eligible for same-input retry policy. */
   readOnlyActions?: string[];
+  /** Completed-effect budget opt-in: true spends one unit per successful
+   * completion (default budget), a number sets that tool's per-input cap.
+   * Separate from `sideEffecting`, which declares mutation ownership only. */
+  sideEffectBudget?: boolean | number;
 };
 
 export type PluginManifestToolProfile = "minimal" | "coding" | "messaging" | "full";

@@ -53,6 +53,8 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  /** Shared completed-effect budget map for this logical run (see #204076). */
+  sideEffectBudgetState?: import("../../tool-search-types.js").SideEffectBudgetState;
   /** The reply owner checkpoints the source before recovery rewrites its context. */
   beforeRecoveryCompaction?: (context: {
     sessionId: string;

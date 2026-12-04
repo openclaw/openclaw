@@ -64,6 +64,8 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     sessionId?: string;
     scheduledToolPolicy?: ScheduledToolPolicyContext;
     sourceReplyDeliveryMode?: string;
+    /** Shared completed-effect budget map, adopted by the Agent for this session. */
+    sideEffectBudgetState?: import("../../../packages/agent-core/src/tool-repeat-guard.js").SideEffectBudgetState;
   },
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority,
 ) {
@@ -167,10 +169,17 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
       ? projectedUncompactedTools
       : filterRuntimeCompatibleTools(projectedUncompactedTools).tools;
     const codeModeSkills = prepared?.codeModeSkills ?? presentation?.skills;
+    // Controls created here receive the run-shared budget map below. When the
+    // surface already carries controls from another owner (assembly), the
+    // bridge must not replace them — so assembly is handed the same map via
+    // options.sideEffectBudgetState and both owners charge one authority
+    // (#204076 P1). Assembly-owned paths never reach this branch.
+    const existingToolSearchControls = toolSearchControlsEnabled
+      ? effectiveTools.some((tool) => TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
+      : false;
     const createControls = codeModeControlsEnabled
       ? createCodeModeTools
-      : toolSearchControlsEnabled &&
-          !effectiveTools.some((tool) => TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
+      : toolSearchControlsEnabled && !existingToolSearchControls
         ? createToolSearchTools
         : undefined;
     const controls = createControls
@@ -183,6 +192,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           catalogRef: toolSearchCatalogRef,
           abortSignal: prepared?.abortSignal ?? params.abortSignal,
           executeTool: prepared?.executeTool ?? params.executeTool,
+          sideEffectBudgetState: params.sideEffectBudgetState,
           toolExecutionAllow: prepared?.toolExecutionAllow,
           codeModeSkills,
         })

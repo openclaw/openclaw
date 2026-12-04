@@ -73,6 +73,7 @@ async function createFixture(
   const result = await prepareEmbeddedAttemptToolBase({
     attempt,
     agentDir: attempt.agentDir ?? "/tmp/attribution-agent",
+    sideEffectBudgetState: undefined,
     setup: createAttemptSetupFixture({ sandboxSessionKey: attempt.sessionKey! }),
     markCoreToolStage: () => {},
     onYield: async () => {},

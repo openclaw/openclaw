@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { createSideEffectBudgetState } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import {
   assertContextEngineHostSupport,
@@ -282,6 +283,10 @@ async function runEmbeddedAttemptOwned(
       params.trigger === "memory" && !isRawModelRun
         ? prepareMemoryFlushPrefix(params, sessionAgentId)
         : undefined;
+    // The run owns the completed-effect budget map: one instance shared by the
+    // Agent session and catalog dispatch (#204076). Created at the attempt's
+    // assembly point so direct and dispatched calls spend one shared budget.
+    const sideEffectBudgetState = params.sideEffectBudgetState ?? createSideEffectBudgetState();
     const preparedToolBase = await prepare("attempt.tool-base", () =>
       prepareEmbeddedAttemptToolBase({
         agentDir,
@@ -313,6 +318,7 @@ async function runEmbeddedAttemptOwned(
         installedSkills,
         reviewTranscript: sessionResources.reviewTranscript,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
+        sideEffectBudgetState,
       }),
     );
     toolSearchCatalogRef = preparedToolBase.toolSearchCatalogRef;

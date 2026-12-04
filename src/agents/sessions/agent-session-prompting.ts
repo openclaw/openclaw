@@ -388,6 +388,9 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       if (!replayPersistedTurn) {
         messages.push({
           ...this.createUserMessage(expandedText, currentImages),
+          // Host-continuation admission fact: keep budget accounting pinned to the
+          // human input this continuation belongs to (#204076 revision-7 P1).
+          ...(options?.internalContinuation ? { synthetic: true as const } : {}),
           ...(persistedUserIdempotencyKey ? { idempotencyKey: persistedUserIdempotencyKey } : {}),
         });
       }

@@ -721,6 +721,23 @@ function* resolvePluginToolsFromRegistry(
         existingNormalized.add(normalizedToolName);
         pluginToolOwnersByName.set(normalizedToolName, entry.pluginId);
         const metadata = manifestPlugin?.toolMetadata?.[name];
+        // Normalize manifest budget enrollment onto the executable definition.
+        // Direct agent-core admission and completion accounting inspect only
+        // `tool.sideEffect` on the object itself, so a manifest-declared
+        // `sideEffectBudget` must also be projected here; otherwise only the
+        // plugin-meta WeakMap (catalog/dispatch path) knows about it and
+        // repeated direct calls stay unlimited.
+        const sideEffectDeclaration =
+          metadata?.sideEffectBudget === true
+            ? true
+            : typeof metadata?.sideEffectBudget === "number" &&
+                metadata.sideEffectBudget >= 1 &&
+                Math.floor(metadata.sideEffectBudget) <= 64
+              ? Math.floor(metadata.sideEffectBudget)
+              : undefined;
+        if (sideEffectDeclaration !== undefined && tool.sideEffect === undefined) {
+          tool.sideEffect = sideEffectDeclaration;
+        }
         setPluginToolMeta(tool, {
           pluginId: entry.pluginId,
           ...(manifestPlugin?.kind ? { kind: manifestPlugin.kind } : {}),
@@ -728,6 +745,11 @@ function* resolvePluginToolsFromRegistry(
           workspaceAccess: entry.workspaceAccess ?? true,
           replaySafe: metadata?.replaySafe === true,
           sideEffecting: metadata?.sideEffecting === true,
+          ...(metadata?.sideEffectBudget === true
+            ? { sideEffectBudget: true }
+            : typeof metadata?.sideEffectBudget === "number" && metadata.sideEffectBudget >= 1
+              ? { sideEffectBudget: Math.floor(metadata.sideEffectBudget) }
+              : {}),
           trustedLocalMedia:
             manifestPlugin?.origin === "bundled" &&
             (trustedLocalMediaNames ??= new Set(manifestPlugin.contracts?.tools)).has(name),

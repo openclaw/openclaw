@@ -25,7 +25,10 @@ export async function commitInputMessages(
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
     }
-    if (message.role === "user") {
+    // llm-core admission fact: `synthetic` marks host-generated user-role messages,
+    // including internal continuations of an already-accepted input (#204076 revision-7 P1).
+    // Refill accepted-input windows only for a genuine human turn.
+    if (message.role === "user" && !message.synthetic) {
       onUserMessage();
     }
     context.messages.push(message);

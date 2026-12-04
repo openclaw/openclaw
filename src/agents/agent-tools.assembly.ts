@@ -442,6 +442,13 @@ export function* assembleOpenClawCodingTools(
           agentId,
           catalogRef: options?.toolSearchCatalogRef,
           executeTool: options?.toolSearchCatalogExecutor,
+          // The controls' runtime must charge the run-shared map directly.
+          // Omitting it here left these controls on temporary pending occupancy
+          // only, so a later dispatch in the same accepted input executed again
+          // after the first settled (#204076 P1).
+          ...(options?.sideEffectBudgetState
+            ? { sideEffectBudgetState: options.sideEffectBudgetState }
+            : {}),
         })
       : [];
   const scheduledCoreTools = scheduledExecTarget

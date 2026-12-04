@@ -1,6 +1,17 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
+  createSideEffectBudgetState,
+  createSideEffectBudgetStopResult,
+  observeSideEffectBudget,
+  observeSideEffectCompletion,
+  releaseSideEffectReservation,
+  reserveSideEffectBudget,
+  type SideEffectVerdict,
+} from "../../packages/agent-core/src/tool-repeat-guard.js";
+
+const EMPTY_BUDGET_STATE = createSideEffectBudgetState();
+import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
   getInternalToolResultContentSource,
@@ -377,6 +388,42 @@ export class ToolSearchRuntime {
     return this.terminalTargetBatchByParent.delete(parent) && terminal;
   }
 
+  /**
+   * The catalog-side stand-in for the agent loop's `AgentTool`. Plugin tools
+   * opt in through manifest metadata (`sideEffectBudget`); core catalog tools
+   * carry their numeric or boolean declaration directly. `sideEffecting` is
+   * deliberately NOT budget enrollment: it declares durable-mutation ownership
+   * (PR #120989) and must not cap legitimate repeat invocations.
+   */
+  /** Catalog dispatches currently executing; a second dispatch of the same
+   * side-effecting target must not run concurrently with an accepted one. */
+  private readonly sideEffectInFlight = new Set<string>();
+  /** Executed-but-not-yet-landed side-effect dispatches per catalog instance;
+   * decremented when the execution settles regardless of success/failure. */
+  private readonly sideEffectPendingExecutions = new Map<string, number>();
+
+  private readonly resolveBudgetedTool = (
+    entry: ToolSearchCatalogEntry,
+  ): { sideEffect: true | number } | undefined => {
+    if (entry.source === "openclaw") {
+      const pluginMeta = getPluginToolMeta(entry.tool as Parameters<typeof getPluginToolMeta>[0]);
+      if (pluginMeta?.sideEffectBudget === true) {
+        return { sideEffect: true };
+      }
+      if (typeof pluginMeta?.sideEffectBudget === "number" && pluginMeta.sideEffectBudget >= 1) {
+        return { sideEffect: Math.floor(pluginMeta.sideEffectBudget) };
+      }
+    }
+    if (
+      isRecord(entry.tool) &&
+      ((entry.tool as { sideEffect?: unknown }).sideEffect === true ||
+        typeof (entry.tool as { sideEffect?: unknown }).sideEffect === "number")
+    ) {
+      return entry.tool as { sideEffect: true | number };
+    }
+    return undefined;
+  };
+
   private readonly callEntry = (
     id: string,
     input?: unknown,
@@ -439,8 +486,125 @@ export class ToolSearchRuntime {
       ? `${sanitizeToolCallIdPart(this.options.callIdScope)}:`
       : "";
     const toolCallId = `tool_call:${parentId}:${scope}${entry.name}:${++this.callSequence}`;
+    // Completed-effect budget admission for catalog dispatches. Charged to the
+    // resolved target tool (never `dispatch_action`) against the state shared
+    // with the agent loop, so dispatcher indirection cannot evade the budget.
+    const budgetState = this.ctx.sideEffectBudgetState;
+    // Resolve regardless of shared state: even without a session budget, the
+    // in-process guard must refuse concurrent dispatches of side-effecting tools.
+    const budgetTool = this.resolveBudgetedTool(entry);
+    // An accepted dispatch of the same target may still be running when this
+    // call is admitted; concurrency must consume the budget too, otherwise two
+    // dispatches in one assistant message both execute (issue #204076 race).
+    const inFlightForTarget = Boolean(budgetTool && this.sideEffectInFlight.has(entry.name));
+    // Same-turn batch admission must count every dispatch of the target against
+    // a fresh per-input budget (budget starts empty each prompt; completions
+    // spend it at finalisation). Without this, two parallel dispatches pass an
+    // empty-state check simultaneously. The in-flight guard additionally covers
+    // dispatches admitted after the first execution started but before it lands.
+    // With a shared budget map, occupancy lives there so the agent loop and
+    // catalog dispatch see each other's admitted-but-unfinished calls; the
+    // runtime-local map only backs headless/code-mode callers with no state.
+    // When a shared map exists it is the single occupancy authority for both
+    // consumers; adding the runtime-local mirror would double-count this same
+    // catalog's own admitted calls. The local map only backs headless callers.
+    const pendingExecutions = budgetState
+      ? (budgetState.pending.get(entry.name) ?? 0)
+      : (this.sideEffectPendingExecutions.get(entry.name) ?? 0);
+    if (budgetTool && (budgetState || inFlightForTarget || pendingExecutions > 0)) {
+      const budgetCap = typeof budgetTool.sideEffect === "number" ? budgetTool.sideEffect : 1;
+      const completedNow = budgetState?.counts.get(entry.name) ?? 0;
+      // Occupancy is completed + pending against the declared cap. A numeric
+      // capacity above 1 must admit a concurrent second dispatch while below
+      // that cap; unconditional in-flight refusal would silently downgrade
+      // `sideEffect: n` to one-at-a-time (P2). In-process occupancy is only
+      // trusted when no shared state exists; with a shared map, completion
+      // counts plus this batch's pending reservations own the accounting.
+      const occupancy = completedNow + pendingExecutions;
+      let verdict: SideEffectVerdict | undefined = observeSideEffectBudget(
+        budgetState ?? EMPTY_BUDGET_STATE,
+        { id: toolCallId, name: entry.name } as never,
+        budgetTool as never,
+      );
+      if (!verdict && occupancy >= budgetCap) {
+        verdict = {
+          kind: "stop",
+          toolCallId,
+          toolName: entry.name,
+          completedCount: Math.max(occupancy, 1),
+        };
+      }
+      if (verdict) {
+        // Propagate the nested refusal's terminal outcome to the outer batch:
+        // formatToolSearchControlResult derives termination from
+        // terminalTargetBatchByParent, and without this the dispatcher tool
+        // loses the terminate flag and the model can keep re-requesting the
+        // refused call with altered arguments.
+        if (options?.parentToolCallId) {
+          this.terminalTargetBatchByParent.set(
+            options.parentToolCallId,
+            // Same fold rule as the accepted-result path: once any target in
+            // the parent batch is non-terminal, the batch is non-terminal.
+            this.terminalTargetBatchByParent.get(options.parentToolCallId) !== false,
+          );
+        }
+        return {
+          tool: compactToolSearchCatalogEntry(entry),
+          result: createSideEffectBudgetStopResult(verdict),
+        };
+      }
+    }
+    if (budgetTool) {
+      // Admission granted: mark the target busy immediately so a concurrently
+      // admitted second dispatch sees it running even before the async schema
+      // checks yield; a released slot is restored here on early exit.
+      this.sideEffectInFlight.add(entry.name);
+      const pending = (this.sideEffectPendingExecutions.get(entry.name) ?? 0) + 1;
+      this.sideEffectPendingExecutions.set(entry.name, pending);
+      // Also reserve on the shared map so the agent loop and any other consumer
+      // sees this dispatch's occupancy directly (worker shared budget state
+      // finding); headless callers rely on the local mirror alone.
+      if (budgetState) {
+        reserveSideEffectBudget(budgetState, entry.name, budgetTool as never);
+      }
+    }
+    // The pending reservation admitted above only covers catalog execution. If
+    // schema validation now rejects this dispatch, nothing will run, so release
+    // the slot immediately instead of holding it until the finally clause — a
+    // held slot would refuse a corrected retry that has no completed effect.
+    let reservedSlot = true;
+    const releaseReservedSlot = () => {
+      if (!reservedSlot || !budgetTool) {
+        return;
+      }
+      reservedSlot = false;
+      const decrementPending = (map: Map<string, number>) => {
+        const remaining = (map.get(entry.name) ?? 1) - 1;
+        if (remaining <= 0) {
+          map.delete(entry.name);
+        } else {
+          map.set(entry.name, remaining);
+        }
+      };
+      decrementPending(this.sideEffectPendingExecutions);
+      // Deliberately does NOT touch sideEffectInFlight: that Set models "a
+      // dispatch is executing or its result is landing", which the finally
+      // clause owns and clears at true end-of-call. Clearing it here — on a
+      // schema/input refusal that never executed — would open an in-flight
+      // window for a concurrent same-target dispatch (reservation-cleanup
+      // finding). The reservation primitive frees shared pending exactly once,
+      // idempotently with the settle path's conversion.
+      if (budgetState) {
+        releaseSideEffectReservation(budgetState, entry.name);
+      }
+    };
     bindJoinedCollectorInvocation(entry.tool, toolCallId);
-    await assertCatalogOutputSchemaIsValid(entry);
+    try {
+      await assertCatalogOutputSchemaIsValid(entry);
+    } catch (error) {
+      releaseReservedSlot();
+      throw error;
+    }
     const outputVariants =
       entry.source === "openclaw" ? readToolOutputSchemaVariants(entry.outputSchema) : undefined;
     const callerOutputSelection = outputVariants
@@ -461,6 +625,7 @@ export class ToolSearchRuntime {
         return await params.acceptResultBeforeProjection(result);
       });
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
+    let preExecutionRefused = false;
     let excludeNetworkContent = false;
     // Reuse only this call's accepted snapshot; outer schema validation must still run.
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
@@ -475,6 +640,9 @@ export class ToolSearchRuntime {
       // Projection failure cannot revoke delivery already committed by the producer.
       this.sourceReplyCell.observe(candidate);
       const refusal = readToolExecutionRefusal(candidate);
+      if (refusal) {
+        preExecutionRefused = true;
+      }
       excludeNetworkContent ||= Boolean(refusal);
       if (refusal?.kind === "blocked") {
         if (entry.source === "mcp") {
@@ -551,14 +719,35 @@ export class ToolSearchRuntime {
         runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
           executeTool(invocation),
         );
-      if (entry.tool.resultContentSource !== "network") {
-        return await execute();
+      const isNetwork = entry.tool.resultContentSource === "network";
+      let state: { active: number; observed: boolean } | undefined;
+      if (isNetwork) {
+        state = this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false };
+        state.active++;
+        this.networkInvocations.set(parentToolCallId, state);
       }
-      const state = this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false };
-      state.active++;
-      this.networkInvocations.set(parentToolCallId, state);
+      let result: AgentToolResult<unknown>;
       try {
-        return await execute();
+        result = await execute();
+        if (isNetwork && state && !preExecutionRefused) {
+          state.observed = true;
+        }
+        // Spend the shared budget only on accepted success, mirroring
+        // tool-call-outcome.ts: declared failures keep legitimate retries free.
+        // Execution has settled: release the pending-execution slot before the
+        // completion spend so declared failures never count toward the cap.
+        // Settle: convert the held shared reservation — pending released on both
+        // mirrors, then one completion unit spent on success only.
+        releaseReservedSlot();
+        if (budgetState && budgetTool) {
+          observeSideEffectCompletion(
+            budgetState,
+            entry.name,
+            budgetTool as never,
+            result,
+            isToolResultError(result),
+          );
+        }
       } catch (error) {
         // Guest code can catch page-controlled errors and return their text.
         excludeNetworkContent ||=
@@ -567,11 +756,21 @@ export class ToolSearchRuntime {
           (signal?.aborted && error === signal.reason) === true;
         throw error;
       } finally {
-        state.observed ||= !excludeNetworkContent;
-        if (--state.active === 0 && !state.observed) {
-          this.networkInvocations.delete(parentToolCallId);
+        if (budgetTool) {
+          this.sideEffectInFlight.delete(entry.name);
+          // An executing tool that threw must still settle its reservation:
+          // releasing without a completion spend keeps the budget free for a
+          // legitimate retry; never strand pending occupancy (#204076 review).
+          releaseReservedSlot();
+        }
+        if (state) {
+          state.observed ||= !excludeNetworkContent;
+          if (--state.active === 0 && !state.observed) {
+            this.networkInvocations.delete(parentToolCallId);
+          }
         }
       }
+      return result;
     };
     let acceptedResult: AgentToolResult<unknown> | undefined;
     try {
@@ -618,6 +817,17 @@ export class ToolSearchRuntime {
           : {}),
       };
     } finally {
+      if (budgetTool) {
+        // Release the in-flight mark and roll back the provisional admission if
+        // execution never started (input/schema validation rejected the call).
+        this.sideEffectInFlight.delete(entry.name);
+        if (executedInput === undefined) {
+          // Execution never started (validation rejected the call): release the
+          // provisional pending-execution slot claimed at admission. Idempotent
+          // via reservedSlot so a validation error path cannot double-release.
+          releaseReservedSlot();
+        }
+      }
       // Nested executors can reject after raw success; only outer acceptance owns the summary.
       finalizeToolTerminalPresentation({
         toolCallId,

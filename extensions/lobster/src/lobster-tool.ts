@@ -1,6 +1,7 @@
 import { optionalPositiveIntegerSchema } from "openclaw/plugin-sdk/channel-actions";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
+import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
 import {
   createEmbeddedLobsterRunner,
@@ -31,7 +32,11 @@ const LobsterParameters = Type.Object({
   maxStdoutBytes: optionalPositiveIntegerSchema(),
 });
 
-export function createLobsterTool() {
+/** Explicit tool type keeps `sideEffect: true` on the returned object literal
+ * pinned to `true | number` instead of widening to `boolean`, which would make
+ * the factory incompatible with OpenClawPluginToolFactory in the extensions
+ * TypeScript lane (#204076 P2). */
+export function createLobsterTool(): AnyAgentTool {
   const runner = createEmbeddedLobsterRunner();
   return {
     name: "lobster",
@@ -39,6 +44,10 @@ export function createLobsterTool() {
     description:
       "Run Lobster workflows with resumable approvals and structured input. For needs_input, ask the user the returned prompt, then resume with their answer as responseJson matching responseSchema. For approvals, resume with approve. Use cancel: true to cancel a checkpoint.",
     parameters: LobsterParameters,
+    // A completed lobster run/resume delivers the workflow's side effects
+    // (messages, webhooks, commits). Cap it at one completion per user input so
+    // a stalled or looping agent cannot deliver fresh cards on every repeat.
+    sideEffect: true,
     async execute(_id: string, params: Record<string, unknown>) {
       const action = typeof params.action === "string" ? params.action.trim() : "";
       if (!action) {
