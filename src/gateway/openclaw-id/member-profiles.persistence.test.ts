@@ -1,5 +1,6 @@
 // Canonical-profile integration, through real invitation approval, sweep and database reopen.
 import { expect, vi } from "vitest";
+import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   bytesToBase64url,
   generateEd25519Signer,
@@ -26,7 +27,10 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
-import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
+import {
+  changeCanonicalUserChannelIdentity,
+  prepareUserProfileRoleAuthority,
+} from "../../state/user-channel-identity-operations.js";
 import {
   readOpenClawIdLinkedProfile,
   readOpenClawIdLinksOfProfile,
@@ -35,6 +39,7 @@ import {
 import {
   ensureCanonicalGatewayOwnerProfile,
   ensureCanonicalUserProfileForEmail,
+  linkCanonicalUserProfileEmail,
   mergeCanonicalUserProfiles,
   setCanonicalUserProfileDisplayName,
   setCanonicalUserProfileRole,
@@ -44,6 +49,7 @@ import {
 import { onOperatorRolePolicyChanged } from "../operator-role-policy.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { usersHandlers } from "../server-methods/users.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { clawStoreRows, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
@@ -425,6 +431,236 @@ for (const change of ["merged", "deleted", "taken", "account-linked", "same-acco
     );
   });
 }
+
+it("creates a role-holding placeholder for an email invite, reuses it, and links it on approval", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+  const { service } = serviceFor(claw.authority);
+  const register = async (
+    invite: Awaited<ReturnType<typeof ownerInvite>>,
+    placeholder: unknown,
+  ) => {
+    const respond = vi.fn();
+    await openclawIdHandlers["openclawId.authority"]!({
+      params: {
+        action: "register_invite",
+        cap: invite.cap,
+        proofKey: bytesToBase64url(invite.proofKey),
+        placeholder,
+      },
+      client: { internal: { isLocalClient: true } },
+      context: {
+        openclawIdService: service,
+        getRuntimeConfig: () => ({ gateway: { openclawId: { enabled: true } } }),
+      },
+      respond,
+    } as unknown as GatewayRequestHandlerOptions);
+    return respond.mock.calls[0];
+  };
+  const first = await ownerInvite(claw, { email: "bob@example.test" });
+  const second = await ownerInvite(claw, { email: "bob@example.test" });
+  try {
+    expect((await register(first, "yes"))?.[0]).toBe(false);
+    const created = await register(first, true);
+    expect(created?.[0]).toBe(true);
+    const profileId = created?.[1]?.profileId as string;
+    expect(profileId).toEqual(expect.any(String));
+    expect((await prepareUserProfileRoleAuthority(profileId))?.role).toBe("operator");
+    // A placeholder is never offered as an existing person to bind another invite to.
+    expect((await service.linkStatus()).existingProfiles).toEqual([]);
+    const listed = async (caps: string[]) => {
+      const respond = vi.fn();
+      await usersHandlers["users.list"]!({
+        params: {},
+        client: { connect: { caps } },
+        context: { getRuntimeConfig: () => ({}) },
+        respond,
+      } as unknown as GatewayRequestHandlerOptions);
+      return (respond.mock.lastCall![1] as UsersListResult).profiles.find(
+        ({ id }) => id === profileId,
+      );
+    };
+    expect(await listed(["invite-pending-profiles"])).toMatchObject({ invitePending: true });
+    expect(await listed([])).not.toHaveProperty("invitePending");
+    expect((await register(second, true))?.[1]?.profileId).toBe(profileId);
+    // Only approval may attach a sign-in: manual email, channel and merge links are refused.
+    const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+    await expect(mergeCanonicalUserProfiles(other.id, profileId)).rejects.toThrow(/invited/);
+    await expect(linkCanonicalUserProfileEmail("bob@example.test", profileId)).rejects.toThrow(
+      /invited/,
+    );
+    await expect(
+      changeCanonicalUserChannelIdentity("link", profileId, {
+        channelId: "discord",
+        accountId: "team-bot",
+        senderId: "100000000000000001",
+      }),
+    ).rejects.toThrow(/invited/);
+    expect(claw.authority.current()?.invite_reports?.[first.inviteId]?.existingProfile).toEqual({
+      id: profileId,
+      displayName: "bob@example.test",
+      placeholder: true,
+    });
+    const mail = await redemptionMail({
+      clawId: claw.clawId,
+      inviteId: first.inviteId,
+      proofKey: first.proofKey,
+      accountId: "acct-bob",
+      email: "bob@example.test",
+    });
+    expect(
+      await claw.authority.redeem(mail.message.payload.redemption, mail.message.from),
+    ).toMatchObject({ ok: true });
+    expect(await readOpenClawIdLinkedProfile("acct-bob")).toBeNull();
+    expect(
+      await claw.authority.submit(
+        await claw.sign({
+          op: "add",
+          account_id: "acct-bob",
+          role: "operator",
+          peer_keys: [mail.peerKey],
+          invite_id: first.inviteId,
+        }),
+        "tunnel",
+      ),
+    ).toMatchObject({ ok: true });
+    expect(await readOpenClawIdLinkedProfile("acct-bob")).toMatchObject({ profileId });
+  } finally {
+    await service.stop();
+  }
+});
+
+it("folds an invite placeholder into its existing holder and settles reduced access", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const previous = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({ gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } } });
+  let release: (() => void) | undefined;
+  try {
+    const holder = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId: "acct-bob" });
+    await setCanonicalUserProfileRole(holder.id, "viewer");
+    const store = { read: readStoredClaw, write: writeStoredClaw };
+    const claw = await linkedClaw(store);
+    const stopped: string[] = [];
+    const authority = createOpenClawIdAuthority(
+      store,
+      () => true,
+      async (id) => {
+        expect(authority.current()?.authority?.members["acct-bob"]?.role).toBe("viewer");
+        expect((await prepareUserProfileRoleAuthority(id))?.role).toBe("viewer");
+        stopped.push(id);
+      },
+    );
+    await authority.load();
+    const invite = await ownerInvite(claw, { email: "bob@example.test", role: "viewer" });
+    const registered = await authority.registerInvite(
+      { cap: invite.cap, proofKey: invite.proofKey, placeholder: true },
+      "tunnel",
+    );
+    const profileId = registered.ok ? registered.profileId : undefined;
+    expect(profileId).toEqual(expect.any(String));
+    const mail = await redemptionMail({
+      clawId: claw.clawId,
+      inviteId: invite.inviteId,
+      proofKey: invite.proofKey,
+      accountId: "acct-bob",
+      email: "bob@example.test",
+    });
+    expect(
+      await authority.redeem(mail.message.payload.redemption, mail.message.from),
+    ).toMatchObject({
+      ok: true,
+    });
+    const invalidated: string[] = [];
+    release = onOperatorRolePolicyChanged((change) => {
+      if (change.kind === "assignment" && change.profileId === holder.id) {
+        expect(authority.current()?.authority?.members["acct-bob"]?.role).toBe("viewer");
+        invalidated.push(change.profileId);
+      }
+    });
+    expect(
+      await authority.submit(
+        await signStatement(
+          "MembershipChange",
+          {
+            claw_id: claw.clawId,
+            seq: authority.current()!.authority!.seq + 1,
+            target: {
+              op: "add",
+              account_id: "acct-bob",
+              role: "viewer",
+              peer_keys: [mail.peerKey],
+              invite_id: invite.inviteId,
+            },
+            issued_at: Math.floor(Date.now() / 1000),
+          },
+          claw.device,
+        ),
+        "tunnel",
+      ),
+    ).toMatchObject({ ok: true });
+    expect(stopped).toEqual([holder.id]);
+    expect(invalidated).toEqual([holder.id]);
+    expect(await readOpenClawIdLinkedProfile("acct-bob")).toMatchObject({ profileId: holder.id });
+    expect((await prepareUserProfileRoleAuthority(profileId!))?.profileId).toBe(holder.id);
+    // The person survives placeholder cleanup and accepts later links without a pending label.
+    await linkCanonicalUserProfileEmail("bob@example.test", holder.id);
+    const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+    await mergeCanonicalUserProfiles(other.id, holder.id);
+    expect(
+      authority.current()?.invite_reports?.[invite.inviteId]?.existingProfile?.fallbackReason,
+    ).toBeUndefined();
+  } finally {
+    release?.();
+    setRuntimeConfigSnapshot(previous ?? {});
+  }
+});
+
+it("deletes a placeholder once its last invite is denied or swept", async ({ state }) => {
+  state.applyEnv();
+  const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+  const register = async (invite: Awaited<ReturnType<typeof ownerInvite>>) => {
+    const result = await claw.authority.registerInvite(
+      { cap: invite.cap, proofKey: invite.proofKey, placeholder: true },
+      "tunnel",
+    );
+    return result.ok ? result.profileId! : "";
+  };
+  const denied = await ownerInvite(claw, { email: "dana@example.test" });
+  const deniedProfile = await register(denied);
+  const mail = await redemptionMail({
+    clawId: claw.clawId,
+    inviteId: denied.inviteId,
+    proofKey: denied.proofKey,
+    accountId: "acct-dana",
+    email: "dana@example.test",
+  });
+  await claw.authority.redeem(mail.message.payload.redemption, mail.message.from);
+  expect(await prepareUserProfileRoleAuthority(deniedProfile)).toBeDefined();
+  expect(
+    await claw.authority.submit(
+      await claw.sign({ op: "deny_invite", invite_id: denied.inviteId }),
+      "tunnel",
+    ),
+  ).toMatchObject({ ok: true });
+  expect(await prepareUserProfileRoleAuthority(deniedProfile)).toBeUndefined();
+
+  const lapsed = await ownerInvite(claw, { email: "eve@example.test", expiresIn: 60 });
+  const lapsedProfile = await register(lapsed);
+  try {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 361_000);
+    expect(await prepareUserProfileRoleAuthority(lapsedProfile)).toBeDefined();
+    // The next authority write sweeps the expired invite and its placeholder.
+    await register(await ownerInvite(claw, { email: "next@example.test" }));
+    expect(await prepareUserProfileRoleAuthority(lapsedProfile)).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 // A personal profile without an OpenClaw ID subject row is never linked by a matching email:
 // not by member sign-in, another profile's link, invite approval or tunnel admission.

@@ -1279,13 +1279,13 @@ it("fails closed when a heartbeat is rejected without fencing", async () => {
 });
 
 it.each(["oversized-text", "oversized-error"] as const)(
-  "turns %s output into a persistable failed turn",
+  "preserves %s output above the control-frame budget",
   async (plan) => {
     const { gateway, launch } = await setup({ inferencePlans: [plan] });
 
     await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({
-      status: "failed",
-      reason: "turn-failed",
+      status: plan === "oversized-text" ? "completed" : "failed",
+      ...(plan === "oversized-error" ? { reason: "turn-failed" } : {}),
       transcriptLeafId: expect.any(String),
       transcriptNextSeq: expect.any(Number),
     });
@@ -1293,15 +1293,19 @@ it.each(["oversized-text", "oversized-error"] as const)(
       .flatMap((request) => request.messages)
       .toReversed()
       .find((message) => message.role === "assistant");
-    expect(assistant).toMatchObject({ role: "assistant", stopReason: "error", content: [] });
+    const text = Array.from({ length: 1_700 }, (_, i) => sha256(String(i)).slice(0, 40)).join("");
+    expect(assistant).toMatchObject({
+      role: "assistant",
+      stopReason: plan === "oversized-text" ? "stop" : "error",
+      content: [{ type: "text", text }],
+    });
     if (plan === "oversized-text") {
       expect(assistant).toMatchObject({
-        errorMessage: "Worker inference result exceeds the transcript message limit.",
         usage: USAGE,
       });
     }
     for (const request of gateway.transcriptRequests) {
-      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(64 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(request), "utf8")).toBeLessThan(25 * 1024 * 1024);
     }
   },
 );

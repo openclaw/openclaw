@@ -47,9 +47,26 @@ export const nowSeconds = () => Math.floor(Date.now() / 1000);
 export function memoryStore() {
   let record: StoredClaw | undefined;
   const profiles = new Map<string, Awaited<ReturnType<OpenClawIdMemberProfiles["read"]>>[string]>();
+  const placeholders = new Map<string, { displayName: string; role: string }>();
   return {
+    placeholders,
     profiles: {
       inviteProfiles: async () => [],
+      ensureInvitePlaceholder: async (input: {
+        name: string;
+        role: string;
+        reuseProfileIds: readonly string[];
+      }) => {
+        const reused = input.reuseProfileIds.find((id) => placeholders.has(id));
+        const id = reused ?? `placeholder:${placeholders.size + 1}`;
+        placeholders.set(id, { displayName: input.name, role: input.role });
+        return { id, displayName: placeholders.get(id)!.displayName };
+      },
+      deleteInvitePlaceholders: async (profileIds: readonly string[]) => {
+        for (const id of profileIds) {
+          placeholders.delete(id);
+        }
+      },
       link: async () => ({ ok: false, code: "profile_changed" }) as const,
       save: async (input: { accountId: string; name?: string | null; email?: string | null }) => {
         const previous = profiles.get(input.accountId);
