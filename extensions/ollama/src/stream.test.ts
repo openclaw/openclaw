@@ -652,6 +652,7 @@ type ThinkValue = string | boolean | undefined;
 describe("native Ollama reasoning", () => {
   it.each([
     ["explicit off", {}, "off", false],
+    ["mapped effort", { thinkingLevelMap: { high: "true" } }, "high", true],
     ["omitted reasoning", {}, undefined, undefined],
     ["configured think", { params: { think: true } }, "off", true],
     ["configured thinking alias", { params: { thinking: "medium" } }, "off", "medium"],
