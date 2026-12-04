@@ -357,9 +357,22 @@ suite.define(() => {
       code: "UNAVAILABLE",
       message: "Publication response lost; retry the original request.",
     });
-    await openChatPublication(activePane);
+    const menu = (await openChatPublication(activePane)).locator(
+      ".chat-pr-branch-menu:popover-open",
+    );
     const retry = publicationAction(activePane, "Retry publication");
     await retry.waitFor();
+    await expect
+      .poll(
+        () =>
+          menu.evaluate(
+            (element) =>
+              element.closest(".chat-details")!.getBoundingClientRect().left -
+              element.getBoundingClientRect().right,
+          ),
+        { message: "the publication menu opens beside Details" },
+      )
+      .toBeCloseTo(6, 0);
     const originalPane = await activePane.elementHandle();
     expect(originalPane).not.toBeNull();
 
