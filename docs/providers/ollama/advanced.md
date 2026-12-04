@@ -155,6 +155,7 @@ Other balance failures include guidance for checking the server or its access pe
             models: [
               {
                 id: "llama3.3",
+                name: "Llama 3.3",
                 contextWindow: 131072,
                 contextTokens: 32768,
                 maxTokens: 65536,
