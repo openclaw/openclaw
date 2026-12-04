@@ -16,6 +16,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Isolate the proof from the operator's real state BEFORE any state-dependent
+// module is imported. resolveStateDir() reads OPENCLAW_STATE_DIR at call time,
+// but the attachments tree is resolved from the same module graph, so the
+// override has to be in place before the first import of it.
+const proofRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oc-attach-proof-"));
+process.env.OPENCLAW_STATE_DIR = path.join(proofRoot, "state");
+process.env.OPENCLAW_CONFIG_DIR = path.join(proofRoot, "config");
+// mkdtempSync under <state>/media fails on a fresh install when the media
+// parent does not exist yet, so create it up front.
+fs.mkdirSync(path.join(process.env.OPENCLAW_STATE_DIR, "media"), { recursive: true });
+fs.mkdirSync(process.env.OPENCLAW_CONFIG_DIR, { recursive: true });
+
 const { resolveStateDir } = await import("../../src/config/state-dir.js");
 const stateDir = resolveStateDir();
 // The default media allowlist grants <state>/media (and the shared workspace /
@@ -159,5 +171,10 @@ report.steps.push({
   error: tamperedResult?.status === "error" ? tamperedResult.error : null,
 });
 
+// Clean up everything the proof created: the media workdir and the whole
+// isolated state root, including the attachments/subagents tree that
+// materializeSubagentAttachments wrote. Removing only the media directory
+// would leave the manifest and staged attachments behind.
 fs.rmSync(work, { recursive: true, force: true });
+fs.rmSync(proofRoot, { recursive: true, force: true });
 console.log(JSON.stringify(report, null, 2));
