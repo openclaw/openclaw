@@ -23,6 +23,44 @@ export function registerModelStatusDirectiveTests(harness: ModelStatusTestHarnes
     buildModelAliasIndex,
   } = harness;
 
+  it.each([undefined, "none"] as const)(
+    "shows the configured local model and preserves wrapper filtering with auth=%s",
+    async (auth) => {
+      const reply = await resolveModelInfoReply({
+        directives: parseInlineSessionDirectives("/model status"),
+        provider: "noauth",
+        model: "m",
+        defaultProvider: "noauth",
+        defaultModel: "m",
+        cfg: {
+          commands: { text: true },
+          ...providerConfig("noauth", {
+            baseUrl: "http://127.0.0.1:18775/v1",
+            api: "openai-completions",
+            auth,
+            models: [modelDefinition("m")],
+          }),
+        },
+        allowedModelCatalog: [
+          { provider: "noauth", id: "m" },
+          { provider: "noauth", id: "wrapped-only" },
+          { provider: "openrouter", id: "noauth/m" },
+          { provider: "openrouter", id: "noauth/wrapped-only" },
+        ],
+      });
+
+      expect(reply?.text).toContain(
+        `[noauth] endpoint: http://127.0.0.1:18775/v1 api: openai-completions auth: ${
+          auth === "none" ? "none (models.providers.noauth.auth)" : "missing"
+        }`,
+      );
+      expect(reply?.text).toContain("\n  • noauth/m");
+      expect(reply?.text).toContain("\n  • openrouter/noauth/m");
+      expect(reply?.text).toContain("\n  • openrouter/noauth/wrapped-only");
+      expect(reply?.text).not.toContain("\n  • noauth/wrapped-only");
+    },
+  );
+
   it("resolves inherited policy aliases with the default-scoped index in the picker", async () => {
     const cfg = {
       commands: { text: true },

@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -16,6 +17,7 @@ import {
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveProfileUnusableUntilForDisplay } from "./auth-profiles/usage-state.js";
 import { resolveEnvApiKey } from "./model-auth-env.js";
+import { resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { resolveUsableCustomProviderApiKey } from "./model-auth-provider-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 
@@ -144,6 +146,18 @@ function captureFallbackLabel(
   const customKey = resolveUsableCustomProviderApiKey({ cfg, provider })?.apiKey;
   if (customKey) {
     return `${maskApiKey(customKey)} (models.json: ${shortenHomePath(`${agentDir}/models.json`)})`;
+  }
+  try {
+    if (
+      resolveExplicitProviderNoAuth({
+        provider,
+        providerConfig: resolveMergedModelProviderConfig(cfg, provider),
+      })
+    ) {
+      return `none (models.providers.${provider}.auth)`;
+    }
+  } catch {
+    // Unsupported no-auth adapters stay missing without breaking the status view.
   }
   return "missing";
 }

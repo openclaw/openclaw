@@ -4,7 +4,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import * as providerPolicySurface from "../plugins/provider-policy-surface.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
+import * as modelAuthEnv from "./model-auth-env.js";
+import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
 import {
+  apiKey,
+  authStore,
   harnessRegistry,
   model,
   providerConfig,
@@ -111,6 +115,44 @@ describe("prepared model catalog view", () => {
     };
     expect(nextView.readProjection(freshEntry, { kind: "unmanaged" }, keyOf(freshEntry))).toEqual(
       paired(expected),
+    );
+  });
+
+  it("preserves explicit no-auth labels and credentialed runtime fallbacks", async () => {
+    vi.spyOn(modelAuthEnv, "resolveEnvApiKey").mockReturnValue(null);
+    const cfg = providerConfig("noauth", {
+      baseUrl: "http://127.0.0.1:18775/v1",
+      api: "openai-completions",
+      auth: "none",
+      models: [],
+    });
+    const prepared = facts(cfg);
+    const owner = { ...prepared, config: cfg, modelCatalog: prepared.snapshot };
+    const store = authStore({ saved: apiKey("openai", "fixture-key") });
+    bindPreparedModelRuntimeAuth(owner, {
+      labels: prepareModelCatalogAuthLabels({
+        config: cfg,
+        agentDir: prepared.agentDir,
+        authStorePath: "/tmp/catalog-view-agent/auth-profiles.json",
+        env: {},
+        store,
+        providers: ["noauth", "openai"],
+      }),
+      store,
+    });
+    mocks.loadOwner.mockResolvedValue(owner);
+    const view = await loadPreparedModelCatalogView({
+      kind: "status",
+      config: cfg,
+      agentId: "main",
+      agentDir: prepared.agentDir,
+      workspaceDir: prepared.workspaceDir,
+      entries: [row("noauth", "m"), row("codex", "m")],
+      sessionEntry: { agentRuntimeOverride: "codex" },
+    });
+    expect(view.providerAuthLabels.get("noauth")).toBe("none (models.providers.noauth.auth)");
+    expect(view.providerAuthLabels.get("codex")).toBe(
+      "via codex runtime / openai saved=fi...ey (next) (auth profile store: /tmp/catalog-view-agent/auth-profiles.json)",
     );
   });
 

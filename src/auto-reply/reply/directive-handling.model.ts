@@ -258,9 +258,11 @@ export async function maybeHandleModelDirectiveInfo(params: {
     const provider = normalizeProviderId(entry.provider);
     if (wrapperKeys.size > 0) {
       const key = modelKey(provider, normalizeOptionalString(entry.id) ?? "");
+      const authLabel = authByProvider.get(provider);
+      // Explicit no-auth changes the diagnostic, not which wrapper shadows are hidden.
       if (
         !configuredKeys.has(key) &&
-        authByProvider.get(provider) === "missing" &&
+        (authLabel === "missing" || authLabel === `none (models.providers.${provider}.auth)`) &&
         wrapperKeys.has(key)
       ) {
         continue;
