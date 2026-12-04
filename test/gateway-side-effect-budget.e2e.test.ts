@@ -150,10 +150,18 @@ function seqEnvelopeFacts(output: unknown): { success: boolean; refusal: boolean
   } catch {
     /* not JSON — fall through to raw text scan */
   }
+  // Upstream now settles a dispatch with the TARGET's own blocks in place of the
+  // legacy `{tool, result}` envelope: `output` may be the workflow JSON string or
+  // the bare refusal text directly. Accept both shapes: read `result.content`
+  // when present, otherwise treat the unwrapped value itself as the text.
   const env = (inner ?? {}) as {
     result?: { content?: Array<{ text?: unknown }>; terminate?: boolean };
+    status?: unknown;
   };
+  const directText =
+    typeof inner === "string" ? inner : typeof output === "string" ? output : undefined;
   const texts = (env.result?.content ?? []).map((c) => (typeof c?.text === "string" ? c.text : ""));
+  if (texts.length === 0 && directText !== undefined) texts.push(directText);
   const success = texts.some((t) => {
     try {
       return (JSON.parse(t) as { status?: unknown }).status === "ok";
@@ -242,7 +250,9 @@ function writeIncompleteToolCallStream(
         id: `msg_part_${params.responseId}`,
         role: "assistant",
         status: "in_progress",
-        content: [{ type: "output_text", text: "Running the budgeted job now with ", annotations: [] }],
+        content: [
+          { type: "output_text", text: "Running the budgeted job now with ", annotations: [] },
+        ],
       },
     },
     {
@@ -651,7 +661,11 @@ async function startModel() {
           id: "lobster",
           args: { action: "run", pipeline: PIPELINE },
         });
-      } else if (latereplyPhase === "first" && settledInCurrentTurn >= 1 && !turnsServed.has(repKey)) {
+      } else if (
+        latereplyPhase === "first" &&
+        settledInCurrentTurn >= 1 &&
+        !turnsServed.has(repKey)
+      ) {
         turnsServed.add(repKey);
         latereplyPhase = "repeat";
         decisionLog.push(`req${reqNo}::latereply post-settle changed-args dispatch`);
@@ -718,7 +732,10 @@ async function startModel() {
               id: `fc_part_pre_${reqNo}`,
               call_id: prechargeId,
               name: "dispatch_action",
-              arguments: JSON.stringify({ id: "lobster", args: { action: "run", pipeline: PIPELINE } }),
+              arguments: JSON.stringify({
+                id: "lobster",
+                args: { action: "run", pipeline: PIPELINE },
+              }),
               status: "completed",
             },
           ],
@@ -1402,7 +1419,8 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
               const m2 = modelInputText(item.content).match(/BUDGET_CHECK_[A-Z_0-9]+/);
               if (m2) openPhrase2 = m2[0];
             } else if (item.type === "function_call" && item.call_id) {
-              if (!freshPhraseOfCall.has(item.call_id)) freshPhraseOfCall.set(item.call_id, openPhrase2);
+              if (!freshPhraseOfCall.has(item.call_id))
+                freshPhraseOfCall.set(item.call_id, openPhrase2);
             }
           }
           for (const item of items) {
@@ -1442,10 +1460,12 @@ describe("Gateway Lobster side-effect budget proof (#204076)", () => {
               {
                 calls: laterPhraseSeqCallIds,
                 refusalCallId: laterRefusalId,
-                envelopes: freshEnvelopes.filter((e) => laterPhraseSeqCallIds.includes(e.callId)).map((e) => ({
-                  callId: e.callId,
-                  payloadHead: e.payload.slice(0, 260),
-                })),
+                envelopes: freshEnvelopes
+                  .filter((e) => laterPhraseSeqCallIds.includes(e.callId))
+                  .map((e) => ({
+                    callId: e.callId,
+                    payloadHead: e.payload.slice(0, 260),
+                  })),
                 markerDelta: afterLater - beforeLater,
               },
               null,
