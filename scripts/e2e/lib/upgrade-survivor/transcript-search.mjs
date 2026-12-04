@@ -72,7 +72,10 @@ async function identity() {
 async function matches(expected) {
   const until = Date.now() + 90_000;
   for (;;) {
-    const result = await rpc("sessions.search", { query: "東京", limit: 25 });
+    const result = await gatewayCall(fixture, packageRoot, "sessions.search", {
+      query: "東京",
+      limit: 25,
+    });
     if (!result.indexing) {
       const ids = (rows) =>
         rows.map(({ sessionKey, messageId }) => sessionKey + "/" + messageId).sort();

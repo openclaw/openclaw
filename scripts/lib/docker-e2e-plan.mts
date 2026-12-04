@@ -772,6 +772,7 @@ export function requiredPrepublishPluginPackagesForLanes(
       scenario === "abandoned-update" ||
       scenario === "release-update" ||
       scenario === "backup-schedule" ||
+      scenario === "transcript-search" ||
       scenario === "custom-plugin-siblings" ||
       scenario === "projects-doctor" ||
       scenario === "channel-owner-policy" ||
