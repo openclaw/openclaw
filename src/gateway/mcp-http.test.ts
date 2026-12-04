@@ -630,6 +630,66 @@ describe("buildMcpToolSchema", () => {
     expect(logWarnMock).not.toHaveBeenCalled();
   });
 
+  it("pools a nested oneOf of disjoint literal branches", () => {
+    const tool = makeMockTool({
+      name: "disjoint_one_of",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: { type: "string", const: "start" } }, ["action"]),
+          objectSchema(
+            {
+              action: {
+                oneOf: [
+                  { type: "string", enum: ["status", "result"] },
+                  { type: "string", enum: ["resume", "cancel"] },
+                ],
+              },
+            },
+            ["action"],
+          ),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({
+      type: "string",
+      enum: ["start", "status", "result", "resume", "cancel"],
+    });
+    expect(logWarnMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a nested oneOf whose literal branches overlap instead of pooling it", () => {
+    // "result" matches both branches, so the original oneOf rejects it; an enum would publish it.
+    const tool = makeMockTool({
+      name: "overlapping_one_of",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: { type: "string", const: "start" } }, ["action"]),
+          objectSchema(
+            {
+              action: {
+                oneOf: [
+                  { type: "string", enum: ["status", "result"] },
+                  { type: "string", enum: ["result", "cancel"] },
+                ],
+              },
+            },
+            ["action"],
+          ),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({ type: "string", const: "start" });
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
+      'mcp-loopback: conflicting schema definitions for "overlapping_one_of.action", keeping the first variant',
+    ]);
+  });
+
   it("still reports a conflict when a nested union is not purely literal", () => {
     const tool = makeMockTool({
       name: "mixed_union",

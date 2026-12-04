@@ -48,6 +48,7 @@ function readLiteralValidationConstraints(
 /**
  * Rewrites a union of literals (TypeBox `Type.Union([Type.Literal("a"), ...])` emits
  * `anyOf` of `const` variants) as one enum, so it pools like a plain literal list.
+ * A `oneOf` collapses only when its branch values are pairwise disjoint (then it equals `anyOf`).
  * Returns the schema unchanged when it is not a pure literal union.
  */
 function collapseLiteralUnion(schema: Record<string, unknown>): Record<string, unknown> {
@@ -71,6 +72,13 @@ function collapseLiteralUnion(schema: Record<string, unknown>): Record<string, u
     if (
       variantValues === undefined ||
       (constraints && !isDeepStrictEqual(constraints, variantConstraints))
+    ) {
+      return schema;
+    }
+    // oneOf rejects a value that matches two branches, so a shared literal cannot be pooled.
+    if (
+      unionKey === "oneOf" &&
+      variantValues.some((value) => values.some((seen) => isDeepStrictEqual(seen, value)))
     ) {
       return schema;
     }
