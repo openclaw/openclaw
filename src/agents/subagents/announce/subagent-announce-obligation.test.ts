@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildEmbeddedRunBlockedResult } from "../../embedded-agent-runner/run/blocked-run-result.js";
 import { FailoverError } from "../../failover-error.js";
 import {
+  resolveDirectAnnounceResponse,
   resolveFailedAnnounceResponse,
   resolvePrivateCompletionDeliveryResult,
 } from "./subagent-announce-obligation.js";
@@ -116,5 +117,29 @@ describe("resolvePrivateCompletionDeliveryResult after a blocked run that alread
         origin,
       ).requesterVisibleFinalDelivered,
     ).toBe(true);
+  });
+
+  it("settles the announce when the blocked run sent to the source and no final receipt is required", () => {
+    const context = {
+      params: { expectsCompletionMessage: false, requesterIsSubagent: false },
+      parentOnly: false,
+      requesterSessionBound: true,
+      replyExpectation: undefined,
+      deliveryTarget: origin,
+      shouldDeliverAgentFinal: false,
+      requiresMessageToolDelivery: false,
+      isSubagentCompletion: true,
+      hasSuccessfulTrustedSubagentNoOutputCompletion: false,
+      hasRequiredSubagentNoOutputCompletion: false,
+      subagentDirectMessageCompletionRequiresMessageTool: false,
+      effectiveDirectOrigin: origin,
+      requesterSessionOrigin: origin,
+    };
+
+    expect(
+      resolveDirectAnnounceResponse(context, blockedResponse({}, progressAttempt)),
+    ).toMatchObject({
+      delivered: true,
+    });
   });
 });
