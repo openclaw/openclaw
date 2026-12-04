@@ -713,8 +713,9 @@ describe("scribes state", () => {
 });
 
 describe("plugin readiness", () => {
-  // Slack is installed with no readable account state, and Composio and Notion are installed and
-  // on (their sign-in is checked by runs), so only Granola's readiness varies.
+  // Slack is installed with no readable account state, Composio is installed and on (its sign-in
+  // is checked by runs), and Notion is installed and on with no MCP sign-in in this stub, so only
+  // Granola's readiness varies.
   const read = async (answer: () => unknown) => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "plugins.inspect") {
