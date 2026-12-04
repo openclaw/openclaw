@@ -30,6 +30,8 @@ This page lists every configuration knob for OpenClaw memory search. For concept
 
 All shared memory settings live under top-level `memory` in `openclaw.json`. Search defaults use `memory.search`; per-agent search overrides use `agents.entries.*.memory.search`.
 
+When a per-agent override changes providers, an unset `model` uses the new provider's default and provider-specific dimensions, input-type labels, and model text prefixes are not inherited; multimodal indexing settings still inherit.
+
 <Note>
 For the recommended personal-agent workflow, use
 `memory.search.rememberAcrossConversations`. Advanced Active Memory targeting,
