@@ -128,9 +128,9 @@ export async function persistUpdatedJob(params: {
   if (!isJobEnabled(committedJob)) {
     await discardCommittedJobNotices(state, committedJob.id);
   } else if (
-    previousJob.schedule.kind === "at" &&
-    committedJob.schedule.kind === "at" &&
-    previousJob.schedule.at !== committedJob.schedule.at &&
+    (previousJob.schedule.kind === "at" || previousJob.schedule.kind === "cron") &&
+    previousJob.schedule.kind === committedJob.schedule.kind &&
+    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
     fromMs !== undefined &&
     toMs !== undefined &&
     fromMs !== toMs

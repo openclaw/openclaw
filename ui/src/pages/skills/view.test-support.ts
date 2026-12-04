@@ -88,7 +88,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     readCategories: () => ({ categories: [] }),
     onRetryCategories: () => undefined,
     onCategoryChange: () => undefined,
-    hasNextPage: false,
+    nextPage: null,
     onLoadMore: () => undefined,
     readClawHubSearch: () => read(true, value<string | null>("clawhubSearchError", null)),
     libraryEntries: [],
