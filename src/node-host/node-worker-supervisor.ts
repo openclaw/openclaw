@@ -26,7 +26,6 @@ import type { NodeWorkerProcessInput } from "../worker/worker-process-observatio
 import { NodeWorkerCapacity } from "./node-worker-capacity.js";
 import { NodeWorkerChildLifecycle } from "./node-worker-child-lifecycle.js";
 import { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
-import type { NodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import { NodeWorkerJournalWorker } from "./node-worker-journal-worker.js";
 import type { NodeWorkerLaunchClaim } from "./node-worker-journal.types.js";
 import { NodeWorkerLaunchStore, type NodeWorkerLaunchReceipt } from "./node-worker-launch-store.js";
@@ -70,7 +69,6 @@ class NodeWorkerSupervisor {
   private readonly capacity: NodeWorkerCapacity;
   private readonly workspace: NodeWorkerWorkspaceRuntime;
   private readonly containerLifecycle?: NodeWorkerContainerLifecycle;
-  private readonly gatewayProxy?: NodeWorkerGatewayProxy;
   private supervisorIdentity?: NodeWorkerProcessIdentity;
   private initializationPromise?: Promise<void>;
   private closed = false;
@@ -88,7 +86,6 @@ class NodeWorkerSupervisor {
     this.turns = new NodeWorkerTurnStore(this.journal);
     this.workerEnv = startup.projectWorkerEnv;
     const containerEngine = options.containerEngine;
-    this.gatewayProxy = options.gatewayProxy;
     this.containerLifecycle = options.containerEngine
       ? new NodeWorkerContainerLifecycle(options.containerEngine, bundleRoot, this.store)
       : undefined;
@@ -108,6 +105,7 @@ class NodeWorkerSupervisor {
       isRecoveryActive: () => !this.closed,
     });
     this.children = new NodeWorkerChildLifecycle({
+      gatewayProxyEnv: options.gatewayProxyEnv,
       onProcessesChanged: options.onProcessesChanged,
       bundleRoot,
       ...startup,
@@ -245,9 +243,6 @@ class NodeWorkerSupervisor {
             worker: previous.worker,
           });
           return (await this.status(input.launchId)) ?? previous;
-        }
-        if (this.gatewayProxy) {
-          descriptor.connectionEndpoint = await this.gatewayProxy.route(parsedEndpoint);
         }
         const turn = createNodeWorkerActiveTurn(claimInput, descriptor, localMcp);
         const admittedBinding = nodeWorkerEnvironmentBinding(input);
@@ -714,7 +709,6 @@ class NodeWorkerSupervisor {
         errors.push(error);
       }
     }
-    await this.gatewayProxy?.close().catch((error: unknown) => errors.push(error));
     await this.journal
       .drain({ close: errors.length === 0 })
       .catch((error: unknown) => errors.push(error));

@@ -41,7 +41,6 @@ import {
   captureNodeWorkerManagedIdentityTransport,
   captureNodeWorkerPlatformTrust,
 } from "./node-worker-environment.js";
-import { NodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import { NodeWorkerMcpPolicy } from "./node-worker-mcp.js";
 import { snapshotNodeWorkerNativeInference } from "./node-worker-native-inference.js";
 import { createNodeWorkerSupervisor } from "./node-worker-supervisor.js";
@@ -338,7 +337,7 @@ export async function prepareNodeHostRuntime(params?: {
               env,
               capacity: config.nodeHost?.workerRuns?.capacity,
               nativeInferenceSnapshot,
-              gatewayProxy: params?.ephemeral ? undefined : new NodeWorkerGatewayProxy(env),
+              gatewayProxyEnv: params?.ephemeral ? undefined : env,
               executionContext,
               filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
               managedIdentityTransport,

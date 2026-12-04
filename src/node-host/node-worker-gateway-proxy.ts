@@ -5,6 +5,7 @@ import https from "node:https";
 import type { Socket } from "node:net";
 import path from "node:path";
 import { DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS } from "../../packages/gateway-client/src/timeouts.js";
+import { GatewayWebSocketTlsPinError } from "../../packages/gateway-client/src/websocket-transport.js";
 import { WebSocket, WebSocketServer } from "../../packages/gateway-client/src/websocket.js";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { hasProxyEnvConfigured } from "../infra/net/proxy-env.js";
@@ -12,7 +13,6 @@ import { getActiveManagedProxyLoopbackMode } from "../infra/net/proxy/active-pro
 import { registerManagedProxyGatewayLoopbackBypass } from "../infra/net/proxy/proxy-lifecycle.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
-import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { rejectWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
 import {
   resolveWorkerConnectionTarget,
@@ -45,10 +45,18 @@ function forward(from: WebSocket, to: WebSocket) {
   });
 }
 
-async function listen(
-  endpoint: Extract<WorkerConnectionEndpoint, { kind: "websocket" }>,
+export async function openNodeWorkerGatewayProxy(
+  endpoint: WorkerConnectionEndpoint,
   env: NodeJS.ProcessEnv,
 ) {
+  if (
+    endpoint.kind !== "websocket" ||
+    (!getActiveManagedProxyLoopbackMode() && !hasProxyEnvConfigured(env))
+  ) {
+    return undefined;
+  }
+  registerManagedProxyGatewayLoopbackBypass(endpoint.url);
+  let pinError: GatewayWebSocketTlsPinError | undefined;
   const { url, options } = resolveWorkerConnectionTarget(endpoint, env);
   const wire = {
     autoPong: false,
@@ -77,7 +85,18 @@ async function listen(
     };
     const remote = new WebSocket(url, request);
     const cancel = () => remote.terminate();
-    const failed = () => rejectWebSocketUpgrade(socket, { status: 502 });
+    const failed = (error: Error) => {
+      if (error instanceof GatewayWebSocketTlsPinError) {
+        pinError = error;
+        // Released workers recognize this as terminal. The node retains the certificate diagnosis.
+        wss.handleUpgrade(req, socket, head, (local) => {
+          local.on("error", () => local.terminate());
+          local.close(1008, "invalid-handshake");
+        });
+      } else {
+        rejectWebSocketUpgrade(socket, { status: 502 });
+      }
+    };
     socket.once("end", cancel);
     socket.once("close", cancel);
     remote.once("error", failed);
@@ -100,40 +119,15 @@ async function listen(
   registerSecretValueForRedaction(socketPath);
   await once(server.listen(socketPath), "listening");
   return {
-    socketPath,
-    async close() {
+    endpoint: { kind: "unix" as const, socketPath },
+    get pinError() {
+      return pinError;
+    },
+    close() {
+      server.close();
       for (const peer of peers) {
         peer.destroy();
       }
-      await server[Symbol.asyncDispose]();
     },
   };
-}
-
-export class NodeWorkerGatewayProxy {
-  private readonly routes = new Map<string, ReturnType<typeof listen>>();
-  constructor(private readonly env: NodeJS.ProcessEnv) {}
-
-  async route(endpoint: WorkerConnectionEndpoint): Promise<WorkerConnectionEndpoint> {
-    if (
-      endpoint.kind !== "websocket" ||
-      (!getActiveManagedProxyLoopbackMode() && !hasProxyEnvConfigured(this.env))
-    ) {
-      return endpoint;
-    }
-    registerManagedProxyGatewayLoopbackBypass(endpoint.url);
-    const { socketPath } = await getOrCreatePromise(
-      this.routes,
-      JSON.stringify(endpoint),
-      () => listen(endpoint, this.env),
-      { cacheRejections: false },
-    );
-    // Released workers accept this two-field endpoint and request / on the private socket.
-    return { kind: "unix", socketPath };
-  }
-
-  async close() {
-    await Promise.all([...this.routes.values()].map(async (route) => (await route).close()));
-    this.routes.clear();
-  }
 }

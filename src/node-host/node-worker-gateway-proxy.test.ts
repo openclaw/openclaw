@@ -9,8 +9,11 @@ import {
   WebSocketServer,
 } from "../../packages/gateway-client/src/websocket.test-support.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { buildWorkerConnectParams } from "../worker/launch-descriptor.js";
 import { resolveWorkerConnectionTarget } from "../worker/worker-connection-endpoint.js";
-import { NodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
+import { createWorkerConnection } from "../worker/worker-connection.js";
+import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
+import { testWorkerDescriptor } from "./node-worker-supervisor.test-support.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 
 it("connects a sealed worker through the host's route without exporting proxy or edge credentials", async () => {
@@ -60,36 +63,52 @@ it("connects a sealed worker through the host's route without exporting proxy or
     HTTPS_PROXY: (await listen(proxy)).replace("ws://", "http://test:proxy-fixture@"),
     NO_PROXY: "127.0.0.1",
   };
-  const routes = new NodeWorkerGatewayProxy(proxyEnv);
+  const cleanup: Array<() => void> = [];
   const endpoint = {
     kind: "websocket" as const,
     url: "wss://" + host + route,
     tlsFingerprint: new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256,
     cloudflareAccess: { clientId: "edge-id", clientSecret: "edge-fixture" },
   };
-  const dial = async (target = endpoint, suffix = "") => {
-    const routed = await routes.route(target);
-    expect(routed).toEqual({ kind: "unix", socketPath: expect.any(String) });
-    const { url, options } = resolveWorkerConnectionTarget(routed);
+  const routeTo = async (target = endpoint) => {
+    const relay = await openNodeWorkerGatewayProxy(target, proxyEnv);
+    if (!relay) {
+      throw new Error("Worker did not receive a local route");
+    }
+    cleanup.push(relay.close);
+    return relay;
+  };
+  const dial = (relay: Awaited<ReturnType<typeof routeTo>>, suffix = "") => {
+    const { url, options } = resolveWorkerConnectionTarget(relay.endpoint);
     return new WebSocket(url + suffix, options);
   };
   const previousAgent = https.globalAgent;
   try {
     // Merely setting HTTPS_PROXY must not activate a proxy the host isn't using.
     https.globalAgent = new https.Agent();
-    await expect(once(await dial(), "open")).rejects.toThrow("502");
+    const routed = await routeTo();
+    await expect(once(dial(routed), "open")).rejects.toThrow("502");
     https.globalAgent.destroy();
     https.globalAgent = new https.Agent({ proxyEnv });
-    const bypass = await dial({ ...endpoint, url: "wss://127.0.0.1:" + gatewayPort + route });
+    const bypass = dial(
+      await routeTo({ ...endpoint, url: "wss://127.0.0.1:" + gatewayPort + route }),
+    );
     await once(bypass, "open");
     bypass.close();
     expect(connects).toBe(0);
-    await expect(once(await dial(endpoint, "admin"), "open")).rejects.toThrow("404");
-    await expect(
-      once(await dial({ ...endpoint, tlsFingerprint: "ab".repeat(32) }), "open"),
-    ).rejects.toThrow("502");
+    await expect(once(dial(routed, "admin"), "open")).rejects.toThrow("404");
+    const wrongPin = await routeTo({ ...endpoint, tlsFingerprint: "ab".repeat(32) });
+    const worker = createWorkerConnection({
+      endpoint: wrongPin.endpoint,
+      connectParams: buildWorkerConnectParams(testWorkerDescriptor("/workspace")),
+    });
+    await expect(worker.start()).rejects.toMatchObject({
+      reason: "invalid-handshake",
+      retryable: false,
+    });
+    expect(wrongPin.pinError?.message).toBe("gateway tls fingerprint mismatch");
     expect(upgrades).toHaveLength(1);
-    const client = await dial();
+    const client = dial(routed);
     await once(client, "open");
     for (const payload of ["worker hello", Buffer.from([0, 255])]) {
       client.send(payload);
@@ -106,7 +125,9 @@ it("connects a sealed worker through the host's route without exporting proxy or
       [route, "edge-fixture", undefined],
     ]);
   } finally {
-    await routes.close();
+    for (const close of cleanup) {
+      close();
+    }
     https.globalAgent.destroy();
     https.globalAgent = previousAgent;
     ws.close();
