@@ -1169,6 +1169,28 @@ syncBuiltinESMExports();
       successText: true,
     },
     {
+      name: "rejects a bundled content inventory that does not match the packed files",
+      inventory: ["dist/bundled-content-inventory.json", "dist/index.js"],
+      files: {
+        "dist/index.js": "export {};\n",
+        "dist/bundled-content-inventory.json": JSON.stringify([
+          { path: "node_modules/example/package.json", sha256: "0".repeat(64) },
+        ]),
+        "node_modules/example/package.json": '{"name":"example","version":"1.0.0"}\n',
+      },
+      options: {
+        packageJson: {
+          files: ["dist"],
+          dependencies: { example: "1.0.0" },
+          bundleDependencies: ["example"],
+        },
+      },
+      status: "nonzero",
+      stderr: [
+        "dist/bundled-content-inventory.json does not match packed node_modules/example/package.json",
+      ],
+    },
+    {
       name: "rejects an undeclared package nested inside a bundled dependency",
       files: {
         "dist/index.js": "export {};\n",

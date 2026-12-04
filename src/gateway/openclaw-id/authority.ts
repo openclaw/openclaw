@@ -50,6 +50,7 @@ import {
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
@@ -106,7 +107,11 @@ export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string }
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
-    write: (record: StoredClaw, assertCurrent?: () => void) => Promise<void>;
+    write: (
+      record: StoredClaw,
+      assertCurrent?: () => void,
+      roles?: readonly PreparedMemberRole[],
+    ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = {
     read: readStoredClaw,
@@ -135,7 +140,7 @@ export function createOpenClawIdAuthority(
     current = retainBrowserRequests(upgradeNodeCollections(current), nowSeconds());
     const retained = await retainMemberRecoveryUses(stored, current, profiles, memberRolesEnabled);
     if (retained.record !== stored) {
-      await store.write(retained.record, retained.assertCurrent);
+      await store.write(retained.record, retained.assertCurrent, retained.roles);
     }
     record = retained.record;
   };
@@ -170,9 +175,19 @@ export function createOpenClawIdAuthority(
     return next;
   };
 
-  const commit = async (candidate: StoredClaw, assertCurrent?: () => void) => {
+  const commit = async (
+    candidate: StoredClaw,
+    assertCurrent?: () => void,
+    requestedRoles?: ReadonlyMap<string, string>,
+  ) => {
     const retained = retainBrowserRequests(candidate, nowSeconds(), record);
-    const prepared = await retainMemberRecoveryUses(record, retained, profiles, memberRolesEnabled);
+    const prepared = await retainMemberRecoveryUses(
+      record,
+      retained,
+      profiles,
+      memberRolesEnabled,
+      requestedRoles,
+    );
     const next = prepared.record;
     const previous = record;
     const assertCommitCurrent = () => {
@@ -181,7 +196,7 @@ export function createOpenClawIdAuthority(
     };
     assertCommitCurrent();
     try {
-      await store.write(next, assertCommitCurrent);
+      await store.write(next, assertCommitCurrent, prepared.roles);
     } catch (error) {
       // A rejected acknowledgement can follow a durable commit. Withdraw cached authority
       // before reconciliation; no synchronous admission or later write may use a stale row.
@@ -447,24 +462,27 @@ export function createOpenClawIdAuthority(
         }
         const roleChange = assertMemberRoleDefined(input);
         await assertSandboxGrantReady(input);
-        if (roleChange && result.status === "applied") {
-          await profiles.setRole(roleChange.account_id, roleChange.role, false);
-        }
         const resolved = resolvedInvite(input);
-        await commit({
-          ...current,
-          authority: result.state,
-          ...(resolved
-            ? {
-                invite_reports: resolveReport(
-                  current.invite_reports,
-                  resolved.inviteId,
-                  resolved.resolution,
-                  now,
-                ),
-              }
-            : {}),
-        });
+        await commit(
+          {
+            ...current,
+            authority: result.state,
+            ...(resolved
+              ? {
+                  invite_reports: resolveReport(
+                    current.invite_reports,
+                    resolved.inviteId,
+                    resolved.resolution,
+                    now,
+                  ),
+                }
+              : {}),
+          },
+          undefined,
+          roleChange && result.status === "applied"
+            ? new Map([[roleChange.account_id, roleChange.role]])
+            : undefined,
+        );
         const reconnect = roleChangeDisconnects(current.authority, result.state);
         return {
           ok: true,

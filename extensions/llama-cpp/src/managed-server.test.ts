@@ -527,6 +527,28 @@ it("reports readiness, optional metrics and bounded inspection bodies independen
   }
 });
 
+it.each(["missing", "truncated"] as const)(
+  "explains how to repair a %s cached chat model without downloading",
+  async (state) => {
+    const cacheDir = tempDirs.make("llama-cpp-cache-repair-");
+    const destination = path.join(cacheDir, DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE);
+    if (state === "truncated") {
+      await fs.writeFile(destination, "GGUFpartial");
+    }
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const hash = vi.spyOn(llamaServerInstall, "sha256File");
+    await expect(loadCachedModel(DEFAULT_LLAMA_CPP_MODEL_URI, cacheDir)).rejects.toMatchObject({
+      message:
+        (state === "missing"
+          ? `Model is not cached at ${destination}.`
+          : `Model file is damaged or incomplete at ${destination}.`) +
+        " Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(hash).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps a shared model load alive for the callers that did not abort", async () => {
   const cacheDir = tempDirs.make("llama-cpp-shared-abort-");
   const destination = path.join(cacheDir, DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE);
@@ -553,6 +575,8 @@ it("keeps a shared model load alive for the callers that did not abort", async (
   b.abort(new Error("B stopped"));
   expect(await joined).toMatchObject({ cause: b.signal.reason });
   hash.resolve("wrong-digest");
-  expect(await late).toMatchObject({ message: expect.stringContaining("Model is not cached") });
+  expect(await late).toMatchObject({
+    message: expect.stringContaining("Model file is damaged or incomplete"),
+  });
   expect(sha256).toHaveBeenCalledTimes(1);
 });

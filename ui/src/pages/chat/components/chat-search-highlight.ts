@@ -1,3 +1,4 @@
+import { expandMarkdownCodeBlock } from "../../../components/markdown-code-blocks.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import type {
   HighlightBlockMatches,
@@ -64,6 +65,11 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
     if (pane.queryChanged || !block.result) {
       clearRanges(block);
       block.result = pane.matcher.matchBlock(element, block.result);
+      for (const entry of block.result.nodes) {
+        if (entry.clip) {
+          expandMarkdownCodeBlock(entry.clip);
+        }
+      }
     }
     for (const entry of block.result.nodes) {
       let visibleViewport: HighlightViewport = viewport;

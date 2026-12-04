@@ -55,6 +55,7 @@ import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -230,6 +231,7 @@ async function launch(state: OpenClawTestState, notifyOnExit: boolean) {
     sessionKey,
     sessionId,
     scopeKey: sessionKey,
+    spillOwner: { agentId: "main", sessionId },
     cwd: state.workspaceDir,
     notifyOnExit,
     notifyOnExitEmptySuccess: true,
@@ -330,6 +332,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       tool.execute("running", { action: "poll", sessionId: id }),
     );
     assert.doesNotMatch(JSON.stringify(running.content), /completion wake is unavailable/);
+    await fs.appendFile(record.logPath, "x".repeat(adopted.maxOutputChars));
     await tool.execute("kill", { action: "kill", sessionId: id });
     await waitForExecSession(adopted);
     const poll = await runWithSpawnBroker(undefined, () =>
@@ -339,11 +342,40 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       status: "completed",
       exitReason: "manual-cancel",
     });
+    assert.ok(
+      poll.content.some((item) => item.type === "text" && item.text.includes(record.logPath)),
+    );
+    const owner = { agentId: "main", sessionId };
+    assert.equal(
+      await resolveOwnSpillFile(owner, record.logPath),
+      await fs.realpath(record.logPath),
+    );
+    assert.equal(
+      await resolveOwnSpillFile({ ...owner, sessionId: "successor" }, record.logPath),
+      undefined,
+    );
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")), null);
     assert.partialDeepStrictEqual((await store.list())[0], {
       cancellationRequested: true,
       notificationSettled: true,
     });
+  });
+});
+
+void it("keeps a running durable process removed across restart", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    const session = getSession(id)!;
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    const removed = await tool.execute("remove", { action: "remove", sessionId: id });
+    assert.partialDeepStrictEqual(removed.details, { cancellationRequested: true });
+    await waitForExecSession(session);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const list = await tool.execute("list", { action: "list" });
+    assert.deepEqual(list.details, { status: "completed", sessions: [] });
   });
 });
 

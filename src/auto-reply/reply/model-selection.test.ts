@@ -4,12 +4,16 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { getContextWindowCaches } from "../../agents/context-cache.js";
 import { loadProviderScopedThinkingCatalog } from "../../agents/model-catalog.runtime.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
+import {
+  prepareProfileOwnedThinkingRow,
+  prepareThinkingProfileFixture,
+} from "../../agents/model-profile-thinking.test-support.js";
 import * as builtInProfiles from "../../agents/model-profiles/built-in.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { makeConfiguredModel } from "../../agents/test-helpers/provider-model-fixture.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import * as activeThinkingPolicy from "../../plugins/provider-thinking-active.js";
 import {
@@ -25,6 +29,22 @@ type PersistReplySessionEntry =
   (typeof import("./session-entry-persistence.js"))["persistReplySessionEntry"];
 
 const { persist } = vi.hoisted(() => ({ persist: vi.fn<PersistReplySessionEntry>() }));
+
+vi.mock("../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../plugins/provider-manifest-defaults.generated.js")
+  >()),
+  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
+    {
+      profileId: "fixture/catalog-default",
+      pluginId: "fixture",
+      providerCatalogEntry: "catalog.ts",
+      provider: "fixture",
+      model: "model",
+      defaultThinkingLevel: "medium",
+    },
+  ],
+}));
 
 const catalogMocks = vi.hoisted(() => ({
   loadModelCatalogSnapshot: vi.fn(async () => ({
@@ -167,6 +187,32 @@ function selectSession(
 }
 
 describe("catalog and thinking selection", () => {
+  it.each([true, false])(
+    "uses only the refreshed row's default provenance (marked=%s)",
+    async (marked) => {
+      const initial = prepareProfileOwnedThinkingRow();
+      const refreshed = marked ? prepareProfileOwnedThinkingRow() : structuredClone(initial);
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([refreshed]);
+      const state = await createInitialState({}, initial.provider, initial.id, {
+        hasModelDirective: true,
+        preparedModelCatalog: preparedCatalog([initial]),
+      });
+      const preparedModelProfile = prepareThinkingProfileFixture({
+        provider: initial.provider,
+        modelId: initial.id,
+        wireModelId: initial.id,
+        level: "high",
+      });
+      const selection = { provider: initial.provider, model: initial.id, agentRuntime: "openclaw" };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await state.resolvePreparedThinkingDefault(selection, preparedModelProfile);
+        expect(result.level).toBe(marked ? "high" : "medium");
+        expect(result.preparedThinkingCatalog?.[0]?.compat?.defaultThinkingLevel).toBe("medium");
+      }
+      expect(loadProviderScopedThinkingCatalog).toHaveBeenCalledOnce();
+    },
+  );
+
   it("chooses the first allowed catalog row when the configured default is unavailable", async () => {
     const state = await createInitialState(
       selectionConfig({
@@ -644,6 +690,19 @@ it.each(["pin", "source", "provider", "session"] as const)(
     expect(entry.updatedAt).toBe(1);
   },
 );
+
+it("refuses the turn once when the role leaves the agent no model", async () => {
+  const cfg = selectionConfig({ model: "openai/gpt-4o", models: { "openai/gpt-4o": {} } });
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "operator",
+    scopes: ["operator.write"],
+    modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/unlisted"] } }),
+  });
+  // A refusal settles the channel input; a plain error would leave it for redelivery.
+  await expect(
+    selectSession(cfg, "openai", "gpt-4o", makeEntry({ updatedAt: 1 }), { operatorAuthority }),
+  ).rejects.toThrow(new OperatorRefusalError("role-denies"));
+});
 
 it("keeps a locked pin active without a degraded-catalog fallback notice", async () => {
   catalogMocks.loadModelCatalogSnapshot.mockResolvedValueOnce({

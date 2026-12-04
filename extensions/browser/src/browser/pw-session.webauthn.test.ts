@@ -155,7 +155,7 @@ const settle = () =>
   });
 
 beforeEach(() => {
-  getChromeWebSocketUrlSpy.mockResolvedValue(null);
+  getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
   passkeyWarn.mockReset();
 });
 
@@ -169,7 +169,7 @@ describe("headless passkey guard on Playwright connections", () => {
     connectOverCdpSpy.mockResolvedValue(chromium.browser);
 
     let listed = false;
-    const listing = listPagesViaPlaywright({ cdpUrl }).then(() => {
+    const listing = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl }).then(() => {
       listed = true;
     });
     await settle();
@@ -184,10 +184,11 @@ describe("headless passkey guard on Playwright connections", () => {
   it("registers the guard before a created page's first navigation, also in an isolated context", async () => {
     const chromium = makeChromium({ commandLine: headlessCommandLine });
     connectOverCdpSpy.mockResolvedValue(chromium.browser);
-    await listPagesViaPlaywright({ cdpUrl });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
 
     await expect(
       createPageViaPlaywright({
+        cdpPolicy: {},
         cdpUrl,
         url: "https://93.184.216.34/sign-in",
         isolatedContext: true,
@@ -206,11 +207,11 @@ describe("headless passkey guard on Playwright connections", () => {
     const chromium = makeChromium({ commandLine: headlessCommandLine, initScriptFailures: 1 });
     connectOverCdpSpy.mockResolvedValue(chromium.browser);
 
-    await listPagesViaPlaywright({ cdpUrl });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     expect(passkeyWarn).toHaveBeenCalledWith(
       expect.stringContaining("Passkey guard registration failed"),
     );
-    await getPageForTargetId({ cdpUrl, targetId: "EXISTING" });
+    await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "EXISTING" });
     await settle();
 
     expect(passkeyGuardEvents(chromium.events)).toEqual([
@@ -225,8 +226,13 @@ describe("headless passkey guard on Playwright connections", () => {
     const chromium = makeChromium({ commandLine: headedCommandLine });
     connectOverCdpSpy.mockResolvedValue(chromium.browser);
 
-    await listPagesViaPlaywright({ cdpUrl });
-    await createPageViaPlaywright({ cdpUrl, url: "about:blank", isolatedContext: true });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
+    await createPageViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl,
+      url: "about:blank",
+      isolatedContext: true,
+    });
 
     expect(passkeyGuardEvents(chromium.events)).toEqual([]);
     expect(passkeyWarn).not.toHaveBeenCalled();
@@ -236,7 +242,12 @@ describe("headless passkey guard on Playwright connections", () => {
     const chromium = makeChromium({ probeError: new Error("SystemInfo.getInfo is not allowed") });
     connectOverCdpSpy.mockResolvedValue(chromium.browser);
 
-    await createPageViaPlaywright({ cdpUrl, url: "https://93.184.216.34/sign-in", headless: true });
+    await createPageViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl,
+      url: "https://93.184.216.34/sign-in",
+      headless: true,
+    });
 
     expect(chromium.events).toEqual([
       "default:addInitScript",
@@ -256,11 +267,16 @@ describe("headless passkey guard on Playwright connections", () => {
     });
     connectOverCdpSpy.mockResolvedValue(chromium.browser);
 
-    const listing = listPagesViaPlaywright({ cdpUrl });
+    const listing = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     await vi.advanceTimersByTimeAsync(5_000);
     await expect(listing).resolves.toHaveLength(1);
     let ready = false;
-    void createPageViaPlaywright({ cdpUrl, url: "about:blank", headless: true }).then(() => {
+    void createPageViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl,
+      url: "about:blank",
+      headless: true,
+    }).then(() => {
       ready = true;
     });
     await vi.advanceTimersByTimeAsync(0);
@@ -288,12 +304,12 @@ describe("headless passkey guard on Playwright connections", () => {
       .mockResolvedValueOnce(lost.browser)
       .mockResolvedValueOnce(replacement.browser);
 
-    const listing = listPagesViaPlaywright({ cdpUrl });
+    const listing = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(listing).resolves.toHaveLength(1);
 
     expect(connectOverCdpSpy).toHaveBeenCalledTimes(2);
-    await getPageForTargetId({ cdpUrl, targetId: "EXISTING" });
+    await getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "EXISTING" });
     expect(connectOverCdpSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -330,7 +346,7 @@ describe("headless passkey page script", () => {
   async function pageScript(): Promise<string> {
     const chromium = makeChromium({ commandLine: headlessCommandLine });
     connectOverCdpSpy.mockResolvedValue(chromium.browser);
-    await listPagesViaPlaywright({ cdpUrl });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     const { script, arg } = chromium.scripts[0]!;
     expect(script).toBeTypeOf("function");
     // Playwright sends the function source and calls it in the page.
