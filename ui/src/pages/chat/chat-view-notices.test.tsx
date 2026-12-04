@@ -579,7 +579,9 @@ describe("chat view notice integration", () => {
           ),
         );
         expect(container.querySelector(".chat-workspace-conflict-commands")).toBeNull();
-        expect(container.textContent).toContain("will not build a copyable shell command");
+        expect(container.textContent).toContain(
+          "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
+        );
       },
     );
   });
