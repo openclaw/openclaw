@@ -248,6 +248,18 @@ describe("session persistence hooks", () => {
     expect(toolResultText(toolResult)).toBe("ok");
   });
 
+  it("keeps the full result when there is no write hook", async () => {
+    const sm = guardSessionManager(SessionManager.inMemory(), {
+      agentId: "main",
+      sessionKey: "main",
+      contextWindowTokens: 16_000,
+    });
+    const text = "tool output\n".repeat(20_000);
+    await sm.appendMessageAsync(call);
+    await sm.appendMessageAsync(makeTextToolResult("call_order", "read", text, false, 1));
+    expect(toolResultText(requirePersistedToolResult(sm))).toBe(text);
+  });
+
   it("refreshes skipped write hooks when reusing a session manager", () => {
     installHook("before_message_write", ({ message }) =>
       message.role === "user" ? { message: { ...message, content: "hooked" } } : undefined,
