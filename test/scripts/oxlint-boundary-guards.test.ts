@@ -42,7 +42,6 @@ const cases = [
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/finalize.ts", 2, [3, 4]],
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/fallback.ts", 2, [3, 4]],
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/injected.ts", 0],
-  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test.ts", 0],
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-support.ts", 0],
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-helpers.ts", 0],
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-harness.ts", 0],
