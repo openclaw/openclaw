@@ -433,6 +433,7 @@ export class ToolSearchRuntime {
     const hasStructured = toolShaped && guest.structuredContent !== undefined;
     const result: AgentToolResult<unknown> = toolShaped
       ? {
+          // SAFETY: Array.isArray(guest.content) was checked above; the MCP projection stores content blocks.
           content: guest.content as AgentToolResult<unknown>["content"],
           details: hasStructured ? { structuredContent: guest.structuredContent } : undefined,
         }
@@ -458,7 +459,8 @@ export class ToolSearchRuntime {
     }
     const text = collectTextContentBlocks(update.content).join("\n");
     try {
-      return { value: JSON.parse(text) as unknown };
+      const parsed: unknown = JSON.parse(text);
+      return { value: parsed };
     } catch {
       return { value: text };
     }
