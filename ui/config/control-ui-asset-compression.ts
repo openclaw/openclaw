@@ -1,9 +1,15 @@
 import { brotliCompressSync, constants } from "node:zlib";
 import { gzip } from "libdeflate";
+import { isControlUiChatLocalePreloadAsset } from "../../scripts/lib/control-ui-optional-assets.ts";
 
-// Deferred tiny chunks remain identity responses to bound installed sidecar count.
+// Small deferred scripts use identity responses to keep the installed tree below
+// the published-updater budget without removing startup or stylesheet sidecars.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
-  return bytes >= 16 * 1024 || file.toLowerCase().endsWith(".css") || boot;
+  const asset = file.toLowerCase();
+  if (boot || asset.endsWith(".css") || bytes >= 24 * 1024) {
+    return true;
+  }
+  return bytes >= 16 * 1024 && (!asset.endsWith(".js") || isControlUiChatLocalePreloadAsset(file));
 }
 
 /**
