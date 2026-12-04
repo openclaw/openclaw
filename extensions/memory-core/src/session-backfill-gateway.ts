@@ -18,12 +18,17 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { SessionBackfillResult } from "./session-backfill-contract.js";
 import { normalizeSessionBackfillSelection } from "./session-backfill-selection.js";
+import type { SessionBackfillDrain } from "./session-backfill.js";
 
 class InvalidSessionBackfillRequestError extends Error {}
 
 const loadSessionBackfillGatewayRuntime = createLazyRuntimeModule(
   () => import("./session-backfill-gateway.runtime.js"),
 );
+
+// One CLI apply drains many batches; keep its verified scans between them. A
+// drain abandoned mid-way holds its slot until the next apply replaces it.
+let cliDrain: { key: string; drain: SessionBackfillDrain } | undefined;
 
 function paramsRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -176,14 +181,27 @@ export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): v
               const context = resolveExecutionContext(api, request.agentId);
               const { executeSessionBackfillBatch } = await loadSessionBackfillGatewayRuntime();
               assertCurrent?.();
-              const execution = await executeSessionBackfillBatch({
+              const drainKey =
+                apply && cliResult
+                  ? JSON.stringify([selection, context.workspaceDir, context.timezone])
+                  : undefined;
+              if (drainKey && cliDrain?.key !== drainKey) {
+                cliDrain = { key: drainKey, drain: {} };
+              }
+              const batch = {
                 ...selection,
                 ...context,
                 ...(assertCurrent ? { assertCurrent } : {}),
                 ...(apply ? { apply: true } : {}),
                 ...(rollback ? { rollback: true } : {}),
-              });
+              };
+              const execution = drainKey
+                ? await executeSessionBackfillBatch(batch, cliDrain?.drain)
+                : await executeSessionBackfillBatch(batch);
               const { result, continuation } = execution;
+              if (drainKey && !continuation.hasMore) {
+                cliDrain = undefined;
+              }
               assertCurrent?.();
               return cliResult
                 ? { execution, ownerId }

@@ -14,6 +14,15 @@ type RegisteredMethod = {
   scope: string | undefined;
 };
 
+vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
+  runWithLocalStateMutationOwner: (
+    _ownerId: string,
+    _invocation: unknown,
+    run: () => Promise<unknown>,
+  ) => run(),
+}));
+
 const executeBatchMock = vi.mocked(executeSessionBackfillBatch);
 type Execution = Awaited<ReturnType<typeof executeSessionBackfillBatch>>;
 
@@ -179,6 +188,24 @@ describe("session backfill gateway methods", () => {
       removedDiaryEntries: 3,
       removedStagedEntries: 2,
     });
+  });
+
+  it("shares one drain across a CLI apply and starts fresh for the next", async () => {
+    const { methods } = createHarness();
+    const more = { advanced: true, hasMore: true };
+    const done = { advanced: true, hasMore: false };
+    mockBatch(["a"], {}, more);
+    mockBatch(["b"], {}, done);
+    mockBatch(["c"], {}, done);
+    const params = { agentId: "main", expectedOwnerId: "gw", cliResult: true };
+    await invoke(methods, "apply.owner", params);
+    await invoke(methods, "apply.owner", { ...params, operationOwnerId: "gw" });
+    await invoke(methods, "apply.owner", params);
+
+    const drains = executeBatchMock.mock.calls.map(([, drain]) => drain);
+    expect(drains[0]).toBeDefined();
+    expect(drains[1]).toBe(drains[0]);
+    expect(drains[2]).not.toBe(drains[0]);
   });
 
   it.each([

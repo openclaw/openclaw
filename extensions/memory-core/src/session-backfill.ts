@@ -82,7 +82,7 @@ type SessionBackfillScan = {
   byLine: Map<string, number>;
 };
 
-type SessionBackfillDrain = { scans?: Map<string, SessionBackfillScan> };
+export type SessionBackfillDrain = { scans?: Map<string, SessionBackfillScan> };
 
 type RunSessionBackfillParams = {
   assertCurrent?: () => void;
