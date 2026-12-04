@@ -328,7 +328,10 @@ describe("ensureConfigReady", () => {
     expect(preflightMock).toHaveBeenCalledTimes(expectedPreflightCalls);
     expect(getProcessPluginCache()).toBe(processCache);
     if (expectedPreflightCalls > 0) {
-      expect(preflightMock).toHaveBeenCalledWith({ gateway: false });
+      expect(preflightMock).toHaveBeenCalledWith({
+        gateway: false,
+        skipPluginSourceCleanup: false,
+      });
     }
     if (command === "logs") {
       expect(readSnapshotMock).toHaveBeenCalledWith({
@@ -337,6 +340,21 @@ describe("ensureConfigReady", () => {
       });
     }
   });
+
+  it.each([
+    { command: "approvals native", skip: true },
+    { command: "approvals get", skip: false },
+    { command: "message", skip: false },
+  ])(
+    "skips startup capture cleanup only for $command when skip=$skip",
+    async ({ command, skip }) => {
+      await runGuard(command);
+      expect(preflightMock).toHaveBeenCalledWith({
+        gateway: false,
+        skipPluginSourceCleanup: skip,
+      });
+    },
+  );
 
   it.each([true, false])("retires non-Gateway preflight resources with valid=%s", async (valid) => {
     if (!valid) {
@@ -364,6 +382,7 @@ describe("ensureConfigReady", () => {
 
     expect(preflightMock).toHaveBeenCalledWith({
       gateway: true,
+      skipPluginSourceCleanup: false,
       validateStartupConfig: expect.any(Function),
     });
     expect(getProcessPluginCache() === cache).toBe(true);
