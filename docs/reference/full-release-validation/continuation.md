@@ -63,8 +63,9 @@ Retry selection for `rerun --child` and continuation:
 For candidate-admitted publish qualification with `rerun_group=all` and
 `reuse_evidence=true`, the SHA-pinned dispatch helper looks through the 20 most
 recent completed FRV parents. It pins the newest original artifact producer
-with a sealed candidate for the same target SHA, release context, and
-publication selection, using that parent's latest attempt. Publication artifact
+with the same release context, publication selection, and sealed candidate
+request (including profile, soak, and upgrade baselines), using that parent's
+latest attempt. The source can have a different tooling SHA. Publication artifact
 preparation must have passed, but other jobs may have failed. The hosted workflow
 still verifies the original admission, exact artifact bytes, and child receipts.
 Keeping the artifact bytes fixed lets candidate-phase child receipts match;
@@ -72,7 +73,10 @@ a waiver still applies only if the receipt passes its normal checks.
 
 The helper prints the selected parent and attempt before dispatch, including in
 `--dry-run`. If no match is found, the helper warns and leaves artifact selection
-unset. To override the choice, pass
+unset. If the frozen qualification tooling does not accept the artifact-source
+input, the helper keeps ordinary evidence reuse and skips discovery. An explicit
+pin on unsupported tooling fails locally, including in `--dry-run`. To override
+the choice on supporting tooling, pass
 `-f publication_artifact_source_json='{"runId":"<parent-run-id>","runAttempt":1}'`
 with the exact run ID and attempt. Pass `-f publication_artifact_source_json=`
 to skip artifact discovery while retaining ordinary evidence reuse.
