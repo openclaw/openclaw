@@ -179,6 +179,7 @@ async function runShortTermDreamingPromotion(params: {
           maxAgeDays: params.config.maxAgeDays,
           nowMs: sweepNowMs,
         });
+        params.reportProgress?.("dreaming:deep:rank");
         totalCandidates += candidates.length;
         reportLines.push(`- Ranked ${candidates.length} candidate(s) for durable promotion.`);
         if (params.config.verboseLogging) {
@@ -222,7 +223,9 @@ async function runShortTermDreamingPromotion(params: {
           },
           timezone: params.config.timezone,
           nowMs: sweepNowMs,
+          reportProgress: params.reportProgress,
         });
+        params.reportProgress?.("dreaming:deep:promote");
         totalApplied += applied.applied;
         reportLines.push(`- Promoted ${applied.applied} candidate(s) into MEMORY.md.`);
         if (applied.rejectedCandidates.length > 0) {
