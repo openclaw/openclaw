@@ -659,11 +659,16 @@ without retaining the promisor marker, then expire the original promisor pack.
 
 On Linux, maintenance also removes up to 256 abandoned temporary pack files (`tmp_pack_*`, `tmp_idx_*`, other `tmp_*_` files, and repack’s `.tmp-<pid>-pack-*` files with `.pack`, `.idx`, `.rev`, `.bitmap`, or `.mtimes` extensions) per pass once they are older than 24 hours. An isolated native helper must obtain an exclusive Linux file lease, which detects open users across user IDs and blocks new opens through deletion. It rechecks each file's identity, size, and timestamps before unlinking it. A live user, unsupported filesystem lease, or changed file preserves that temporary file. Repack files also require a definitely exited PID; a live or unobservable PID preserves all its sidecars, including closed files awaiting publication. Cleanup logs removed file counts and apparent bytes; hardlinked bytes may remain pinned elsewhere. Other platforms retain temporary packs. Installing an update requires no migration or immediate repack; the next ordinary maintenance pass applies these bounds.
 
-An interrupted fetch can leave a temporary pack even after graceful termination.
-Exec cleanup stops the process tree but does not delete unidentified packs from
-an object store that other fetches may still be using. The maintenance policy
-above also covers registered empty-workspace sources; cleanup is deferred,
-not part of the fetch timeout.
+Managed fetches (the default-branch refresh, the project-checkout default refresh
+and object hydration) write into a private `objects/tmp_objdir-openclaw-fetch-<pid>-*`
+directory that reads existing objects from the store. After the fetch, finished
+packs and loose objects move into the store, each pack's `.idx` last, and the
+directory is removed. A failed or interrupted fetch therefore leaves no temporary
+pack in the shared store. If the process is killed, the next managed fetch into
+that store finishes the move for every directory whose owner process has exited,
+then removes it. If exec cleanup cannot confirm that the process tree stopped, the
+directory stays until its owner process exits. Temporary packs from other writers
+stay under the maintenance policy above.
 
 Transient fetch failures, including an incomplete object transfer, retry once after one second within the original fetch timeout. Cancellation and expired workspace authority stop recovery; a second failure surfaces the Git error. See [Retry policy](/concepts/retry#managed-git-operations).
 
