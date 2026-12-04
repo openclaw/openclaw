@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
+import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash.generated.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 
 const baseProfileId = "openclaw/base";
@@ -145,12 +146,29 @@ describe("OpenClaw model profiles", () => {
       { canonicalModelId: "deepseek-v4-flash-vision-exp" },
       { canonicalModelId: "deepseek-flash" },
       { runtime: "codex" },
-      { task: "transcription" },
     ] as const) {
       expect(resolveBuiltInModelProfile({ ...context, ...other }).resolved.profileId).toBe(
         baseProfileId,
       );
     }
+    // The host wrapper accepts chat only; the portable resolver owns task applicability.
+    const portable = prepareAgentProfileRegistryV2({
+      schemaVersion: 2,
+      profiles: [parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML), DEEPSEEK_V4_FLASH_MODEL_PROFILE],
+      bindings: [
+        {
+          selector: { canonicalModelId: context.canonicalModelId },
+          profileId: "openclaw/deepseek-v4-flash",
+        },
+      ],
+    });
+    expect(
+      resolveAgentProfileV2(
+        portable,
+        { ...context, task: "transcription" },
+        { fallbackProfileId: baseProfileId },
+      ).profileId,
+    ).toBe(baseProfileId);
   });
 
   it.each([
