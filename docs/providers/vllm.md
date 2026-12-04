@@ -20,13 +20,19 @@ vLLM serves open-source (and some custom) models through an **OpenAI-compatible*
 
 <Steps>
   <Step title="Start vLLM with an OpenAI-compatible server">
-    Your base URL must expose `/v1` endpoints (`/v1/models`, `/v1/chat/completions`). Start the server with the model you want to serve:
+    Your base URL must expose `/v1` endpoints (`/v1/models`, `/v1/chat/completions`).
+    OpenClaw agent turns with tools can send `tool_choice: "auto"`. If your model
+    needs a vLLM tool parser, start the server with automatic tool choice enabled:
 
     ```bash
-    vllm serve <model-id>
+    vllm serve <model-id> --enable-auto-tool-choice --tool-call-parser <parser>
     ```
 
-    See the [vLLM online serving docs](https://docs.vllm.ai/en/latest/serving/online_serving/) for flags. vLLM commonly runs on:
+    Choose the parser and any required chat template for your model from
+    [vLLM's tool-calling guide](https://docs.vllm.ai/en/stable/features/tool_calling/).
+
+    For requests without tools, use `vllm serve <model-id>` without these flags.
+    See the [vLLM online serving docs](https://docs.vllm.ai/en/latest/serving/online_serving/) for other flags. vLLM commonly runs on:
 
     ```text
     http://127.0.0.1:8000/v1
@@ -57,8 +63,12 @@ vLLM serves open-source (and some custom) models through an **OpenAI-compatible*
   </Step>
   <Step title="Verify the model is available">
     ```bash
-    openclaw models list --provider vllm
+    openclaw models list --refresh --provider vllm
     ```
+
+    Confirm the model appears without a discovery warning. To verify tool calling,
+    run an agent turn that uses a tool.
+
   </Step>
 </Steps>
 
@@ -361,7 +371,9 @@ migration.
   </Accordion>
 
   <Accordion title="Qwen tool calls appear as text">
-    First confirm vLLM was started with the right tool-call parser and chat template for the model. vLLM documents `hermes` for Qwen2.5 models and `qwen3_xml` for Qwen3-Coder models.
+    First confirm that vLLM started with `--enable-auto-tool-choice`, the correct
+    `--tool-call-parser`, and the chat template for the model. vLLM documents
+    `hermes` for Qwen2.5 models and `qwen3_xml` for Qwen3-Coder models.
 
     Symptoms: skills/tools never run, the assistant prints raw JSON/XML such as `{"name":"read","arguments":...}`, or vLLM returns an empty `tool_calls` array when OpenClaw sends `tool_choice: "auto"`.
 
@@ -476,10 +488,12 @@ migration.
     Auto-discovery requires `VLLM_API_KEY` to be set. If you have defined `models.providers.vllm`, OpenClaw uses only your declared models unless `agents.defaults.models` includes `"vllm/*": {}`.
   </Accordion>
 
-  <Accordion title="Tools render as raw text">
+  <Accordion title="Tool calls fail or render as raw text">
+    If vLLM returns HTTP 400 saying that `"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set`, restart the server with both flags and the parser for your model.
+
     If a Qwen model prints JSON/XML tool syntax instead of executing a skill:
 
-    - Start vLLM with the correct parser/template for that model.
+    - Confirm vLLM uses the correct parser and chat template for that model.
     - Confirm the exact model id with `openclaw models list --provider vllm`.
     - Add a dedicated per-model `params.extra_body.tool_choice: "required"` override only if `tool_choice: "auto"` still returns empty or text-only tool calls.
 
