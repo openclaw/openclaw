@@ -262,7 +262,7 @@ describe("harness runtime plugins", () => {
         pluginRegistry,
       });
       expect(error).toBe(
-        "The “cli-owner” plugin can’t run this request because its setup is incomplete. There’s nothing you need to fix.",
+        "The “cli-owner” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.",
       );
 
       const absentError = await unavailable({

@@ -225,7 +225,7 @@ export async function ensureSelectedAgentHarnessPlugin(params: {
     );
     if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
       throw new Error(
-        `The “${cliBackend.pluginId}” plugin can’t run this request because its setup is incomplete. There’s nothing you need to fix.`,
+        `The “${cliBackend.pluginId}” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.`,
       );
     }
     throw new Error(
