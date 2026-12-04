@@ -1,7 +1,14 @@
 import type { FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import type { Static } from "typebox";
-import type { ChronicleOutput, LastSeenOutput } from "./chronicle-contract.js";
-import type { contract, FullOutputContract } from "./contract.js";
+import { Check } from "typebox/value";
+import {
+  DayInput,
+  LastSeenInput,
+  TimelineInput,
+  type ChronicleOutput,
+  type LastSeenOutput,
+} from "./chronicle-contract.js";
+import { serviceContract, type contract, type FullOutputContract } from "./contract.js";
 import type { EvidenceReadOutput } from "./evidence-read-contract.js";
 import type { ReconcileEvidenceOutput } from "./evidence-reconciliation-contract.js";
 import { hashPrefix } from "./hash-fence.js";
@@ -584,12 +591,42 @@ export function leanToolResults(
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
     grep: agentLimit(project(h.grep, leanSearch)),
     lookup: agentLimit(project(h.lookup, leanLookup)),
-    timeline: project(h.timeline, leanChronicle),
-    chronicle_day: project(h.chronicle_day, leanChronicle),
-    chronicle_since: project(h.chronicle_since, leanChronicle),
-    chronicle_last_seen: project(h.chronicle_last_seen, leanLastSeen),
+    timeline: async ({ mode, ...input }, context) => {
+      if (mode === "day" && Check(DayInput, input)) {
+        const result = await h.chronicle_day(input, context);
+        return context.source === "tool" ? leanChronicle(result) : result;
+      }
+      if (mode === "last_seen" && Check(LastSeenInput, input)) {
+        const result = await h.chronicle_last_seen(input, context);
+        return context.source === "tool" ? leanLastSeen(result) : result;
+      }
+      if (mode === undefined && Check(TimelineInput, input)) {
+        const result = await h.timeline(input, context);
+        return context.source === "tool" ? leanChronicle(result) : result;
+      }
+      throw new Error(
+        "Invalid timeline fields for this mode. Use date for day, entity for last_seen, or since/until for a range.",
+      );
+    },
+    history: (input, context) => {
+      if (input.sequence !== undefined && Check(serviceContract.operations.revision.input, input)) {
+        return h.revision(input, context);
+      }
+      if (Check(serviceContract.operations.history.input, input)) {
+        return h.history(input, context);
+      }
+      throw new Error(
+        "For a historical revision supply sequence, optional offset and maxChars; otherwise use id, offset and limit.",
+      );
+    },
     ontology: project(h.ontology, leanOntology),
-    status: project(h.status, leanStatus),
+    status: async ({ view }, context) => {
+      if (view === "diagnostics") {
+        return h.diagnostics({}, context);
+      }
+      const result = await h.status({}, context);
+      return context.source === "tool" ? leanStatus(result) : result;
+    },
     verify: project(h.verify, leanVerify),
     evidence_read: project(h.evidence_read, leanEvidenceRead),
     source_check: project(h.source_check, leanSourceCheck),
@@ -605,8 +642,19 @@ export function leanToolResults(
     correct: receipt(h.correct),
     withdraw: receipt(h.withdraw),
     supersede: receipt(h.supersede),
-    merge: receipt(h.merge),
-    unmerge: receipt(h.unmerge),
+    merge: receipt(({ undo, ...input }, context) => {
+      if (!undo) {
+        return h.merge(input, context);
+      }
+      const { absorbed: merged, ...rest } = input;
+      const inverse = { ...rest, merged };
+      if (!Check(serviceContract.operations.unmerge.input, inverse)) {
+        throw new Error(
+          "Undo takes the two current page fences and a reason, not a new title, body or evidence.",
+        );
+      }
+      return h.unmerge(inverse, context);
+    }),
     recall: receipt(h.recall),
     resume: receipt(h.resume),
   };

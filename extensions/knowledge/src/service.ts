@@ -12,7 +12,7 @@ import { featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { attachWorkspaceFile } from "./attachment-file.js";
 import { SinceInput, LastSeenInput } from "./chronicle-contract.js";
 import { emptyChronicle } from "./chronicle.js";
-import { contract, type FullOutputContract } from "./contract.js";
+import { serviceContract, type FullOutputContract } from "./contract.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
 import {
   RECORD_MAX_BYTES,
@@ -80,7 +80,7 @@ const operatorOnly = () =>
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
-  events?: FeatureEventEmitter<typeof contract>,
+  events?: FeatureEventEmitter<typeof serviceContract>,
 ): Handlers {
   // Metadata-only registration has no runtime entry and never starts storage.
   if (api.runtimeSource) {
@@ -623,7 +623,7 @@ export function createKnowledgeService(
         throw operatorOnly();
       }
       // SAFETY: an unknown name reads undefined, which the membership check below rejects.
-      const operation = contract.operations[input.operation as keyof StoreHandlers];
+      const operation = serviceContract.operations[input.operation as keyof StoreHandlers];
       if (!operation || !(input.operation in defaults) || operation.kind !== kind) {
         throw new Error(`Unknown ${kind} operation: ${input.operation}.`);
       }
