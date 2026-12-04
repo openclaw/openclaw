@@ -1,5 +1,7 @@
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { McpCodexToolApprovalMode, McpServerConfig } from "../config/types.mcp.js";
+import type { PluginHookBeforeToolCallResult } from "../plugins/hook-before-tool-call-result.js";
+import type { getPluginToolMeta } from "../plugins/tool-metadata.js";
 
 export type McpCodexToolAnnotations = {
   readOnlyHint?: boolean;
@@ -79,6 +81,42 @@ export function requiresMcpCodexToolApproval(params: {
     return false;
   }
   return annotations.destructiveHint !== false || annotations.openWorldHint !== false;
+}
+
+/**
+ * The operator approval an explicit server mode (`openclaw mcp configure <server> --approval`)
+ * asks before a configured MCP tool runs on any runtime OpenClaw executes it for. An unset
+ * mode keeps the existing behavior; a harness that asks itself marks the tool instead.
+ */
+export function resolveConfiguredMcpToolApproval(
+  meta: ReturnType<typeof getPluginToolMeta>,
+): NonNullable<PluginHookBeforeToolCallResult["requireApproval"]> | undefined {
+  const mcp = meta?.mcp;
+  // Only the trusted requester OAuth sign-in bootstrap is exempt, by provenance.
+  if (
+    !meta ||
+    mcp?.operation !== "tool" ||
+    mcp.oauthConnectBootstrap === true ||
+    mcp.harnessApproval
+  ) {
+    return undefined;
+  }
+  const mode = mcp.codexApproval?.mode;
+  // `auto` skips only a tool the server marks read-only; other hints never waive the ask here.
+  if (
+    (mode !== "prompt" && mode !== "auto") ||
+    (mode === "auto" && mcp.codexApproval?.annotations?.readOnlyHint === true)
+  ) {
+    return undefined;
+  }
+  return {
+    title: `Run MCP tool ${mcp.serverName}/${mcp.toolName}`,
+    description: `MCP approval mode "${mode}" for this server requires an operator decision before this tool runs.`,
+    severity: "warning",
+    allowedDecisions: ["allow-once", "deny"],
+    // The tool's owner signs the approval, as the MCP server's own plugin would.
+    pluginId: meta.pluginId,
+  };
 }
 
 export function formatMcpCodexApprovalRemedy(serverName?: string): string {

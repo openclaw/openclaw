@@ -172,6 +172,8 @@ restart; the current session uses Codex's remembered decision.
 
 Override a server with `openclaw mcp configure <server> --approval approve|prompt|auto`; an explicit mode takes precedence over the posture-derived default. Stored grants apply only under `auto` or an unspecified server mode; explicit `prompt` keeps asking. Inspect or revoke grants through [MCP tool grants](/tools/exec-approvals#mcp-tool-grants). See [Codex tool approvals](/cli/mcp#codex-tool-approvals) for details and [Native approvals in Slack](/channels/slack/rich-messages#native-approvals-in-slack) for Slack button delivery.
 
+Embedded agent runs on any model provider, and CLI backend turns that use the loopback bridge, such as Claude CLI, read the same explicit server mode: `prompt` and `auto` ask the operator before a bridged tool call reaches the server, with **Allow Once** and **Deny** only, and stored grants do not apply. `auto` asks for every tool the server does not mark read-only. A run with nobody to answer, such as a cron job, stops the call. See [CLI backends](/gateway/cli-backends).
+
 ## Troubleshooting
 
 ### A tool returns an error

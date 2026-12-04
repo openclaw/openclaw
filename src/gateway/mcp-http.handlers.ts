@@ -9,6 +9,7 @@ import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.b
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
+import { resolveConfiguredMcpToolApproval } from "../agents/mcp-codex-tool-approval.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
@@ -16,6 +17,7 @@ import {
 } from "../agents/tool-execution-error.js";
 import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
   MCP_LOOPBACK_SERVER_NAME,
@@ -179,12 +181,14 @@ export async function handleMcpJsonRpc(params: {
         // Gateway before-tool hooks still run for loopback MCP calls so policy
         // and audit behavior matches native tool calls from normal chat runs.
         // Preserve prepared params so exec can restore private workdir/env state after hooks.
+        const configuredMcpApproval = resolveConfiguredMcpToolApproval(getPluginToolMeta(tool));
         const hookResult = await runBeforeToolCallHook({
           toolName,
           params: preparedToolArgs,
           toolCallId,
           ctx: params.hookContext,
           signal: params.signal,
+          ...(configuredMcpApproval ? { configuredMcpApproval } : {}),
         });
         if (hookResult.blocked) {
           const disposition = hookResult.kind === "failure" ? hookResult.disposition : "blocked";
