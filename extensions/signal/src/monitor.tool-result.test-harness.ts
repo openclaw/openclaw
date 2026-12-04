@@ -98,11 +98,16 @@ async function waitForSignalToolResultIngressIdle() {
   );
 }
 
+/** The context builder and an inert context registry, like the bare monitor tests on main. */
 export function createSignalToolResultChannelRuntime(): MonitorSignalOpts["channelRuntime"] {
-  const runtime = createPluginRuntimeMock({
-    channel: { inbound: { buildContext: buildChannelInboundEventContext } },
-  }).channel;
-  return { inbound: runtime.inbound, runtimeContexts: runtime.runtimeContexts };
+  return {
+    inbound: { buildContext: buildChannelInboundEventContext },
+    runtimeContexts: {
+      register: () => ({ dispose: () => {} }),
+      get: () => undefined,
+      watch: () => () => {},
+    },
+  };
 }
 
 export async function receiveSignalPayloads(params: {
