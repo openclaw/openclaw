@@ -19,7 +19,12 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { acceptCompactionSuccessor } from "../embedded-agent-runner/compaction-successor.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
+import {
+  COLLECTOR_CONTINUATION_REFUSAL,
+  CollectorContinuationError,
+} from "../subagents/collector-input-contract.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import * as registryRead from "../subagents/registry/subagent-registry-read.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 const tempDirs = useSessionStoreTempDirs(afterAll, "sessions-send-lineage-");
@@ -483,6 +488,121 @@ describe("sessions_send communication boundary", () => {
       releaseAgentRunContext(task.runId, claim);
       subagentRuns.delete(task.runId);
     }
+  });
+
+  function ownedCollectorInput(collect = true) {
+    const source = endpoint("source");
+    const input = operation(source, childOf(source, { swarmCollector: collect }));
+    const task = createSubagentRunRecord({
+      runId: "collector-run",
+      childSessionKey: input.target.sessionKey,
+      requesterSessionKey: source.sessionKey,
+      requesterAgentId: source.agentId,
+      controllerSessionKey: source.sessionKey,
+      collect,
+    });
+    state.task = task;
+    return { input, task };
+  }
+
+  it.each(["cleanup", "removal", "kill", "reconciliation", "controller cleanup"] as const)(
+    "retains collector guidance when %s wins during communication preparation",
+    async (transition) => {
+      const { input, task } = ownedCollectorInput();
+      const current =
+        transition === "removal"
+          ? null
+          : {
+              ...task,
+              ...(transition === "cleanup" || transition === "controller cleanup"
+                ? { cleanupCompletedAt: 1 }
+                : {}),
+              ...(transition === "controller cleanup"
+                ? { controllerSessionKey: "agent:main:other-controller" }
+                : {}),
+              ...(transition === "kill"
+                ? { killIntent: { requestedAt: 1, reason: "killed" as const } }
+                : {}),
+              ...(transition === "reconciliation"
+                ? { killReconciliation: { killedAt: 1, taskCancellationAccepted: true as const } }
+                : {}),
+            };
+      vi.spyOn(registryRead, "getLatestLiveSubagentRunByChildSessionKey")
+        .mockReturnValueOnce(task)
+        .mockReturnValue(current);
+      const error = await prepareSessionsSendCommunication(input).catch((cause) => cause);
+      expect(error).toBeInstanceOf(CollectorContinuationError);
+      expect(error.message).toBe(COLLECTOR_CONTINUATION_REFUSAL);
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the captured collector classification across a successor (collect: %s)",
+    async (collect) => {
+      const { input, task } = ownedCollectorInput(collect);
+      using gate = await openGate(input);
+      state.task = {
+        ...task,
+        runId: "successor-run",
+        generation: (task.generation ?? 0) + 1,
+        collect: !collect,
+        cleanupCompletedAt: 1,
+      };
+      const error = await gate.callGateway(agentRequest(input)).catch((cause) => cause);
+      expect(error.message).toBe(
+        collect
+          ? COLLECTOR_CONTINUATION_REFUSAL
+          : "The target task ended or was cancelled; no message was sent.",
+      );
+      expect(error instanceof CollectorContinuationError).toBe(collect);
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it.each(["controller", "source", "lineage"] as const)(
+    "preserves %s refusal for an owned collector",
+    async (boundary) => {
+      const { input, task } = ownedCollectorInput();
+      const sourceError = new Error("requester ended");
+      const assertSourceCurrent = vi.fn();
+      using gate = await openGate({ ...input, assertSourceCurrent });
+      if (boundary === "controller") {
+        state.task = {
+          ...task,
+          runId: "replacement-run",
+          generation: (task.generation ?? 0) + 1,
+          controllerSessionKey: "agent:main:other-controller",
+        };
+      } else if (boundary === "source") {
+        assertSourceCurrent.mockImplementation(() => {
+          throw sourceError;
+        });
+      } else {
+        changed(input, { factsInvalidated: true });
+      }
+      const error = await gate.callGateway(agentRequest(input)).catch((cause) => cause);
+      expect(error).not.toBeInstanceOf(CollectorContinuationError);
+      if (boundary === "source") {
+        expect(error).toBe(sourceError);
+      } else {
+        expect(error.message).toContain(
+          boundary === "controller" ? "controlled by another session" : "changed before delivery",
+        );
+      }
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it("does not infer an owned collector from an unknown task's persisted marker", async () => {
+    const { input } = ownedCollectorInput();
+    state.task = undefined;
+    const error = await prepareSessionsSendCommunication({ ...input, expectTask: true }).catch(
+      (cause) => cause,
+    );
+    expect(error).not.toBeInstanceOf(CollectorContinuationError);
+    expect(error.message).toBe("The target task ended or was cancelled; no message was sent.");
+    expectNoApprovalOrDelivery(input);
   });
 
   it("continues an owned task after its run advances and refuses once it is killed", async () => {
