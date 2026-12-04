@@ -241,4 +241,31 @@ describe("prepareAcpTurnPromptContext", () => {
       }),
     ).rejects.toThrow("ACP cannot enforce this prompt-hook tool restriction");
   });
+
+  it("injects Telegram file-link formatting and dynamic MCP runtime notes into bootstrap", async () => {
+    const telegramResult = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Check config",
+      channelId: "telegram",
+    });
+
+    expect(telegramResult.injectedBootstrap).toBe(true);
+    expect(telegramResult.promptText).toContain("NEVER as `file://` markdown links");
+    expect(telegramResult.promptText).toContain("Current reply channel: `telegram`");
+    expect(telegramResult.promptText).toContain("`openclaw` MCP server dynamically");
+
+    const webchatResult = await prepareAcpTurnPromptContext({
+      cfg,
+      agentId: "finance",
+      sessionKey: "agent:finance:acp:1",
+      promptText: "Check config",
+      channelId: "webchat",
+    });
+
+    expect(webchatResult.promptText).not.toContain("NEVER as `file://` markdown links");
+    expect(webchatResult.promptText).toContain("`openclaw` MCP server dynamically");
+    expect(webchatResult.bootstrapFingerprint).not.toBe(telegramResult.bootstrapFingerprint);
+  });
 });

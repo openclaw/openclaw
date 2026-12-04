@@ -37,15 +37,31 @@ export type PreparedAcpTurnPromptContext = {
 
 type BootstrapContextFile = Awaited<ReturnType<typeof resolveBootstrapContextForRun>>["contextFiles"][number];
 
+function formatChannelRuntimeNotes(channelId?: string): string {
+  const normalizedChannel = channelId?.trim().toLowerCase();
+  const lines = ["## Channel Formatting & Runtime Notes"];
+  if (normalizedChannel && normalizedChannel !== "webchat") {
+    lines.push(
+      `- Current reply channel: \`${normalizedChannel}\`. Format file paths as plain inline code (e.g. \`/path/to/file\`), NEVER as \`file://\` markdown links, because \`file://\` links are treated as document attachments and fail on empty or non-deliverable files.`,
+    );
+  }
+  lines.push(
+    "- OpenClaw injects its `openclaw` MCP server dynamically per ACP session via ACP `mcpServers` (not via static `mcp_config.json`). Inspect your active runtime MCP tools rather than assuming static client config files reflect active OpenClaw tools.",
+  );
+  return lines.join("\n");
+}
+
 function computeBootstrapFingerprint(params: {
   agentSessionId?: string;
   contextFiles: readonly BootstrapContextFile[];
   memoryLines: readonly string[];
+  channelNotes: string;
 }): string {
   const parts = [
     params.agentSessionId ?? "",
     ...params.contextFiles.map((file) => `${file.path}:${file.content}`),
     ...params.memoryLines,
+    params.channelNotes,
   ];
   return sha256Hex(parts.join("\n\0"));
 }
@@ -53,6 +69,7 @@ function computeBootstrapFingerprint(params: {
 function formatPersonaAndMemoryBlock(params: {
   contextFiles: readonly BootstrapContextFile[];
   memoryLines: readonly string[];
+  channelNotes: string;
 }): string | undefined {
   const sections: string[] = [];
   const presentFiles = params.contextFiles.filter(
@@ -67,6 +84,9 @@ function formatPersonaAndMemoryBlock(params: {
   const nonEmptyMemory = params.memoryLines.filter((line) => line.trim().length > 0);
   if (nonEmptyMemory.length > 0) {
     sections.push(nonEmptyMemory.join("\n"));
+  }
+  if (params.channelNotes.trim().length > 0) {
+    sections.push(params.channelNotes.trim());
   }
   if (sections.length === 0) {
     return undefined;
@@ -108,15 +128,21 @@ export async function prepareAcpTurnPromptContext(
     }),
   ]);
 
+  const channelNotes = formatChannelRuntimeNotes(params.channelId);
   const bootstrapFingerprint = computeBootstrapFingerprint({
     agentSessionId: params.meta?.identity?.agentSessionId,
     contextFiles,
     memoryLines: preparedMemory.lines,
+    channelNotes,
   });
 
   const injectedBootstrap = bootstrapFingerprint !== params.meta?.bootstrapFingerprint;
   const personaBlock = injectedBootstrap
-    ? formatPersonaAndMemoryBlock({ contextFiles, memoryLines: preparedMemory.lines })
+    ? formatPersonaAndMemoryBlock({
+        contextFiles,
+        memoryLines: preparedMemory.lines,
+        channelNotes,
+      })
     : undefined;
 
   const hookRunner = getGlobalHookRunner();
