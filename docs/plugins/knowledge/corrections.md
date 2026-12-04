@@ -142,11 +142,8 @@ or a source states it), merge them instead of correcting each claim:
 - Chains resolve up to 8 hops to an active page. Cycles, dead ends, and longer
   chains are invalid, and records that name them are hidden.
 
-To undo a merge, call `knowledge_merge` with `undo: true`, a new `requestId`,
-a reason, and the current revision and hash for both `survivor` and `absorbed`.
-This restores the absorbed page and removes what the merge added to the
-survivor, keeping values edited since. It does not revert a body or title
-written during the merge.
+Use `undo: true` with a new request ID, reason and fresh fences for both pages to restore the absorbed page.
+Undo removes what the merge added, but keeps later edits and does not revert a title or body.
 
 `knowledge_status({view: "diagnostics"})` reports `mergeCandidates`: pages of one
 type that share a namespaced identity alias such as `discord:<id>` or `email:<address>` (strong) or

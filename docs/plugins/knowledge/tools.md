@@ -52,14 +52,9 @@ revision must still match. Shorter prefixes are rejected. The fence protects
 against concurrent and external edits to one record selected by ID, not against
 forged content, so 64 bits of the content hash are enough.
 
-## Status
-
-Use `knowledge_status({})` for store availability, record counts, and the
-ontology fingerprint needed for writes. Use `knowledge_status({view: "diagnostics"})`
-for validation findings and [possible duplicate pages](/plugins/knowledge/corrections#merge-duplicate-pages).
-Neither call changes the store.
-
 ## Ontology
+
+`knowledge_status` reports availability, record counts and the ontology fingerprint; `view: "diagnostics"` returns validation findings and [possible duplicates](/plugins/knowledge/corrections#merge-duplicate-pages) instead.
 
 `knowledge_ontology` inspects the vocabulary of the effective store.
 
@@ -504,9 +499,7 @@ or receipt; read the current record, reconcile, and submit a new request.
 
 - `knowledge_publish_batch`, `knowledge_verify`, and `knowledge_source_check`:
   see [Ingestion workflows](/plugins/knowledge/ingestion).
-- `knowledge_timeline` (date ranges, calendar days or weeks, and latest dated
-  context): see
-  [Retrieval and dates](/plugins/knowledge/retrieval#dates-and-chronicle).
+- `knowledge_timeline`: see [Retrieval and dates](/plugins/knowledge/retrieval#dates-and-chronicle).
 
 ## Live state
 

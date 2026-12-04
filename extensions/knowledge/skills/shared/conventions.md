@@ -189,8 +189,7 @@ separate ingestion engine.
 - `knowledge_verify` checks keyword-index membership. Use exact lookup or a distinctive
   keyword when evaluating retrieval quality beyond structural membership. Failed retrieval
   (`index.state: unavailable`, `total: null`) is not an empty vault; incomplete
-  coverage is not proof of absence. To check for validation issues, use
-  `knowledge_status({view: "diagnostics"})`.
+  coverage is not proof of absence. Use diagnostics when warranted.
 - Report created/updated/reused pages with readable linked titles using the
   chat-link contract above when available; keep IDs and paths out of the primary
   reading flow unless needed for disambiguation or requested. Do not invent

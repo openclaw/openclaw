@@ -280,9 +280,8 @@ entries after a Windows power failure. Keep a complete backup of the store.
 
 ## Tools
 
-Knowledge is off by default and adds no agent tools until enabled. When enabled,
-it provides 32 tools for ordinary sessions. Each acts only on the caller's
-authorized store and partition.
+Knowledge adds no tools by default. Selecting it enables 32 ordinary tools,
+scoped to the caller's store and partition.
 
 | Area                  | Tools                                                                                                                                                                            |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -296,12 +295,7 @@ authorized store and partition.
 | Automatic recall      | `knowledge_recall`                                                                                                                                                               |
 | History and recovery  | `knowledge_history`, `knowledge_mutation`, `knowledge_resume`                                                                                                                    |
 
-Three additional tools are specific to [scribes](/plugins/knowledge/scribes):
-Learn from chat history uses `knowledge_plan_conversations` and
-`knowledge_finish_conversation`; Learn from Memory uses
-`knowledge_memory_import_progress`.
-
-See [Tools](/plugins/knowledge/tools) for inputs, limits, and pagination.
+[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. See [Tools](/plugins/knowledge/tools) for inputs and limits.
 
 ## Bundled skills
 
