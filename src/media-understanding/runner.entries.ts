@@ -254,7 +254,11 @@ export async function runProviderEntry(params: {
       throw error;
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
+    const baseUrl = (entry.baseUrl ?? params.config?.baseUrl)?.trim();
     const imageInput = {
+      ...(baseUrl && {
+        requestEndpoint: { baseUrl, headers: { ...params.config?.headers, ...entry.headers } },
+      }),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,
