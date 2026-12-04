@@ -73,6 +73,7 @@ export class GatewayBrowserClient {
   private readonly initialConnectDispatch = this.connectDispatch.promise.then(() => undefined);
   private readonly chatEvents = new GatewayChatEvents((reason) => this.forceReconnect(reason));
   private scopeUpgradeRuntime: Promise<GatewayScopeUpgrade> | null = null;
+  private socketStartedAtMs: number | null = null;
   private connectionHello: GatewayHelloOk | null = null;
   private lastInboundActivityAtMs: number | null = null;
   private firstUnansweredRequestAtMs: number | null = null;
@@ -113,6 +114,7 @@ export class GatewayBrowserClient {
     this.client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
         this.openingStartedAtMs = Date.now();
+        this.socketStartedAtMs = this.openingStartedAtMs;
         this.startupRetryPending = false;
         this.opts.onConnecting?.();
         this.catalogRetryAbort.abort();
@@ -166,6 +168,25 @@ export class GatewayBrowserClient {
           this.pendingDeviceTokenRetry,
         ),
       onClose: (context, decision) => {
+        if (context.code === 4000) {
+          const now = Date.now();
+          const safeReason =
+            [
+              "inbound silence probe timeout",
+              "event sequence gap",
+              "chat stream baseline missing",
+              "session row baseline missing",
+              "scope upgrade approved",
+              "early Gateway handoff retired",
+              "terminal open watchdog timeout",
+              "terminal replay failed",
+              "Talk detach close failed",
+            ].find((reason) => reason === context.reason) ?? "other";
+          console.info(
+            `gateway client reconnect reason=${safeReason} socketAgeMs=${this.socketStartedAtMs === null ? "n/a" : now - this.socketStartedAtMs} lastInboundMs=${this.lastInboundActivityAtMs === null ? "n/a" : now - this.lastInboundActivityAtMs}`,
+          );
+        }
+        this.socketStartedAtMs = null;
         this.retireConnectDispatch();
         this.catalogRetryAbort.abort();
         this.connectionHello = null;
@@ -535,7 +556,6 @@ export class GatewayBrowserClient {
         return;
       }
       if (!wake && probe.window >= INBOUND_SILENCE_PROBE_WINDOWS) {
-        this.clearInboundActivity();
         // resolveBrowserGatewayClose replaces a socket closed with this reason at once.
         this.forceReconnect("inbound silence probe timeout");
         return;

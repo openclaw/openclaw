@@ -10,6 +10,10 @@ export type WebSocketKeepaliveSocket = {
   terminate(): void;
 };
 
+const KEEPALIVE_INTERVAL_MS = 25_000;
+const DEFAULT_PONG_GRACE_MS = 25_000;
+const CONTROL_UI_PONG_GRACE_MS = 40_000;
+
 type PingWrite = { pingWriteState: "pending" | "completed" | "failed" };
 export type WebSocketHeartbeatDiagnostics = PingWrite & {
   lastPongAgeMs: number | undefined;
@@ -21,6 +25,7 @@ export function startWebSocketKeepalive(
   socket: WebSocketKeepaliveSocket,
   onMissedPong?: (diagnostics: WebSocketHeartbeatDiagnostics) => void,
   transport?: Pick<Socket, "setTimeout" | "on" | "off" | "timeout">,
+  options?: { controlUiOperator?: boolean },
 ): () => void {
   let awaitingPong: PingWrite | undefined;
   let lastPongAt: number | undefined;
@@ -99,7 +104,9 @@ export function startWebSocketKeepalive(
               attempt.pingWriteState = error ? "failed" : "completed";
               clearWriteTimeout();
               if (!error) {
-                pongDeadline = performance.now() + 25_000;
+                pongDeadline =
+                  performance.now() +
+                  (options?.controlUiOperator ? CONTROL_UI_PONG_GRACE_MS : DEFAULT_PONG_GRACE_MS);
               }
             }
           : undefined,
@@ -109,6 +116,6 @@ export function startWebSocketKeepalive(
       clearWriteTimeout();
       // The socket owner handles transport failure and closes the connection.
     }
-  }, 25_000);
+  }, KEEPALIVE_INTERVAL_MS);
   return stop;
 }

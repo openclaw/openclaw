@@ -167,6 +167,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   let lastHandshakePhase: WsHandshakePhase = "tcp_accepted";
   let holdsPreauthBudget = true;
   let closeCause: string | undefined;
+  let lastInboundAt: number | undefined;
   let heartbeatDiagnostics: WebSocketHeartbeatDiagnostics | undefined;
   let closeMeta: Record<string, unknown> = {};
   let lastFrameType: string | undefined;
@@ -203,6 +204,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   };
 
   const setLastFrameMeta = (meta: { type?: string; method?: string; id?: string }) => {
+    lastInboundAt = Date.now();
     if (meta.type || meta.method || meta.id) {
       lastFrameType = meta.type ?? lastFrameType;
       lastFrameMethod = meta.method ?? lastFrameMethod;
@@ -573,6 +575,10 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       // A half-open control connection must release its node and worker owners.
       heartbeatDiagnostics = diagnostics;
       setCloseCause("heartbeat-timeout");
+      const now = Date.now();
+      logWsControl.info(
+        `gateway heartbeat termination reason=heartbeat-timeout socketAgeMs=${now - openedAt} lastInboundMs=${lastInboundAt === undefined ? "n/a" : now - lastInboundAt}`,
+      );
       try {
         socket.terminate();
       } catch {
