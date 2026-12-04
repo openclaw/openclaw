@@ -233,23 +233,33 @@ async function recoverRequesterCompletionCustody(params: {
     for (const child of pending) {
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
       try {
-        // Re-admit the spawning requester's saved source; the woken turn checks session access
-        // when it starts. Older rows use the session principal, else the System write baseline.
-        const source = child.requesterOperatorSource;
-        if (child.requiresCompletionAuthority && !source) {
+        // Re-admit only recorded custody. Missing historical evidence cannot select the
+        // conversation's person; null alone is positive System custody.
+        const source =
+          child.requesterOperatorSource === undefined
+            ? ({ kind: "unavailable", reason: "no-source" } as const)
+            : child.requesterOperatorSource;
+        if (child.requiresCompletionAuthority && source === null) {
           throw new Error("Participant completion requires its original requester source.");
         }
-        authority = source
-          ? await restoreGatewayQueuedOperatorRecovery({ agentId, source, context, assertCurrent })
-          : await prepareSessionSystemTurnAuthority({
-              context,
-              agentId,
-              sessionKey,
-              storePath,
-              sessionId: entry.sessionId,
-              preserveRecordedSource: true,
-              assertCurrent,
-            });
+        authority =
+          source !== null
+            ? await restoreGatewayQueuedOperatorRecovery({
+                agentId,
+                source,
+                context,
+                assertCurrent,
+              })
+            : await prepareSessionSystemTurnAuthority({
+                context,
+                agentId,
+                sessionKey,
+                storePath,
+                sessionId: entry.sessionId,
+                operatorSource: source,
+                preserveRecordedSource: true,
+                assertCurrent,
+              });
         await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
           withOperatorToolGatewayAuthority(
             {

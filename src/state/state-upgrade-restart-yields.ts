@@ -3,9 +3,15 @@ import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRecordedRequester } from "../agents/subagents/registry/subagent-child-owner-match.js";
-import { rowToSubagentRunRecord } from "../agents/subagents/registry/subagent-registry.store.codec.js";
+import {
+  bindSubagentRunRecord,
+  rowToSubagentRunRecord,
+} from "../agents/subagents/registry/subagent-registry.store.codec.js";
+import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
 import type { SubagentRunSqliteRow } from "../agents/subagents/registry/subagent-registry.store.row.js";
+import { readSubagentRunRow } from "../agents/subagents/registry/subagent-registry.store.sqlite.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import { isSameSubagentRun } from "../agents/subagents/registry/subagent-run-generation.js";
 import type { DoctorStartupMigration } from "../commands/doctor-startup-migrations.js";
 import { resolveStateDir } from "../config/paths.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.sqlite-projection.js";
@@ -26,6 +32,7 @@ import {
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { runOpenClawStateWriteTransaction } from "./openclaw-state-db.js";
 import {
   inspectStateUpgradeSqliteDatabase,
   type StateUpgradeInventory,
@@ -46,6 +53,18 @@ function readReleasedOperatorSource(value: unknown) {
     return undefined;
   }
 }
+
+function releasedRunPayload(row: SubagentRunSqliteRow) {
+  const stored = safeParseJsonRecord(row.payload_json);
+  return isRecord(stored?.parentCompletion) ? stored.parentCompletion : stored;
+}
+
+type ReleasedChildSource = {
+  run: SubagentRunRecord;
+  rawSource: unknown;
+  authorityRequired: unknown;
+  source: ReturnType<typeof readReleasedOperatorSource>;
+};
 
 type YieldIdentity = Pick<
   InternalSessionEntry,
@@ -140,17 +159,39 @@ export async function planLegacyYieldRestartUpgrade(params: {
   // This is stopped-state migration inspection of the released storage format.
   const runs = new Map<string, SubagentRunRecord>();
   const sources = new Map<string, ReturnType<typeof readReleasedOperatorSource>>();
+  const storedRunIds = new Set<string>();
+  const childSources = new Map<string, ReleasedChildSource>();
   await inspectStateUpgradeSqliteDatabase(shared.path, (readable) => {
     using state = openNodeSqliteDatabase(readable, { readOnly: true });
     for (const value of state.prepare("SELECT * FROM subagent_runs").iterate()) {
       // The shipped subagent_runs columns are unchanged; the codec admits the payload.
       const row = value as SubagentRunSqliteRow;
-      const stored = safeParseJsonRecord(row.payload_json);
-      const payload = isRecord(stored?.parentCompletion) ? stored.parentCompletion : stored;
+      storedRunIds.add(row.run_id);
+      const payload = releasedRunPayload(row);
       const source =
         payload?.operatorRecoverySource === undefined
           ? undefined
           : readReleasedOperatorSource(payload.operatorRecoverySource);
+      const decoded = rowToSubagentRunRecord(row);
+      // Runtime retirement supplies a refusal for unconverted human evidence. This exact
+      // released-writer planner may replace only that derived refusal, never a persisted source.
+      const run =
+        decoded && payload?.requesterOperatorSource === undefined
+          ? { ...decoded, requesterOperatorSource: undefined }
+          : decoded;
+      if (
+        run &&
+        run.collect !== true &&
+        run.expectsCompletionMessage === true &&
+        run.requesterOperatorSource === undefined
+      ) {
+        childSources.set(run.runId, {
+          run,
+          rawSource: payload?.operatorRecoverySource,
+          authorityRequired: payload?.completionAuthorityRequired,
+          source,
+        });
+      }
       if (
         !source &&
         (payload?.operatorRecoverySource !== undefined ||
@@ -160,7 +201,6 @@ export async function planLegacyYieldRestartUpgrade(params: {
         // source. That explicit refusal must never become source-less legacy permission.
         continue;
       }
-      const run = rowToSubagentRunRecord(row);
       if (
         run?.requesterSettleWake?.requesterYieldBatch === true &&
         run.requesterSettleWake.requesterRunId === undefined &&
@@ -171,17 +211,51 @@ export async function planLegacyYieldRestartUpgrade(params: {
       }
     }
   });
-  const candidates = new Map<
-    string,
-    {
-      agentId: string;
-      storePath: string;
-      sessionKey: string;
-      identity: YieldIdentity;
-      operatorSource?: QueuedOperatorRecoverySource;
+  type Requester = { agentId: string; storePath: string; sessionKey: string };
+  const requestedSessions = new Map<string, Set<string>>();
+  const resolveRequester = (run: SubagentRunRecord, agentId: string): Requester | undefined => {
+    const locator = resolveSessionStorePathForScope(
+      {
+        agentId,
+        sessionKey: run.requesterSessionKey,
+        storePath: run.requesterStorePath,
+        env: params.env,
+      },
+      params.cfg,
+    );
+    const pathname = resolveUnsuffixedSqliteTargetFromSessionStorePath(locator).path;
+    const storePath = agents.has(pathname)
+      ? pathname
+      : fs.existsSync(pathname)
+        ? fs.realpathSync(pathname)
+        : undefined;
+    return storePath && agents.has(storePath)
+      ? { agentId, storePath, sessionKey: run.requesterSessionKey }
+      : undefined;
+  };
+  const selectRequester = (requester: Requester) => {
+    const keys = requestedSessions.get(requester.storePath) ?? new Set<string>();
+    keys.add(requester.sessionKey);
+    requestedSessions.set(requester.storePath, keys);
+  };
+  const selectedChildren: Array<{ expected: ReleasedChildSource; requester: Requester }> = [];
+  for (const expected of childSources.values()) {
+    const agentId = resolveRecordedRequester(expected.run);
+    if (!agentId || !expected.run.requesterStorePath) {
+      continue;
     }
-  >();
-  const conflictingCandidates = new Set<string>();
+    const requester = resolveRequester(expected.run, agentId);
+    if (requester) {
+      selectRequester(requester);
+      selectedChildren.push({ expected, requester });
+    }
+  }
+  const selectedYields: Array<{
+    run: SubagentRunRecord;
+    requester: Requester;
+    source: ReturnType<typeof readReleasedOperatorSource>;
+    batchRunIds: readonly string[];
+  }> = [];
   for (const run of runs.values()) {
     const wake = run.requesterSettleWake;
     const agentId = resolveRecordedRequester(run);
@@ -207,29 +281,19 @@ export async function planLegacyYieldRestartUpgrade(params: {
     ) {
       continue;
     }
-    const locator = resolveSessionStorePathForScope(
-      {
-        agentId,
-        sessionKey: run.requesterSessionKey,
-        storePath: run.requesterStorePath,
-        env: params.env,
-      },
-      params.cfg,
-    );
-    const pathname = resolveUnsuffixedSqliteTargetFromSessionStorePath(locator).path;
-    const storePath = agents.has(pathname)
-      ? pathname
-      : fs.existsSync(pathname)
-        ? fs.realpathSync(pathname)
-        : undefined;
-    if (!storePath || !agents.has(storePath)) {
+    const requester = resolveRequester(run, agentId);
+    if (!requester) {
       continue;
     }
     if (
       !wake.batchRunIds.every((runId) => {
         const member = runs.get(runId);
+        // The released writer keeps retired IDs in the surviving wake's frozen batch.
+        // An extant row that failed source qualification is not a retired member.
+        if (!member) {
+          return !storedRunIds.has(runId);
+        }
         return (
-          member &&
           member.requesterSessionKey === run.requesterSessionKey &&
           member.requesterStorePath === run.requesterStorePath &&
           resolveRecordedRequester(member) === agentId &&
@@ -250,17 +314,82 @@ export async function planLegacyYieldRestartUpgrade(params: {
     ) {
       continue;
     }
-    const entry = await inspectStateUpgradeSqliteDatabase(storePath, (readable) => {
-      using database = openNodeSqliteDatabase(readable, { readOnly: true });
-      const row = database
-        .prepare(
+    selectRequester(requester);
+    selectedYields.push({ run, requester, source, batchRunIds: wake.batchRunIds });
+  }
+  // Both conversions consume one stopped-state image per physical store. A hot journal
+  // otherwise makes each child/root lookup copy that same entire database again.
+  const requesterEntries = new Map<
+    string,
+    Map<string, ReturnType<typeof parseSqliteSessionEntryRecord>>
+  >();
+  for (const [storePath, sessionKeys] of requestedSessions) {
+    requesterEntries.set(
+      storePath,
+      await inspectStateUpgradeSqliteDatabase(storePath, (readable) => {
+        using database = openNodeSqliteDatabase(readable, { readOnly: true });
+        const query = database.prepare(
           "SELECT current_session_id, entry_json, updated_at FROM session_nodes WHERE session_key = ?",
-        )
-        .get(run.requesterSessionKey) as
-        | { current_session_id: string; entry_json: string; updated_at: number }
-        | undefined;
-      return row && parseSqliteSessionEntryRecord(row);
-    });
+        );
+        const entries = new Map<string, ReturnType<typeof parseSqliteSessionEntryRecord>>();
+        for (const sessionKey of sessionKeys) {
+          const row = query.get(sessionKey) as
+            | { current_session_id: string; entry_json: string; updated_at: number }
+            | undefined;
+          entries.set(sessionKey, row ? parseSqliteSessionEntryRecord(row) : null);
+        }
+        return entries;
+      }),
+    );
+  }
+  const requesterEntry = (requester: Requester) =>
+    requesterEntries.get(requester.storePath)?.get(requester.sessionKey);
+  const childCandidates: Array<{
+    expected: ReleasedChildSource;
+    operatorSource: QueuedOperatorRecoverySource | null;
+  }> = [];
+  for (const { expected, requester } of selectedChildren) {
+    const { run, source, rawSource, authorityRequired } = expected;
+    const entry = requesterEntry(requester);
+    const sourceMatches =
+      source &&
+      entry &&
+      source.sessionId !== undefined &&
+      source.agentId === requester.agentId &&
+      source.sessionKey === run.requesterSessionKey &&
+      source.sessionId === run.completionRequesterSessionId &&
+      source.lifecycleRevision === run.completionRequesterLifecycleRevision &&
+      (run.requesterTurnRunId === undefined || source.sourceRunId === run.requesterTurnRunId) &&
+      source.sessionId === entry.sessionId &&
+      source.lifecycleRevision === entry.lifecycleRevision &&
+      entry.archivedAt === undefined;
+    const operatorSource: QueuedOperatorRecoverySource | null =
+      source && sourceMatches
+        ? decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: source.snapshot })
+        : rawSource !== undefined || authorityRequired !== undefined
+          ? {
+              kind: "unavailable",
+              reason: rawSource !== undefined && !source ? "decode-failed" : "no-source",
+            }
+          : null;
+    // The released non-collector writer set the requirement for every retained human
+    // authority, even when serialization failed. Only this exact writer's absence is System.
+    childCandidates.push({ expected, operatorSource });
+  }
+  const childCustody = new Map(
+    childCandidates.map(({ expected, operatorSource }) => [expected.run.runId, operatorSource]),
+  );
+  const candidates = new Map<
+    string,
+    Requester & {
+      identity: YieldIdentity;
+      batchRunIds: readonly string[];
+      operatorSource?: QueuedOperatorRecoverySource | null;
+    }
+  >();
+  const conflictingCandidates = new Set<string>();
+  for (const { run, requester, source, batchRunIds } of selectedYields) {
+    const entry = requesterEntry(requester);
     const identity = entry && yieldIdentity(entry);
     const storedSource = entry?.restartRecoveryOperatorSource;
     if (
@@ -276,13 +405,28 @@ export async function planLegacyYieldRestartUpgrade(params: {
       identity.sessionId === run.completionRequesterSessionId &&
       identity.lifecycleRevision === run.completionRequesterLifecycleRevision
     ) {
-      const key = `${storePath}\0${run.requesterSessionKey}`;
+      const key = `${requester.storePath}\0${run.requesterSessionKey}`;
       if (conflictingCandidates.has(key)) {
         continue;
       }
-      const operatorSource = source
+      let operatorSource: QueuedOperatorRecoverySource | null | undefined = source
         ? decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: source.snapshot })
         : undefined;
+      const cohortSources = batchRunIds
+        .filter((runId) => storedRunIds.has(runId))
+        .map((runId) => childCustody.get(runId));
+      if (cohortSources.some((item) => item !== undefined)) {
+        const first = cohortSources[0];
+        if (
+          first === undefined ||
+          cohortSources.some((item) => item === undefined || !isDeepStrictEqual(item, first))
+        ) {
+          continue;
+        }
+        // The root and its children resume one admitted requester. In particular, positive
+        // System custody cannot be widened into the older missing-source marker policy.
+        operatorSource = first;
+      }
       const previous = candidates.get(key);
       if (previous && !isDeepStrictEqual(previous.operatorSource, operatorSource)) {
         candidates.delete(key);
@@ -290,24 +434,76 @@ export async function planLegacyYieldRestartUpgrade(params: {
         continue;
       }
       candidates.set(key, {
-        agentId,
-        storePath,
-        sessionKey: run.requesterSessionKey,
+        ...requester,
         identity,
-        ...(operatorSource ? { operatorSource } : {}),
+        batchRunIds,
+        ...(operatorSource !== undefined ? { operatorSource } : {}),
       });
     }
   }
-  if (candidates.size === 0) {
+  if (candidates.size === 0 && childCandidates.length === 0) {
     return undefined;
   }
+  const yieldBindings = new Map(
+    [...candidates.values()].flatMap((candidate) =>
+      candidate.batchRunIds.map((runId) => [runId, candidate.identity.lifecycleRunId] as const),
+    ),
+  );
   return {
     id: "released-yield-restart",
     pending: resolveStateDir(params.env) === resolveStateDir(process.env) ? "work" : "undecidable",
-    databasePaths: [...new Set([...candidates.values()].map((candidate) => candidate.storePath))],
+    databasePaths: [
+      ...new Set([
+        ...(childCandidates.length ? [shared.path] : []),
+        ...[...candidates.values()].map((candidate) => candidate.storePath),
+      ]),
+    ],
     apply: async () => {
       let recovered = 0;
       const warnings: string[] = [];
+      // Child custody is restored before a root marker can trigger its completion dispatcher.
+      const restoredChildren = childCandidates.length
+        ? runOpenClawStateWriteTransaction(
+            (database) => {
+              const values: SubagentRunSqliteRow[] = [];
+              for (const { expected, operatorSource } of childCandidates) {
+                const row = readSubagentRunRow(database, expected.run.runId);
+                const current = row && rowToSubagentRunRecord(row);
+                const payload = row && releasedRunPayload(row);
+                if (
+                  !current ||
+                  payload?.requesterOperatorSource !== undefined ||
+                  !isSameSubagentRun(current, expected.run) ||
+                  current.requesterTurnRunId !== expected.run.requesterTurnRunId ||
+                  current.completionRequesterSessionId !==
+                    expected.run.completionRequesterSessionId ||
+                  current.completionRequesterLifecycleRevision !==
+                    expected.run.completionRequesterLifecycleRevision ||
+                  !isDeepStrictEqual(payload?.operatorRecoverySource, expected.rawSource) ||
+                  payload?.completionAuthorityRequired !== expected.authorityRequired
+                ) {
+                  continue;
+                }
+                const next = { ...current, requesterOperatorSource: operatorSource };
+                const requesterRunId = yieldBindings.get(current.runId);
+                if (
+                  requesterRunId &&
+                  current.requesterSettleWake &&
+                  current.requesterSettleWake.requesterRunId === undefined &&
+                  isDeepStrictEqual(current.requesterSettleWake, expected.run.requesterSettleWake)
+                ) {
+                  // The explicit root marker can be consumed while its children remain parked.
+                  // Preserve only this fully qualified cohort's exact yielding turn thereafter.
+                  next.requesterSettleWake = { ...current.requesterSettleWake, requesterRunId };
+                }
+                values.push(bindSubagentRunRecord(next));
+              }
+              writeSubagentRunValuesInDatabase(database, values, []);
+              return values.length;
+            },
+            { path: shared.path, env: params.env },
+          )
+        : 0;
       for (const candidate of candidates.values()) {
         try {
           recovered += await applySessionEntryReplacements({
@@ -336,7 +532,7 @@ export async function planLegacyYieldRestartUpgrade(params: {
                       resumeAfterRestart: createRestartResumeMarker(
                         {
                           sourceRunId: candidate.identity.lifecycleRunId,
-                          ...(candidate.operatorSource
+                          ...(candidate.operatorSource !== undefined
                             ? { operatorSource: candidate.operatorSource }
                             : {}),
                         },
@@ -357,11 +553,18 @@ export async function planLegacyYieldRestartUpgrade(params: {
         }
       }
       return {
-        changes: recovered
-          ? [
-              `Preserved ${recovered} released requester yield${recovered === 1 ? "" : "s"} for restart.`,
-            ]
-          : [],
+        changes: [
+          ...(restoredChildren
+            ? [
+                `Preserved requester custody for ${restoredChildren} released child completion${restoredChildren === 1 ? "" : "s"}.`,
+              ]
+            : []),
+          ...(recovered
+            ? [
+                `Preserved ${recovered} released requester yield${recovered === 1 ? "" : "s"} for restart.`,
+              ]
+            : []),
+        ],
         warnings,
       };
     },

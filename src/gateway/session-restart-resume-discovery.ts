@@ -179,7 +179,7 @@ export function resolveStartupRestartMarker(
     parked: ReturnType<typeof resolveSessionYieldWait>;
     skip: ReturnType<typeof restartResumeSkipReason>;
     windows: PreparedRestartStore["windows"];
-    yieldedSource?: QueuedOperatorRecoverySource;
+    yieldedSource?: QueuedOperatorRecoverySource | null;
   },
 ) {
   const orphanedRun =
@@ -213,13 +213,14 @@ export function resolveStartupRestartMarker(
   const sourceRunId = savedRequester ? savedRequester.sourceRunId : orphanedRun;
   const operatorSource = savedRequester
     ? savedRequester.operatorSource
-    : (yieldedSource ??
-      selectPendingRestartShellCalls(selected, { sourceRunId })?.notice?.operatorSource ??
-      // The retired cycle is itself an explicit recovery marker. Preserve its legacy policy
-      // only when no newer lifecycle requester was captured; unknown crashes still refuse.
-      (legacyCycle && !selected.lifecycleRestartRequester
-        ? undefined
-        : { kind: "unavailable" as const, reason: "no-source" as const }));
+    : yieldedSource !== undefined
+      ? yieldedSource
+      : (selectPendingRestartShellCalls(selected, { sourceRunId })?.notice?.operatorSource ??
+        // The retired cycle is itself an explicit recovery marker. Preserve its legacy policy
+        // only when no newer lifecycle requester was captured; unknown crashes still refuse.
+        (legacyCycle && !selected.lifecycleRestartRequester
+          ? undefined
+          : { kind: "unavailable" as const, reason: "no-source" as const }));
   const marker: InternalSessionEntry["resumeAfterRestart"] = stale
     ? undefined
     : (selected.resumeAfterRestart ??

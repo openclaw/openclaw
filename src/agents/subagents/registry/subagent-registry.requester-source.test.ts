@@ -78,6 +78,37 @@ it("saves the spawning requester's restart source on the registered run", () =>
     );
   }));
 
+it("records explicit System custody when the spawning request has no person", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const context = createContext();
+    const resolveGatewayContext = () => context;
+    await withPluginRuntimeGatewayRequestScope(
+      {
+        client: createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] }),
+        context,
+        resolveGatewayContext,
+        isWebchatConnect: () => false,
+      },
+      () =>
+        registerSubagentRun({
+          runId: "saved-system-source",
+          childSessionKey: "agent:main:subagent:saved-system-source",
+          childAgentId: "main",
+          sessionEntry: { sessionId: "original-saved-system-source" },
+          requesterSessionKey: "agent:main:main",
+          requesterDisplayKey: "main",
+          task: "result",
+          cleanup: "keep",
+          expectsCompletionMessage: true,
+          gatewayContextResolver: resolveGatewayContext,
+        }),
+    );
+    expect(
+      loadSubagentRegistryFromSqlite().get("saved-system-source")?.requesterOperatorSource,
+    ).toBe(null);
+  }));
+
 it("records the newly admitted requester when a completed child starts a new task", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     setRuntimeConfigSnapshot({});

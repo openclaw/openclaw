@@ -237,9 +237,8 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
       };
       assertCurrent();
       // Restart re-admits this source for the woken parent turn, preserving unavailable custody.
-      const requesterOperatorSource = captureQueuedOperatorRecoverySource(
-        authority?.operatorAuthority,
-      );
+      const requesterOperatorSource =
+        captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? null;
       preparedRows = await prepareSubagentRegistrationRows(
         childSessionKey,
         [
@@ -330,9 +329,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
               },
               cfg,
             );
-          if (requesterOperatorSource) {
-            entry.requesterOperatorSource = requesterOperatorSource;
-          }
+          entry.requesterOperatorSource = requesterOperatorSource;
           const postimages = this.planSupersededKillReconciliations(rows, entry);
           postimages.set(runId, entry);
           plannedEntry = entry;

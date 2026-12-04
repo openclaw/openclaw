@@ -41,179 +41,198 @@ import { prepareRestartStores } from "./session-restart-resume-discovery.js";
 
 type WokenAs = { profileId?: string; scopes?: readonly string[] };
 
-it.each([false, true])("recovers v2026.11.7 private queued input unless ended=%s", (ended) =>
-  withOpenClawTestState(
-    {
-      scenario: "minimal",
-      env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
-    },
-    async ({ stateDir }) => {
-      setRuntimeConfigSnapshot({});
-      const target = {
-        agentId: "main",
-        physicalAgentId: "main",
-        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-        sessionKey: "agent:main:dashboard:queued-completion",
-        sessionId: "queued-completion",
-      };
-      const entry = {
-        sessionId: target.sessionId,
-        lifecycleRevision: "queued-revision",
-        updatedAt: 1,
-      };
-      replaceSessionEntrySync(target, entry);
-      const runId = `announce:requester-settle:main:${target.sessionKey}:queued-child`;
-      const raw = "Accepted private completion";
-      // Literal writer shapes from v2026.11.7 (e31bbf056de3), not current fixture factories.
-      // Its privateInput has no discriminator; its pending table has no source/end-cause columns.
-      const storedChild = {
-        runId: "queued-child",
-        childSessionKey: "agent:main:subagent:queued-child",
-        childAgentId: "main",
-        childSessionIdentity: { sessionId: "queued-child" },
-        requesterSessionKey: target.sessionKey,
-        requesterAgentId: target.agentId,
-        requesterStorePath: target.storePath,
-        completionRequesterSessionId: entry.sessionId,
-        completionRequesterLifecycleRevision: entry.lifecycleRevision,
-        completionTarget: "parent",
-        task: "Preserve the private completion",
-        cleanup: "keep",
-        createdAt: 1,
-        expectsCompletionMessage: true,
-        execution: { status: "terminal", startedAt: 1, endedAt: 2 },
-        completion: { required: true },
-        delivery: {
-          status: "pending",
-          requesterDelivery: { state: "waiting", runId, at: 2 },
-        },
-        requesterSettleWake: {
-          status: "dispatching",
-          attemptCount: 1,
-          batchRunIds: ["queued-child"],
-          privateInput: { runId, message: raw },
-        },
-      };
-      runOpenClawStateWriteTransaction((database) =>
-        writeSubagentRunValuesInDatabase(
-          database,
-          [
-            {
-              run_id: storedChild.runId,
-              child_session_key: storedChild.childSessionKey,
-              requester_session_key: target.sessionKey,
-              controller_session_key: null,
-              requester_store_path: target.storePath,
-              controller_store_path: null,
-              created_at: 1,
-              payload_json: JSON.stringify({ parentCompletion: storedChild }),
-            },
-          ],
-          [],
-        ),
-      );
-      const messageJson = JSON.stringify({
-        role: "user",
-        content: raw,
-        timestamp: 2,
-        idempotencyKey: `${runId}:user`,
-        provenance: {
-          kind: "inter_session",
-          sourceTool: "subagent_settle",
-          sourceSessionKey: storedChild.childSessionKey,
-        },
-      });
-      const database = openOpenClawAgentDatabase({ agentId: target.agentId });
-      ensureSessionPendingInputsSchema(database.db);
-      database.db
-        .prepare(`INSERT INTO session_pending_inputs (
+it.each([
+  { knownCustody: false, ended: false },
+  { knownCustody: true, ended: false },
+  { knownCustody: true, ended: true },
+])(
+  "routes the v2026.11.7 private queued format with custody=$knownCustody ended=$ended",
+  ({ knownCustody, ended }) =>
+    withOpenClawTestState(
+      {
+        scenario: "minimal",
+        env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
+      },
+      async ({ stateDir }) => {
+        setRuntimeConfigSnapshot({});
+        const target = {
+          agentId: "main",
+          physicalAgentId: "main",
+          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+          sessionKey: "agent:main:dashboard:queued-completion",
+          sessionId: "queued-completion",
+        };
+        const entry = {
+          sessionId: target.sessionId,
+          lifecycleRevision: "queued-revision",
+          updatedAt: 1,
+        };
+        replaceSessionEntrySync(target, entry);
+        const runId = `announce:requester-settle:main:${target.sessionKey}:queued-child`;
+        const raw = "Accepted private completion";
+        // Literal writer shapes from v2026.11.7 (e31bbf056de3), not current fixture factories.
+        // Its privateInput has no discriminator; its pending table has no source/end-cause columns.
+        // The positive case is the same retained format after current custody was established.
+        const storedChild = {
+          runId: "queued-child",
+          childSessionKey: "agent:main:subagent:queued-child",
+          childAgentId: "main",
+          childSessionIdentity: { sessionId: "queued-child" },
+          requesterSessionKey: target.sessionKey,
+          requesterAgentId: target.agentId,
+          requesterStorePath: target.storePath,
+          completionRequesterSessionId: entry.sessionId,
+          completionRequesterLifecycleRevision: entry.lifecycleRevision,
+          completionTarget: "parent",
+          ...(knownCustody ? { requesterOperatorSource: null } : {}),
+          task: "Preserve the private completion",
+          cleanup: "keep",
+          createdAt: 1,
+          expectsCompletionMessage: true,
+          execution: { status: "terminal", startedAt: 1, endedAt: 2 },
+          completion: { required: true },
+          delivery: {
+            status: "pending",
+            requesterDelivery: { state: "waiting", runId, at: 2 },
+          },
+          requesterSettleWake: {
+            status: "dispatching",
+            attemptCount: 1,
+            batchRunIds: ["queued-child"],
+            privateInput: { runId, message: raw },
+          },
+        };
+        runOpenClawStateWriteTransaction((database) =>
+          writeSubagentRunValuesInDatabase(
+            database,
+            [
+              {
+                run_id: storedChild.runId,
+                child_session_key: storedChild.childSessionKey,
+                requester_session_key: target.sessionKey,
+                controller_session_key: null,
+                requester_store_path: target.storePath,
+                controller_store_path: null,
+                created_at: 1,
+                payload_json: JSON.stringify({ parentCompletion: storedChild }),
+              },
+            ],
+            [],
+          ),
+        );
+        const messageJson = JSON.stringify({
+          role: "user",
+          content: raw,
+          timestamp: 2,
+          idempotencyKey: `${runId}:user`,
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_settle",
+            sourceSessionKey: storedChild.childSessionKey,
+          },
+        });
+        const database = openOpenClawAgentDatabase({ agentId: target.agentId });
+        ensureSessionPendingInputsSchema(database.db);
+        database.db
+          .prepare(`INSERT INTO session_pending_inputs (
       input_id, session_key, session_id, idempotency_key, run_id, request_hash,
       message_json, lifecycle_generation, state, accepted_at, consumed_event_id
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, NULL)`)
-        .run(
-          "queued-input",
-          target.sessionKey,
-          target.sessionId,
-          `${runId}:user`,
-          runId,
-          "request:release-request-hash",
-          messageJson,
-          "release-generation",
-          2,
-        );
-      closeOpenClawAgentDatabasesForTest(stateDir);
-      closeOpenClawStateDatabaseForTest();
-      clearSubagentRunsReadCacheForTest();
-      try {
-        expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(1);
-        const child = subagentRuns.get(storedChild.runId)!;
-        expect(child.requesterSettleWake?.privateInput).toEqual({ runId, message: raw });
-        expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
-        const context = createContext();
-        context.resolveGatewayContext = () => context;
-        const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
-        const custody = await prepareRestartCompletionCustody(restart, {
-          target,
-          entries: [{ sessionKey: target.sessionKey, entry }],
-        });
-        const before = (await readSessionQueuedInputPage(target)).rows;
-        expect(before).toHaveLength(1);
-        const row = before[0]!;
-        expect(row).toMatchObject({
-          message_json: messageJson,
-          request_hash: "request:release-request-hash",
-          origin_source_json: null,
-          end_cause: null,
-        });
-        expect(custody.ownsInput(row, target.agentId)).toBe(true);
-        expect(
-          custody.ownsInput(
-            { ...row, run_id: `${runId}:other`, idempotency_key: `${runId}:other:user` },
-            target.agentId,
-          ),
-        ).toBe(false);
-        expect(custody.ownsInput(row, "other-agent")).toBe(false);
-        const foreignSource = JSON.parse(row.message_json);
-        foreignSource.provenance.sourceSessionKey = "agent:main:subagent:unrelated";
-        expect(
-          custody.ownsInput(
-            { ...row, message_json: JSON.stringify(foreignSource) },
-            target.agentId,
-          ),
-        ).toBe(false);
-        await continueSessionQueuedInputs(context, target, {
-          ...restart,
-          assertCurrent: custody.assertCurrent,
-          ownsInput: (queued) => custody.ownsInput(queued, target.agentId),
-          ...(ended ? { endCause: "restart-unrecoverable" as const } : {}),
-        });
-        expect((await readSessionQueuedInputPage(target)).rows).toEqual(ended ? [] : before);
-        expect(context.logGateway.warn).not.toHaveBeenCalled();
-        subagentRuns.retireCompletionAuthority(child);
-        expect(custody.ownsInput(row, target.agentId)).toBe(false);
-        const replacement = { ...child, generation: (child.generation ?? 0) + 1 };
-        subagentRuns.set(child.runId, replacement);
-        expect(subagentRuns.isCompletionAuthorityRetired(replacement)).toBe(false);
-        expect(custody.ownsInput(row, target.agentId)).toBe(false);
-        replaceSessionEntrySync(target, { sessionId: "replacement", updatedAt: 2 });
-        expect((await readSessionQueuedInputPage(target)).rows).toEqual([]);
-      } finally {
-        const child = subagentRuns.get(storedChild.runId);
-        if (child) {
-          subagentRuns.retireCompletionAuthority(child);
-        }
-        subagentRuns.delete(storedChild.runId);
+          .run(
+            "queued-input",
+            target.sessionKey,
+            target.sessionId,
+            `${runId}:user`,
+            runId,
+            "request:release-request-hash",
+            messageJson,
+            "release-generation",
+            2,
+          );
+        closeOpenClawAgentDatabasesForTest(stateDir);
+        closeOpenClawStateDatabaseForTest();
         clearSubagentRunsReadCacheForTest();
-      }
-    },
-  ),
+        try {
+          expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(1);
+          const child = subagentRuns.get(storedChild.runId)!;
+          expect(child.requesterSettleWake?.privateInput).toEqual({ runId, message: raw });
+          expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
+          const context = createContext();
+          context.resolveGatewayContext = () => context;
+          const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
+          const custody = await prepareRestartCompletionCustody(restart, {
+            target,
+            entries: [{ sessionKey: target.sessionKey, entry }],
+          });
+          const before = (await readSessionQueuedInputPage(target)).rows;
+          expect(before).toHaveLength(1);
+          const row = before[0]!;
+          expect(row).toMatchObject({
+            message_json: messageJson,
+            request_hash: "request:release-request-hash",
+            origin_source_json: null,
+            end_cause: null,
+          });
+          expect(custody.ownsInput(row, target.agentId)).toBe(knownCustody);
+          expect(
+            custody.ownsInput(
+              { ...row, run_id: `${runId}:other`, idempotency_key: `${runId}:other:user` },
+              target.agentId,
+            ),
+          ).toBe(false);
+          expect(custody.ownsInput(row, "other-agent")).toBe(false);
+          const foreignSource = JSON.parse(row.message_json);
+          foreignSource.provenance.sourceSessionKey = "agent:main:subagent:unrelated";
+          expect(
+            custody.ownsInput(
+              { ...row, message_json: JSON.stringify(foreignSource) },
+              target.agentId,
+            ),
+          ).toBe(false);
+          await continueSessionQueuedInputs(context, target, {
+            ...restart,
+            assertCurrent: custody.assertCurrent,
+            ownsInput: (queued) => custody.ownsInput(queued, target.agentId),
+            ...(ended ? { endCause: "restart-unrecoverable" as const } : {}),
+          });
+          expect((await readSessionQueuedInputPage(target)).rows).toEqual(
+            knownCustody && !ended ? before : [],
+          );
+          if (knownCustody) {
+            expect(context.logGateway.warn).not.toHaveBeenCalled();
+          } else {
+            expect(context.logGateway.warn).toHaveBeenCalledWith(
+              expect.stringContaining("was not sent after restart"),
+            );
+            expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
+            expect(child.delivery?.status).toBe("pending");
+          }
+          subagentRuns.retireCompletionAuthority(child);
+          expect(custody.ownsInput(row, target.agentId)).toBe(false);
+          const replacement = { ...child, generation: (child.generation ?? 0) + 1 };
+          subagentRuns.set(child.runId, replacement);
+          expect(subagentRuns.isCompletionAuthorityRetired(replacement)).toBe(false);
+          expect(custody.ownsInput(row, target.agentId)).toBe(false);
+          replaceSessionEntrySync(target, { sessionId: "replacement", updatedAt: 2 });
+          expect((await readSessionQueuedInputPage(target)).rows).toEqual([]);
+        } finally {
+          const child = subagentRuns.get(storedChild.runId);
+          if (child) {
+            subagentRuns.retireCompletionAuthority(child);
+          }
+          subagentRuns.delete(storedChild.runId);
+          clearSubagentRunsReadCacheForTest();
+        }
+      },
+    ),
 );
 
 /** Restores one owed child after a restart and returns the authority its woken parent turn had. */
 async function deliverOwedNoticeAfterRestart(params: {
   state: "completed" | "interrupted";
   createdActor?: InternalSessionEntry["createdActor"];
-  requesterOperatorSource?: QueuedOperatorRecoverySource;
+  requesterOperatorSource?: QueuedOperatorRecoverySource | null;
+  refused?: boolean;
   context: GatewayRequestContext;
   sessionKey?: string;
 }): Promise<WokenAs | undefined> {
@@ -241,7 +260,7 @@ async function deliverOwedNoticeAfterRestart(params: {
     expectsCompletionMessage: true,
     spawnMode: "session",
     completionTarget: "parent",
-    ...(params.requesterOperatorSource
+    ...(params.requesterOperatorSource !== undefined
       ? { requesterOperatorSource: params.requesterOperatorSource }
       : {}),
     ...(state === "completed"
@@ -265,11 +284,18 @@ async function deliverOwedNoticeAfterRestart(params: {
       const stores = await prepareRestartStores(restart, [target]);
       expect(stores?.[0]?.entries.map((row) => row.sessionKey)).toContain(sessionKey);
       await prepareRestartCompletionCustody(restart, stores![0]!);
-      expect(restart.log.warn.mock.calls).toEqual([]);
+      if (params.refused) {
+        expect(restart.log.warn).toHaveBeenCalledWith(
+          expect.stringContaining("Queued operator authority cannot be recovered"),
+        );
+      } else {
+        expect(restart.log.warn.mock.calls).toEqual([]);
+      }
     };
     if (state === "completed") {
       await recover();
-      expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(false);
+      expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(params.refused === true);
+      expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
       return undefined;
     }
     const received: string[] = [];
@@ -313,6 +339,12 @@ async function deliverOwedNoticeAfterRestart(params: {
     };
     expect(await settle()).toBe(false);
     await recover();
+    if (params.refused) {
+      expect(await settle()).toBe(false);
+      expect(received).toEqual([]);
+      expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
+      return undefined;
+    }
     await settle();
     expect(received).toEqual([
       "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.",
@@ -329,25 +361,45 @@ it.each([
   { state: "interrupted", requester: "profile" },
   { state: "interrupted", requester: "unattributed" },
 ] as const)(
-  "delivers a restored $state child's owed notice after its legacy $requester requester settled",
+  "delivers a restored $state System child's owed notice in a $requester conversation",
   ({ state, requester }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
       const person = ensureGatewayOwnerProfile("Restart custody owner");
       const wokenAs = await deliverOwedNoticeAfterRestart({
         state,
+        requesterOperatorSource: null,
         context: createContext(),
         ...(requester === "profile"
           ? { createdActor: { type: "human", source: "profile", id: person.id } }
           : {}),
       });
       if (state === "interrupted") {
-        // A row without a saved requester uses the session principal, else the System write
-        // baseline, never admin.
-        expect(wokenAs).toMatchObject(
-          requester === "profile" ? { profileId: person.id } : { scopes: [WRITE_SCOPE] },
-        );
+        expect(wokenAs).toEqual({ profileId: undefined, scopes: [WRITE_SCOPE] });
       }
+    }),
+);
+
+it.each([
+  { state: "completed", requester: "profile" },
+  { state: "interrupted", requester: "profile" },
+  { state: "interrupted", requester: "unattributed" },
+] as const)(
+  "keeps a historical $state child pending when its $requester conversation has no recorded custody",
+  ({ state, requester }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const person = ensureGatewayOwnerProfile("Restart custody owner");
+      expect(
+        await deliverOwedNoticeAfterRestart({
+          state,
+          refused: true,
+          context: createContext(),
+          ...(requester === "profile"
+            ? { createdActor: { type: "human", source: "profile", id: person.id } }
+            : {}),
+        }),
+      ).toBeUndefined();
     }),
 );
 
@@ -470,7 +522,7 @@ it("recovers a sibling child when another child's saved requester is refused", (
     const sessionKey = "agent:main:dashboard:two-children";
     const entry = { sessionId: "two-children", lifecycleRevision: "rev", updatedAt: 1 };
     replaceSessionEntrySync({ ...target, sessionKey }, entry);
-    const [refused, legacy] = (["refused", "legacy"] as const).map((name) =>
+    const [refused, system] = (["refused", "system"] as const).map((name) =>
       createSubagentRunRecord({
         runId: `${name}-child`,
         childSessionKey: `agent:main:subagent:${name}`,
@@ -485,10 +537,10 @@ it("recovers a sibling child when another child's saved requester is refused", (
         endedAt: 1,
         delivery: { status: "pending" },
         // A source that current policy refuses, for example a revoked device.
-        ...(name === "refused" ? { requesterOperatorSource: { kind: "unavailable" } } : {}),
+        requesterOperatorSource: name === "refused" ? { kind: "unavailable" } : null,
       }),
     );
-    for (const child of [refused!, legacy!]) {
+    for (const child of [refused!, system!]) {
       subagentRuns.set(child.runId, child);
       subagentRuns.retireCompletionAuthority(child);
     }
@@ -499,13 +551,13 @@ it("recovers a sibling child when another child's saved requester is refused", (
       const stores = await prepareRestartStores(restart, [target]);
       await prepareRestartCompletionCustody(restart, stores![0]!);
       expect(subagentRuns.isCompletionAuthorityRetired(refused!)).toBe(true);
-      expect(subagentRuns.isCompletionAuthorityRetired(legacy!)).toBe(false);
+      expect(subagentRuns.isCompletionAuthorityRetired(system!)).toBe(false);
       expect(restart.log.warn).toHaveBeenCalledWith(
         expect.stringContaining("Restart completion recovery failed for refused-child"),
       );
     } finally {
       subagentRuns.delete(refused!.runId);
-      subagentRuns.delete(legacy!.runId);
+      subagentRuns.delete(system!.runId);
     }
   }));
 
@@ -536,6 +588,7 @@ it.for(["archived", "replaced", "reset"] as const)(
       });
       const child = createSubagentRunRecord({
         runId: "retained-child-completion",
+        requesterOperatorSource: null,
         childSessionKey: "agent:main:dashboard:retained-child",
         requesterSessionKey: target.sessionKey,
         requesterAgentId: target.agentId,
@@ -611,6 +664,7 @@ it.for([
       );
       const child = createSubagentRunRecord({
         runId: "scoped-completion",
+        requesterOperatorSource: null,
         childSessionKey: "agent:main:subagent:scoped-child",
         requesterSessionKey: sessionKey,
         requesterAgentId: "main",

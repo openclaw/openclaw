@@ -188,7 +188,9 @@ async function persistRunningSessions(
               ...(directChat ? { directChat: true } : {}),
               operatorSource: parkedRequester
                 ? parkedRequester.operatorSource
-                : (parkedSource ?? session.operatorSource),
+                : parkedSource === undefined
+                  ? session.operatorSource
+                  : parkedSource,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             // The callback belongs to the uniquely selected live run, never to a stored route.

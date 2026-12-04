@@ -127,9 +127,15 @@ schema versions, and the complete stored child cohort matches the same session
 and lifecycle. A recorded signed-in requester must also match that exact run,
 agree across the cohort and with any retained root source, and decode under the
 current source contract. Its marker retains the original snapshot for current
-admission; removed access still refuses. A qualified released cohort that neither
-recorded a person nor required requester authority keeps the explicit legacy-marker
-policy. Gateway startup and `openclaw doctor --fix` capture this evidence before
+admission; removed access still refuses. Migration also converts each eligible
+parent-completion row before its dispatcher can resume: a recorded requester keeps
+that source, a required or invalid source refuses, and an explicitly source-less
+released non-collector keeps System custody. A consistently qualified cohort gives
+its root marker that same custody and records the exact yielding run in its wake,
+so neither path can borrow the conversation
+owner's role after a cold restart. Where no child establishes positive custody,
+the qualified historical source-less marker retains its existing policy.
+Gateway startup and `openclaw doctor --fix` capture this evidence before
 schema admission replaces the writer metadata, then materialize the run-bound
 marker under their existing exclusive migration and backup owners.
 The original run must also pass the supervisor's scope check; migration does not
@@ -787,7 +793,9 @@ reconciliation when other children still have reachable waits.
 
 Startup admits pending completion custody against the requester's current
 principal, session ID, and lifecycle revision. It never reuses the previous
-process's authority. This covers nested yielded requesters and captured results
+process's authority. A saved source is re-admitted, and an explicit System source
+remains System. Historical child records without usable custody are refused; the
+conversation owner's role cannot replace the missing source. This covers nested yielded requesters and captured results
 that were waiting for a busy or yielded requester. The whole outstanding cohort
 keeps one requester authority, including when a paused child continues in a new
 turn. Normal delivery records the receipt so another restart cannot deliver it
@@ -804,7 +812,10 @@ then start the task again." Results whose latest recorded time (result capture,
 end, or delivery attempt; creation time only when nothing later exists) is more
 than 7 days old settle without a notice; the Gateway logs one count per recovery
 pass. Any other failure, including other refusals, an unavailable access policy or
-a busy database, leaves the delivery pending for the next restart.
+a busy database, leaves the delivery pending for the next restart. Missing
+historical custody follows this pending disposition: the Gateway logs the refusal
+and retains the saved result. Inspect that work and send a fresh authorized request
+instead of treating a conversation's ownership as permission to continue it.
 
 If shutdown interrupts the requester after a captured child result was committed
 to its transcript, that result is already delivered. The Gateway resumes the

@@ -60,7 +60,7 @@ it.each([undefined, "queued-completion"])(
 );
 
 it.each([{ version: 2 }, { snapshot: "x".repeat(65_537) }])(
-  "ignores retired operator evidence while preserving stored results",
+  "refuses retired operator evidence while preserving stored results",
   (operatorRecoverySource) => {
     const entry = createRun();
     entry.execution.outcome = { status: "error", error: "interrupted by a Gateway restart" };
@@ -68,8 +68,29 @@ it.each([{ version: 2 }, { snapshot: "x".repeat(65_537) }])(
     row.payload_json = JSON.stringify({ ...entry, operatorRecoverySource });
     const restored = rowToSubagentRunRecord(row);
     expect(restored).not.toHaveProperty("operatorRecoverySource");
+    expect(restored?.requesterOperatorSource).toEqual({
+      kind: "unavailable",
+      reason: "no-source",
+    });
     expect(restored?.execution.outcome).toEqual(entry.execution.outcome);
     expect(restored?.delivery?.status).toBe("pending");
+  },
+);
+
+it.each([null, { kind: "unavailable", reason: "decode-failed" }] as const)(
+  "keeps a converted requester source ahead of retired evidence (%j)",
+  (requesterOperatorSource) => {
+    const entry = createRun({ requesterOperatorSource });
+    const row = bindSubagentRunRecord(entry);
+    row.payload_json = JSON.stringify({
+      ...entry,
+      completionAuthorityRequired: true,
+      operatorRecoverySource: { version: 1 },
+    });
+    const restored = rowToSubagentRunRecord(row);
+    expect(restored?.requesterOperatorSource).toEqual(requesterOperatorSource);
+    expect(restored).not.toHaveProperty("operatorRecoverySource");
+    expect(restored).not.toHaveProperty("completionAuthorityRequired");
   },
 );
 

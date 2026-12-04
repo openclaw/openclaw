@@ -374,10 +374,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
       : undefined;
     const newTaskSource = preserveCompletedRun
-      ? (captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? {
-          kind: "unavailable" as const,
-          reason: "no-source" as const,
-        })
+      ? (captureQueuedOperatorRecoverySource(authority?.operatorAuthority) ?? null)
       : undefined;
     let custodyTransferred = false;
     const runIds = new Set([

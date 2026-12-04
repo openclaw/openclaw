@@ -158,6 +158,7 @@ export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  options?: { admittedAgentTargets: readonly { agentId: string; path: string }[] },
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
@@ -239,6 +240,14 @@ export async function discoverDatabases(
     });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
+  if (options) {
+    // Doctor already owns discovery and refusals. Inspect only its admitted stores before
+    // version migration; an unrelated unreadable store must not erase this captured plan.
+    for (const target of options.admittedAgentTargets) {
+      await add("agent", target.path, target.agentId);
+    }
+    return { targets, metadataRows, stateAppVersion };
+  }
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));

@@ -187,8 +187,8 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
    */
   retireAfterSettle?: true;
   requesterOrigin?: DeliveryContext;
-  /** Requester's source at spawn; restart re-admits it under current policy. Older rows lack it. */
-  requesterOperatorSource?: QueuedOperatorRecoverySource;
+  /** Requester's source at spawn; null is admitted System custody. Older rows lack it. */
+  requesterOperatorSource?: QueuedOperatorRecoverySource | null;
   /** Durable source locator for transport-neutral progress presentation. */
   progressOrigin?: SubagentProgressOrigin;
   requesterDisplayKey: string;

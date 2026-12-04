@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { resolveStateDir } from "../config/paths.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
@@ -58,19 +58,13 @@ export async function prepareDoctorMigrationBackups(params: {
         observe: false,
         pluginValidation: "core-only",
       }).readConfigFileSnapshot();
-      const inventory = await discoverDatabases(resolveStateDir(env), cfg, env);
-      const admittedPaths = new Set(databaseTargets?.map((target) => target.realPath));
+      const inventory = await discoverDatabases(resolveStateDir(env), cfg, env, {
+        admittedAgentTargets: databaseTargets ?? [],
+      });
       releasedYieldMigration = await planLegacyYieldRestartUpgrade({
         cfg,
         env,
-        inventory: {
-          ...inventory,
-          targets: inventory.targets.filter(
-            (target) =>
-              target.kind === "state" ||
-              (existsSync(target.path) && admittedPaths.has(realpathSync(target.path))),
-          ),
-        },
+        inventory,
       });
     } catch (error) {
       runtime.log(

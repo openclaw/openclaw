@@ -48,6 +48,10 @@ export function rowToSubagentRunRecord(row: SubagentRunSqliteRow): SubagentRunRe
     stored.parentCompletion.completionTarget === "parent"
       ? stored.parentCompletion
       : stored;
+  const retiredRequesterRequiresRefusal =
+    isRecord(payload) &&
+    payload.requesterOperatorSource === undefined &&
+    (payload.operatorRecoverySource !== undefined || payload.completionAuthorityRequired === true);
   if (!isCanonicalSubagentRunRecord(payload)) {
     return null;
   }
@@ -58,8 +62,13 @@ export function rowToSubagentRunRecord(row: SubagentRunSqliteRow): SubagentRunRe
   payload.requesterSessionKey = row.requester_session_key;
   payload.requesterStorePath = row.requester_store_path ?? undefined;
   payload.controllerStorePath = row.controller_store_path ?? undefined;
-  // Retired restart authority is ignored even when legacy rows still carry it.
+  // Only stopped-state migration can restore a released source. If that migration was
+  // interrupted, retired human-authority evidence must never become a session-owner fallback.
+  if (retiredRequesterRequiresRefusal) {
+    payload.requesterOperatorSource = { kind: "unavailable", reason: "no-source" };
+  }
   Reflect.deleteProperty(payload, "operatorRecoverySource");
+  Reflect.deleteProperty(payload, "completionAuthorityRequired");
   Reflect.deleteProperty(payload, "queuedLaunch");
   Reflect.deleteProperty(payload.execution, "restartRecovery");
   Reflect.deleteProperty(payload.execution, "interruptionReason");

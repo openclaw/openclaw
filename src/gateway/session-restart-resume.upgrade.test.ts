@@ -10,11 +10,14 @@ import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subage
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import * as doctorConfigFlow from "../commands/doctor-config-flow.js";
+import { prepareDoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { prepareDoctorMigrationBackups } from "../commands/doctor-heartbeat-migration-backup.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runDoctorHealthFlow } from "../flows/doctor-health.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { stateV22Schema } from "../state/openclaw-historical-imports.test-support.js";
 import {
@@ -23,6 +26,8 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
+import { discoverDatabases } from "../state/state-upgrade-databases.js";
+import { planLegacyYieldRestartUpgrade } from "../state/state-upgrade-restart-yields.js";
 import { upgradeStateDirectory } from "../state/state-upgrade.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -48,7 +53,9 @@ type ReleasedYieldCase = {
   recovered: boolean;
   restartScope?: string;
   journal?: "state" | "agent";
-  entry?: "doctor";
+  entry?: "doctor" | "doctor-version";
+  cohort?: "retired-member" | "invalid-member" | "same-source";
+  unrelatedStore?: "unreadable";
 };
 
 it.for([
@@ -86,6 +93,7 @@ it.for([
     requester: "current",
     recovered: true,
     journal: "agent",
+    cohort: "same-source",
   },
   {
     source: "interrupted",
@@ -94,9 +102,41 @@ it.for([
     recovered: true,
     entry: "doctor",
   },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: true,
+    cohort: "retired-member",
+  },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: false,
+    cohort: "invalid-member",
+  },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: true,
+    entry: "doctor-version",
+    unrelatedStore: "unreadable",
+  },
 ] as const)(
   "preserves only qualified released requester yields: %j",
-  ({ source, writer, requester, recovered, restartScope, journal, entry }: ReleasedYieldCase) =>
+  ({
+    source,
+    writer,
+    requester,
+    recovered,
+    restartScope,
+    journal,
+    entry,
+    cohort,
+    unrelatedStore,
+  }: ReleasedYieldCase) =>
     withOpenClawTestState(
       {
         scenario: "minimal",
@@ -136,22 +176,42 @@ it.for([
               : {}),
           },
           plugins: { enabled: false },
-          agents: { entries: { main: {}, ...(storePath ? { other: {} } : {}) } },
+          agents: {
+            ...(unrelatedStore ? { ownership: "explicit" as const } : {}),
+            entries: {
+              main: {},
+              ...(storePath ? { other: {} } : {}),
+              ...(unrelatedStore ? { unrelated: {} } : {}),
+            },
+          },
           ...(storePath ? { session: { store: storePath } } : {}),
         };
         await state.writeConfig(cfg);
         setRuntimeConfigSnapshot(cfg);
         const agentPath = storePath ?? path.join(state.agentDir(), "openclaw-agent.sqlite");
         const sharedPath = state.statePath("state", "openclaw.sqlite");
+        const unrelatedPath = unrelatedStore
+          ? state.statePath("agents", "unrelated", "agent", "openclaw-agent.sqlite")
+          : undefined;
+        const unrelatedBytes = "unreadable unrelated SQLite fixture";
+        if (unrelatedPath) {
+          fs.mkdirSync(path.dirname(unrelatedPath), { recursive: true });
+          fs.writeFileSync(unrelatedPath, unrelatedBytes);
+        }
         fs.mkdirSync(path.dirname(agentPath), { recursive: true });
         fs.mkdirSync(path.dirname(sharedPath), { recursive: true });
         const target = { agentId, sessionKey: `agent:${agentId}:dashboard:stable-root`, storePath };
         const runId = "stable-root-run";
         const childRunId = "stable-child-run";
         const childRunIds =
-          requester === "conflicting-cohort"
+          requester === "conflicting-cohort" ||
+          cohort === "invalid-member" ||
+          cohort === "same-source"
             ? [childRunId, "stable-other-child-run"]
             : [childRunId];
+        // The released writer removes retired rows while retaining the original wake identity.
+        const batchRunIds =
+          cohort === "retired-member" ? [...childRunIds, "stable-retired-child-run"] : childRunIds;
         const recordedRequester = !hasRecordedRequester
           ? undefined
           : {
@@ -273,7 +333,7 @@ it.for([
               child_session_key: childSessionKey,
               requester_session_key: target.sessionKey,
               controller_session_key: null,
-              requester_store_path: storePath ?? null,
+              requester_store_path: agentPath,
               controller_store_path: null,
               created_at: 105,
               payload_json: JSON.stringify({
@@ -293,16 +353,24 @@ it.for([
                   ...(recordedRequester
                     ? {
                         operatorRecoverySource:
-                          recordRunId !== childRunId
+                          recordRunId !== childRunId && cohort !== "same-source"
                             ? {
                                 ...recordedRequester,
-                                snapshot: { ...recordedRequester.snapshot, profileId: "another" },
+                                ...(cohort === "invalid-member"
+                                  ? { version: 2 }
+                                  : {
+                                      snapshot: {
+                                        ...recordedRequester.snapshot,
+                                        profileId: "another",
+                                      },
+                                    }),
                               }
                             : recordedRequester,
                         completionAuthorityRequired: true,
                       }
                     : {}),
                   completionTarget: "parent",
+                  collect: false,
                   task: "Preserve the synthetic stable task",
                   cleanup: "keep",
                   createdAt: 105,
@@ -324,7 +392,7 @@ it.for([
                   requesterSettleWake: {
                     status: "pending",
                     attemptCount: 0,
-                    batchRunIds: childRunIds,
+                    batchRunIds,
                     requesterYieldBatch: true,
                     ...(waiting ? { afterRequesterYield: true } : {}),
                     yieldedFinalDeliverable: true,
@@ -356,6 +424,50 @@ it.for([
             env: state.env,
           });
         }
+        if (entry === "doctor-version") {
+          if (!unrelatedPath) {
+            throw new Error("Doctor version-phase case requires the unreadable sibling");
+          }
+          const lock = await acquireGatewayLock({
+            env: state.env,
+            role: "sqlite-maintenance",
+            allowInTests: true,
+          });
+          const runtime = createDoctorRuntime();
+          try {
+            await lock!.run(async () => {
+              const prepared = await prepareDoctorDatabasePreflight({ cfg });
+              expect(prepared.pendingMigrations).toEqual(
+                expect.arrayContaining([
+                  expect.objectContaining({ kind: "state", path: sharedPath, foundVersion: 22 }),
+                  expect.objectContaining({ kind: "agent", path: agentPath, foundVersion: 27 }),
+                ]),
+              );
+              expect([
+                ...prepared.indeterminate.map(({ path: databasePath }) => databasePath),
+                ...(prepared.agentRefusals ?? []).flatMap(({ paths }) => paths),
+              ]).toContain(unrelatedPath);
+              const migration = await prepareDoctorMigrationBackups({
+                schemas: prepared,
+                env: state.env,
+                check: "quick",
+                verifiedSnapshots: prepared.verifiedSnapshots ?? [],
+                automaticRepair: false,
+                runtime,
+                measure: async (_phase, operation) => operation(),
+              });
+              // This boundary must retain the plan before version publication consumes the
+              // released writer metadata. Full-image preparation can leave schema publication
+              // to ordinary Doctor admission; the normal Doctor case proves later application.
+              expect(migration?.pending, runtime.log.mock.calls.flat().join("\n")).toBe("work");
+              expect(migration?.databasePaths).toEqual([sharedPath, agentPath]);
+            });
+            expect(fs.readFileSync(unrelatedPath, "utf8")).toBe(unrelatedBytes);
+          } finally {
+            await lock?.release();
+          }
+          return;
+        }
         if (entry === "doctor") {
           doctorMocks.packageRoot.mockReturnValue(undefined);
           doctorMocks.runContributions.mockReset().mockResolvedValue(undefined);
@@ -385,9 +497,20 @@ it.for([
             allowInTests: true,
           });
           try {
-            const result = await lock!.run(() =>
-              upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
-            );
+            const result = await lock!.run(async () => {
+              if (cohort === "same-source") {
+                const inventory = await discoverDatabases(state.stateDir, cfg, state.env);
+                using prepare = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+                expect(
+                  (await planLegacyYieldRestartUpgrade({ cfg, env: state.env, inventory }))
+                    ?.pending,
+                ).toBe("work");
+                expect(
+                  prepare.mock.calls.filter(([pathname]) => pathname === agentPath),
+                ).toHaveLength(1);
+              }
+              return upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } });
+            });
             expect(result.status, JSON.stringify(result)).not.toBe("refused");
           } finally {
             await lock?.release();
@@ -408,8 +531,16 @@ it.for([
           expect(await restoreSubagentRunsFromDisk({ runs: subagentRuns })).toBe(
             childRunIds.length,
           );
-          expect(subagentRuns.get(childRunId)?.requesterSettleWake).not.toHaveProperty(
-            "requesterRunId",
+          for (const recordRunId of childRunIds) {
+            const wake = subagentRuns.get(recordRunId)?.requesterSettleWake;
+            if (recovered || requester === "revoked") {
+              expect(wake?.requesterRunId).toBe(runId);
+            } else {
+              expect(wake).not.toHaveProperty("requesterRunId");
+            }
+          }
+          expect(subagentRuns.get(childRunId)?.requesterSettleWake?.batchRunIds).toEqual(
+            batchRunIds,
           );
           const marker = (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart;
           if (recovered || requester === "revoked") {
@@ -420,7 +551,7 @@ it.for([
                 snapshot: recordedRequester.snapshot,
               });
             } else {
-              expect(marker).not.toHaveProperty("operatorSource");
+              expect(marker?.operatorSource).toBeNull();
             }
           } else {
             expect(marker).toBeUndefined();

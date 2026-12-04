@@ -82,10 +82,10 @@ export async function resolveRootSubagentRequester(
   runId?: string,
 ): Promise<{
   root: Required<SubagentRootRequester>;
-  delegatedSource?: QueuedOperatorRecoverySource;
+  delegatedSource?: QueuedOperatorRecoverySource | null;
 }> {
   let root = start;
-  let delegatedSource: QueuedOperatorRecoverySource | undefined;
+  let delegatedSource: QueuedOperatorRecoverySource | null | undefined;
   const visited = new Set<string>();
   for (;;) {
     const identity = restartSessionOwnerKey(root);
@@ -139,10 +139,12 @@ export async function resolveRootSubagentRequester(
             : undefined,
     };
     // Promotion changes the destination, never the original child's requester.
-    delegatedSource ??= entry.requesterOperatorSource ?? {
-      kind: "unavailable",
-      reason: "no-source",
-    };
+    if (delegatedSource === undefined) {
+      delegatedSource =
+        entry.requesterOperatorSource === undefined
+          ? { kind: "unavailable", reason: "no-source" }
+          : entry.requesterOperatorSource;
+    }
     root = { ...requester, storePath: await preparePhysicalSessionStorePath(requester, cfg) };
   }
 }
@@ -294,13 +296,15 @@ export function resolveSessionYieldRestartSource(
   session: YieldSession,
   agentId: string,
   requesterRuns: readonly SubagentRunRecord[],
-): QueuedOperatorRecoverySource | undefined {
+): QueuedOperatorRecoverySource | null | undefined {
   if (!resolveSessionYieldWait(sessionKey, session, agentId)) {
     return undefined;
   }
   const ownWait = resolveOwnYieldWait(sessionKey, session, agentId);
   if (ownWait) {
-    return ownWait.requesterOperatorSource ?? { kind: "unavailable", reason: "no-source" };
+    return ownWait.requesterOperatorSource === undefined
+      ? { kind: "unavailable", reason: "no-source" }
+      : ownWait.requesterOperatorSource;
   }
   const current = requesterRuns.flatMap((expected) => {
     const entry = subagentRuns.get(expected.runId);
@@ -318,7 +322,13 @@ export function resolveSessionYieldRestartSource(
   // A completion turn can itself yield another cohort. Its own yielded work
   // precedes the incoming completion whose generated ID happens to name the turn.
   const yielded = isYieldedRequesterSession(session)
-    ? current.filter((entry) => isCurrentRequesterYield(entry, agentId, session.lifecycleRunId))
+    ? current.filter(
+        (entry) =>
+          isCurrentRequesterYield(entry, agentId, session.lifecycleRunId) &&
+          // Legacy wakes still classify waiting work, but only an exact recorded turn
+          // can lend its requester source to a generic root restart.
+          entry.requesterSettleWake?.requesterRunId === session.lifecycleRunId,
+      )
     : [];
   let sources = yielded.map((entry) => entry.requesterOperatorSource);
   const interruptedRunId = session.lifecycleRunId ?? session.lastRunId;
@@ -339,8 +349,10 @@ export function resolveSessionYieldRestartSource(
       .map((entry) => entry.requesterOperatorSource);
   }
   const unavailable: QueuedOperatorRecoverySource = { kind: "unavailable", reason: "no-source" };
-  const first = sources[0] ?? unavailable;
-  return sources.every((source) => isDeepStrictEqual(source ?? unavailable, first))
+  const first = sources[0] === undefined ? unavailable : sources[0];
+  return sources.every((source) =>
+    isDeepStrictEqual(source === undefined ? unavailable : source, first),
+  )
     ? first
     : { kind: "unavailable" };
 }
