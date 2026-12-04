@@ -177,8 +177,10 @@ sidebarTitle: "Troubleshooting"
     unfinished block in session history with `[Repetitive output stopped]`. Earlier blocks
     and completed tool work remain; side effects are not retried automatically.
 
-    Try a stronger model to reduce repetition, request less output, or split the task
-    into smaller turns. Changing models doesn't disable the detector.
+    OpenClaw's built-in agent loop checks long text and reasoning blocks it
+    receives for repetition. A larger model may repeat less, but the check
+    applies regardless of model size. You can also request less output or split
+    the task into smaller turns.
     Native Ollama requests also send the resolved model output cap as
     `num_predict`; lower the model's `maxTokens` if generation runs too long.
     Discovered local models default to 16,384 output tokens, half of the
@@ -189,8 +191,7 @@ sidebarTitle: "Troubleshooting"
     `params: { num_predict: -1 }` on a model entry to restore Ollama's unlimited
     generation default; an explicit request output cap still wins.
     The detector starts around 16,000 characters and can stop legitimate output
-    with sufficiently dominant repetition. Embedded agent runs watch long text and
-    reasoning from every model. There is no separate setting.
+    with sufficiently dominant repetition. There is no separate setting.
     See [Output budgets and repetition stops](/gateway/local-models#output-budgets-and-repetition-stops).
 
   </Accordion>
