@@ -9,7 +9,16 @@ export function buildEmbeddedRunBlockedResult(input: {
   errorMessage: string;
   durationMs: number;
   agentMeta: EmbeddedAgentMeta;
-  attempt?: Pick<EmbeddedRunAttemptResult, "systemPromptReport" | "agentTerminal" | "terminal">;
+  attempt?: Pick<EmbeddedRunAttemptResult, "systemPromptReport" | "agentTerminal" | "terminal"> &
+    Partial<
+      Pick<
+        EmbeddedRunAttemptResult,
+        | "didSendViaMessagingTool"
+        | "messagingToolSentTargets"
+        | "messagingToolSentTexts"
+        | "messagingToolSentMediaUrls"
+      >
+    >;
   replayInvalid: boolean;
   finalPromptText?: string;
 }): EmbeddedAgentRunResult {
@@ -23,6 +32,10 @@ export function buildEmbeddedRunBlockedResult(input: {
     payloads: [
       withAgentTerminalPayloadSnapshot({ text: input.text, isError: true }, agentTerminal),
     ],
+    didSendViaMessagingTool: input.attempt?.didSendViaMessagingTool,
+    messagingToolSentTargets: input.attempt?.messagingToolSentTargets,
+    messagingToolSentTexts: input.attempt?.messagingToolSentTexts,
+    messagingToolSentMediaUrls: input.attempt?.messagingToolSentMediaUrls,
     meta: {
       durationMs: input.durationMs,
       agentMeta: input.agentMeta,
