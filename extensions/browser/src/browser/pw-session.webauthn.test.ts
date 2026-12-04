@@ -155,7 +155,7 @@ const settle = () =>
   });
 
 beforeEach(() => {
-  getChromeWebSocketUrlSpy.mockResolvedValue(null);
+  getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
   passkeyWarn.mockReset();
 });
 

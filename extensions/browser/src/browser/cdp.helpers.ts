@@ -258,7 +258,7 @@ type CdpTabOwnershipParams = {
   nativeTargetId: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  ssrfPolicy?: SsrFPolicy;
+  ssrfPolicy: SsrFPolicy;
 };
 
 async function resolveCdpTabOwnershipContext(params: CdpTabOwnershipParams): Promise<{

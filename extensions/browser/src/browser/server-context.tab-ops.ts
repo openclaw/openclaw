@@ -467,7 +467,8 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       const createdViaCdp = await createTargetViaCdp({
         cdpUrl: profile.cdpUrl,
         url,
-        ssrfPolicy: cdpPolicy,
+        cdpPolicy,
+        ssrfPolicy: ssrfPolicyOpts.ssrfPolicy,
         waitForNavigationResult: true,
         ...(ssrfPolicyOpts.allowOperatorPages ? { allowOperatorPages: true } : {}),
         ...(cdpActionTimeouts ? { timeouts: cdpActionTimeouts } : {}),

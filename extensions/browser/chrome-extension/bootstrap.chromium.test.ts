@@ -418,7 +418,8 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
             JSON.stringify({ Authorization: relayAuthorization }),
           ],
         };
-        browserState.resolved.ssrfPolicy = undefined;
+        // Chrome MCP explicit endpoints need the named private-network opt-in.
+        browserState.resolved.ssrfPolicy = { dangerouslyAllowPrivateNetwork: true };
         const routeContext = createBrowserRouteContext({
           getState: () => browserState,
           refreshConfigFromDisk: false,

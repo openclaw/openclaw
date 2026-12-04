@@ -115,7 +115,7 @@ afterEach(async () => {
 });
 
 beforeEach(() => {
-  getChromeWebSocketEndpointSpy.mockResolvedValue(null);
+  getChromeWebSocketEndpointSpy.mockImplementation(async (url) => ({ url }));
 });
 
 describe("pw-session getPageForTargetId", () => {

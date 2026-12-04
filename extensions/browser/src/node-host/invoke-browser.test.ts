@@ -584,6 +584,7 @@ describe("runBrowserProxyCommand", () => {
           profileName: "openclaw",
           cdpUrl,
           nativeTargetId: ownership.nativeTargetId,
+          ssrfPolicy: { allowPrivateNetwork: true },
         });
         expect(nativeOwnership.status).toBe("durable");
         cdp.closeTrackedCdpTarget.mockImplementationOnce(native.closeTrackedCdpTarget);

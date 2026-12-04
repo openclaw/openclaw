@@ -122,7 +122,7 @@ function installBrowserMocks() {
     close: vi.fn(async () => {}),
   } as unknown as import("playwright-core").Browser;
   connectOverCdpSpy.mockResolvedValue(browser);
-  getChromeWebSocketEndpointSpy.mockResolvedValue(null);
+  getChromeWebSocketEndpointSpy.mockImplementation(async (url) => ({ url }));
   return {
     pageGoto,
     page,

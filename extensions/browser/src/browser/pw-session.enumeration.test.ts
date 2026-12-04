@@ -119,7 +119,7 @@ function expectObservedConnection(fixture: EnumerationBrowser) {
 }
 
 beforeEach(() => {
-  getChromeWebSocketUrlSpy.mockResolvedValue(null);
+  getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
 });
 
 describe("pw-session page enumeration", () => {
@@ -134,7 +134,7 @@ describe("pw-session page enumeration", () => {
       tab("GOODREADS", "My Books", "https://www.goodreads.com/review/list"),
     ]);
     connectOverCdpSpy.mockResolvedValue(fixture.browser);
-    getChromeWebSocketUrlSpy.mockResolvedValue(null);
+    getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
 
     await expect(
       listPagesViaPlaywright({

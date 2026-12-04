@@ -56,7 +56,7 @@ import { BrowserCdpEndpointBlockedError } from "./errors.js";
 
 type OwnershipOptions = Partial<Parameters<typeof resolveCdpTabOwnership>[0]>;
 const ownership = (options: OwnershipOptions = {}) =>
-  resolveCdpTabOwnership({ ...remoteOwnership, ...options });
+  resolveCdpTabOwnership({ ssrfPolicy: {}, ...remoteOwnership, ...options });
 
 const remoteOwnership = {
   profileName: "remote",
@@ -285,15 +285,15 @@ it("keeps a mapped local CDP port reachable whatever the page policy blocks", as
   ).resolves.toMatchObject({ hostname: "127.0.0.1" });
 });
 
-const ownershipParams = { cdpUrl: "https://browser.example" };
+const ownershipParams = { cdpUrl: "https://93.184.216.34" };
 
 it("ignores rotated endpoint credentials", async () => {
   async function resolve(value: string) {
     mockVersion(
-      `wss://fixture-user:${value}@browser.example/devtools/browser/BROWSER-1?auth=${value}`,
+      `wss://fixture-user:${value}@93.184.216.34/devtools/browser/BROWSER-1?auth=${value}`,
     );
     return ownership({
-      cdpUrl: `https://fixture-user:${value}@browser.example?auth=${value}`,
+      cdpUrl: `https://fixture-user:${value}@93.184.216.34?auth=${value}`,
     });
   }
   const first = await resolve("fixture-value-a-with-more-than-eighteen-characters");
@@ -303,13 +303,13 @@ it("ignores rotated endpoint credentials", async () => {
 });
 
 it("refuses provider paths that may embed credentials", async () => {
-  mockVersion("wss://browser.example/session/fixture-value/devtools/browser/BROWSER-1");
+  mockVersion("wss://93.184.216.34/session/fixture-value/devtools/browser/BROWSER-1");
   const unavailable = { status: "non-durable", reason: "browser-identity-unavailable" };
   await expect(ownership(ownershipParams)).resolves.toEqual(unavailable);
-  mockVersion("wss://browser.example/devtools/browser/BROWSER-1");
+  mockVersion("wss://93.184.216.34/devtools/browser/BROWSER-1");
   await expect(
     ownership({
-      cdpUrl: `https://browser.example/session/${"fixture-path-segment-".repeat(4)}`,
+      cdpUrl: `https://93.184.216.34/session/${"fixture-path-segment-".repeat(4)}`,
     }),
   ).resolves.toEqual(unavailable);
 });

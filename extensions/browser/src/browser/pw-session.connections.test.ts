@@ -45,7 +45,7 @@ function makeMutatingDisconnectBrowser() {
 }
 
 beforeEach(() => {
-  getChromeWebSocketUrlSpy.mockResolvedValue(null);
+  getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
 });
 
 describe("pw-session connection scoping", () => {
@@ -174,7 +174,7 @@ describe("pw-session connection scoping", () => {
       const username = "browser-user";
       const password = "browser-password";
       const token = "browser-token";
-      const endpoint = `wss://${username}:${password}@browserless.example/devtools/browser/id?token=${token}`;
+      const endpoint = `wss://${username}:${password}@93.184.216.34/devtools/browser/id?token=${token}`;
       connectOverCdpSpy.mockRejectedValue(new Error(`connect failed for ${endpoint}`));
       getChromeWebSocketUrlSpy.mockImplementation(async () => {
         discoveryStarted.resolve();
@@ -189,7 +189,7 @@ describe("pw-session connection scoping", () => {
         message.then((text) => {
           expect(connectOverCdpSpy).toHaveBeenCalledTimes(3);
           expect(connectOverCdpSpy).toHaveBeenCalledWith(
-            "wss://browserless.example/devtools/browser/id?token=browser-token",
+            "wss://93.184.216.34/devtools/browser/id?token=browser-token",
             {
               timeout: expect.any(Number),
               headers: {
@@ -198,9 +198,9 @@ describe("pw-session connection scoping", () => {
             },
           );
           expect(registerManagedProxyBrowserCdpBypassMock).toHaveBeenCalledWith(
-            "wss://browserless.example/devtools/browser/id?token=browser-token",
+            "wss://93.184.216.34/devtools/browser/id?token=browser-token",
           );
-          expect(text).toContain("browserless.example/devtools/browser/id");
+          expect(text).toContain("93.184.216.34/devtools/browser/id");
           expect(text).not.toContain(username);
           expect(text).not.toContain(password);
           expect(text).not.toContain(token);
@@ -213,7 +213,7 @@ describe("pw-session connection scoping", () => {
   });
 
   it("keeps credentialed HTTP discovery out of Playwright's redirect path", async () => {
-    const endpoint = "https://browser-user:browser-password@browserless.example/cdp";
+    const endpoint = "https://browser-user:browser-password@93.184.216.34/cdp";
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const discoveryStarted = createDeferred<void>();
@@ -618,7 +618,7 @@ describe("Playwright created-page ownership", () => {
     };
     const browser = browserMock as unknown as Browser;
     connectOverCdpSpy.mockResolvedValue(browser);
-    getChromeWebSocketUrlSpy.mockResolvedValue(null);
+    getChromeWebSocketUrlSpy.mockImplementation(async (url) => ({ url }));
     return { browser, context, page, browserMock, contextMock, pageMock, sessionSend };
   }
   let f: ReturnType<typeof installBrowserMocks>;
