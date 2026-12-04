@@ -295,10 +295,11 @@ Notion plugin's account the server is `notion`, and its tool names start
 `notion-get-self`, `notion-get-tool-access`, `notion-search` and
 `notion-fetch`, and only tools whose names begin with exactly that prefix,
 upper and lower case included. A harness may show its own prefix in front
-(the `claude-cli` runtime lists `mcp__openclaw__notion__notion-search`): the
-name must then end in exactly `<name>__notion-<tool>`, with only a prefix
-that ends in `__` before it. Never use a near match:
-a name such as `notion-2__…` or `Notion__…` belongs to another server. Never call another
+of every tool it lists, the same one as before your Knowledge tools (the
+`claude-cli` runtime lists `mcp__openclaw__knowledge_grep` and
+`mcp__openclaw__notion__notion-search`): remove exactly that prefix, then
+compare the rest. Never use a near match: a name such as `notion-2__…`,
+`Notion__…` or `team__notion__…` belongs to another server. Never call another
 Notion tool. A Gateway can have several Notion servers: never read through
 one the settings do not name, even when its tools are listed.
 
