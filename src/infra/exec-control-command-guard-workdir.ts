@@ -259,9 +259,13 @@ function resolveEvalCdWorkdirReadings(argv: string[]): WorkdirReading[] | null {
 
 // Whether a shell string changes the caller's directory: a `cd` command word at the payload's
 // own subshell level, outside quoting and outside a `#` comment (`eval "true; # cd state"` only
-// runs `true`).
+// runs `true`). A quoted run that no shell carrier holds is data — a `printf` argument or a
+// report string — so a `cd` inside it is not a command (`eval "printf '%s' 'cd state'"` only
+// prints); a run a carrier does hold (`eval 'cd state'`) is executed by the calling shell and
+// stays. Masking the data runs first is the strict direction: it can only drop a `cd` the shell
+// never runs.
 function payloadChangesCallerDirectory(payload: string): boolean {
-  const text = maskShellComments(payload);
+  const text = maskPayloadDataRuns(maskShellComments(payload));
   const scanner = createScopeScanner(text);
   const commandPattern = /(?:^|[\s;&|()])cd(?=[\s;&|)]|$)/gu;
   for (const match of text.matchAll(commandPattern)) {
@@ -345,6 +349,64 @@ function maskShellComments(text: string): string {
       ch === "&" ||
       ch === "(" ||
       ch === "<";
+  }
+  return masked;
+}
+
+// Replace every quoted run of a shell string that no shell carrier holds with spaces, keeping
+// the offsets: such a run is data (a `printf` argument, a report string), so a `cd` or a
+// separator inside it is not a command. A run a carrier holds (`eval`, `sh -c`, …) stays, since
+// the carrier executes it. Quoting follows the shell — `'…'` and `"…"` honor backslash escapes,
+// `$'…'` is ANSI-C quoting whose escaped quote does not end the run — and an unterminated run
+// makes the string unreadable, so nothing is masked then (the scan stays fail-closed).
+function maskPayloadDataRuns(text: string): string {
+  const carrierEnds: number[] = [];
+  for (const match of text.matchAll(RAW_SHELL_CARRIER_SCAN_PATTERN)) {
+    carrierEnds.push((match.index ?? 0) + match[0].length);
+  }
+  let nextCarrier = 0;
+  let commandStart = 0;
+  let masked = "";
+  let index = 0;
+  while (index < text.length) {
+    const ch = text.charAt(index);
+    if (ch === "\\") {
+      masked += text.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (ch !== "'" && ch !== '"') {
+      masked += ch;
+      index += 1;
+      if (ch === ";" || ch === "&" || ch === "|" || ch === "(" || ch === "\n") {
+        commandStart = index;
+      }
+      continue;
+    }
+    const ansi = ch === "'" && text.charAt(index - 1) === "$";
+    const escapable = ch === '"' || ansi;
+    let stop = index + 1;
+    while (stop < text.length) {
+      const inner = text.charAt(stop);
+      if (inner === "\\" && escapable) {
+        stop += 2;
+        continue;
+      }
+      if (inner === ch) {
+        break;
+      }
+      stop += 1;
+    }
+    if (stop >= text.length) {
+      return text;
+    }
+    const runEnd = stop + 1;
+    while (nextCarrier < carrierEnds.length && (carrierEnds[nextCarrier] ?? 0) < commandStart) {
+      nextCarrier += 1;
+    }
+    const carried = nextCarrier < carrierEnds.length && (carrierEnds[nextCarrier] ?? 0) <= index;
+    masked += carried ? text.slice(index, runEnd) : " ".repeat(runEnd - index);
+    index = runEnd;
   }
   return masked;
 }

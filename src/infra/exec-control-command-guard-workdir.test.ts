@@ -158,6 +158,18 @@ describe("exec control command guard workdir readings", () => {
     );
   });
 
+  it("reads a cd inside a quoted data run of an eval payload as data", async () => {
+    // A quoted run that no shell carrier holds is a report, not a command.
+    expect(
+      await readingsOf(`eval "printf '%s' 'true; cd state'"; sqlite3 offline.sqlite .tables`),
+    ).toEqual(new Set(["<WORKDIR>"]));
+    // A `cd` inside a carrier's quoted payload is executed in the calling shell, so it still
+    // reads unknown (`eval 'a; cd state'`).
+    expect(await readingsOf(`eval "x; eval 'a; cd state'"; sqlite3 x.sqlite .tables`)).toEqual(
+      new Set(["<WORKDIR>", "?"]),
+    );
+  });
+
   it("cannot pin a cd inside a called function body", async () => {
     // A body runs in the caller's shell once the function is called, so its reading is unknown;
     // a body that is never called stays out of the answer.
