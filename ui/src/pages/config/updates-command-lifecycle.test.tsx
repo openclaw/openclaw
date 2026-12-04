@@ -124,7 +124,7 @@ it.each([
             "Advanced",
           );
           const content = view.querySelector(".config-content");
-          expect(content?.textContent).toContain("This form can’t display these settings.");
+          expect(content?.textContent).toContain("Unsupported schema. Use Raw.");
           expect(view.querySelector("#config-section-update")).toBeNull();
           return content;
         });

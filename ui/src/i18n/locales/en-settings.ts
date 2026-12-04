@@ -557,7 +557,7 @@ const enSettings = {
     renameRedactedBlocked:
       "This entry holds a stored secret. Add the new key with its value, then remove this one.",
     schemaUnavailable: "The form doesn’t have the information it needs to show these settings.",
-    unsupportedSchema: "This form can’t display these settings.",
+    unsupportedSchema: "Unsupported schema. Use Raw.",
     unsupportedNode: "Unsupported schema node. Use Raw mode.",
     editInAdvancedRaw: "Edit this setting in the Raw tab of Advanced settings.",
     noSettingsMatch: "No settings match your search.",
