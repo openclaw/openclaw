@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { createConfigIO, resetConfigRuntimeState } from "../../../../src/config/config.js";
-import { READ_SCOPE, WRITE_SCOPE } from "../../../../src/gateway/operator-scopes.js";
+import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "../../../../src/gateway/operator-scopes.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
@@ -265,6 +265,69 @@ it(
         }
       }
       await gateway?.close({ reason: "Gateway direct tool invoke QA proof complete" });
+    }
+  },
+);
+
+it(
+  "keeps a tool's own Gateway calls within the invoking caller's scopes",
+  { timeout: 60_000 },
+  async () => {
+    const port = await getGatewayTestPort();
+    writeJsonFile(createConfigIO().configPath, {
+      gateway: { mode: "local", port, auth: { mode: "token", token: GATEWAY_TOKEN } },
+    });
+    resetConfigRuntimeState();
+    testState.agentsConfig = { entries: { main: { tools: { allow: ["secrets"] } } } };
+    const listSecrets = { name: "secrets", args: { action: "list" }, sessionKey: "main" };
+    const disconnects: Array<() => Promise<void>> = [];
+    const connect = async (scope: string) => {
+      const client = await connectGatewayClient({
+        url: `ws://127.0.0.1:${port}`,
+        token: GATEWAY_TOKEN,
+        scopes: [scope],
+        clientDisplayName: `tool-scope-${scope}`,
+        deviceFamily: `tool-scope-${scope}`,
+        requestTimeoutMs: 10_000,
+        timeoutMs: 10_000,
+      });
+      disconnects.push(() => disconnectGatewayClient(client));
+      return client;
+    };
+    const gateway = await startTestGatewayServer(port, {
+      host: "127.0.0.1",
+      auth: { mode: "token", token: GATEWAY_TOKEN },
+      controlUiEnabled: false,
+    });
+    try {
+      // secrets.store.list needs operator.admin, directly and from inside the secrets tool.
+      const writer = await connect(WRITE_SCOPE);
+      await expect(writer.request("secrets.store.list", {})).rejects.toMatchObject({
+        message: "missing scope: operator.admin",
+      });
+      expect(await writer.request("tools.invoke", listSecrets)).toMatchObject({
+        ok: false,
+        toolName: "secrets",
+        error: { message: expect.stringContaining("missing scope: operator.admin") },
+      });
+
+      const admin = await connect(ADMIN_SCOPE);
+      expect(await admin.request("tools.invoke", listSecrets)).toMatchObject({
+        ok: true,
+        toolName: "secrets",
+      });
+      expect(
+        await postInvoke({
+          port,
+          token: GATEWAY_TOKEN,
+          body: { tool: "secrets", args: { action: "list" }, sessionKey: "main" },
+        }),
+      ).toMatchObject({ status: 200, body: { ok: true } });
+    } finally {
+      for (const disconnect of disconnects) {
+        await disconnect();
+      }
+      await gateway.close({ reason: "Gateway tool scope QA proof complete" });
     }
   },
 );
