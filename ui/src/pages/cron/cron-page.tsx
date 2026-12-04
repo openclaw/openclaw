@@ -10,7 +10,7 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { i18nRevision } from "../../lib/reactive/i18n.ts";
-import { rememberSectionLocation, sectionLocation } from "../../lib/section-navigation.ts";
+import { rememberAutomationsLocation, automationsLocation } from "../../lib/section-navigation.ts";
 import { createCronPage } from "./cron-page-state.ts";
 import { resolveCronRouteData } from "./route-model.ts";
 import { buildCronViewProps } from "./view-props.ts";
@@ -108,7 +108,7 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
             // Closing the automation leaves Automations on its empty state for this tab.
             viewProps().onClosePanel();
             const context = props.page.context();
-            rememberSectionLocation(context.gateway, "automations", null);
+            rememberAutomationsLocation(context.gateway, null);
             context.replace("cron", { search: "" });
           }}
           canManageJob={canPresentJob}
@@ -140,14 +140,13 @@ function CronPageBody(props: { routeSearch?: string; host: HTMLElement }) {
       }
       const route = resolveCronRouteData(search);
       // Returning to Automations in this tab reopens the automation left open.
-      const opened = sectionLocation(context.gateway, "automations");
+      const opened = automationsLocation(context.gateway);
       if (!search && opened) {
         context.replace(opened.route, opened.options);
         return;
       }
-      rememberSectionLocation(
+      rememberAutomationsLocation(
         context.gateway,
-        "automations",
         route.jobId
           ? { route: "cron", options: { search: `?job=${encodeURIComponent(route.jobId)}` } }
           : route.activity

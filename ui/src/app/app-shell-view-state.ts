@@ -10,7 +10,7 @@ import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { SettingsSidebarFallbackProps } from "../components/settings-sidebar-lazy.tsx";
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { sectionListsItems } from "../lib/section-navigation.ts";
+import { automationsListItems } from "../lib/section-navigation.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
@@ -210,8 +210,7 @@ export function readShellView(host: ShellViewHost) {
     !nativeEmbed &&
     !onboarding &&
     !settingsTakeover &&
-    (pageSidebar === undefined ||
-      (pageSidebar === "automations" && !sectionListsItems("automations")));
+    (pageSidebar === undefined || (pageSidebar === "automations" && !automationsListItems()));
   const navCollapsed = () =>
     !nativeEmbed &&
     (navigationSnapshot.navCollapsed || navPageHidden) &&

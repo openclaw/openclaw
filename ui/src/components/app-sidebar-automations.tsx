@@ -17,7 +17,7 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createDocumentVisibility } from "../lib/reactive/platform.ts";
-import { createSectionItemsSource, sectionLocation } from "../lib/section-navigation.ts";
+import { createAutomationsListSource, automationsLocation } from "../lib/section-navigation.ts";
 import { resolveSessionNavigationAgentId } from "../lib/sessions/route-navigation.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
@@ -144,7 +144,7 @@ export function SidebarAutomations(props: {
       scoped().length > 0,
     { loadingValue: undefined },
   );
-  createSectionItemsSource("automations", () => latest(listed));
+  createAutomationsListSource(() => latest(listed));
   // The header's filter narrows and orders the list; sorting stays local to the loaded rows.
   const shown = createMemo(() => {
     const filter = automationsFilter();
@@ -189,8 +189,7 @@ export function SidebarAutomations(props: {
     return rows;
   });
   // What the page has open, as the page records it for returning to Automations.
-  const opened = () =>
-    new URLSearchParams(sectionLocation(app.gateway, "automations")?.options.search ?? "");
+  const opened = () => new URLSearchParams(automationsLocation(app.gateway)?.options.search ?? "");
   const openedJob = () => opened().get("job");
   const activityCurrent = () => props.host.activeRouteId === "cron" && opened().has("activity");
   const cronPath = () => pathForRoute("cron", props.host.basePath);

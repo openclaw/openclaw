@@ -19,7 +19,7 @@ import { useApplication } from "../lib/reactive/context.ts";
 import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { forgetSectionLocation } from "../lib/section-navigation.ts";
+import { forgetAutomationsLocation } from "../lib/section-navigation.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import { navigationItemCurrent } from "../plugins/navigation-sections.ts";
 import { isSidebarRouteActive } from "./app-sidebar-nav-menus.tsx";
@@ -158,7 +158,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       return;
     }
     if (host.navigationView === section && section === "automations") {
-      forgetSectionLocation(section);
+      forgetAutomationsLocation();
     }
     if (!isMobileNavLayout() && sidebarCollapsedByChoice(host)) {
       host.onToggleSidebar?.();

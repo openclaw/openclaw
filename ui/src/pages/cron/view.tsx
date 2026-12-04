@@ -9,7 +9,7 @@ import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { sectionListsItems } from "../../lib/section-navigation.ts";
+import { automationsListItems } from "../../lib/section-navigation.ts";
 import { BackRow, ErrorBanner, NoticeBanner } from "./view-controls.tsx";
 import { RunsSection } from "./view-runs.tsx";
 import type { CronProps } from "./view-types.ts";
@@ -22,7 +22,7 @@ const DetailView = lazy(() => import("./view-detail.tsx"), { export: "DetailView
 export function CronView(props: CronProps) {
   const mode = () => (props.editingJob ? "job" : props.createOpen ? "create" : "overview");
   const canCreate = () => props.canCreate ?? props.canManage;
-  const sidebarListsJobs = () => sectionListsItems("automations");
+  const sidebarListsJobs = () => automationsListItems();
   return (
     <>
       {mode() === "overview" && props.unresolvedJob && props.connected && !props.listError ? (
