@@ -327,7 +327,7 @@ const leanLookup = (o: LookupOutput): Static<typeof LeanLookupOutput> => ({
   ...(o.redirectedFrom ? { redirectedFrom: o.redirectedFrom } : {}),
 });
 
-// knowledge_timeline / knowledge_chronicle_*
+// knowledge_timeline
 type Item = ChronicleOutput["items"][number];
 const temporalRow = (r: Item["record"]): PageRowValue =>
   pageRow({ ...r, valid: true, hash: r.hash });

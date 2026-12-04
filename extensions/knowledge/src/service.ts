@@ -68,7 +68,6 @@ const WRITE_TOOLS = new Set([
   "knowledge_withdraw",
   "knowledge_supersede",
   "knowledge_merge",
-  "knowledge_unmerge",
   "knowledge_recall",
 ]);
 const chatOnly = () =>

@@ -142,12 +142,14 @@ or a source states it), merge them instead of correcting each claim:
 - Chains resolve up to 8 hops to an active page. Cycles, dead ends, and longer
   chains are invalid, and records that name them are hidden.
 
-`knowledge_unmerge` restores the merged page and removes what the merge added to
-the survivor, keeping values edited since. A body or title written during the
-merge is not reverted.
+To undo a merge, call `knowledge_merge` with `undo: true`, a new `requestId`,
+a reason, and the current revision and hash for both `survivor` and `absorbed`.
+This restores the absorbed page and removes what the merge added to the
+survivor, keeping values edited since. It does not revert a body or title
+written during the merge.
 
-`knowledge_diagnostics` reports `mergeCandidates`: pages of one type that share a
-namespaced identity alias such as `discord:<id>` or `email:<address>` (strong) or
+`knowledge_status({view: "diagnostics"})` reports `mergeCandidates`: pages of one
+type that share a namespaced identity alias such as `discord:<id>` or `email:<address>` (strong) or
 an exact normalized title (weak). Confirm identity before merging; never merge on
 name similarity alone. Automatic merging, merging claims or relationships, and
 merging across types are not supported.

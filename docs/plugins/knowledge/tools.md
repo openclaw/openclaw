@@ -52,6 +52,13 @@ revision must still match. Shorter prefixes are rejected. The fence protects
 against concurrent and external edits to one record selected by ID, not against
 forged content, so 64 bits of the content hash are enough.
 
+## Status
+
+Use `knowledge_status({})` for store availability, record counts, and the
+ontology fingerprint needed for writes. Use `knowledge_status({view: "diagnostics"})`
+for validation findings and [possible duplicate pages](/plugins/knowledge/corrections#merge-duplicate-pages).
+Neither call changes the store.
+
 ## Ontology
 
 `knowledge_ontology` inspects the vocabulary of the effective store.
@@ -238,7 +245,7 @@ The server:
    A precise `occurred_at` or legacy `fields.occurred_at` takes precedence
    over a partial period. Legacy years and months keep their precision in
    record and verification results. Diagnostics flag a malformed tagged period
-   while preserving the claim. Chronicle requires a known day or timestamp.
+   while preserving the claim. The occurrence timeline requires a known day or timestamp.
    For partial periods, use `knowledge_records` without a date filter.
 4. Retains the excerpt as `artifacts/<requestId>/excerpt.txt` and cites it from
    every inserted claim.
@@ -304,7 +311,7 @@ the publication is fenced on:
   page already over budget. Oversized pages can be cleaned up and corrected, but
   never grow; no migration is needed.
 - Claims, relationships, `knowledge_remember`, corrections, annotations,
-  withdrawals, `knowledge_unmerge`, recall approval and evidence reconciliation
+  withdrawals, undoing a merge, recall approval and evidence reconciliation
   are never limited: none of them grows a page body. A fact can always be saved as
   a claim when page prose is rejected.
 - Markdown edited directly on disk is observed, not gated; the next tool write
@@ -484,9 +491,9 @@ or receipt; read the current record, reconcile, and submit a new request.
   `requestId`, `path`, `at`, the Git commit, and `indexed: false`, which
   means keyword indexing is pending until the next search.
 - `knowledge_history` lists scoped receipts and revisions with a
-  `git: {state, pending, message}` summary.
-- `knowledge_revision` returns a bounded window of a retained revision; continue
-  with the same sequence and returned offset.
+  `git: {state, pending, message}` summary. Pass a revision's `sequence` to
+  read its retained text instead. Continue with the same `sequence` and
+  `offset: content.nextOffset`.
 - `knowledge_mutation` inspects recovery material. Use `includeFiles: false` for
   receipt-only checks. Files page 3 at a time; use `contentField` (`before`,
   `proposed`, or `displaced`) and `charOffset` to continue one text field.
@@ -497,7 +504,8 @@ or receipt; read the current record, reconcile, and submit a new request.
 
 - `knowledge_publish_batch`, `knowledge_verify`, and `knowledge_source_check`:
   see [Ingestion workflows](/plugins/knowledge/ingestion).
-- `knowledge_timeline` and the `knowledge_chronicle_*` tools: see
+- `knowledge_timeline` (date ranges, calendar days or weeks, and latest dated
+  context): see
   [Retrieval and dates](/plugins/knowledge/retrieval#dates-and-chronicle).
 
 ## Live state
