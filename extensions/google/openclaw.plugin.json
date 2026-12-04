@@ -25,6 +25,11 @@
   },
   "enabledByDefault": true,
   "providers": ["google", "google-gemini-cli", "google-vertex"],
+  "providerNames": {
+    "google": "Google AI Studio",
+    "google-gemini-cli": "Gemini CLI",
+    "google-vertex": "Google Vertex AI"
+  },
   "providerCatalogEntry": "./provider-discovery.ts",
   "autoEnableWhenConfiguredProviders": ["google", "google-gemini-cli", "google-vertex"],
   "modelIdNormalization": {
@@ -134,9 +139,9 @@
               "image"
             ],
             "cost": {
-              "input": 0,
-              "output": 0,
-              "cacheRead": 0,
+              "input": 3,
+              "output": 15,
+              "cacheRead": 0.15,
               "cacheWrite": 0
             },
             "contextWindow": 1048576,
@@ -157,9 +162,9 @@
               "image"
             ],
             "cost": {
-              "input": 0,
-              "output": 0,
-              "cacheRead": 0,
+              "input": 4,
+              "output": 20,
+              "cacheRead": 0.2,
               "cacheWrite": 0
             },
             "contextWindow": 1048576,

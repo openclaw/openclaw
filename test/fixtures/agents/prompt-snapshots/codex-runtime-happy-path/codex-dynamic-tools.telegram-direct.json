@@ -133,12 +133,6 @@
           "description": "Send media as document; no compression.",
           "type": "boolean"
         },
-        "gatewayToken": {
-          "type": "string"
-        },
-        "gatewayUrl": {
-          "type": "string"
-        },
         "groupId": {
           "type": "string"
         },
@@ -935,12 +929,6 @@
               "minimum": 0,
               "type": "integer"
             },
-            "gatewayToken": {
-              "type": "string"
-            },
-            "gatewayUrl": {
-              "type": "string"
-            },
             "id": {
               "type": "string"
             },
@@ -981,6 +969,17 @@
                       "type": "null"
                     }
                   ]
+                },
+                "agentId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Agent id, or null to clear it"
                 },
                 "cyberAccessProgram": {
                   "anyOf": [
@@ -1321,6 +1320,13 @@
                       "description": "Allow untrusted external content in prompt",
                       "type": "boolean"
                     },
+                    "argv": {
+                      "description": "Existing command job argv",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "fallbacks": {
                       "anyOf": [
                         {
@@ -1344,7 +1350,8 @@
                       "enum": [
                         "systemEvent",
                         "agentTurn",
-                        "script"
+                        "script",
+                        "command"
                       ],
                       "type": "string"
                     },
@@ -1442,6 +1449,9 @@
                           },
                           "minItems": 1,
                           "type": "array"
+                        },
+                        {
+                          "type": "string"
                         }
                       ],
                       "description": "Supervised source argv (kind=stream; disabled when cron.triggers.enabled=false)"
@@ -1467,7 +1477,8 @@
                         "every",
                         "cron",
                         "stream",
-                        "event"
+                        "event",
+                        "on-exit"
                       ],
                       "type": "string"
                     },
@@ -1739,12 +1750,6 @@
               "description": "users.getRole: exact email alias instead of profileId.",
               "type": "string"
             },
-            "gatewayToken": {
-              "type": "string"
-            },
-            "gatewayUrl": {
-              "type": "string"
-            },
             "note": {
               "description": "Short human note for the update or post-restart notice.",
               "type": "string"
@@ -1871,12 +1876,6 @@
             "fps": {
               "exclusiveMinimum": 0,
               "type": "number"
-            },
-            "gatewayToken": {
-              "type": "string"
-            },
-            "gatewayUrl": {
-              "type": "string"
             },
             "includeAudio": {
               "type": "boolean"
@@ -2237,6 +2236,13 @@
             "agentId": {
               "maxLength": 64,
               "minLength": 1,
+              "type": "string"
+            },
+            "description": {
+              "description": "Optional sender-written preview, up to 280 characters. Write one short paragraph without line breaks. The full message remains expandable.",
+              "maxLength": 280,
+              "minLength": 1,
+              "pattern": "\\S",
               "type": "string"
             },
             "label": {

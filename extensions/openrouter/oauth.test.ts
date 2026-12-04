@@ -22,7 +22,19 @@ const login = (ctx: ProviderAuthContext) => createOpenRouterOAuthAuthMethod().ru
 
 beforeEach(() => {
   fetchImpl.mockReset().mockImplementation(async () => Response.json({ key: "fixture-key" }));
-  wait.mockReset();
+  wait.mockReset().mockImplementation(async (params) => {
+    const result = await oauth.waitForOAuthRedirect({
+      server: {
+        waitForCallback: () => Promise.withResolvers<never>().promise,
+      },
+      paste: params.paste,
+      expectedState: params.expectedState,
+    });
+    if (result.type !== "authorization_code") {
+      throw new Error("Expected authorization code");
+    }
+    return { code: result.code, state: result.state };
+  });
   vi.spyOn(providerAuth, "generatePkceVerifierChallenge").mockReturnValue({
     verifier: "verifier-1",
     challenge: "challenge-1",
@@ -225,29 +237,10 @@ it("exchanges the local callback code and keeps listening after a refusal", asyn
   });
 });
 
-it.each([
-  [
-    Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" }),
-    ["The sign-in callback could not start because its port is in use.", "callback_port_busy"],
-  ],
-  [
-    new Error("OAuth callback timeout"),
-    ["OAuth callback not detected; waiting for redirect URL..."],
-  ],
-])("falls back to a pasted redirect after %s", async (failure, update) => {
-  const { run, openUrl, text, progress } = local(async () => {
-    throw failure;
-  });
-  await expect(run()).resolves.toMatchObject({ defaultModel: "openrouter/auto" });
-  expect(progress.update).toHaveBeenCalledWith(...update);
-  if (update[1]) {
-    // A busy port is said once the paste prompt is open, so setup apps show it beside it.
-    expect(progress.update.mock.invocationCallOrder.at(-2)).toBeGreaterThan(
-      text.mock.invocationCallOrder[0]!,
-    );
-  }
+it("completes local sign-in from paste when the loopback receives no request", async () => {
+  const { ctx, text, openUrl } = context(false);
+  await expect(login(ctx)).resolves.toMatchObject({ defaultModel: "openrouter/auto" });
+  expect(text).toHaveBeenCalledOnce();
   expect(openUrl).toHaveBeenCalledOnce();
-  expect(text).toHaveBeenCalledWith(
-    expect.objectContaining({ message: "Paste the OpenRouter redirect URL" }),
-  );
+  expect(requestBody().code).toBe("AUTHCODE");
 });

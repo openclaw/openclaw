@@ -34,6 +34,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCopilotAgentHarness } from "../harness.js";
 import { registerCopilotCleanupTests } from "./attempt-cleanup.test-support.js";
 import { registerCopilotPromptTests } from "./attempt-prompt.test-support.js";
 import type { AttemptParamsLike, CopilotAttemptDeps } from "./attempt-types.js";
@@ -617,6 +618,93 @@ describe("runCopilotAttempt", () => {
         });
         expect(options).toMatchObject({ gitHubToken: "token", useLoggedInUser: false });
         expect(cfg.gitHubToken).toBe("token");
+      }
+    },
+  );
+
+  it.each(["native Fusion", "BYOK"] as const)(
+    "prepares and resumes a %s session with the current reasoning effort",
+    async (route) => {
+      const native = route === "native Fusion";
+      const sdk = makeFakeSdk();
+      const pool = makeFakePool(sdk);
+      const harness = createCopilotAgentHarness({ pool });
+      const run = async (runId: string, reasoningEffort: "low" | "high") => {
+        const params = makeParams({
+          auth: {
+            gitHubToken: "fixture-copilot-token",
+            profileId: "copilot:fixture",
+            profileVersion: "fixture-version",
+            useLoggedInUser: false,
+          },
+          config: {
+            agents: {
+              defaults: { models: { "github-copilot/fusion": { params: { fusionTier: "max" } } } },
+            },
+          },
+          extraSystemPrompt: "Fixture conversation instructions.",
+          model: native
+            ? makeCopilotModel({ id: "fusion" })
+            : makeCopilotModel({
+                id: "Fusion",
+                provider: "custom-openai",
+                baseUrl: "https://api.example.test/v1",
+              }),
+          ...(!native
+            ? { resolvedApiKey: "fixture-byok-token", authProfileId: "custom-openai:fixture" }
+            : {}),
+          reasoningEffort,
+          runId,
+        });
+        return await runInHarnessToolAuthorityForTest(params, "copilot", (admitted) =>
+          harness.runAttempt(admitted),
+        );
+      };
+
+      try {
+        expect(await run("start", "low")).toMatchObject({ terminal: { kind: "ok" } });
+        expect(await run("resume", "high")).toMatchObject({ terminal: { kind: "ok" } });
+        expect(sdk.createSession).toHaveBeenCalledOnce();
+        expect(sdk.resumeSession).toHaveBeenCalledExactlyOnceWith(
+          "sess-1",
+          expect.objectContaining({ continuePendingWork: false }),
+        );
+
+        const created = requireCreateSessionConfig(sdk);
+        const resumed = requireResumeSessionConfig(sdk);
+        expect(created.reasoningEffort).toBe("low");
+        expect(resumed.reasoningEffort).toBe("high");
+        expect(created.systemMessage).toEqual({
+          mode: "append",
+          content: expect.stringContaining(
+            "## Conversation Context\nFixture conversation instructions.",
+          ),
+        });
+        expect(resumed.systemMessage).toEqual(created.systemMessage);
+        for (const config of [created, resumed]) {
+          if (native) {
+            expect(config).toMatchObject({
+              model: "fusion",
+              capi: { fusionTier: "max" },
+              gitHubToken: "fixture-copilot-token",
+            });
+            expect(config).not.toHaveProperty("provider");
+          } else {
+            expect(config).toMatchObject({
+              model: "Fusion",
+              provider: {
+                type: "openai",
+                modelId: "Fusion",
+                wireModel: "Fusion",
+                apiKey: "fixture-byok-token",
+              },
+            });
+            expect(config).not.toHaveProperty("capi");
+            expect(config).not.toHaveProperty("gitHubToken");
+          }
+        }
+      } finally {
+        await harness.dispose?.();
       }
     },
   );
@@ -2203,5 +2291,3 @@ describe("runCopilotAttempt", () => {
     expect(requireCreateSessionConfig(sdk).availableTools).toEqual(expected);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

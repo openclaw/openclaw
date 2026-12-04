@@ -24,7 +24,11 @@ import {
   fetchClawRouterCapabilityOffers,
   resolveClawRouterCapabilityHttpContext,
 } from "./capability-offers.js";
-import { configuredNativeInputLimit, planClawRouterEmbeddingCall } from "./embedding-native.js";
+import {
+  configuredNativeInputLimit,
+  isQualifiedClawRouterBedrockEmbeddingModel,
+  planClawRouterEmbeddingCall,
+} from "./embedding-native.js";
 
 const normalizeModel = (options: EmbeddingProviderCreateOptions) =>
   options.model.trim().replace(/^clawrouter\//u, "");
@@ -145,6 +149,7 @@ export const clawrouterEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
         timeoutMs,
         signal,
         ssrfPolicy: client.ssrfPolicy,
+        requireFreshProxyCatalog: isQualifiedClawRouterBedrockEmbeddingModel(model),
       });
       const plan = planClawRouterEmbeddingCall(offers, model, inputs, options, call);
       if (plan.kind === "native") {

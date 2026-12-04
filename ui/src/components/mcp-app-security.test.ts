@@ -1,11 +1,11 @@
 import { describe, expect, it, vi, onTestFinished } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { t } from "../i18n/index.ts";
+import { WIDGET_PROMPT_EVENT } from "./mcp-app-pane-events.ts";
 import {
   buildMcpAppHostCapabilities,
   dispatchWidgetPrompt,
   negotiateMcpAppDisplayModes,
-  WIDGET_PROMPT_EVENT,
 } from "./mcp-app-security.ts";
 import { resolveSandboxHostUrl } from "./sandbox-host.ts";
 

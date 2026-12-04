@@ -353,10 +353,12 @@ describe("worker placement restart recovery", () => {
           });
           expect(harness.environments.destroy).not.toHaveBeenCalled();
         } else {
-          const expectedError =
-            scenario === "claimed turn" && mode === "startup"
-              ? "Active worker turn claim cannot be proven live after gateway restart"
-              : `cloud worker disappeared: ${error}`;
+          let expectedError = `cloud worker disappeared: ${error}`;
+          if (scenario === "pending result") {
+            expectedError = `Workspace recovery ended before the result was accepted: ${expectedError}`;
+          } else if (scenario === "claimed turn" && mode === "startup") {
+            expectedError = "Active worker turn claim cannot be proven live after gateway restart";
+          }
           expectPlacement(placements, "failed", {
             terminalReason: expectedError,
             recoveryError: expectedError,

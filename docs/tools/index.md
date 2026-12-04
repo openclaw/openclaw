@@ -176,8 +176,11 @@ the current conversation. `replyTo` may name the current message or thread, but
 cannot select another reply target. Inline reply and `audio_as_voice` directives
 remain unavailable on this restricted grant.
 
-In Control UI/Webchat, publish a local HTML report to the current conversation
-with `message(action=send, media=<path>)`, omitting the target. OpenClaw checks the
+In Control UI/WebChat, reply to the current conversation with
+`message(action=send, media=<path>)`. Omit `channel` and `target` when possible.
+If supplied, `channel="webchat"` and the exact current session key as `target`
+still refer to this conversation; they cannot send to another WebChat session.
+To publish a local HTML report this way, OpenClaw checks the
 current file-read and delivery permissions, validates the HTML, and saves an
 attachment snapshot. A parent agent can publish its final revision of a child
 agent's report using its own read permission. Use self-contained HTML; relative
@@ -219,13 +222,16 @@ When a result is longer than the limit:
 
 - The model sees the beginning and the end of the result. A notice in the middle
   gives the number of characters left out.
-- The full result is saved to an owner-only file in the OS temp directory (in
-  the workspace for sandboxed sessions). The notice names the file as
-  `Full output: <path>`. The agent can read the file in parts with `read`
-  (`offset`, `limit`, and `cursor` within a long line).
-- The OS temp-directory cleanup removes the file, the same as `exec` and
-  `web_fetch` output files. A tool that already saved its own output file, such
-  as `exec` or `web_fetch`, keeps that file, and the notice names it.
+- The full result is saved to an owner-only file in a per-conversation folder of
+  the OS temp directory, `openclaw-tool-output-<uid>/<hash>/` (in the workspace for
+  sandboxed sessions). The notice names the file as `Full output: <path>`. The
+  agent can read the file in parts with `read` (`offset`, `limit`, and `cursor`
+  within a long line), also after a Gateway restart and with
+  `tools.fs.workspaceOnly`. Only that conversation's `read` can open it.
+- Deleting the conversation with its transcript removes the folder (`/reset` keeps it); the OS temp-directory cleanup
+  removes any file left behind. A tool that already saved its
+  own output file, such as `exec` or `web_fetch`, keeps that file in the same
+  folder, and the notice names it.
 
 If the file cannot be written, the model still sees the beginning and the end,
 with the character count but no file name.

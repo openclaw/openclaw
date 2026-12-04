@@ -56,11 +56,12 @@ manual qualification can run all four majors. See the
 | Headless macOS node host                          | Supported, qualified scope              | Pairing, command invocation and reconnect after a Gateway restart. See [app and node qualification](#app-and-node-qualification).                                                                                              |
 | Control UI Devices page                           | Supported, qualified scope              | Browser pairing and listing a paired node. See [app and node qualification](#app-and-node-qualification).                                                                                                                      |
 | Android, iPhone and iPad apps                     | Supported for the verified client flows | Setup-code pairing, reconnect, `device.info` and approvals on an Android emulator and iPhone and iPad simulators. See [app and node qualification](#app-and-node-qualification).                                               |
+| macOS app as a remote client                      | Supported for the verified client flows | Direct connection, native chat, node commands and reconnect after app relaunch. See [app and node qualification](#app-and-node-qualification).                                                                                 |
 | Native Windows + PostgreSQL                       | Supported                               | Native Windows client and PG17 server, including fresh backup restore; [qualification and limits](#native-windows-qualification).                                                                                              |
 | Native Windows managed service                    | Supported                               | Install, readiness, turns, graceful stop, restart continuity and data-preserving uninstall; [qualification](#native-windows-qualification).                                                                                    |
 | Native Windows package update with PG state       | Qualification pending                   | 2026.11.5 supports PostgreSQL state and agent stores. A published-package upgrade on Windows still needs qualification. [Evidence](#native-windows-qualification).                                                             |
 | Native Windows database port                      | Not supported yet                       | Use fresh PostgreSQL state on Windows, or run the port on Linux/macOS; [details](#native-windows-qualification).                                                                                                               |
-| macOS app managing a local Gateway                | Experimental                            | The signed bundle's CLI passed credential, runtime-pin and approval checks. Interactive setup and upgrades still need qualification.                                                                                           |
+| macOS app managing a local Gateway                | Supported for the verified app flows    | Interactive setup and the signed 2026.11.13 to 2026.12.1 app update. See [app and node qualification](#app-and-node-qualification).                                                                                            |
 
 Anchors, client credentials, daemon runtime pins, quarantine, managed-update and
 package-activation journals remain **local by design**, not missing PostgreSQL
@@ -99,8 +100,26 @@ These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.
 - The signed macOS bundle's CLI completed its credential and runtime-pin
   startup check with the database secret unavailable after initial setup. Its
   native approval command saved and reread a policy through the running Gateway.
-  Interactive setup and upgrades of a local Gateway through the Mac app still
-  need qualification.
+
+The Mac app checks below used PostgreSQL 18.7 on an Apple silicon VM running
+macOS 26.6.2.
+
+- The signed 2026.11.12 and 2026.11.13 apps completed **On this Mac** setup
+  and started a local Gateway. Both could save a scheduled job in PostgreSQL.
+- A separate 2026.11.13 app profile connected in **On another computer** mode
+  with just the Gateway URL and token. Native chat received a reply from a test
+  model. The Mac node answered `system.which` and reconnected with the same
+  device ID after the remote app quit and reopened.
+- Updating the signed app from 2026.11.12 to 2026.11.13 showed **Gateway update
+  needs help**. The Gateway restarted and could still read the original scheduled
+  job. Bundled Doctor failed while reading agent credentials. The 2026.12.1 CLI
+  includes the [Doctor fix](https://github.com/openclaw/openclaw/pull/208963).
+  It repaired the same stopped installation, and its Gateway returned the
+  original job. For the app's bundled CLI, see [manual recovery](/platforms/mac/bundled-gateway#manual-recovery).
+- Updating the signed app from 2026.11.13 to 2026.12.1 completed bundled
+  Gateway repair and showed **Welcome back**. The updated Gateway returned the
+  same disabled job and native Mac chat history. The remote Mac node reconnected
+  with its original device ID and answered `system.which`.
 
 ## Server-major qualification
 

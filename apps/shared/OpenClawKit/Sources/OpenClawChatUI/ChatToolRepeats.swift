@@ -114,6 +114,8 @@ struct ChatTranscriptPresentation {
     var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
+    /// "↩ name" lines, from the whole history so a turn knows whether several people write here.
+    var replyLines: [UUID: ChatReplyLine] = [:]
 
     /// The trailing live bubble owns the growing text. Only these inputs can change the history
     /// above it. Derive the rows from the key itself so a new projection dependency can't go unkeyed.
@@ -163,6 +165,7 @@ struct ChatTranscriptPresentation {
         #endif
         private var prefix: SettledPrefix?
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
+        private var replies: (history: HistorySource, lines: [UUID: ChatReplyLine])?
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
             let prepared: PreparedHistory
@@ -176,7 +179,13 @@ struct ChatTranscriptPresentation {
             } else {
                 prepared = self.prepare(inputs.history)
             }
-            let presentation = self.projectTail(inputs, prepared: prepared)
+            var presentation = self.projectTail(inputs, prepared: prepared)
+            if let replies, replies.history == inputs.history {
+                presentation.replyLines = replies.lines
+            } else {
+                presentation.replyLines = ChatReplyAttribution.lines(in: prepared.rows)
+                self.replies = (inputs.history, presentation.replyLines)
+            }
             self.last = (inputs, prepared, presentation)
             return presentation
         }

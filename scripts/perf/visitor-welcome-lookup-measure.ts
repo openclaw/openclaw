@@ -55,6 +55,8 @@ const service = new VisitorAccessService(
   logger,
   unexpected,
   unexpected,
+  undefined,
+  unexpected,
 );
 await service.initialize();
 const selected = grants.at(-1)!;

@@ -99,7 +99,7 @@ const admissionRefusal = (
     }),
   );
 
-it("reports completed plugin metadata work in startup admission traces", async () => {
+it("reports plugin metadata work and state upgrade timing in startup admission traces", async () => {
   await withDoctorConfigPreflightHome(async (home) => {
     writeConfig(home);
     await withEnvAsync({ OPENCLAW_GATEWAY_STARTUP_TRACE: "1" }, async () => {
@@ -120,6 +120,8 @@ it("reports completed plugin metadata work in startup admission traces", async (
         expect(trace).toMatch(
           /cli\.bootstrap\.admission\.plugin-config [^\n]+ registrySnapshotMs=[\d.]+[^\n]+ indexPluginCount=\d+ manifestPluginCount=\d+/,
         );
+        expect(trace).toContain("cli.bootstrap.state-upgrade starting total=");
+        expect(trace).toMatch(/cli\.bootstrap\.state-upgrade [\d.]+ms total=/);
       } finally {
         stderr.mockRestore();
       }

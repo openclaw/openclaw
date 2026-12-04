@@ -249,6 +249,26 @@ vectors of any other size. Omit it for the model's native size. A forbidden or
 unknown model fails with the router's HTTP error; `fallback: "none"` prevents
 cross-provider recovery. These settings do not add image or audio embeddings.
 
+For native Bedrock text embeddings, select the exact `bedrock/<upstream-model>`
+catalog identity, such as `bedrock/amazon.titan-embed-text-v2:0`. The bridge
+requires a recent proxy-key catalog with the `aws-bedrock` provider, `embed_text`
+endpoint, POST `/model/${model}/invoke` route and matching `aws_bedrock.invoke`
+formats. The selected model must have only the embedding capability and match
+its declared upstream identity. Native and manifest calls use that same model;
+manifest calls include it as `pathParams.model`.
+
+Only the nine qualified Titan text, Cohere, Nova and Marengo identities are
+accepted. Profile prefixes are exact: the qualified Marengo 2.7 identity includes
+`us.`, while an undeclared regional profile, custom alias or Titan image model
+does not inherit permission. A simultaneous OpenAI-format offer cannot replace
+the Bedrock contract. These restrictions apply to routed memory embeddings;
+direct Amazon Bedrock configuration keeps its existing behavior.
+
+The router key remains the only credential sent. Missing keys do not fall back
+to AWS credentials or signing. The bridge rejects stale or foreign catalog scope,
+oversized requests, malformed vectors and partial batches without replaying a
+paid request. It forwards observed usage without inventing token counts or prices.
+
 See [Memory search](/concepts/memory-search) and
 [embedding dimensions](/reference/memory-config#provider-specific-config).
 

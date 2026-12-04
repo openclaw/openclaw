@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -31,7 +32,7 @@ struct NativeUsageScreen: View {
     @State private var loadedPeriod: Period
     @State private var previous: NativeUsageReport.Totals?
     @State private var plans: NativeUsagePlans?
-    @State private var modelNames: [String: String] = [:]
+    @State private var modelNames: [String: String]?
     @State private var tab: Tab = .usage
     @State private var reportError: String?
     @State private var plansFailed = false
@@ -127,7 +128,7 @@ struct NativeUsageScreen: View {
         }
         .task(id: PlanKey(connected: self.connected, refresh: self.refresh)) {
             async let plans: Void = self.loadPlans()
-            async let names: Void = self.loadModelNames()
+            async let names: Void = self.trackModelNames()
             _ = await (plans, names)
         }
         .refreshable {
@@ -224,7 +225,7 @@ struct NativeUsageScreen: View {
     /// Names the report does not carry, resolved from what the app already knows.
     private var names: NativeUsageNames {
         var names = self.knownNames
-        names.models.merge(self.modelNames) { _, new in new }
+        names.models = names.models ?? self.modelNames
         for agent in self.appModel.gatewayAgents {
             names.agents[agent.id] = AgentIdentityPresentation.displayName(for: agent)
         }
@@ -334,6 +335,32 @@ struct NativeUsageScreen: View {
         self.previous = result.totals
     }
 
+    private func trackModelNames() async {
+        guard self.connected else { return }
+        if self.agentID != nil {
+            if self.knownNames.models == nil {
+                await self.loadModelNames()
+            }
+            return
+        }
+        let subscription = await appModel.operatorSession.makeServerEventSubscription(matching: { frame in
+            switch frame.event {
+            case "chat.metadata.changed", "config.changed", "seqGap": true
+            default: false
+            }
+        })
+        defer { subscription.cancel() }
+        await self.loadModelNames()
+        for await frame in subscription.events {
+            guard !Task.isCancelled else { return }
+            if frame.event == "seqGap" || OpenClawChatGatewayPayloadCodec.event(from: frame)?
+                .refreshesModelCatalog(forAgentID: nil) == true
+            {
+                await self.loadModelNames()
+            }
+        }
+    }
+
     /// Catalog names for the Models list. Without them the list shows model IDs.
     private func loadModelNames() async {
         guard self.connected else { return }
@@ -343,7 +370,8 @@ struct NativeUsageScreen: View {
             try Task.checkCancellation()
             self.modelNames = catalog.names
         } catch {
-            // The IDs remain readable; a missing catalog is not worth an error on this screen.
+            guard !Task.isCancelled else { return }
+            self.modelNames = nil
         }
     }
 

@@ -1,10 +1,11 @@
 #if os(iOS)
 import Foundation
+import Observation
 import UIKit
 
 /// Optional enrichment on opening a PR. The chat subscription stays summary-only.
 public protocol ChatPRReaderTransport: Sendable {
-    func pullRequestOverview(url: String, sessionKey: String) async throws -> Data?
+    func pullRequestOverview(url: String, sessionKey: String, refresh: Bool) async throws -> Data?
 }
 
 struct ChatPRReaderOverview: Decodable {
@@ -40,6 +41,59 @@ struct ChatPRReaderOverview: Decodable {
     static func decode(_ data: Data, for url: String) -> Self? {
         guard let result = try? JSONDecoder().decode(Self.self, from: data), result.url == url else { return nil }
         return result
+    }
+}
+
+/// Owned by one chat presentation, not by the sheet. Closing a sheet releases neither its read nor its result.
+@MainActor @Observable
+final class ChatPRReader {
+    struct Entry {
+        let overview: ChatPRReaderOverview
+        let details: OpenClawSessionPullRequestSnapshot.PullRequest?
+        let received: ContinuousClock.Instant
+    }
+
+    private(set) var entries: [String: Entry] = [:]
+    @ObservationIgnored private var reads: [String: (
+        details: OpenClawSessionPullRequestSnapshot.PullRequest?, task: Task<Void, Never>)] = [:]
+
+    @discardableResult
+    func load(
+        _ pr: ChatActivityPullRequest,
+        sessionKey: String,
+        transport: any ChatPRReaderTransport,
+        now: ContinuousClock.Instant = .now) -> Task<Void, Never>?
+    {
+        let last = self.entries[pr.url]
+        if let read = self.reads[pr.url] {
+            if read.details == pr.details { return read.task }
+            read.task.cancel()
+            self.reads[pr.url] = nil
+        }
+        // The Gateway also keeps a successful overview for five minutes. A changed push wins immediately.
+        if let last, last.details == pr.details, now - last.received < .seconds(300) { return nil }
+        let changed = last.map { $0.details != pr.details } ?? false
+        let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let data = try? await transport.pullRequestOverview(url: pr.url, sessionKey: sessionKey, refresh: changed)
+            guard !Task.isCancelled, let self else { return }
+            self.reads[pr.url] = nil
+            guard let data, let overview = ChatPRReaderOverview.decode(data, for: pr.url) else { return }
+            if self.entries[pr.url] == nil, self.entries.count >= 16,
+               let oldest = self.entries.min(by: { $0.value.received < $1.value.received })?.key
+            { self.entries[oldest] = nil }
+            self.entries[pr.url] = Entry(overview: overview, details: pr.details, received: .now)
+        }
+        self.reads[pr.url] = (pr.details, task)
+        return task
+    }
+
+    func invalidate() {
+        for read in self.reads.values {
+            read.task.cancel()
+        }
+        self.reads.removeAll()
+        self.entries.removeAll()
     }
 }
 #endif

@@ -374,9 +374,11 @@ Existing `#configuration` links still open the editor. Local controls and the
 installed README remain available when optional ClawHub metadata cannot load.
 The **Featured** shelf and its **View all** list keep ClawHub’s curated order.
 Plugins already on this Gateway show **Installed** instead of **Install**, even
-when disabled. Within each category,
-ClawHub's selected priorities appear first, followed by remaining plugins in
-download order. **View all** preserves that order. Computer use groups interactive
+when disabled. Each category shelf and its **View all** list show ClawHub’s pinned
+plugins in their chosen order, then other official plugins, then community plugins.
+Within each unpinned group, higher download counts come first. Installed plugins
+stay visible in the categories where they are pinned, even when disabled. You can
+find other installed plugins through search. Computer use groups interactive
 desktop and browser control. Other and uncategorized plugins remain available
 through search and installed-plugin management instead of homepage sections.
 Search queries
@@ -572,6 +574,8 @@ shows **Loading schema…** until a schema is available.
 In an agent's **Tools** tab, expand a tool group to browse its tools and policy
 details. Browser Find searches group summaries and tools in expanded groups.
 Selecting a tool in **Tool preview** opens its group and focuses its details.
+The preview shows the current session by name when available, or by its
+session key.
 **Link to this tool** opens the same details in a new tab or from a saved URL,
 without changing the tool's access. Collapsing a group closes its tool details.
 

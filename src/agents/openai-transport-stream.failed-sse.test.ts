@@ -170,7 +170,7 @@ describe("Responses loopback HTTP", () => {
               responseModel: "gpt-5.6-luna",
               stopReason: "error",
               errorMessage: "server_error: provider failed after consuming tokens",
-              // Preserve structured classification instead of folding it into timeout (#117609).
+              // Preserve structured classification instead of folding it into timeout.
               errorCode: "server_error",
               usage: { ...expectedUsage, reasoningTokens: 3 },
             },

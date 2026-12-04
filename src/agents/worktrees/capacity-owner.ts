@@ -18,8 +18,10 @@ import type {
   WorktreeEvictionCandidate,
 } from "./git-worktree-operations.js";
 import { readPendingWorktrees, readWorktreeSlotCount } from "./pending-slots.js";
+import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import {
   readLiveRegistryWorktreeIds,
+  readLiveWorktreeRunLeaseScopes,
   readRegistryWorktrees,
   readWorktreeCleanupState,
 } from "./registry-read.js";
@@ -87,7 +89,10 @@ export function createWorktreeCapacityOwner({
           sweep.users++;
           joined = { key, sweep };
         }
-        await makeRoom(params, joined.sweep);
+        const activeSweep = joined.sweep;
+        await timeWorktreePreparationPhase("capacityReclamation", () =>
+          makeRoom(params, activeSweep),
+        );
         // The allocation lease, not the sweep, grants a slot.
       }
     } finally {
@@ -140,7 +145,7 @@ export function createWorktreeCapacityOwner({
         pending ??
         (await readPendingWorktrees(env ?? process.env)).find(({ state }) => state === "pending");
       if (contended) {
-        throw new WorktreePendingContentionError(contended.record.id);
+        throw new WorktreePendingContentionError(contended.record.id, configuredMaxCount);
       }
       const { records: remainingRecords, leases } = await readWorktreeCleanupState(
         env ?? process.env,
@@ -173,8 +178,7 @@ export function createWorktreeCapacityOwner({
     const retryDeferred = foregroundEviction ? undefined : guard.retryDeferred;
     let attempted = 0;
     let yielded = false;
-    const { leases } = await readWorktreeCleanupState(env ?? process.env);
-    const live = new Set(leases.liveScopes);
+    const live = new Set(await readLiveWorktreeRunLeaseScopes(env ?? process.env));
     const records = await readRegistryWorktrees(env ?? process.env, { liveOnly: true });
     const refresh = async () => {
       const liveIds = new Set(await readLiveRegistryWorktreeIds(env ?? process.env));

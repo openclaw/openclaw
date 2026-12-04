@@ -174,6 +174,24 @@ it.each([
   },
 );
 
+it("keeps link enrichment in the video transcript without copying the model-only notice", async () => {
+  const caption = `Review this clip: ${source}`;
+  const notice = "[Video attachment not analyzed: no video-understanding model is configured]";
+  const modelText = `${caption}\n\n${notice}`;
+  mockGuardedFetch();
+  mockCommand("Page summary");
+  const { ctx, run } = fixture({
+    Body: modelText,
+    agentText: modelText,
+    RawBody: caption,
+    MediaUnderstandingTranscriptText: caption,
+  });
+  await run();
+  expect(ctx.agentText).toBe(`${modelText}\n\nPage summary`);
+  expect(ctx.MediaUnderstandingTranscriptText).toBe(`${caption}\n\nPage summary`);
+  expect(ctx.RawBody).toBe(caption);
+});
+
 it("cancellation overrides successful exit without fallback or context changes", async () => {
   const { ctx, before, controller, run } = fixture(
     "see https://example.com/first and https://example.com/second",

@@ -27,7 +27,7 @@ import {
 import { resolveAuthProfileFailureReason } from "../embedded-agent-runner/run/auth-profile-failure-policy.js";
 import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
 import { isFailoverError } from "../failover-error.js";
-import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { readErrorRetrySignal } from "../failover/retry-evidence.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -165,7 +165,7 @@ async function settleCliAuthProfile(params: {
         agentDir: params.agentDir,
         runId: params.terminal.runId,
         modelId: params.terminal.modelId,
-        retryAfterMs: resolveRetryAfterMs(formatErrorMessage(error), Date.now(), error),
+        ...readErrorRetrySignal(formatErrorMessage(error), error),
       });
     }
   } catch (error) {
@@ -721,6 +721,9 @@ export function buildCliRunResult(params: {
     ...projectCliMessagingDeliveryEvidence(output),
     ...(output.acceptedSessionSpawns?.length
       ? { acceptedSessionSpawns: output.acceptedSessionSpawns }
+      : {}),
+    ...(output.latestMcpConnectAction
+      ? { latestMcpConnectAction: output.latestMcpConnectAction }
       : {}),
   };
 }

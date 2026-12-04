@@ -8,6 +8,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { PreparedRepositoryWorkspace } from "../state/session-repository-workspaces.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import type { createSessionRowChildActivity } from "./session-row-child-activity.js";
 import type { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
 import * as records from "./session-row-projection-record.js";
@@ -281,7 +282,10 @@ export function readPreparedSessionRows<T>(
     hasMembership(storePath, sessionKey, identityId, agentId) {
       assertActive();
       return isIncognitoSessionKey(sessionKey)
-        ? (read.readMembership({ agentId, storePath, key: sessionKey })?.has(identityId) ?? false)
+        ? readSessionMemberProfile(
+            identityId,
+            read.readMembership({ agentId, storePath, key: sessionKey }),
+          ).present
         : owner.hasMembership(storePath, sessionKey, identityId, agentId);
     },
     readMembership(query) {

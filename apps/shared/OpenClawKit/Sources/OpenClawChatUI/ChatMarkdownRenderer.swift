@@ -209,6 +209,8 @@ struct ChatMarkdownRenderer: View {
         }
         .environment(\.openClawChatMarkdownFileLabels, fileLabels)
         .environment(\.openURL, OpenURLAction { url in
+            // A mention names someone in the chat; there is nowhere to go.
+            if ChatHumanMentions.profileID(url) != nil { return .handled }
             guard let file = ChatMarkdownInlineChips.fileTarget(from: url) else {
                 self.parentOpenURL(url)
                 return .handled

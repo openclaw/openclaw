@@ -2,15 +2,16 @@ import OpenClawChatUI
 import SwiftUI
 
 struct ChatInfoAvatar: View {
-    let visit: ChatInfoVisit
+    let image: UIImage?
+    let badge: String
     let size: CGFloat
 
     var body: some View {
         Group {
-            if let image = self.visit.avatar {
+            if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Text(verbatim: self.visit.badge).font(OpenClawType.avatar(size: self.size > 40 ? 34 : self.size * 0.45))
+                Text(verbatim: self.badge).font(OpenClawType.avatar(size: self.size > 40 ? 34 : self.size * 0.45))
                     .foregroundStyle(.white)
             }
         }
@@ -26,7 +27,7 @@ struct ChatInfoAgentRow: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            ChatInfoAvatar(visit: self.visit, size: 22)
+            ChatInfoAvatar(image: self.visit.avatar, badge: self.visit.badge, size: 22)
             Text(verbatim: self.visit.agentName).font(OpenClawType.subheadMedium)
                 .foregroundStyle(OpenClawBrand.textSecondary)
         }

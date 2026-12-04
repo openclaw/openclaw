@@ -453,6 +453,14 @@ suite.define(() => {
           },
         );
         await page.goto(`${suite.server.baseUrl}settings/plugins/${manifest.id}#configuration`);
+        if (readOnly) {
+          // A read-scope config.get carries no plugin config, so no form of defaults is shown.
+          await page.getByText("These settings are managed by Gateway operators.").waitFor();
+          expect(await page.locator(".plugin-editor").count()).toBe(0);
+          expect(await gateway.getRequests("config.set")).toHaveLength(0);
+          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+          return;
+        }
         await page
           .locator(".plugin-editor")
           .getByRole("searchbox", { name: "Search settings", exact: true })
@@ -473,13 +481,7 @@ suite.define(() => {
         expect(await reference.inputValue()).toBe("");
         expect(await reference.getAttribute("readonly")).not.toBeNull();
         expect(await reference.getAttribute("placeholder")).not.toContain("Raw");
-        expect(await apiKey.isDisabled()).toBe(readOnly);
-        if (readOnly) {
-          expect(await reference.isDisabled()).toBe(true);
-          expect(await gateway.getRequests("config.set")).toHaveLength(0);
-          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
-          return;
-        }
+        expect(await apiKey.isDisabled()).toBe(false);
         await apiKey.pressSequentially("synthetic-credential", { delay: 30 });
         expect(await apiKey.inputValue()).toBe("synthetic-credential");
         expect(await apiKey.getAttribute("type")).toBe("password");
@@ -907,21 +909,14 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}settings/plugins`);
       await page.getByRole("tab", { name: "Advanced", exact: true }).click();
-      const advancedTitles = page.locator(".settings-row__title");
-      await advancedTitles.getByText("Plugin system enabled", { exact: true }).waitFor();
-      await advancedTitles.getByText("Allowed plugin IDs", { exact: true }).waitFor();
-      await advancedTitles.getByText("Blocked plugin IDs", { exact: true }).waitFor();
-      for (const closed of await page.locator("details.cfg-object:not([open]) > summary").all()) {
-        await closed.click();
-      }
-      await advancedTitles.getByText("Additional plugin load paths", { exact: true }).waitFor();
-      await expect
-        .poll(() =>
-          page
-            .locator("input")
-            .evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value)),
-        )
-        .toEqual(expect.arrayContaining(["legacy-plugin", "/opt/openclaw/plugins"]));
+      // A read-scope config.get carries no plugin load paths or entry config: no default form.
+      const managed = page.getByText("These settings are managed by Gateway operators.", {
+        exact: true,
+      });
+      await managed.waitFor();
+      expect(
+        await page.locator(".settings-row__title").getByText("Plugin system enabled").count(),
+      ).toBe(0);
 
       await page.getByRole("tab", { name: "Installed", exact: true }).click();
       await page.locator('[data-plugin-id="workboard"]').click();
@@ -940,8 +935,8 @@ suite.define(() => {
         .locator(".plugin-catalog-detail__actions")
         .getByRole("link", { name: "Settings", exact: true })
         .click();
-      const workspace = page.getByLabel("Workspace label", { exact: true });
-      expect(await workspace.isDisabled()).toBe(true);
+      await managed.waitFor();
+      expect(await page.getByLabel("Workspace label", { exact: true }).count()).toBe(0);
       await page.getByRole("link", { name: "Workboard", exact: true }).click();
       const uninstall = page.getByRole("button", {
         name: /(?:Remove|Uninstall) Workboard/iu,

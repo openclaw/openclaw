@@ -32,7 +32,7 @@ type ProviderFault =
   | { status: 402 }
   | { status: 413; history: EmbeddedRunAttemptResult["messagesSnapshot"] }
   | { status: 429; window: "short" | "long" }
-  // Anthropic's header-only session-window shape (#148558/#143274).
+  // Anthropic's header-only session-window shape.
   | { status: 429; window: "header-floor"; retryAfterSeconds: number; maxRetryDelayMs: number }
   // A rate limit that rotates at once, so only the prompt or assistant failure writer records it.
   | { status: 429; window: "rotate"; stage: "prompt" | "assistant"; message: string }
@@ -591,7 +591,7 @@ it.each(["model fallback", "auth profile", "exhausted profiles"] as const)(
         if (exhausted) {
           const error = expectError(outcome);
           expect(error).toMatchObject({ reason: "rate_limit" });
-          expect(error.message).toContain("openai/mock-1 is rate-limited.");
+          expect(error.message).toContain("OpenAI (mock-1) is rate-limited.");
           expect(error.message).toContain("retry in 3 hours");
           expect(error.message).toContain("model picker");
         } else {
