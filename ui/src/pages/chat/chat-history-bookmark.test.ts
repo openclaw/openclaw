@@ -1,10 +1,14 @@
 /* @vitest-environment jsdom */
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { t } from "../../i18n/index.ts";
+import { resetChatHistoryProjection } from "./chat-history-state.ts";
 import { restoreChatHistoryBookmark, loadChatHistory } from "./chat-history.ts";
 import { nativeHistoryMessage } from "./chat-pane-history.test-support.ts";
 import { residentPane } from "./chat-pane-resident.test-support.ts";
 import { buildMessageItems } from "./chat-thread-items.ts";
+import { getChatSessionProjection } from "./history-merge.ts";
+import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -73,5 +77,53 @@ it.each(["pane", "physical source", "connection"])(
     expect(await restoring).toBe(false);
     expect(state.chatMessages).toBe(retained);
     expect(state.lastError).toBeNull();
+  },
+);
+
+it.each(["historical", undefined] as const)(
+  "rejects non-current bookmark history after a same-session reset (origin=%s)",
+  async (historyOrigin) => {
+    const { state, replaceTail } = residentPane(undefined, 120);
+    await loadChatHistory(state, { deferBranches: true });
+    const saved = bookmark();
+    const archived = state.chatMessages.find(
+      (message) => buildMessageItems([message])[0]?.key === saved.messageKey,
+    );
+    expect(archived).toBeDefined();
+    resetChatHistoryProjection(state);
+    replaceTail(641, 720, true);
+    await loadChatHistory(state, { deferBranches: true });
+    expect(state.currentSessionId).toBe(saved.sessionId);
+    expect(state.chatMessages).toHaveLength(80);
+    const messages = state.chatMessages;
+    const projection = getChatSessionProjection(state);
+    const pagination = state.chatHistoryPagination;
+    const target = { sessionKey: state.sessionKey };
+    const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, target);
+    const request = vi.spyOn(state.client!, "request").mockResolvedValueOnce({
+      messages: [archived],
+      sessionId: saved.sessionId,
+      ...(historyOrigin ? { historyOrigin } : {}),
+      hasMore: false,
+    });
+
+    expect(await restoreChatHistoryBookmark(state, saved, () => true)).toBe(false);
+    expect(state.lastError).toBe(t("chat.messages.originalUnavailable"));
+    expect(state.chatMessages).toBe(messages);
+    expect(getChatSessionProjection(state)).toBe(projection);
+    expect(state.chatHistoryPagination).toBe(pagination);
+    expect(readChatSessionSnapshot(state.chatMessagesBySession, state, target)).toBe(snapshot);
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "chat.history",
+      expect.objectContaining({
+        messageId: saved.messageId,
+        sessionId: saved.sessionId,
+        limit: 80,
+        maxBytes: 256 * 1024,
+      }),
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(request.mock.calls[0]?.[1]).not.toHaveProperty("cursor");
+    expect(request.mock.calls[0]?.[1]).not.toHaveProperty("offset");
   },
 );

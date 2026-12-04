@@ -4,9 +4,10 @@ import { expect, it, vi } from "vitest";
 import { createNestedToolActivity } from "../../../../src/sessions/nested-tool-activity.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { t } from "../../i18n/index.ts";
 import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
-import "./chat-pane.tsx";
 import * as automationProjection from "./chat-automation-projection-loader.ts";
+import "./chat-pane.tsx";
 import { hasVisibleOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { resetChatHistoryProjection } from "./chat-history-state.ts";
@@ -29,6 +30,7 @@ import {
   publishChatSessionProjection,
   reduceChatSessionProjection,
 } from "./history-merge.ts";
+import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 function packetHistoryPane(total = 480) {
   const packet = (start: number, end: number): ChatHistoryResult => ({
@@ -839,6 +841,7 @@ it.each([true, false])(
           return {
             messages: b,
             sessionId: "current",
+            historyOrigin: "current",
             hasMore: true,
             olderCursor: "older-1",
             newerCursor: "newer-3",
@@ -928,6 +931,7 @@ it.each(["older", "newer"] as const)(
     const request = vi.fn(async (_method: string, _params: unknown, _options?: unknown) => ({
       messages: [message],
       sessionId: "current",
+      historyOrigin: "current",
       hasMore: false,
     }));
     const { pane, state } = createStagedPrefetchPane(request);
@@ -953,5 +957,55 @@ it.each(["older", "newer"] as const)(
     expect(state.chatHistoryPagination.hasNewer).toBeUndefined();
     expect(pane.history.olderError).toBeNull();
     expect(state.lastError).toBeNull();
+  },
+);
+
+it.each(
+  (["older", "newer"] as const).flatMap((direction) =>
+    (["historical", undefined] as const).map((historyOrigin) => ({ direction, historyOrigin })),
+  ),
+)(
+  "rejects non-current $direction boundary history (origin=$historyOrigin)",
+  async ({ direction, historyOrigin }) => {
+    const message = Object.assign(nativeHistoryMessage(2), {
+      __openclaw: { id: "source-2", seq: 2 },
+    });
+    const request = vi.fn(async () => ({
+      messages: [message],
+      sessionId: "current",
+      ...(historyOrigin ? { historyOrigin } : {}),
+      hasMore: false,
+    }));
+    const { pane, state } = createStagedPrefetchPane(request);
+    state.currentSessionId = "current";
+    admitChatHistoryPages(state, [{ messages: [message], sessionId: "current" }], "around");
+    state.chatHistoryPagination =
+      direction === "older"
+        ? { hasMore: true, needsBoundary: true }
+        : { hasMore: false, hasNewer: true, needsNewerBoundary: true };
+    const messages = state.chatMessages;
+    const projection = getChatSessionProjection(state);
+    const heldPagination = state.chatHistoryPagination;
+    const target = { sessionKey: state.sessionKey };
+    const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, target);
+    const published = vi.spyOn(state, "chatMessages", "set");
+
+    await expect(
+      direction === "older" ? pane.loadOlderMessages() : pane.loadNewerMessages(),
+    ).resolves.toBe(false);
+    expect(direction === "older" ? pane.history.olderError : state.lastError).toBe(
+      t("chat.messages.originalUnavailable"),
+    );
+    expect(state.chatMessages).toBe(messages);
+    expect(getChatSessionProjection(state)).toBe(projection);
+    expect(state.chatHistoryPagination).toBe(heldPagination);
+    expect(readChatSessionSnapshot(state.chatMessagesBySession, state, target)).toBe(snapshot);
+    expect(published).not.toHaveBeenCalled();
+    expect(pane.stagedHistory.page).toBeNull();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "chat.history",
+      expect.objectContaining({ messageId: "source-2", sessionId: "current", limit: 1 }),
+      { signal: expect.any(AbortSignal) },
+    );
   },
 );

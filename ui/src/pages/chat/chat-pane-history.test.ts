@@ -687,7 +687,12 @@ it.each([false, true])(
       ),
     );
     const { pane, state, request } = createHistoryPane(
-      { messages: [held[0]], olderCursor: "before-two", sessionId: "current" },
+      {
+        messages: [held[0]],
+        olderCursor: "before-two",
+        sessionId: "current",
+        historyOrigin: "current",
+      },
       { messages: [nativeHistoryMessage(1)], sessionId: "current" },
     );
     state.currentSessionId = "current";
@@ -730,7 +735,7 @@ it.each(["disk", "memory"] as const)(
         if (params.messageId) {
           const index = physical.findIndex((row) => row["__openclaw"].id === params.messageId);
           expect(index).toBeGreaterThanOrEqual(0);
-          return buildPage(index + 1, index + 1);
+          return { ...buildPage(index + 1, index + 1), historyOrigin: "current" };
         }
         const page = wire(params, buildPage);
         expect(page.messages!.length).toBeLessThanOrEqual(params.limit);
@@ -904,7 +909,16 @@ it.each([false, true])("recovers an unavailable older edge (held prefix=%s)", as
   const { pane, state, request } = createHistoryPane(
     tail,
     { ...tail, messages: held.slice(-2), nextOffset: 2, olderCursor: "older-A" },
-    ...(prefix ? [{ messages: [held[0]], sessionId: "current", olderCursor: "before-held" }] : []),
+    ...(prefix
+      ? [
+          {
+            messages: [held[0]],
+            sessionId: "current",
+            olderCursor: "before-held",
+            historyOrigin: "current",
+          },
+        ]
+      : []),
     {
       messages: (prefix ? [1, 2] : [1, 2, 3, 4]).map((seq) => nativeHistoryMessage(seq)),
       sessionId: "current",

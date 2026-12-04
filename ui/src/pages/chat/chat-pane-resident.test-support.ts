@@ -64,7 +64,7 @@ export function residentPane(
       const limit = selector.limit ?? 1;
       const older = limit - Math.floor(limit / 2) - 1;
       const start = Math.min(Math.max(1, seq - older), Math.max(1, total - limit + 1));
-      return page(start, Math.min(total, start + limit - 1));
+      return { ...page(start, Math.min(total, start + limit - 1)), historyOrigin: "current" };
     }
     const limit = selector.limit ?? CHAT_HISTORY_REQUEST_LIMIT;
     if (selector.cursor?.startsWith("before-")) {

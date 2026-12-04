@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { t } from "../../i18n/index.ts";
 import { prepareChatHistoryPages } from "./chat-history-page-preparation.ts";
 import { readChatHistoryRequestBudget } from "./chat-history-request-budget.ts";
-import "./chat-pane.tsx";
 import { resolveChatHistoryPagination, type ChatHistoryResult } from "./chat-history-snapshot.ts";
+import "./chat-pane.tsx";
 import { prepareChatHistoryPacket } from "./chat-history-window.ts";
 import { loadChatHistory, restoreChatHistoryTail } from "./chat-history.ts";
 import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
@@ -18,6 +19,7 @@ import {
 } from "./chat-pane-history.test-support.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import { getChatSessionProjection, reduceChatSessionProjection } from "./history-merge.ts";
+import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 const { source, page } = createCapacityHistoryPages(400);
 const { wire } = createCapacityHistoryPages(900);
@@ -76,6 +78,7 @@ it.each([
     request.mockResolvedValue({
       messages: [native],
       sessionId: "recovery-session",
+      historyOrigin: "current",
       hasMore: false,
     });
     const load = (side: "older" | "newer") =>
@@ -772,5 +775,48 @@ it.each([true, false])(
     expect(state.chatMessages).toBe(before);
     expect(state.chatHistoryPagination).toBe(coverage);
     expect(pane.stagedHistory.page).toBeNull();
+  },
+);
+
+it.each(
+  (["older", "newer"] as const).flatMap((direction) =>
+    (["historical", undefined] as const).map((historyOrigin) => ({ direction, historyOrigin })),
+  ),
+)(
+  "rejects non-current $direction recovery history (origin=$historyOrigin)",
+  async ({ direction, historyOrigin }) => {
+    const request = vi.fn();
+    const { pane, state, native } = evictedSourcePane(request);
+    reduceChatSessionProjection(state, { type: "sendFailed", runId: "pending" });
+    expect(state.chatMessages).toHaveLength(0);
+    expect(state.chatHistoryPagination.recoveryMessageId).toBe("source-1");
+    request.mockResolvedValue({
+      messages: [native],
+      sessionId: "recovery-session",
+      ...(historyOrigin ? { historyOrigin } : {}),
+      hasMore: false,
+    });
+    const messages = state.chatMessages;
+    const projection = getChatSessionProjection(state);
+    const pagination = state.chatHistoryPagination;
+    const target = { sessionKey: state.sessionKey };
+    const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, target);
+
+    await expect(
+      direction === "older" ? pane.loadOlderMessages() : pane.loadNewerMessages(),
+    ).resolves.toBe(false);
+    expect(direction === "older" ? pane.history.olderError : state.lastError).toBe(
+      t("chat.messages.originalUnavailable"),
+    );
+    expect(state.chatMessages).toBe(messages);
+    expect(getChatSessionProjection(state)).toBe(projection);
+    expect(state.chatHistoryPagination).toBe(pagination);
+    expect(readChatSessionSnapshot(state.chatMessagesBySession, state, target)).toBe(snapshot);
+    expect(pane.stagedHistory.page).toBeNull();
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "chat.history",
+      expect.objectContaining({ messageId: "source-1", sessionId: "recovery-session", limit: 1 }),
+      { signal: expect.any(AbortSignal) },
+    );
   },
 );

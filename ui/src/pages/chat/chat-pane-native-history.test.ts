@@ -141,7 +141,7 @@ it("hands an empty cursor reset to authoritative history instead of adopting an 
 it("reopens a disk-trimmed held boundary after tail refresh without skipping discarded rows", async () => {
   const { pane, state, request } = historyPane(({ messageId, cursor }) => {
     if (messageId === "source-23") {
-      return page([23], "before-held-boundary");
+      return { ...page([23], "before-held-boundary"), historyOrigin: "current" };
     }
     if (cursor === "before-held-boundary") {
       return page(Array.from({ length: 22 }, (_, index) => index + 1));
@@ -188,7 +188,7 @@ it("preserves an admitted intrinsic source while reopening a disk-trimmed older 
   }));
   const { pane, state, request } = historyPane(({ messageId, cursor }) => {
     if (messageId === "source-90") {
-      return page([90], "before-intrinsic");
+      return { ...page([90], "before-intrinsic"), historyOrigin: "current" };
     }
     if (cursor === "before-intrinsic") {
       return page([89]);

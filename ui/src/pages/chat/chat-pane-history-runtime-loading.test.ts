@@ -51,6 +51,7 @@ async function coldBookmark(paneId: string) {
   const request = vi.fn(async () => ({
     messages: [target],
     sessionId: "cold-session",
+    historyOrigin: "current",
     hasMore: false,
   }));
   const { state } = createStagedPrefetchPane(request);
@@ -209,6 +210,7 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
   const replyRequest = vi.fn(async (_method: string, params: { messageId?: string }) => ({
     messages: [{ ...nativeHistoryMessage(1), __openclaw: { id: params.messageId, seq: 1 } }],
     sessionId: "cold-session",
+    historyOrigin: "current",
     hasMore: false,
   }));
   const reply = createStagedPrefetchPane(replyRequest);
@@ -386,6 +388,7 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
     const warmBookmarkRequest = vi.fn(async () => ({
       messages: [retainedMessage],
       sessionId: "cold-session",
+      historyOrigin: "current",
       hasMore: false,
     }));
     const warmBookmark = createStagedPrefetchPane(warmBookmarkRequest);

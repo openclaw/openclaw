@@ -73,6 +73,17 @@ export function requiresChatHistoryReload(
   );
 }
 
+function assertCurrentChatHistoryAnchor(
+  result: ChatHistoryResult,
+  selector: OlderHistorySelector,
+): void {
+  // The same physical session can still serve a closed reset interval. Only
+  // a current anchor may change the resident window or its navigation edges.
+  if ("messageId" in selector && result.historyOrigin !== "current") {
+    throw new Error(t("chat.messages.originalUnavailable"));
+  }
+}
+
 /** Restore a saved reader through its preclaimed page owner and current pane. */
 export async function restoreChatHistoryBookmark({
   state,
@@ -93,12 +104,8 @@ export async function restoreChatHistoryBookmark({
     return signal.aborted ? undefined : false;
   }
   // A saved inner offset needs neighboring rows, not a one-source boundary reopen.
-  const result = await read.read(
-    { messageId: bookmark.messageId, sessionId: bookmark.sessionId },
-    signal,
-    undefined,
-    isCurrent,
-  );
+  const selector = { messageId: bookmark.messageId, sessionId: bookmark.sessionId };
+  const result = await read.read(selector, signal, undefined, isCurrent);
   if (!isCurrent()) {
     return signal.aborted ? undefined : false;
   }
@@ -109,6 +116,7 @@ export async function restoreChatHistoryBookmark({
     await reloadChatHistoryWindow(state);
     return signal?.aborted ? undefined : false;
   }
+  assertCurrentChatHistoryAnchor(result, selector);
   if (
     !buildMessageItems(result.messages ?? []).some(
       (item) =>
@@ -482,6 +490,7 @@ export async function loadPreparedChatHistoryPackets(
         }
         return true;
       }
+      assertCurrentChatHistoryAnchor(result, selector);
       if (recoveryMessageId) {
         if (
           !result.messages?.some(

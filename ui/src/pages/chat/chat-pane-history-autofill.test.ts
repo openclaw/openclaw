@@ -149,6 +149,7 @@ it("reopens a trimmed cache boundary before its single automatic fill", async ()
     .mockResolvedValueOnce({
       messages: [state.chatMessages[0]],
       sessionId: "current",
+      historyOrigin: "current",
       hasMore: true,
       olderCursor: "older-2",
     })
