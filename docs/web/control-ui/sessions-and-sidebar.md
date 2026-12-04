@@ -27,7 +27,7 @@ interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
-**Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
+**Automations**, **ClawHub**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
 
@@ -79,7 +79,7 @@ also keep clicks immediate. While the list is hidden, none of the three view
 buttons is selected; click any view to open its list. Selecting a different view
 while the list is open switches directly to that view. Clicking Sessions or Users again
 keeps its list open.
-Home, Inbox, and your account controls stay together at the bottom of the rail.
+Home, Notifications, and your account controls stay together at the bottom of the rail.
 When gateway switching is available, the account menu shows one current-gateway row.
 Open it to switch gateways or open **Gateway settings**; **Set as primary** appears
 when the current gateway supports it. In the Mac app, Command-click or Control-click
@@ -88,7 +88,7 @@ but is omitted in the Mac app.
 Open your account menu and choose **Updates** to go directly to **Settings → Updates**.
 This opens the update settings page without starting an update. For the `stable` and
 `beta` update channels, an **Available** badge appears beside **Updates** when a new
-release is ready. The Inbox also shows an update notice; dismissing it does not hide
+release is ready. **Notifications** also shows an update notice; dismissing it does not hide
 the account-menu badge. The `dev` channel never shows new-update notifications.
 Home toggles the Home panel. The button shows an activity ring while Home or a child session it tracks is running. Otherwise, it shows an unread dot if Home is unread. Queued work, drafts, and unsent-message warnings do not appear on this button.
 Home navigation and agent switching remain available before a Home session has loaded.
@@ -524,7 +524,7 @@ from Settings leaves menus closed under a stationary pointer.
 
 Drag rail shortcuts, including plugin-provided destinations, to reorder them
 together. The personal order survives reloads. A temporarily unavailable plugin
-keeps its saved position for when it returns. Home, Inbox, and the account controls
+keeps its saved position for when it returns. Home, Notifications, and the account controls
 stay fixed at the bottom; unpinning a destination does not remove it from Pages.
 
 When you reload a conversation, saved pin labels remain visible while the selected

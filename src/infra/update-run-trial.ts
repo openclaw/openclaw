@@ -75,6 +75,13 @@ export async function settleTrialHistory(
               ? `v${verification.runningVersion} is still running`
               : "the previous release was restored",
           ].join("; "),
+      // The trial file is read from disk; a malformed mark must not refuse the outcome.
+      ...(succeeded &&
+      typeof outcome.downtimeMs === "number" &&
+      Number.isSafeInteger(outcome.downtimeMs) &&
+      outcome.downtimeMs >= 0
+        ? { downtimeMs: outcome.downtimeMs }
+        : {}),
     },
     { env },
   );
