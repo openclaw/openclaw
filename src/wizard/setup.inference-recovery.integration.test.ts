@@ -249,7 +249,9 @@ it("changing a saved model's input preserves inherited provider settings on disk
   );
   const { runtimeConfig: base } = await readSetupConfigFileSnapshot();
   const next = structuredClone(base);
-  next.models!.providers!.example!.models[0].input = ["text"];
+  const model = next.models?.providers?.example?.models.find((row) => row.id === selected.id);
+  assert.ok(model);
+  model.input = ["text"];
   await writeWizardConfigFile(next, { mergeBase: base });
   expect(
     (await readSetupConfigFileSnapshot()).sourceConfig.models?.providers?.example?.models,
