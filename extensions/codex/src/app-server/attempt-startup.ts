@@ -304,9 +304,9 @@ export async function startCodexAttemptThread(params: {
             const turnRouter = getCodexAppServerTurnRouter(activeStartupClient);
             let computerUseTools: string[] = [];
             let computerUseConfig = params.computerUseConfig;
-            // Computer Use is a native Codex plugin surface. Turns without that surface
-            // (an active OpenClaw sandbox, restricted turns) cannot use it, so its
-            // readiness must not gate their startup.
+            // Computer Use readiness follows the native tool surface decision. Turns without
+            // that surface (an active OpenClaw sandbox, restricted turns) skip it so Computer
+            // Use setup cannot block them; this does not unload an installed plugin.
             if (params.nativeToolSurfaceEnabled) {
               try {
                 enterStartupStage("computer-use");
