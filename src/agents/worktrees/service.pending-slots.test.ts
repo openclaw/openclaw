@@ -969,7 +969,7 @@ describe("managed worktree pending slots", () => {
         service.create({ repoRoot, baseRef: "HEAD", ownerKind: "session", ownerId: "next" }),
       ).rejects.toThrow(
         new Error(
-          "A Git branch already exists for a pending worktree. Inspect its Git registration and active Git processes before retrying.",
+          "A Git branch already exists for a pending worktree. Ask a Gateway operator to inspect pending Git registrations and active Git processes before retrying.",
         ),
       );
       expect(await readPendingWorktrees(env)).toEqual(pending);
