@@ -28,17 +28,15 @@ const TRANSCRIPT_STRING_FIELD_REGEXES = {
 const TRANSCRIPT_PARENT_ID_NULL_RE = /"parentId"\s*:\s*null/;
 const TRANSCRIPT_TIMESTAMP_NUMBER_RE = /"timestamp"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/;
 // Transport correlation lives in `message.__openclaw.transport` as a flat object. A structured
-// content part may carry its own "transport" key, so the metadata object is located first and
-// only its body is searched.
-const TRANSCRIPT_TRANSPORT_OBJECT_RE = /"transport"\s*:\s*\{((?:[^{}]|\\.)*)\}/;
-const TRANSCRIPT_TRANSPORT_FIELD_REGEXES = {
-  channel: /"channel"\s*:\s*"((?:\\.|[^"\\])*)"/,
-  messageId: /"messageId"\s*:\s*"((?:\\.|[^"\\])*)"/,
-} as const;
+// content part may carry its own "transport" or even its own "__openclaw" key, so the pair is
+// only accepted from a `transport` object that is a direct field of the record's `message`
+// object, and only its direct string fields are read.
+const TRANSCRIPT_TRANSPORT_FIELD_NAMES = ["channel", "messageId"] as const;
 // Two correlation ids share a small part of the charged placeholder budget; an id that large
 // is not an identity a client could match anyway.
 const TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES = 1024;
 const MAX_OVERSIZED_TRANSCRIPT_METADATA_CANDIDATES = 8;
+const MAX_TRANSCRIPT_SCAN_DEPTH = 64;
 
 function extractJsonStringFieldPrefix(
   prefix: string,
@@ -92,55 +90,147 @@ function extractJsonStringFieldSuffix(source: string, field: string): string | u
   return undefined;
 }
 
-function readTransportFromMetadataWindow(window: string): Record<string, string> | undefined {
-  const body = TRANSCRIPT_TRANSPORT_OBJECT_RE.exec(window)?.[1];
-  if (!body) {
-    return undefined;
-  }
-  const transport: Record<string, string> = {};
-  for (const [field, pattern] of Object.entries(TRANSCRIPT_TRANSPORT_FIELD_REGEXES)) {
-    const raw = pattern.exec(body)?.[1];
-    if (raw === undefined) {
+/** A container being scanned; `pendingKey` is the field name awaiting its value. */
+type TranscriptScanFrame = {
+  readonly kind: "object" | "array";
+  pendingKey?: string;
+  /** The record's `message` object. */
+  message?: true;
+  /** The `message.__openclaw` object: its direct `transport` holds correlation ids. */
+  metadata?: true;
+  /** That `transport` object: its direct string fields are correlation ids. */
+  transport?: Record<string, string>;
+};
+
+/**
+ * Read a JSON string token starting at `start` (the opening quote). Returns the decoded value
+ * and the index just past the closing quote, so braces inside a string stay string content.
+ */
+function readJsonStringToken(
+  source: string,
+  start: number,
+): { value: string; end: number } | undefined {
+  let index = start + 1;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (char === "\\") {
+      index += 2;
       continue;
     }
-    const value = readNonBlankString(safeParseJson(`"${raw}"`));
-    // Charge the encoded form: escapes and surrogate pairs grow the written string.
-    if (
-      value &&
-      jsonStringByteLengthUpToLimit(value, TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES) <=
-        TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES
-    ) {
-      transport[field] = value;
+    if (char === '"') {
+      // Decode without a blank check: an empty `text` field must not abort the scan.
+      const value = safeParseJson(source.slice(start, index + 1));
+      return typeof value === "string" ? { value, end: index + 1 } : undefined;
     }
+    index++;
   }
-  return Object.keys(transport).length > 0 ? transport : undefined;
+  return undefined;
+}
+
+/** Skip whitespace and the object's `:`; returns the index of the value's first character. */
+function findValueToken(source: string, start: number): number | undefined {
+  let index = start;
+  while (index < source.length && /\s/.test(source.charAt(index))) {
+    index++;
+  }
+  if (source.charAt(index) !== ":") {
+    return undefined;
+  }
+  index++;
+  while (index < source.length && /\s/.test(source.charAt(index))) {
+    index++;
+  }
+  return index < source.length ? index : undefined;
 }
 
 /**
  * Recover `message.__openclaw.transport` from a line too large to parse.
  *
- * Content parts can carry their own `transport` key, so the scan is anchored on the
- * `__openclaw` metadata object rather than the first `transport` in the line. That metadata is
- * small, so a bounded window after each anchor is enough to read it.
+ * The line is scanned as JSON with nesting and string boundaries tracked, so a structured
+ * content part cannot supply the pair through its own `transport` or `__openclaw` key: only a
+ * `transport` object that is a direct field of the record's `message.__openclaw` is read, and
+ * only its direct string fields. Braces inside a JSON string remain string content.
  */
 function recoverOversizedTranscriptTransport(source: string): Record<string, string> | undefined {
-  const windowBytes = TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES * 8;
-  let anchors = 0;
-  for (
-    let index = source.indexOf('"__openclaw"');
-    index >= 0;
-    index = source.indexOf('"__openclaw"', index + 1)
-  ) {
-    if (!isJsonObjectFieldToken(source, index)) {
+  const stack: TranscriptScanFrame[] = [];
+  let index = 0;
+  while (index < source.length) {
+    const char = source.charAt(index);
+    if (char === '"') {
+      const frame = stack.at(-1);
+      const token = readJsonStringToken(source, index);
+      if (!token) {
+        return undefined;
+      }
+      index = token.end;
+      // A string inside an array is a value; inside an object it may be a field name.
+      if (!frame || frame.kind !== "object") {
+        continue;
+      }
+      const valueToken = findValueToken(source, token.end);
+      if (valueToken === undefined) {
+        continue;
+      }
+      const valueChar = source.charAt(valueToken);
+      if (valueChar === "{" || valueChar === "[") {
+        frame.pendingKey = token.value;
+        index = valueToken;
+        continue;
+      }
+      // Only direct fields of the `transport` object carry correlation ids.
+      if (frame.transport && valueChar === '"') {
+        const field = token.value;
+        if ((TRANSCRIPT_TRANSPORT_FIELD_NAMES as readonly string[]).includes(field)) {
+          const idToken = readJsonStringToken(source, valueToken);
+          if (
+            idToken &&
+            idToken.value &&
+            jsonStringByteLengthUpToLimit(idToken.value, TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES) <=
+              TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES
+          ) {
+            // Charge the encoded form: escapes and surrogate pairs grow the written string.
+            frame.transport[field] = idToken.value;
+            index = idToken.end;
+          }
+        }
+      }
       continue;
     }
-    if (++anchors > MAX_OVERSIZED_TRANSCRIPT_METADATA_CANDIDATES) {
-      return undefined;
+    if (char === "{" || char === "[") {
+      if (stack.length >= MAX_TRANSCRIPT_SCAN_DEPTH) {
+        return undefined;
+      }
+      const parent = stack.at(-1);
+      const key = parent?.kind === "object" ? parent.pendingKey : undefined;
+      if (parent?.kind === "object") {
+        parent.pendingKey = undefined;
+      }
+      const frame: TranscriptScanFrame = { kind: char === "{" ? "object" : "array" };
+      if (frame.kind === "object") {
+        if (key === "message" && stack.length === 1) {
+          frame.message = true;
+        } else if (key === "__openclaw" && parent?.message) {
+          frame.metadata = true;
+        } else if (key === "transport" && parent?.metadata) {
+          frame.transport = {};
+        }
+      }
+      stack.push(frame);
+      index++;
+      continue;
     }
-    const transport = readTransportFromMetadataWindow(source.slice(index, index + windowBytes));
-    if (transport) {
-      return transport;
+    if (char === "}" || char === "]") {
+      const frame = stack.pop();
+      if (!frame) {
+        return undefined;
+      }
+      if (frame.transport && Object.keys(frame.transport).length > 0) {
+        return frame.transport;
+      }
+      index++;
+      continue;
     }
+    index++;
   }
   return undefined;
 }

@@ -92,6 +92,69 @@ test("ignores a structured payload's own transport key when recovering correlati
   });
 });
 
+test("ignores a nested __openclaw lookalike inside content when recovering correlation", () => {
+  const parsed = parseTranscriptRecord(
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            __openclaw: { transport: { channel: "wrong", messageId: "wrong" } },
+          },
+          { type: "text", text: "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES) },
+        ],
+        __openclaw: { transport: { channel: "slack", messageId: "1793736900.000001" } },
+      },
+    }),
+  );
+
+  expect(parsed?.record.message).toMatchObject({
+    __openclaw: {
+      truncated: true,
+      reason: "oversized",
+      transport: { channel: "slack", messageId: "1793736900.000001" },
+    },
+  });
+});
+
+test("ignores a root-level __openclaw lookalike when recovering correlation", () => {
+  const parsed = parseTranscriptRecord(
+    JSON.stringify({
+      type: "message",
+      __openclaw: { transport: { channel: "root", messageId: "root" } },
+      message: { role: "user", content: "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES) },
+    }),
+  );
+
+  expect(parsed?.record.message).toMatchObject({
+    __openclaw: { truncated: true, reason: "oversized" },
+  });
+});
+
+test.each([
+  { messageId: "msg{1}", label: "an opening brace" },
+  { messageId: "msg}1", label: "a closing brace" },
+  { messageId: 'msg{"nested":true}', label: "a brace pair spanning a nested object" },
+])("retains a transport id containing $label", ({ messageId }) => {
+  const transport = { channel: "a2a", messageId };
+  const parsed = parseTranscriptRecord(
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "user",
+        content: "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES),
+        __openclaw: { transport },
+      },
+    }),
+  );
+
+  expect(parsed?.record.message).toMatchObject({
+    __openclaw: { truncated: true, reason: "oversized", transport },
+  });
+});
+
 test("omits an unbounded transport id instead of copying it into the placeholder", () => {
   const oversizedId = "m".repeat(2048);
   const parsed = parseTranscriptRecord(
