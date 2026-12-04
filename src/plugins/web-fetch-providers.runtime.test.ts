@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 
 type LoaderModule = typeof import("./loader.js");
 type ManifestRegistryModule = typeof import("./manifest-registry.js");
@@ -140,6 +141,15 @@ describe("resolvePluginWebFetchProviders", () => {
       "firecrawl:firecrawl",
     ]);
     expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("discovers an undeclared provider missing from the request registry", () => {
+    const providers = withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+      resolvePluginWebFetchProviders({
+        manifestRecords: [createPluginManifestRecordFixture({ id: "firecrawl", origin: "global" })],
+      }),
+    );
+    expect(providers.map(({ id }) => id)).toEqual(["firecrawl"]);
   });
 
   it("loads manifest-declared web-fetch providers in setup mode without the plugin loader", () => {
