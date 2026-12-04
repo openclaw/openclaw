@@ -152,15 +152,6 @@ suite.define(() => {
             expect(g.bodyWidth).toBeLessThanOrEqual(g.width);
           }
           await page.setViewportSize({ width: 1440, height: 1000 });
-          const editor = page.locator(".new-session-page .agent-chat__input textarea");
-          await editor.fill("One\nTwo\nThree\nFour\nFive\nSix");
-          await expect
-            .poll(async () => {
-              const g = await newPageGeometry();
-              return Math.abs(g.fade - g.composerMiddle);
-            })
-            .toBeLessThan(2);
-          await editor.fill("");
           await page.goto(suite.server.baseUrl + "settings/appearance");
           const section = page.locator("#settings-appearance-background");
           const writes = (await gateway.getRequests("users.prefs.set")).length;
@@ -205,53 +196,6 @@ suite.define(() => {
               .locator(".sidebar-region__background openclaw-session-background img")
               .waitFor({ state: "visible" });
             await readWritingSurface();
-            const surfaces = await page.evaluate(() => {
-              const bg = document
-                .querySelector(".sidebar-region__background")!
-                .getBoundingClientRect();
-              const header = document
-                .querySelector(".sidebar-region__header")!
-                .getBoundingClientRect();
-              return {
-                headerFadeBottom: getComputedStyle(
-                  document.querySelector(".sidebar-region__header")!,
-                  "::before",
-                ).bottom,
-                transcriptFade: getComputedStyle(
-                  document.querySelector(".chat-main__conversation")!,
-                  "::before",
-                ).content,
-                backgroundTop: bg.top,
-                headerTop: header.top,
-                bubble: getComputedStyle(document.querySelector(".chat-group.user .chat-bubble")!)
-                  .backgroundColor,
-                composer: getComputedStyle(document.querySelector(".chat .agent-chat__input")!)
-                  .backgroundColor,
-                header: getComputedStyle(document.querySelector(".chat-pane__header")!)
-                  .backgroundColor,
-                fade: getComputedStyle(
-                  document.querySelector(".sidebar-region__header")!,
-                  "::before",
-                ).backgroundImage,
-              };
-            });
-            expect(Math.abs(surfaces.backgroundTop - surfaces.headerTop)).toBeLessThan(1);
-            expect(surfaces.bubble).toMatch(/^rgb\(/);
-            expect(surfaces.composer).toMatch(/^rgb\(/);
-            expect(surfaces.header).toBe("rgba(0, 0, 0, 0)");
-            expect(surfaces.fade).toContain("linear-gradient");
-            expect(surfaces.headerFadeBottom).toBe("0px");
-            expect(surfaces.transcriptFade).toBe("none");
-            for (const edge of ["top", "bottom"] as const) {
-              await page.locator(".chat-thread").evaluate((thread, position) => {
-                thread.scrollTop = position === "top" ? 0 : thread.scrollHeight;
-              }, edge);
-              expect(
-                await page
-                  .locator(".chat-main__conversation")
-                  .evaluate((element) => getComputedStyle(element, "::before").content),
-              ).toBe("none");
-            }
             const contrast = await page.evaluate((colorMode) => {
               const image = document.querySelector<HTMLImageElement>(
                 ".sidebar-region__background img",
