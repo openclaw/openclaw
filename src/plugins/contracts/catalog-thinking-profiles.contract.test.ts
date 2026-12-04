@@ -9,12 +9,19 @@ import type { ProviderThinkingRegistry } from "../provider-thinking.types.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";
 
 // Rows that set compat.defaultThinkingLevel own their thinking profile; no provider hook runs.
-// Each expectation is the profile the deleted provider hook returned for that row.
 const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "deepseek/deepseek-flash": deepSeekV4(),
   "deepseek/deepseek-v4-flash": deepSeekV4(),
   "deepseek/deepseek-v4-flash-vision-exp": deepSeekV4(),
   "deepseek/deepseek-v4-pro": deepSeekV4(),
+  "google/gemini-4-hydrogen": googleGemini4Xhigh(),
+  "google/gemini-4-neon": googleGemini4Xhigh(),
+  "google/gemini-4-carbon": {
+    levels: ["off", "low", "medium", "adaptive", "high"],
+    defaultLevel: "medium",
+  },
+  "google/gemini-flash-lite-latest": googleFlashLite(),
+  "google/gemini-3.5-flash-lite": googleFlashLite(),
   "kimi/k3": kimiK3(true),
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
@@ -64,6 +71,14 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "xai/grok-4.20-0309-reasoning": { levels: ["off"], defaultLevel: "off" },
   "zai/glm-5.4": { levels: ["off", "low", "high", "max"], defaultLevel: "max" },
 };
+
+function googleGemini4Xhigh() {
+  return { levels: ["off", "low", "medium", "adaptive", "high", "xhigh"], defaultLevel: "high" };
+}
+
+function googleFlashLite() {
+  return { levels: ["off", "minimal", "low", "medium", "adaptive", "high"], defaultLevel: "low" };
+}
 
 function kimiK3(off: boolean) {
   const levels = ["minimal", "low", "medium", "adaptive", "high", "xhigh", "max"];

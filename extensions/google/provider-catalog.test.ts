@@ -143,7 +143,11 @@ it("propagates static compat to discovered id variants of the same weights", asy
     const model = provider.models.find((entry) => entry.id === id);
     expect(model, id).toBeDefined();
     expect(model?.compat, id).toEqual(
-      supported.includes(id) ? { codeMode: "preferred" } : undefined,
+      id === "gemini-flash-lite-latest"
+        ? { codeMode: "preferred", defaultThinkingLevel: "low", adaptiveThinking: true }
+        : supported.includes(id)
+          ? { codeMode: "preferred" }
+          : undefined,
     );
   }
 });

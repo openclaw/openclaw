@@ -169,8 +169,9 @@ supported. See [Google's model documentation](https://ai.google.dev/gemini-api/d
 
 `google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
 and output, and up to 65,536 output tokens by default. Google accepts text,
-image, video, audio, and PDF input. Thinking levels are low, medium, and high;
-xhigh currently sends high. Like Argon, it supports implicit context caching only.
+image, video, audio, and PDF input. Effort levels are `low`, `medium`, `high`
+(the default), and `xhigh`. GenerateContent sends `HIGH` for `xhigh`.
+Like Argon, it supports implicit context caching only.
 The catalog prices it at Google's paid-tier rates per million tokens: $1.50 input,
 $7.50 output (thinking tokens included), and $0.075 cached input. See
 [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
@@ -286,6 +287,13 @@ Google can choose the level; Gemini 2.5 sends Google's dynamic sentinel
 
 Gemini 4 Argon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
 `off` to `low`, because thinking cannot be fully disabled on this model.
+
+Default effort follows Google's recommendations. Gemini 4 Hydrogen and Neon
+default to `high`, and Gemini 4 Carbon defaults to `medium`. Gemini 3.5
+Flash-Lite and `gemini-flash-lite-latest` default to `low`.
+
+Hydrogen and Neon accept `xhigh` on Interactions, the default API for Gemini
+text models. Carbon and Flash-Lite top out at `high`.
 
 Gemma 4 models (for example `gemma-4-26b-a4b-it`) support thinking mode. OpenClaw
 rewrites `thinkingBudget` to a supported Google `thinkingLevel` for Gemma 4.
