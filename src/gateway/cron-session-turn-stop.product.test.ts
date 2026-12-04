@@ -15,7 +15,9 @@ type History = {
   sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] };
   messages?: unknown[];
 };
-type Roster = { sessions: Array<{ key: string; updatedAt: number; lastMessagePreview?: string }> };
+type Roster = {
+  sessions: Array<{ key: string; updatedAt: number; unread: boolean; lastMessagePreview?: string }>;
+};
 
 // Real Gateway: a session-targeted cron turn held at the model is that chat's run.
 it(
@@ -165,7 +167,9 @@ it(
             expect(row).toBeDefined();
             return row!;
           };
+          await fixture.client.request("sessions.patch", { key: chat, unread: false });
           const beforeQuiet = await readRow();
+          expect(beforeQuiet.unread).toBe(false);
           await startHeldCronTurn(chat, "CRON_HOLD_QUIET");
           expect((await activeRun(chat))?.hasActiveRun).toBe(true);
           expect((await readRow()).updatedAt).toBe(beforeQuiet.updatedAt);
@@ -173,6 +177,7 @@ it(
           await settled();
           const afterQuiet = await readRow();
           expect(afterQuiet.updatedAt).toBe(beforeQuiet.updatedAt);
+          expect(afterQuiet.unread).toBe(false);
           expect(afterQuiet.lastMessagePreview).toBe(beforeQuiet.lastMessagePreview);
 
           for (const scenario of [

@@ -190,36 +190,48 @@ it.each([false, true])(
 );
 
 it.each([
-  { aborted: false, status: "done" },
-  { aborted: true, status: "killed" },
-])("keeps terminal $status ahead of retained active cleanup", ({ aborted, status }) => {
-  expectBoth(
-    snapshot(
-      {
-        key: "agent:main:terminal",
-        sessionId: "terminal-session",
-        createdAt: 50,
-        lastReadAt: 150,
-        lastActivityAt: 120,
-        unread: false,
-        updatedAt: 100,
-        startedAt: 100,
-      },
-      {
-        lifecycle: true,
-        lifecycleRunId: "terminal-run",
-        activeRunState: { active: true, status: "queued" },
-        event: {
-          runId: "terminal-run",
+  { aborted: false, status: "done", quiet: false },
+  { aborted: true, status: "killed", quiet: false },
+  { aborted: false, status: "done", quiet: true },
+])(
+  "keeps terminal $status ahead of retained active cleanup (quiet=$quiet)",
+  ({ aborted, status, quiet }) => {
+    expectBoth(
+      snapshot(
+        {
+          key: "agent:main:terminal",
           sessionId: "terminal-session",
-          seq: 1,
-          ts: 200,
-          stream: "lifecycle",
-          controlUiVisible: true,
-          data: { phase: "end", startedAt: 100, endedAt: 200, aborted },
+          createdAt: 50,
+          lastReadAt: 150,
+          lastActivityAt: 120,
+          unread: false,
+          updatedAt: 100,
+          startedAt: 100,
         },
+        {
+          lifecycle: true,
+          lifecycleRunId: "terminal-run",
+          activeRunState: { active: true, status: "queued" },
+          event: {
+            runId: "terminal-run",
+            sessionId: "terminal-session",
+            seq: 1,
+            ts: 200,
+            stream: "lifecycle",
+            controlUiVisible: true,
+            preserveSessionActivity: quiet ? true : undefined,
+            data: { phase: "end", startedAt: 100, endedAt: 200, aborted },
+          },
+        },
+      ),
+      {
+        status,
+        unread: !quiet,
+        lastActivityAt: quiet ? 120 : 200,
+        hasActiveRun: true,
+        endedAt: 200,
+        runtimeMs: 100,
       },
-    ),
-    { status, unread: true, lastActivityAt: 200, hasActiveRun: true, endedAt: 200, runtimeMs: 100 },
-  );
-});
+    );
+  },
+);

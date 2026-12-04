@@ -55,6 +55,7 @@ export type LifecyclePhase = "start" | "end" | "error";
 
 export type LifecycleEventLike = { ts: number; sessionId?: string } & {
   controlUiVisible?: boolean;
+  preserveSessionActivity?: true;
   contextClaimId?: string;
   runId?: string;
   clientRunId?: string;
@@ -251,6 +252,7 @@ export function deriveSessionLifecycleSnapshot(params: {
     runtimeMs: resolveRuntimeMs({ startedAt, endedAt, existingRuntimeMs: existing?.runtimeMs }),
     ...(terminal &&
     !stoppedForRestart &&
+    !params.event.preserveSessionActivity &&
     params.event.controlUiVisible === true &&
     endedAt !== undefined
       ? { lastActivityAt: Math.max(existing?.lastActivityAt ?? 0, endedAt) }
