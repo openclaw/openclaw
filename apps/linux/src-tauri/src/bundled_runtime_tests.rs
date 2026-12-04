@@ -515,6 +515,30 @@ fn seeds_through_an_os_link_above_the_openclaw_home() {
 }
 
 #[cfg(unix)]
+#[test]
+fn seeds_when_the_installation_parent_does_not_exist_yet() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    // Chrome setup seeds into <app data>/browser-runtime/<version> before either exists.
+    let homes = fixture.root.join("var/home");
+    fs::create_dir_all(homes.join("user/.local/share/app")).unwrap();
+    symlink("var/home", fixture.root.join("home")).unwrap();
+    let prefix = fixture
+        .root
+        .join("home/user/.local/share/app/browser-runtime/1.0.0");
+    let runtime = seed_at(&fixture.source, &prefix, &fixture.manifest, &|_, _| Ok(())).unwrap();
+    assert!(runtime.executable.starts_with(
+        homes.join("user/.local/share/app/browser-runtime/1.0.0/tools/desktop-runtime")
+    ));
+    assert_eq!(
+        fs::canonicalize(&runtime.executable).unwrap(),
+        runtime.executable
+    );
+    retention::collect(&prefix, &[runtime.executable.clone()], &|_| Ok(vec![])).unwrap();
+    assert!(runtime.executable.is_file());
+}
+
+#[cfg(unix)]
 fn aot_fixture() -> Fixture {
     let mut fixture = Fixture::new();
     fs::remove_dir_all(&fixture.source).unwrap();

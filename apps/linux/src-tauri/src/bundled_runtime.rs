@@ -345,17 +345,39 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
 
 /// Resolves the OS-owned directories above the OpenClaw home once, such as Fedora
 /// Atomic's /home -> var/home. Runtime admission compares canonical paths, and
-/// links at or below the OpenClaw home remain redirects.
+/// links at or below the OpenClaw home remain redirects. Ancestors that do not
+/// exist yet, such as a first browser-runtime install, are kept for seeding to
+/// create under the resolved parent.
 fn resolve_home(prefix: &Path) -> RuntimeResult<PathBuf> {
     let traversing = prefix
         .components()
         .any(|part| part == std::path::Component::ParentDir);
-    match (prefix.parent(), prefix.file_name()) {
-        (Some(parent), Some(name)) if prefix.is_absolute() && !traversing => {
-            Ok(fs::canonicalize(parent)?.join(name))
-        }
-        _ => Err("The OpenClaw home must be an absolute, non-traversing path.".into()),
+    let (Some(parent), Some(name)) = (prefix.parent(), prefix.file_name()) else {
+        return Err("The OpenClaw home must be an absolute, non-traversing path.".into());
+    };
+    if !prefix.is_absolute() || traversing {
+        return Err("The OpenClaw home must be an absolute, non-traversing path.".into());
     }
+    let mut existing = parent;
+    let mut missing = Vec::new();
+    loop {
+        match fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.file_name()) {
+                    (Some(above), Some(part)) => {
+                        missing.push(part);
+                        existing = above;
+                    }
+                    _ => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut resolved = fs::canonicalize(existing)?;
+    resolved.extend(missing.iter().rev());
+    Ok(resolved.join(name))
 }
 
 fn ensure_directory(path: &Path) -> RuntimeResult<()> {
