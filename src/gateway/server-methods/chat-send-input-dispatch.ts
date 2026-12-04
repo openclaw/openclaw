@@ -546,6 +546,7 @@ export async function handleChatSendWithStorage(
     const beginCapturedMessageInjection = createChatSendMessageInjectionStarter({
       diagnostics,
       operatorAuthority: admission.operatorAuthority,
+      requesterOrigin: userTurn.baseInput.requesterOrigin,
       target: messageInjectionTarget,
       sourceRef: admission.sourceRef,
       abortSignal: activeRunAbort.controller.signal,

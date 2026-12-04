@@ -39,7 +39,7 @@ import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.tes
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { resolvePreparedGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
@@ -287,6 +287,79 @@ it.for(["completed", "failed", "cancelled"] as const)(
     }
   },
 );
+
+it("steers a no-auth owner's mid-turn message into the turn they started", async ({ signal }) => {
+  const fixture = await createFixture({
+    active: false,
+    sessionKey: "agent:main:dashboard:no-auth-owner-steering",
+    preserveContent: true,
+  });
+  // An auth-none Control UI socket is attributed to the Gateway owner but holds no
+  // operator authority, so only the connection identifies the requester.
+  setClientProfile(fixture.client, ensureGatewayOwnerProfile("Gateway Owner"));
+  fixture.params.idempotencyKey = "no-auth-owner-turn";
+  fixture.params.message = "Start the original work.";
+  const steerParams = {
+    ...fixture.params,
+    idempotencyKey: "no-auth-owner-steer",
+    message: "Use the revised request.",
+    queueMode: "steer" as const,
+  };
+  const dispatchActual = await loadRealChatDispatch();
+  const config = steeringConfig(fixture);
+  const running = createDeferred();
+  const release = createDeferred();
+  const delivered = createDeferred<"steered" | "queued">();
+  const steered: string[] = [];
+  dispatchInboundMessageMock.mockImplementation((raw: unknown) => {
+    if (dispatchInboundMessageMock.mock.calls.length > 1) {
+      // A refused steer falls back to follow-up dispatch behind the active turn.
+      delivered.resolve("queued");
+    }
+    return dispatchActual({ ...(raw as DispatchParams), cfg: config });
+  });
+  runtime.execute.mockReset().mockImplementation(async (params) => {
+    const runId = await recordInput(params);
+    const operation = expectDefined(params.replyOperation, "owner turn");
+    operation.attachBackend({
+      kind: "embedded",
+      runId,
+      supportsTranscriptCommitWait: true,
+      terminalReplyExpectation: params.followupRun.run.terminalReplyExpectation,
+      toolAuthorityFingerprint: operation.bindToolAuthorityRoute(params.followupRun.run),
+      cancel: () => {},
+      messageInjectionV2: {
+        version: 2,
+        isAvailable: () => true,
+        queueMessage: async (text, options, assertCurrent) => {
+          assertCurrent();
+          options?.onQueueAccepted?.(true);
+          await options?.userTurnTranscriptRecorder?.persistApproved();
+          steered.push(text);
+          delivered.resolve("steered");
+        },
+      },
+    });
+    running.resolve();
+    await release.promise;
+    return successfulChatTurn(runId, "Original work finished.");
+  });
+  let steerSend: Promise<unknown> | undefined;
+  try {
+    await fixture.send();
+    await withinTest(running.promise, signal);
+    steerSend = fixture.send(undefined, undefined, steerParams);
+    void steerSend.catch(() => {});
+    expect(await withinTest(delivered.promise, signal)).toBe("steered");
+    expect(steered).toEqual([expect.stringContaining(steerParams.message)]);
+    expect(runtime.execute).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    await steerSend?.catch(() => {});
+    clearFixtureQueues(fixture);
+    await fixture.cleanup();
+  }
+});
 
 function observeAdmission(params: DispatchParams, queued: Gate, settled: Gate) {
   const lifecycle = expectDefined(params.replyOptions?.turnAdoptionLifecycle, "input custody");
