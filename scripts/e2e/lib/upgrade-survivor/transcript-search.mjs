@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { supportsUpgradeSurvivorScenarioAtBaseline } from "../../../lib/upgrade-survivor-policy.mjs";
 import { readJson as read, writeJson } from "../fixtures/common.mjs";
+import { readDatabase } from "./observations.mjs";
 import { gatewayCall, runReaderCommand } from "./reader-fixture.mjs";
 import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 
@@ -22,6 +23,15 @@ const rpc = (method, params) =>
 const trial = () => read(path.join(process.env.OPENCLAW_STATE_DIR, "git-install/releases/.trial"));
 const key = (name) => "agent:main:cjk-" + name;
 const roundTrip = process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION === "2026.12.2";
+const corpus = fs.existsSync("/mnt/search-corpus.json") ? read("/mnt/search-corpus.json") : null;
+const corpusHits = (corpus?.cjk ?? []).map((messageId) => ({
+  messageId,
+  sessionKey: "agent:main:proof-" + messageId.split("-")[1],
+}));
+const agentFile = path.join(
+  process.env.OPENCLAW_STATE_DIR,
+  "agents/main/agent/openclaw-agent.sqlite",
+);
 async function inject(name, message, create = false) {
   const sessionKey = key(name);
   if (create) {
@@ -61,16 +71,17 @@ async function identity() {
     assert(installed.buildId);
     assert.equal(target.server.buildId, installed.buildId);
   }
-  const stores = roundTrip
-    ? ["state/openclaw.sqlite", "agents/main/agent/openclaw-agent.sqlite"].map((file) =>
-        readSqliteStoreFacts(path.join(process.env.OPENCLAW_STATE_DIR, file)),
-      )
-    : undefined;
+  const stores =
+    phase === "verify" || (roundTrip && phase !== "witness")
+      ? ["state/openclaw.sqlite", "agents/main/agent/openclaw-agent.sqlite"].map((file) =>
+          readSqliteStoreFacts(path.join(process.env.OPENCLAW_STATE_DIR, file)),
+        )
+      : undefined;
   save("search-" + phase + "-identity", { installed, serving: target.server, stores });
   return installed;
 }
 async function matches(expected) {
-  const until = Date.now() + 90_000;
+  const until = Date.now() + (corpus ? 9 * 60_000 : 90_000);
   for (;;) {
     const result = await gatewayCall(fixture, packageRoot, "sessions.search", {
       query: "東京",
@@ -81,8 +92,20 @@ async function matches(expected) {
         rows.map(({ sessionKey, messageId }) => sessionKey + "/" + messageId).sort();
       assert.deepEqual(
         ids(result.results),
-        ids(expected),
+        ids([...expected, ...corpusHits]),
         "Missing, stale, or duplicate search hit",
+      );
+      const whole = [
+        expected[0].messageId,
+        ...corpusHits.slice(0, 1).map((hit) => hit.messageId),
+      ].sort();
+      assert.deepEqual(
+        result.results
+          .slice(0, whole.length)
+          .map((hit) => hit.messageId)
+          .sort(),
+        whole,
+        "Exact-token chats must rank ahead of interior matches",
       );
       save("search-" + phase + "-results", result);
       return;
@@ -95,10 +118,28 @@ async function matches(expected) {
 if (phase === "configure") {
   assert(
     supportsUpgradeSurvivorScenarioAtBaseline(
-      "transcript-search",
+      process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO,
       process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE,
     ),
   );
+  if (corpus) {
+    assert.equal(corpus.release, read(path.join(packageRoot, "dist/build-info.json")).commit);
+    assert.equal(corpus.sessions, 10_000);
+    assert.equal(corpus.messages, 884_000);
+    assert.equal(corpus.textBytes, 1_696_545_664);
+    assert.deepEqual(corpus.cjk, ["m-0-0", "m-1-23", "m-5000-23", "m-9999-1023"]);
+    fs.mkdirSync(path.dirname(agentFile), { recursive: true });
+    fs.copyFileSync("/mnt/search-corpus.sqlite", agentFile, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(agentFile, 0o600);
+    readDatabase(agentFile, (db) => {
+      assert.equal(db.prepare("SELECT count(*) n FROM session_nodes").get().n, corpus.sessions);
+      assert.equal(
+        db.prepare("SELECT count(*) n FROM session_transcript_fts_rows").get().n,
+        corpus.messages,
+      );
+    });
+    save("search-corpus", { ...corpus, dbBytes: fs.statSync(agentFile).size });
+  }
   writeJson(process.env.OPENCLAW_CONFIG_PATH, {
     gateway: {
       mode: "local",
@@ -125,7 +166,7 @@ if (phase === "configure") {
   const candidate = await identity();
   assert.equal(trial().phase, "trial");
   await matches(load("search-seed"));
-  save("search-witness", await inject("kept", "Only the candidate wrote this witness."));
+  save("search-witness", await inject("kept", "候補東京印"));
   assert.equal(trial().buildId, candidate.buildId);
   fs.writeFileSync(path.join(root, "fail-search-trial"), "", { flag: "wx" });
   const until = Date.now() + 120_000;
@@ -134,23 +175,43 @@ if (phase === "configure") {
     await delay(200);
   }
   save("search-rollback", trial());
-} else if (phase === "mutate") {
+} else if (phase === "witness" || phase === "mutate") {
   const previous = await identity();
   assert.deepEqual(previous, load("search-seed-identity").installed);
   const witness = load("search-witness");
   const history = await rpc("chat.history", { sessionKey: witness.sessionKey });
   assert(
     history.messages.some((m) => (m.__openclaw?.id ?? m.id) === witness.messageId),
-    "Rollback lost the candidate-only message; this cannot prove catch-up on its transcript database",
+    "Released reader lost the candidate-only message",
   );
-  assert((await rpc("sessions.compact", { key: key("changed"), maxLines: 1 })).compacted);
-  const replacement = await inject("changed", "新東京駅");
-  assert((await rpc("sessions.delete", { key: key("removed"), deleteTranscript: true })).deleted);
-  const fresh = await inject("fresh", "東京都内の東京駅", true);
-  save("search-after-older-writes", [...load("search-seed").slice(0, 2), replacement, fresh]);
+  if (phase === "mutate") {
+    assert((await rpc("sessions.compact", { key: key("changed"), maxLines: 1 })).compacted);
+    const replacement = await inject("changed", "新東京駅");
+    assert((await rpc("sessions.delete", { key: key("removed"), deleteTranscript: true })).deleted);
+    const fresh = await inject("fresh", "東京都内の東京駅", true);
+    save("search-after-older-writes", [
+      ...load("search-seed").slice(0, 2),
+      witness,
+      replacement,
+      fresh,
+    ]);
+  }
 } else if (phase === "verify") {
   await identity();
   await matches(load(roundTrip ? "search-after-older-writes" : "search-seed"));
+  if (corpus)
+    readDatabase(agentFile, (db) => {
+      // The seeder writes exactly one session header plus the authored messages per chat.
+      const rows = db
+        .prepare("SELECT count(*) n FROM transcript_events WHERE session_id GLOB 'proof-[0-9]*'")
+        .get().n;
+      assert.equal(
+        rows,
+        corpus.sessions + corpus.messages,
+        "Restored history lost canonical events",
+      );
+      save("search-corpus-final", { canonicalEvents: rows });
+    });
 } else {
   throw new Error("Unknown transcript-search phase: " + phase);
 }

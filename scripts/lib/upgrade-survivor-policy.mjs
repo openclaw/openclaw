@@ -81,6 +81,7 @@ const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
     scenario !== "backup-schedule" &&
     scenario !== "session-share" &&
     scenario !== "transcript-search" &&
+    scenario !== "transcript-search-git-restore" &&
     scenario !== "missing-configured-plugin-migration" &&
     scenario !== "missing-load-path" &&
     scenario !== "projects-doctor" &&
@@ -267,6 +268,9 @@ export function supportsUpgradeSurvivorScenarioAtBaseline(scenario, baselineSpec
   }
   if (scenario === "session-share") {
     return baselineSpec === "openclaw@2026.10.7";
+  }
+  if (scenario === "transcript-search-git-restore") {
+    return baselineSpec === "openclaw@2026.12.2";
   }
   if (scenario === "transcript-search") {
     return ["openclaw@2026.9.37", "openclaw@2026.10.34", "openclaw@2026.12.2"].includes(

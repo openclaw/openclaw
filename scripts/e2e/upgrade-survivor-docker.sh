@@ -540,6 +540,18 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
 
   OPENCLAW_TEST_STATE_FUNCTION_B64="$(docker_e2e_test_state_function_b64)"
 
+  if [[ "$SCENARIO" = transcript-search* ]] && [ -n "${OPENCLAW_UPGRADE_SURVIVOR_SEARCH_CORPUS:-}" ]; then
+    corpus="$(cd "$OPENCLAW_UPGRADE_SURVIVOR_SEARCH_CORPUS" && pwd -P)"
+    db="$corpus/pristine/agents/main/agent/openclaw-agent.sqlite"
+    # Only transfer a closed synthetic agent database, never a live WAL or a whole state tree.
+    if [ ! -s "$db" ] || [ ! -f "$corpus/fixture.json" ] || [ -s "$db-wal" ] || [ -s "$db-journal" ]; then
+      echo "Expected a closed transcript-search fixture with its manifest: $corpus" >&2
+      exit 2
+    fi
+    UPGRADE_SCENARIO_ARGS+=(--mount "type=bind,source=$db,target=/mnt/search-corpus.sqlite,readonly"
+      --mount "type=bind,source=$corpus/fixture.json,target=/mnt/search-corpus.json,readonly")
+  fi
+
   if [ "$SCENARIO" = "projects-startup-migration" ]; then
     if [ ! -f "${OPENCLAW_UPGRADE_SURVIVOR_STARTUP_BINDINGS:-}" ]; then
       echo "projects-startup-migration requires reviewed candidate bindings via OPENCLAW_UPGRADE_SURVIVOR_STARTUP_BINDINGS" >&2

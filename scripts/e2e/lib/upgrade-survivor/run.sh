@@ -437,7 +437,7 @@ NODE
 }
 
 stop_gateway() {
-  if [ "${SCENARIO:-}" = transcript-search ] && [ "${resident_install:-0}" = 1 ] && [ -n "${gateway_pid:-}" ]; then
+  if [[ "${SCENARIO:-}" = transcript-search* ]] && [ "${resident_install:-0}" = 1 ] && [ -n "${gateway_pid:-}" ]; then
     # The resident owns a detached Gateway and its 15s stop timeout. Killing the
     # launcher at the foreground helper's 10s cutoff can orphan that writer.
     kill -TERM "$gateway_pid"
@@ -2721,10 +2721,10 @@ if [ "$SCENARIO" = "git-release" ]; then
 fi
 phase install-baseline install_baseline
 phase initialize-state initialize_state
-if [ "$SCENARIO" = "transcript-search" ]; then
+if [[ "$SCENARIO" = transcript-search* ]]; then
   require_isolated_manual_baseline "$baseline_spec"
   search_helper=scripts/e2e/lib/upgrade-survivor/transcript-search.mjs
-  phase search-config node "$search_helper" configure
+  phase search-config node "$search_helper" configure "$(package_root)"
   phase search-baseline-start start_gateway
   phase search-seed node "$search_helper" seed "$(package_root)"
   phase search-baseline-stop stop_gateway
@@ -2739,6 +2739,24 @@ if [ "$SCENARIO" = "transcript-search" ]; then
       phase search-trial-start start_gateway
     phase search-trial-read node "$search_helper" trial "$(package_root)" "$CANDIDATE_SPEC"
     phase search-rollback-ready probe_gateway_endpoint /readyz ready "$ARTIFACT_ROOT/search-rollback-ready.json"
+    if [ "$SCENARIO" = transcript-search-git-restore ]; then
+      phase search-rollback-witness node "$search_helper" witness "$(package_root)"
+      phase search-backup-stop stop_gateway
+      backup_git=(node "$(package_root)/openclaw.mjs" backup git)
+      repo="$RUNTIME_ROOT/search-backup"
+      scope=(--repository "$repo" --agent main --json)
+      restored="$(mktemp -d "$RUNTIME_ROOT/search-restored.XXXXXX")"
+      phase search-backup-create "${backup_git[@]}" create "${scope[@]}" >"$ARTIFACT_ROOT/search-backup-create.json"
+      ref="$(git -C "$repo" rev-parse --verify HEAD^{commit})"
+      phase search-backup-verify "${backup_git[@]}" verify "${scope[@]}" --ref "$ref" >"$ARTIFACT_ROOT/search-backup-verify.json"
+      phase search-backup-restore "${backup_git[@]}" restore "${scope[@]}" --ref "$ref" \
+        --target "$restored/openclaw-agent.sqlite" >"$ARTIFACT_ROOT/search-backup-restore.json"
+      # Keep the complete stopped source, including any sidecars. From this point the
+      # released Gateway and its updater can only open the Git restore at the registered path.
+      mv "$OPENCLAW_STATE_DIR/agents/main/agent" "$RUNTIME_ROOT/search-pre-restore-agent"
+      mv "$restored" "$OPENCLAW_STATE_DIR/agents/main/agent"
+      phase search-restored-start start_gateway
+    fi
     phase search-older-writes node "$search_helper" mutate "$(package_root)"
     phase search-rollback-stop stop_gateway
   fi
