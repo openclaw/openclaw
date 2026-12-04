@@ -197,7 +197,7 @@ if (gateway) {
   // A connected Gateway can still be importing background modules. Sample before startup so
   // neither process subtracts a partially loaded module graph (or an early transcript leak).
   await inspector.post("HeapProfiler.collectGarbage");
-  const preStartupHeapBytes = (await inspector.post("Runtime.getHeapUsage")).usedSize;
+  const preStartupHeapBytes = process.memoryUsage().heapUsed;
   let finishDiagnostics: (() => unknown) | undefined;
   let timer: NodeJS.Timeout | undefined;
   const diagnostics = createServer((request, response) => {
@@ -226,7 +226,7 @@ if (gateway) {
         JSON.stringify({
           pid: process.pid,
           preStartupHeapBytes,
-          heap: await inspector.post("Runtime.getHeapUsage"),
+          heapUsedBytes: process.memoryUsage().heapUsed,
           peakObservedHeapBytes,
           mainRemovedPayloadHydrationBytes,
           reads,
@@ -556,9 +556,9 @@ if (gateway) {
             requestBytes,
             requests,
             preStartupHeapBytes: before.preStartupHeapBytes,
-            preCompactHeapBytes: before.heap.usedSize,
-            heldPostGcHeapBytes: during.heap.usedSize,
-            heldDeltaBytes: during.heap.usedSize - before.preStartupHeapBytes,
+            preCompactHeapBytes: before.heapUsedBytes,
+            heldPostGcHeapBytes: during.heapUsedBytes,
+            heldDeltaBytes: during.heapUsedBytes - before.preStartupHeapBytes,
             peakObservedHeapBytes: during.peakObservedHeapBytes,
             mainRemovedPayloadHydrationBytes: after.mainRemovedPayloadHydrationBytes,
             reads: after.reads,
