@@ -22,7 +22,6 @@ import {
   resolveInternalRealtimeVoiceGatewayRelayLaunchError,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
-import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../../operator-scopes.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
@@ -32,7 +31,10 @@ import { defineValidatedGatewayHandler } from "../../server-methods/validation.j
 import { resolveOperatorSessionCreation } from "../../session-creation-provenance.js";
 import { getSessionRowProjection } from "../../session-row-projection-access.js";
 import { withPreparedSessionResolve } from "../../sessions-resolve.js";
-import { retainTalkClientRunAuthority } from "../client-run-authority.js";
+import {
+  admitTalkTranscriptionModel,
+  retainTalkClientRunAuthority,
+} from "../client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
 import { createTalkHandoff, getTalkHandoff, revokeTalkHandoff } from "../handoff.js";
 import {
@@ -360,13 +362,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           hasCurrentClientAuthority,
         }).then((runAuthority) => {
           try {
-            // The realtime model runs on the Gateway's provider credential under the caller's role.
-            if (runAuthority.operatorAuthority?.modelPolicy) {
-              admitOperatorTurnModel(
-                runAuthority.operatorAuthority,
-                model ? { provider: resolution.provider.id, model } : undefined,
-              );
-            }
+            runAuthority.admitProviderModel(
+              { provider: resolution.provider, providerConfig },
+              requested,
+            );
             assertEnsuredTargetCurrent();
             runAuthority.accept();
             return createTalkRealtimeRelaySession({
@@ -470,27 +469,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               requestedModel: normalizeOptionalString(params.model),
               defaultModel: transcriptionConfig.model,
             });
-        // The streaming transcription model runs on the Gateway's provider credential under the caller's role.
-        if ("provider" in resolution) {
-          const runAuthority = await retainTalkClientRunAuthority({
-            client,
-            context,
-            hasCurrentClientAuthority,
-          });
-          try {
-            if (runAuthority.operatorAuthority?.modelPolicy) {
-              const model =
-                normalizeOptionalString(resolution.providerConfig.model) ??
-                resolution.provider.defaultModel;
-              admitOperatorTurnModel(
-                runAuthority.operatorAuthority,
-                model ? { provider: resolution.provider.id, model } : undefined,
-              );
-            }
-          } finally {
-            runAuthority.release();
-          }
-        }
+        await admitTalkTranscriptionModel(request, resolution, params);
         assertCurrent();
         const releaseAuthority = sessionMutationAuthorization?.retain?.();
         let session: ReturnType<typeof createTalkTranscriptionRelaySession>;

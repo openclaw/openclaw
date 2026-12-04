@@ -148,11 +148,12 @@ export async function runImagePrompt(params: {
     modelOverride: params.modelOverride,
     operatorAuthority: params.operatorAuthority,
     abortSignal: params.signal,
-    run: (provider, modelId) =>
+    run: (provider, modelId, configuredDefault) =>
       runWithAsyncWorkResources(async (onAcquired) => {
         const execution = bindOperatorModelExecution(params.operatorAuthority, {
           provider,
           model: modelId,
+          configuredDefault,
         });
         if (execution) {
           onAcquired({ release: execution.release });
