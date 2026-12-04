@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
+import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginInstallRequest } from "../../lib/plugins/index.ts";
@@ -92,7 +93,16 @@ export function renderPluginRowMessage(
     </div>
   ) : (
     <InlineAlert
-      title={message.title}
+      title={
+        message.activationFailure ? (
+          <span class="plugins-activation-failure-title">
+            <Icon name="circleAlert" />
+            {message.title}
+          </span>
+        ) : (
+          message.title
+        )
+      }
       tone={message.kind === "error" ? "danger" : "warning"}
       role={message.kind === "error" || message.installPolicyWarning ? "alert" : "status"}
       class={["plugins-row-message", `plugins-row-message--${message.kind}`]}

@@ -552,6 +552,10 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       .getByText("Calendar Plus was saved but couldn’t start", { exact: true })
       .waitFor();
     await failure.getByText("Calendar service failed to start", { exact: true }).waitFor();
+    const statusIcon = failure.locator('.callout__title svg[aria-hidden="true"]');
+    expect(await statusIcon.isVisible()).toBe(true);
+    expect(await failure.locator("svg").count()).toBe(1);
+    expect(await failure.locator("button, a").count()).toBe(0);
     expect(await page.getByRole("alert").count()).toBe(1);
     expect(await failure.textContent()).not.toMatch(/activate|generation|openclaw plugins/i);
     expect(await page.getByRole("button", { name: "Install", exact: true }).count()).toBe(0);
