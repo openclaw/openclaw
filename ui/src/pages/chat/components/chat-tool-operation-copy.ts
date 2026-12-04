@@ -236,7 +236,19 @@ export function catalogToolOperation(
         : "unknown";
     return { label: t(`chat.toolCards.conversationDelivery.${receipt}`) };
   }
-  const labels = Object.hasOwn(catalog, name) ? catalog[name] : undefined;
+  let labelName = name;
+  if (name === "knowledge_merge" && args?.undo === true) {
+    labelName = "knowledge_unmerge";
+  } else if (name === "knowledge_history" && typeof args?.sequence === "number") {
+    labelName = "knowledge_revision";
+  } else if (name === "knowledge_status" && args?.view === "diagnostics") {
+    labelName = "knowledge_diagnostics";
+  } else if (name === "knowledge_timeline" && args?.mode === "last_seen") {
+    labelName = "knowledge_chronicle_last_seen";
+  } else if (name === "knowledge_timeline" && args?.mode === "day" && args.week !== true) {
+    labelName = "knowledge_chronicle_day";
+  }
+  const labels = Object.hasOwn(catalog, labelName) ? catalog[labelName] : undefined;
   if (!labels) {
     return undefined;
   }
@@ -404,7 +416,7 @@ export function catalogToolOperation(
       undefined
     : undefined;
   const actionLabel = t(
-    `chat.toolCards.operationLabels.${name}.${operation}.${phase}${query ? "WithQuery" : ""}`,
+    `chat.toolCards.operationLabels.${labelName}.${operation}.${phase}${query ? "WithQuery" : ""}`,
     query ? { query } : undefined,
   );
   const label = preview
