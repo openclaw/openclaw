@@ -53,7 +53,7 @@ import type {
 import { runAuthProfileUsage } from "./usage-lifecycle.js";
 import {
   isSameWhamCredential,
-  reconcileWhamBlock,
+  reconcileSubscriptionBlock,
   resolveActiveWindowUntil,
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
@@ -400,7 +400,10 @@ async function runWhamHalfOpenReprobe(params: {
       ) {
         return false;
       }
-      Object.assign(currentStats, reconcileWhamBlock(currentStats, result, params.startedAt));
+      Object.assign(
+        currentStats,
+        reconcileSubscriptionBlock(currentStats, result, params.startedAt),
+      );
       return true;
     },
   });
@@ -618,6 +621,47 @@ export async function markAuthProfileFailure(params: {
   });
   if (result === null) {
     logDroppedAuthProfileBookkeeping("failure", profileId);
+  }
+}
+
+/** Record fresh, account-matched ordinary capacity without claiming a successful model request. */
+export async function recordAuthProfileQuotaAvailable(params: {
+  store: AuthProfileStore;
+  profileId: string;
+  agentDir: string;
+  observedAt: number;
+}): Promise<void> {
+  const { store, profileId, agentDir, observedAt } = params;
+  const expected = store.profiles[profileId];
+  if (!expected || expected.setup?.replacement || isUserModelAuthProfileId(profileId)) {
+    return;
+  }
+  const updated = await updateOwnedAuthProfileUsage(store, profileId, {
+    agentDir,
+    updater: (fresh) => {
+      const stats = fresh.usageStats?.[profileId];
+      if (
+        stats?.blockedReason !== "subscription_limit" ||
+        (stats.lastProbeAt ?? 0) > observedAt ||
+        (stats.lastRateLimitAt ?? 0) > observedAt ||
+        !isDeepStrictEqual(fresh.profiles[profileId], expected)
+      ) {
+        return false;
+      }
+      const next = reconcileSubscriptionBlock(
+        stats,
+        { available: true, ordinaryOnly: true },
+        observedAt,
+      );
+      if (next === stats) {
+        return false;
+      }
+      Object.assign(stats, next, { lastProbeAt: observedAt });
+      return true;
+    },
+  });
+  if (updated === null) {
+    logDroppedAuthProfileBookkeeping("quota_available", profileId);
   }
 }
 

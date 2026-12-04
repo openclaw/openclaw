@@ -4,7 +4,6 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import * as toast from "../../lib/toast.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
   click,
   expectAbsent,
@@ -21,7 +20,8 @@ import {
   type ProviderProfilesViewProps,
 } from "./profiles-view.tsx";
 import { ProviderRow } from "./provider-row.tsx";
-import { card as viewCard, props, text } from "./view.test-support.tsx";
+import { resetRegistryFor, type ResetCreditBalance } from "./reset-credit-operation.ts";
+import { card as viewCard, props, text, usageScope } from "./view.test-support.tsx";
 
 it("keeps visible sign-out success quiet and preserves warnings", () => {
   const toastSpy = vi.spyOn(toast, "showToast").mockReturnValue(true);
@@ -524,8 +524,8 @@ it.each([
   "reconciles reserved slots against reported windows $labels and credits $credits",
   async ({ labels, credits }) => {
     const slow = Promise.withResolvers<void>();
-    const client = createTestGatewayClient(async (_method, params) => {
-      if ((params as { profileId: string }).profileId === pair.openai[1]) {
+    const accountUsage = usageScope(async (profileId) => {
+      if (profileId === pair.openai[1]) {
         await slow.promise;
       }
       return {
@@ -543,7 +543,7 @@ it.each([
     });
     const { container } = mount(orderedCard(pair), {
       ...props(),
-      accountUsage: { client, agentId: "main", revision: 0 },
+      accountUsage,
     });
     const waiting = ".model-providers__usage-segment[aria-hidden=true]";
     await waitForSolid(() =>
@@ -562,7 +562,7 @@ it.each([
         [...container.querySelectorAll(".model-providers__credit > span[aria-hidden=true]")].map(
           (el) => el.textContent,
         ),
-      ).toEqual(Array(2).fill(credits === undefined ? "—" : String(credits))),
+      ).toEqual(Array(2).fill(credits === undefined ? "—" : String(Math.round(credits)))),
     );
     expect(
       [...container.querySelectorAll(".model-providers__usage-window[role=group]")].map(
@@ -573,23 +573,53 @@ it.each([
   },
 );
 
-it("moves a key across collapsed subscriptions and keeps credit and recovery details on the right account", async () => {
+const pro = { provider: "openai", displayName: "OpenAI", plan: "Pro", windows: [] };
+
+it("keeps same-email sign-ins visible and reads Codex quota only for the subscription", async () => {
+  const email = "same@example.test";
+  const sub = makeProfile("openai:codex", {
+    email,
+    authRequirement: "subscription",
+    displayName: "Codex login",
+  });
+  const app = makeProfile("openai:app", {
+    email,
+    authRequirement: "api-key",
+    displayName: "Sign in with ChatGPT",
+  });
+  const readUsage = vi.fn((_id: string) => ({
+    updatedAt: 1,
+    providers: [{ ...pro, windows: [{ label: "Week", usedPercent: 100 }] }],
+  }));
+  const { container } = mount(
+    orderedCard({ openai: [app.profileId, sub.profileId] }, { profiles: [app, sub] }),
+    { ...props(), accountUsage: usageScope(readUsage) },
+  );
+  await waitForSolid(() => expectContent(container, ["Pro"]));
+  expect(readUsage).toHaveBeenCalledExactlyOnceWith(sub.profileId);
+  expectContent(
+    rowFor(container, app.profileId),
+    [email, "Sign in with ChatGPT", "Responses API · No Codex quota"],
+    ["Pro", "100%", "Reset credits"],
+  );
+  expectContent(rowFor(container, sub.profileId), [email, "Codex login", "Pro"]);
+});
+
+it("moves credentials across collapsed subscriptions and keeps credit and recovery on the right account", async () => {
   const healthy = makeProfile("openai:other", { email: "other@example.com" });
   const key = makeProfile("openai:key", { type: "api_key", status: "static" });
-  const profiles = [failed, key, healthy];
+  const app = makeProfile("openai:app", { authRequirement: "api-key" });
+  const profiles = [failed, key, app, healthy];
   const onSignInAgain = vi.fn(),
     onRequestLogout = vi.fn(),
     onProfileOrderChange = vi.fn();
-  const client = createTestGatewayClient(async (_method, params) => {
-    const partial = (params as { profileId: string }).profileId === failed.profileId;
+  const accountUsage = usageScope((id) => {
+    const partial = id === failed.profileId;
     return {
       updatedAt: 1,
       providers: [
         {
-          provider: "openai",
-          displayName: "OpenAI",
-          windows: [],
-          plan: "Pro",
+          ...pro,
           error: partial ? "Partial reading" : undefined,
           billing: partial
             ? [{ type: "balance", amount: 0, unit: "credits" }]
@@ -598,32 +628,37 @@ it("moves a key across collapsed subscriptions and keeps credit and recovery det
       ],
     };
   });
-  const { container } = mount(
-    orderedCard(
-      { openai: profiles.map((p) => p.profileId) },
-      { profiles, logoutTargets: [{ provider: "openai", profileIds: [failed.profileId] }] },
-    ),
-    {
-      ...props(),
-      accountUsage: { client, agentId: "main", revision: 0 },
-      canSignInAgain: () => true,
-      onSignInAgain,
-      onRequestLogout,
-      onProfileOrderChange,
-    },
+  const ids = profiles.map((p) => p.profileId);
+  const providerCard = orderedCard(
+    { openai: ids },
+    { profiles, logoutTargets: [{ provider: "openai", profileIds: [failed.profileId] }] },
   );
+  const { container, update } = mount(providerCard, {
+    ...props(),
+    accountUsage,
+    onRequestLogout,
+    onProfileOrderChange,
+    canSignInAgain: () => true,
+    onSignInAgain,
+  });
   await waitForSolid(() => {
     const credits = container.querySelectorAll(".model-providers__credit > span:nth-child(2)");
     expect([...credits].map((cell) => cell.textContent)).toEqual(["0", "—"]);
   });
   expect(container.textContent).not.toContain("No live usage data");
-  const keyRow = rowFor(container, key.profileId);
-  const priority = keyRow.querySelector<HTMLSelectElement>("select")!;
-  expect(priority?.selectedOptions[0]?.textContent).toBe("Priority 2");
-  for (const [slot, expected] of [
-    [0, [key.profileId, failed.profileId, healthy.profileId]],
-    [2, [failed.profileId, healthy.profileId, key.profileId]],
+  const [a, k, r, b] = [failed.profileId, key.profileId, app.profileId, healthy.profileId] as const;
+  const priorityFor = (id: string) =>
+    rowFor(container, id).querySelector<HTMLSelectElement>("select");
+  expect([k, r].map((id) => priorityFor(id)?.selectedOptions[0]?.textContent)).toEqual([
+    "Priority 2",
+    "Priority 3",
+  ]);
+  for (const [id, slot, expected] of [
+    [k, 0, [k, a, r, b]],
+    [k, 3, [a, r, b, k]],
+    [r, 0, [r, a, k, b]],
   ] as const) {
+    const priority = priorityFor(id)!;
     priority.selectedIndex = slot;
     priority.dispatchEvent(new Event("change", { bubbles: true }));
     expect(onProfileOrderChange).toHaveBeenLastCalledWith("openai", "openai", expected);
@@ -631,6 +666,8 @@ it("moves a key across collapsed subscriptions and keeps credit and recovery det
   expect(rowFor(container, failed.profileId)).toBeNull();
   const name = container.querySelector<HTMLButtonElement>(".model-providers__segment-name")!;
   expect(name.textContent).toContain("Sign-in expired");
+  name.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  expect(onProfileOrderChange).toHaveBeenLastCalledWith("openai", "openai", [b, k, r, a]);
   name.click();
   flush();
   const row = rowFor(container, failed.profileId);
@@ -644,6 +681,60 @@ it("moves a key across collapsed subscriptions and keeps credit and recovery det
   );
   expectContent(row, ["Pro"], ["0 credits", "Sign-in expired", "Partial reading"]);
   expect(rowFor(container, healthy.profileId)).toBeNull();
+  update({ ...providerCard, profileOrders: { openai: [...ids, "openai:unlisted"] } });
+  expectAbsent(container, "select", "[data-movable]", '[data-profile-id="openai:unlisted"]');
+});
+
+it("keeps a reported reset count passive without a verified member, offer, journal or capability", async () => {
+  const valid = {
+    availableCount: 2,
+    creditId: "credit",
+    accountBinding: "binding",
+    accountLabel: "Studio",
+    workspaceId: "workspace",
+    memberId: "member",
+  };
+  const balances: Record<string, ResetCreditBalance> = {
+    usable: valid,
+    incomplete: { ...valid, memberId: undefined },
+    countOnly: { ...valid, creditId: undefined },
+    journalUnavailable: { ...valid, journalUnavailable: true },
+    readOnly: { ...valid, readOnly: true },
+    zero: { ...valid, availableCount: 0 },
+    pending: {
+      ...valid,
+      availableCount: 0,
+      creditId: undefined,
+      pending: { creditId: "last", idempotencyKey: "11944201-c32b-407b-a140-967fc4bccbef" },
+    },
+  };
+  const ids = Object.keys(balances);
+  const providerCard = orderedCard({ openai: ids });
+  const accountUsage = {
+    ...usageScope((id) => ({ providers: [], resetCredits: balances[id] })),
+    canConsume: () => true,
+    registry: resetRegistryFor({}, "ws://test.invalid", "operator"),
+  };
+  const { container, update } = mount(providerCard, { ...props(), accountUsage });
+  const resetCells = () => [
+    ...container.querySelectorAll(
+      '[role="group"][aria-label="Reset credits"] .model-providers__credit',
+    ),
+  ];
+  await waitForSolid(() => expect(resetCells()).toHaveLength(ids.length));
+  const reviewable = () =>
+    ids.filter((_, i) => resetCells()[i]?.querySelector("[data-reset-credit-action]"));
+  expect(reviewable()).toEqual(["usable"]); // Balances do not contain a retry button.
+  const review = container.querySelector(
+    ".model-providers__reset-status [data-reset-credit-action]",
+  )!;
+  const recovery = review.closest(".model-providers__reset-status")!;
+  expect(recovery.querySelector("[role=status]")?.textContent).toContain("Reset pending");
+  expect(review.textContent).toContain("Review reset");
+  expect(recovery.querySelector('[role="status"] button')).toBeNull();
+  update(providerCard, { ...props(), accountUsage: { ...accountUsage, canConsume: () => false } });
+  expect(container.querySelector("[data-reset-credit-action]")).toBeNull();
+  expect(resetCells()[0]?.textContent).toContain("2");
 });
 
 it("disables account recovery while busy or read-only and hides unavailable sign-in", () => {

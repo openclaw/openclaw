@@ -1,8 +1,10 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { buildAuthHealthSummary } from "../../../src/agents/auth-health.js";
+import type { ResetCreditBalance } from "../pages/model-providers/reset-credit-operation.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
@@ -25,13 +27,14 @@ const statusText = async (card: Locator) =>
   (await text(card, ".model-providers__head .settings-status"))?.trim();
 const config = { ...configSnapshot({}, "accounts"), sourceConfig: {} };
 
-const usage = (usedPercent: number, amount?: number, plan?: string) => ({
+const usage = (usedPercent: number, amount?: number, plan?: string, error?: string) => ({
   updatedAt: NOW,
   providers: [
     {
       provider: "openai",
       displayName: "OpenAI",
       plan,
+      error,
       windows: [
         {
           label: "5h",
@@ -55,10 +58,23 @@ const subscriptions = [
   { name: "backup", used: 72, plan: "Pro" },
 ];
 
-async function openAccounts(page: Page, withUsage: boolean, deferUsage = false) {
+async function openAccounts(
+  page: Page,
+  withUsage: boolean,
+  {
+    deferUsage = false,
+    resetBalances,
+  }: {
+    deferUsage?: boolean;
+    resetBalances?: Record<string, ResetCreditBalance>;
+  } = {},
+) {
   const accounts = (withUsage ? subscriptions : subscriptions.slice(0, 2)).map(({ name }) => ({
     profileId: `openai:${name}`,
-    email: `${name}@example.com`,
+    email:
+      resetBalances && ["studio", "work+team"].includes(name)
+        ? "shared@example.test"
+        : `${name}@example.com`,
     type: "oauth",
     status: "ok",
   }));
@@ -78,6 +94,7 @@ async function openAccounts(page: Page, withUsage: boolean, deferUsage = false) 
       ...defaultControlUiFeatureMethods,
       "models.authOrderSet",
       ...(withUsage ? ["codex.accountUsage"] : []),
+      ...(resetBalances ? ["codex.prepareResetCredit", "codex.consumeResetCredit"] : []),
     ],
     models: [{ id: "gpt-5.5", name: "GPT-5.5", provider: "openai", available: true }],
     methodResponses: {
@@ -87,7 +104,15 @@ async function openAccounts(page: Page, withUsage: boolean, deferUsage = false) 
       "codex.accountUsage": {
         cases: subscriptions.map(({ name, used, credits, plan }) => ({
           match: { profileId: `openai:${name}` },
-          response: usage(used, credits, plan),
+          response: {
+            ...usage(
+              used,
+              credits,
+              plan,
+              resetBalances && name === "work+team" ? "Incomplete usage" : undefined,
+            ),
+            resetCredits: resetBalances?.[name],
+          },
         })),
       },
     },
@@ -193,7 +218,7 @@ suite.define(() => {
       await withPage(async ({ page }) => {
         await page.setViewportSize({ width, height: 1000 });
         await page.emulateMedia({ reducedMotion: "reduce" });
-        const { card, gateway, ids } = await openAccounts(page, true, true);
+        const { card, gateway, ids } = await openAccounts(page, true, { deferUsage: true });
         const method = "codex.accountUsage";
         const grid = card.locator(".model-providers__usage-bars");
         const names = grid.locator(".model-providers__segment-name");
@@ -246,7 +271,7 @@ suite.define(() => {
         const match = (index: number) => ({ match: { profileId: ids[index] } });
         await gateway.resolveDeferred(method, undefined, match(2));
         const weekly = grid.getByRole("group", { name: "Week", exact: true });
-        await expect.poll(() => weekly.locator("strong").allTextContents()).toEqual(["65%"]);
+        await expect.poll(() => weekly.locator("strong").allTextContents()).toEqual(["65% left"]);
         expect(
           await weekly.locator(".model-providers__usage-segment[aria-hidden=true]").count(),
         ).toBe(3);
@@ -268,16 +293,16 @@ suite.define(() => {
         await page.getByRole("button", { name: "Refresh", exact: true }).click();
         await expect.poll(async () => (await gateway.getRequests(method)).length).toBe(8);
         expect(await weekly.locator("strong").allTextContents()).toEqual([
-          "0%",
-          "100%",
-          "65%",
+          "0% left",
+          "100% left",
+          "65% left",
           "—",
         ]);
         expect(await positions()).toEqual(cold);
         expect(await credits.locator("[aria-hidden=true]").allTextContents()).toEqual([
           "0",
           "0",
-          "12.75",
+          "13",
           "—",
         ]);
         await capture("refresh");
@@ -285,14 +310,14 @@ suite.define(() => {
           await gateway.rejectDeferred(method, { message: "Unavailable " + id }, match(index));
         }
         await expect
-          .poll(() => grid.getByRole("status").filter({ hasText: "Refresh to try again" }).count())
+          .poll(() => grid.getByRole("status").filter({ hasText: "Unavailable openai:" }).count())
           .toBe(4);
         expect(await grid.locator("[data-account-segment]").count()).toBe(0);
         expect(await pending.count()).toBe(0);
         await page.getByRole("button", { name: "Refresh", exact: true }).click();
         await expect
           .poll(() => weekly.locator("strong").allTextContents())
-          .toEqual(["0%", "100%", "65%", "28%"]);
+          .toEqual(["0% left", "100% left", "65% left", "28% left"]);
         expect(await grid.getByRole("status").count()).toBe(0);
       });
     },
@@ -323,7 +348,7 @@ suite.define(() => {
       await work.click();
       expect(
         await card.getByRole("status").filter({ hasText: "work+team@example.com" }).textContent(),
-      ).toContain("100% left");
+      ).toMatch(/100% left · Resets /);
       await work.click();
       await gateway.deferNext("models.authOrderSet");
       const src = await layoutBox(work);
@@ -407,7 +432,8 @@ suite.define(() => {
       const credits = card.getByRole("group", { name: "Credits" });
       expect(
         await credits.locator(".model-providers__credit > span:nth-child(2)").allTextContents(),
-      ).toEqual(["0", "0", "12.75", "—"]);
+      ).toEqual(["0", "0", "13", "—"]);
+      expect(await card.getByRole("group", { name: "Reset credits", exact: true }).count()).toBe(0);
       expect(await card.locator("[data-profile-id]").count()).toBe(0);
       await emailButton("backup").click();
       const backup = card.locator('[data-profile-id="openai:backup"]');
@@ -415,6 +441,171 @@ suite.define(() => {
       expect(await backup.getByText("$9.00", { exact: true }).isVisible()).toBe(true);
       expect(await backup.getByRole("button", { name: /^Reorder / }).count()).toBe(0);
     });
+  });
+
+  it("confirms one exact reset from the mobile comparison and refreshes only that account’s quotas", async () => {
+    const phone = {
+      viewport: { width: 375, height: 667 },
+      hasTouch: true,
+      reducedMotion: "reduce",
+    } as const;
+    await withPage(async ({ page }) => {
+      const ids = ["first-", "second-"].map((prefix) => prefix + "opaque".repeat(30));
+      const studio = {
+        availableCount: 2,
+        accountLabel: "Studio",
+        accountEmail: "shared@example.test",
+        accountBinding: "binding-studio",
+        memberId: "studio-member",
+        workspaceId: "studio-workspace",
+        offers: ids.map((creditId, index) => ({
+          creditId,
+          expiresAt: 2_200_000_000 + index,
+          title: index ? "Service award" : undefined,
+        })),
+      };
+      const { card, gateway } = await openAccounts(page, true, {
+        resetBalances: {
+          personal: { availableCount: 0 },
+          "work+team": {
+            ...studio,
+            workspaceId: "other-workspace",
+            accountBinding: "other-binding",
+            readOnly: true,
+          },
+          studio,
+        },
+      });
+      const row = card.getByRole("group", { name: "Reset credits", exact: true });
+      const cells = row.locator(".model-providers__credit");
+      const counts = () => cells.locator('span[aria-hidden="true"]').allTextContents();
+      await expect.poll(counts).toEqual(["0", "2", "2", "—"]);
+      const weekly = card
+        .getByRole("group", { name: "Week", exact: true })
+        .locator("[data-account-segment]");
+      expect(await weekly.nth(0).textContent()).toBe("0% left");
+      expect(await weekly.nth(2).textContent()).toBe("65% left");
+      const use = cells.nth(2).getByRole("button", { name: /Use reset credit/ });
+      expect(await row.getByRole("button").count()).toBe(1);
+      const box = await layoutBox(cells.nth(2)),
+        button = await layoutBox(use);
+      expect(button.height).toBeGreaterThanOrEqual(44);
+      expect(button.width).toBeGreaterThan(button.height * 2); // A readable phone action, not a stack of words.
+      expect(button.x).toBeGreaterThanOrEqual(box.x - 1);
+      expect(button.x + button.width).toBeLessThanOrEqual(Math.min(375, box.x + box.width + 1));
+      const prepare = "codex.prepareResetCredit",
+        consume = "codex.consumeResetCredit";
+      await gateway.deferNext(prepare);
+      await use.press("Enter");
+      const dialog = page.getByRole("dialog");
+      expect(await dialog.isVisible()).toBe(true);
+      expect(await card.locator("[data-profile-id]").count()).toBe(0);
+      const selected = {
+        agentId: "main",
+        profileId: "openai:studio",
+        accountBinding: studio.accountBinding,
+      };
+      const first = await gateway.waitForRequest(prepare);
+      expect(first.params).toMatchObject({ ...selected, creditId: ids[0] });
+      expect(await dialog.textContent()).not.toContain("other-workspace");
+      expect(await dialog.textContent()).toContain("studio-workspace");
+      const confirmationId = "10000000-0000-4000-a000-000000000001";
+      const ticket = { waitMs: 5000, expiresInMs: 30_000 };
+      await gateway.resolveDeferred(prepare, {
+        ...ticket,
+        confirmationId: "10000000-0000-4000-a000-000000000002",
+        idempotencyKey: asOptionalRecord(first.params)?.idempotencyKey,
+      });
+      const cancel = dialog.getByRole("button", { name: "Cancel" });
+      expect(await cancel.evaluate((el) => el === document.activeElement)).toBe(true);
+      const sheet = await layoutBox(dialog);
+      expect(sheet.x).toBeCloseTo(0, 0);
+      expect(sheet.width).toBeCloseTo(375, 0);
+      expect(sheet.y + sheet.height).toBeCloseTo(667, 0);
+      const choices = dialog.getByRole("group", { name: "Choose a credit" });
+      const notice = await layoutBox(dialog.locator(".model-providers__reset-notice"));
+      expect(notice.y + notice.height).toBeLessThanOrEqual((await layoutBox(choices)).y + 1);
+      const earliest = choices.getByRole("radio").first();
+      const award = choices.getByRole("radio", { name: /^Expires .*Service award/ });
+      expect(await earliest.isChecked()).toBe(true);
+      const expiring = await choices.locator("label strong").allTextContents();
+      expect(new Set(expiring).size).toBe(2); // Same date; the times distinguish the offers.
+      const awardRow = choices.locator("label").filter({ hasText: "Service award" });
+      expect((await layoutBox(awardRow)).height).toBeGreaterThanOrEqual(44);
+      expect((await layoutBox(cancel)).height).toBeGreaterThanOrEqual(44);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const desktop = await layoutBox(dialog);
+      expect(desktop.x + desktop.width / 2).toBeCloseTo(640, 0);
+      expect(desktop.y + desktop.height / 2).toBeCloseTo(450, 0);
+      expect(desktop.width).toBeLessThan(640);
+      await page.keyboard.press("Shift+Tab");
+      expect(await earliest.evaluate((el) => el === document.activeElement)).toBe(true);
+      await page.setViewportSize({ width: 844, height: 390 });
+      const landscape = await layoutBox(dialog);
+      expect(landscape.width).toBeCloseTo(844, 0);
+      expect(landscape.y + landscape.height).toBeCloseTo(390, 0);
+      expect(await gateway.getRequests(prepare)).toHaveLength(1);
+      expect(await dialog.ariaSnapshot()).not.toContain("opaqueopaque");
+      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await gateway.deferNext(prepare);
+      await awardRow.tap();
+      expect(await award.isChecked()).toBe(true);
+      await page.setViewportSize({ width: 375, height: 667 });
+      await expect.poll(async () => (await gateway.getRequests(prepare)).length).toBe(2);
+      const second = (await gateway.getRequests(prepare))[1]!;
+      expect(second.params).toMatchObject({ ...selected, creditId: ids[1] });
+      const idempotencyKey = asOptionalRecord(second.params)?.idempotencyKey;
+      const started = performance.now();
+      expect(idempotencyKey).not.toBe(asOptionalRecord(first.params)?.idempotencyKey);
+      await gateway.resolveDeferred(prepare, { ...ticket, confirmationId, idempotencyKey });
+      expect(
+        await dialog.getByRole("button", { name: /^Spend 1 reset credit \(\d+s\)$/ }).isDisabled(),
+      ).toBe(true);
+      const spend = dialog.getByRole("button", { name: "Spend 1 reset credit", exact: true });
+      await spend.waitFor();
+      expect(performance.now() - started).toBeGreaterThanOrEqual(5000);
+      expect(await gateway.getRequests(consume)).toHaveLength(0);
+      await gateway.setMethodResponse(consume, { outcome: "reset" });
+      const reads = (await gateway.getRequests("codex.accountUsage")).length;
+      await gateway.deferNext("codex.accountUsage");
+      await spend.click();
+      expect((await gateway.waitForRequest(consume)).params).toEqual({
+        ...selected,
+        creditId: ids[1],
+        idempotencyKey,
+        confirmationId,
+      });
+      const toast = page
+        .locator(".app-toast--success")
+        .filter({ hasText: "Limits reset. 1 credit spent." });
+      await toast.waitFor();
+      expect(await toast.textContent()).toContain("2 · shared@example.test");
+      await gateway.resolveDeferred("codex.accountUsage", {
+        ...usage(5, 12.75, "Business"),
+        resetCredits: { ...studio, availableCount: 1, offers: studio.offers.slice(0, 1) },
+      });
+      await expect.poll(counts).toEqual(["0", "2", "1", "—"]);
+      expect(await weekly.nth(2).textContent()).toBe("95% left");
+      expect(await weekly.nth(1).textContent()).toBe("100% left");
+      expect(await page.locator(".app-toast--success").count()).toBe(1);
+      await toast.getByRole("button", { name: "Dismiss" }).click();
+      await toast.waitFor({ state: "detached" });
+      expect(await page.locator(".app-toast--success").count()).toBe(0);
+      expect(await row.locator("details").count()).toBe(0);
+      expect(
+        await card.getByText(/Reset receipt|Latest account receipt|Limits reset\./i).count(),
+      ).toBe(0);
+      expect(
+        await card.getByRole("status").filter({ hasText: "Incomplete usage" }).textContent(),
+      ).toContain("1 · shared@example.test:");
+      expect(await card.ariaSnapshot()).not.toContain("opaqueopaque");
+      expect(
+        (await gateway.getRequests("codex.accountUsage"))
+          .slice(reads)
+          .map((r) => asOptionalRecord(r.params)?.profileId),
+      ).toEqual(["openai:studio", "openai:studio"]);
+      expect(await gateway.getRequests(consume)).toHaveLength(1);
+    }, phone);
   });
 
   it("moves the focused allowance left in a right-to-left chart", async () => {

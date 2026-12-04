@@ -104,16 +104,19 @@ function applyWhamCooldownResult(params: {
   };
 }
 
-export function reconcileWhamBlock(
+export function reconcileSubscriptionBlock(
   stats: ProfileUsageStats,
-  result: WhamCooldownProbeResult,
+  result: Pick<WhamCooldownProbeResult, "available" | "blockedUntil" | "exceptModel"> & {
+    ordinaryOnly?: true;
+  },
   now: number,
 ): ProfileUsageStats {
   if (
-    result.exceptModel &&
-    (stats.blockedScope !== "model" ||
-      !stats.blockedModel ||
-      stats.blockedModel === result.exceptModel)
+    (result.ordinaryOnly && stats.blockedScope === "model") ||
+    (result.exceptModel &&
+      (stats.blockedScope !== "model" ||
+        !stats.blockedModel ||
+        stats.blockedModel === result.exceptModel))
   ) {
     return stats;
   }
@@ -125,6 +128,7 @@ export function reconcileWhamBlock(
     blockedModel: result.available ? undefined : stats.blockedModel,
     blockedScope: result.available ? undefined : stats.blockedScope,
     ...(stats.cooldownReason === "rate_limit" &&
+    !(result.ordinaryOnly && (stats.cooldownModel || stats.rateLimitReset)) &&
     isBlockedWindowActiveForModel(stats, now, stats.cooldownModel ?? null)
       ? {
           cooldownUntil: undefined,
@@ -192,7 +196,7 @@ export function reduceAuthProfileFailure(
       : previousStats;
   const existing =
     currentWhamResult?.available && stored?.blockedReason === "subscription_limit"
-      ? reconcileWhamBlock(stored, currentWhamResult, now)
+      ? reconcileSubscriptionBlock(stored, currentWhamResult, now)
       : (stored ?? {});
   const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
   // One model's reply cannot disprove an overlapping, explicitly shared provider floor.

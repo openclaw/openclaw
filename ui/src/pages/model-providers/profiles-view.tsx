@@ -22,7 +22,12 @@ import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
 import { profileMeta } from "./profile-meta.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
-import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
+import {
+  needsOAuthSignIn,
+  profileStatus,
+  providerStatusCoversAccount,
+  supportsCodexAccountUsage,
+} from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -180,7 +185,16 @@ export function profileIdentity(
 }
 
 function ProfileIdentity(props: { profile: ProviderProfile; identity: string; avatar?: boolean }) {
-  const meta = () => profileMeta(props.profile);
+  const meta = () => {
+    const requirement = props.profile.authRequirement;
+    const access =
+      requirement === "api-key"
+        ? t("modelProviders.profiles.responsesOnly")
+        : requirement === null
+          ? t("modelProviders.profiles.identityOnly")
+          : undefined;
+    return [profileMeta(props.profile), access].filter(Boolean).join(" · ");
+  };
   return (
     <>
       <Show when={props.avatar}>
@@ -299,12 +313,24 @@ export function ProviderProfiles(
       const scope = props.accountUsage;
       return scope
         ? (subscriptionGroup()?.profiles ?? [])
-            .filter((profile) => profile.type !== "api_key")
+            .filter(supportsCodexAccountUsage)
             .map((profile) => ({ profile, scope }))
         : [];
     },
     (entry) => {
-      const name = createMemo(() => identity(entry().profile));
+      const name = createMemo(() => {
+        const profile = entry().profile;
+        const label = identity(profile);
+        const peers = card().profiles.filter(
+          (p) => supportsCodexAccountUsage(p) && identity(p) === label,
+        );
+        return peers.length > 1
+          ? t("modelProviders.limits.numberedAccount", {
+              number: String(peers.findIndex((p) => p.profileId === profile.profileId) + 1),
+              account: label,
+            })
+          : label;
+      });
       return {
         ...createAccountUsage(
           () => entry().scope,
@@ -316,7 +342,18 @@ export function ProviderProfiles(
           profileStatus(entry().profile, card().catalogStatus === "auth-rejected", true),
       };
     },
-    { keyed: (entry) => entry.profile.profileId },
+    // A new inventory may relabel an existing slot. Retire its reading, not its neighbors';
+    // names are invalidation hints, never authority for a credit or a recovered request.
+    {
+      keyed: ({ profile }) =>
+        JSON.stringify([
+          profile.profileId,
+          profile.type,
+          profile.source,
+          profile.email,
+          profile.displayName,
+        ]),
+    },
   );
   const reads = createMemo(
     () => new Map(readings().map((read) => [read.account().profileId, read])),
@@ -465,10 +502,10 @@ function ProviderProfileRow(
     props.canMutate && !group().lock && group().complete && order().length > 1 && index() >= 0;
   const showGrip = () =>
     !props.grouped && !group().lock && (group().complete || group().stored) && order().length > 1;
-  // Subscription columns can swap with each other, but not with a key. A key can
-  // choose any slot in the full order without needing a visible row to drop on.
-  const showKeyPriority = () =>
-    props.grouped && profile().type === "api_key" && group().complete && !group().lock;
+  // Columns swap with other columns. Credentials outside the grid need a full-order
+  // selector because there isn't a visible row for every position they can move to.
+  const showPrioritySelect = () =>
+    props.grouped && !props.usageRead && group().complete && !group().lock;
   const reorderLabel = () =>
     t("modelProviders.profiles.reorder", {
       account: props.identity,
@@ -525,7 +562,7 @@ function ProviderProfileRow(
       data-profile-id={profile().profileId}
       data-profile-provider={provider()}
     >
-      <Show when={showGrip() || (positioned() && !showKeyPriority())}>
+      <Show when={showGrip() || (positioned() && !showPrioritySelect())}>
         <span class="model-providers__profile-order">
           {showGrip() ? (
             <button
@@ -596,7 +633,7 @@ function ProviderProfileRow(
           : profileStatus(profile(), props.card.catalogStatus === "auth-rejected", true)}
       </span>
       <span class="model-providers__profile-actions">
-        <Show when={showKeyPriority()}>
+        <Show when={showPrioritySelect()}>
           <SettingsSelect
             aria-label={reorderLabel()}
             title={reorderBlocked() || undefined}

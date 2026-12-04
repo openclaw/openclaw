@@ -6,12 +6,15 @@ import {
 import {
   ensureAuthProfileStoreAsync,
   resolveAuthProfileOrder,
+  type AuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth";
 import { resolveProviderIdForAuth } from "openclaw/plugin-sdk/provider-auth-aliases";
 import {
   createCodexAuthProfileSelection,
   type CodexAppServerAuthProfileLookup,
 } from "./auth-profile-selection.js";
+import type { CodexAppServerPreparedAuth } from "./auth-types.js";
+import { isCodexResponsesOAuth } from "./responses-oauth.js";
 export {
   CODEX_APP_SERVER_AUTH_PROVIDER,
   type CodexAppServerAuthProfileLookup,
@@ -44,9 +47,28 @@ export const {
 });
 
 export type CodexAppServerAuthRuntimeContext = CodexAppServerAuthProfileLookup & {
-  authMode?: "prepared-api-key" | "profile";
+  authMode?: "prepared-api-key" | "pinned-member" | "profile";
   onAuthRefreshFailure?: () => void;
 };
+
+export function codexClientAuthMode(prepared: CodexAppServerPreparedAuth | undefined) {
+  if (prepared?.kind === "api-key" || isCodexResponsesOAuth(prepared)) {
+    return "prepared-api-key";
+  }
+  return prepared?.kind === "profile" && prepared.snapshot?.pinAccessToken
+    ? "pinned-member"
+    : "profile";
+}
+
+/** Only native subscription credentials may enter Codex account APIs. */
+export function supportsCodexSubscriptionAuth(credential: AuthProfileStore["profiles"][string]) {
+  return (
+    credential.type === "token" ||
+    (credential.type === "oauth" &&
+      credential.authFlow !== "chatgpt-token-sharing" &&
+      credential.authFlow !== "chatgpt-identity")
+  );
+}
 
 /** Returns true when an auth profile uses native Codex/OpenAI app-server auth. */
 export async function isCodexAppServerNativeAuthProfile(
@@ -69,13 +91,7 @@ export async function isCodexAppServerNativeAuthProfile(
         },
       ));
     const credential = store.profiles[authProfileId];
-    if (
-      !credential ||
-      credential.type === "api_key" ||
-      (credential.type === "oauth" &&
-        (credential.authFlow === "chatgpt-token-sharing" ||
-          credential.authFlow === "chatgpt-identity"))
-    ) {
+    if (!credential || !supportsCodexSubscriptionAuth(credential)) {
       return false;
     }
     const provider = credential.provider?.trim();

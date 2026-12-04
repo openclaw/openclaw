@@ -703,9 +703,40 @@ channel is the communication surface.
 The plugin's `codex.accountUsage` Gateway method accepts `agentId` and `profileId`.
 It reuses `account/rateLimits/read` in a temporary local app-server with the
 selected login, even when the normal harness uses a native home or remote server.
-Each request fetches current quotas for the selected saved subscription login.
+The detailed reading belongs to the selected subscription login. A cached quota reading cannot authorize a credit spend.
 The request requires `operator.admin` and rejects changed or removed credentials.
 Proxy launch arguments are rejected to avoid changing a shared daemon's login.
+
+In **Settings → Models → OpenAI**, select a quota segment to see
+when it resets automatically. Waiting uses no credit. Earned **Reset credits**
+are separate from the ordinary **Credits** balance. If the account-usage method
+is unavailable, administrators with a saved subscription can open **Codex settings**
+from the account card to check whether the plugin is installed and enabled.
+
+Choose **Use reset credit** beside the account’s balance. The confirmation opens
+as a bottom sheet on phones and a centered dialog on larger screens. When there
+are different credits to choose from, the list shows their expiry dates with the
+soonest selected. Choosing another row restarts the five-second wait; it does not
+spend a credit. Only **Spend 1 reset credit** resets the eligible limits. A toast
+confirms the result, and the balance and limits update in place. When Codex confirms
+that the same account can use its ordinary quota again, OpenClaw clears its subscription
+quota block for routing. A receipt alone does not clear the block, and separate billing,
+sign-in, or model-specific restrictions still apply.
+
+Canceling spends nothing. A count without individual credit details is read-only.
+Agents have no reset-credit tool.
+
+If a reply is lost, refresh the account. A confirmed retry of a pending request
+reuses its original account, credit, and key; it never substitutes another credit.
+If the connection dropped before the Gateway recorded the request, Settings offers
+a retry only for the same account and original credit, with unchanged reset history.
+The Gateway checks that credit again. If it expired, the request can settle without
+spending anything or using a replacement. Refreshing never resubmits.
+
+If another tab has since used a different credit, the earlier result may remain
+unknown. You can acknowledge that uncertainty and choose a different available
+credit. This is a **new** reset, with its own confirmation and five-second wait;
+it does not retry the earlier request.
 
 ## Native subagent status
 

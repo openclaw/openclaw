@@ -9,13 +9,24 @@ import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatNumber } from "../../lib/reactive/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
-import { accountCreditBalance, type AccountUsageRead } from "./account-usage.tsx";
+import {
+  AccountCreditControls,
+  accountCreditBalance,
+  type AccountUsageRead,
+} from "./account-usage.tsx";
 import { neighborOffset, reorderByArrow } from "./profile-reorder.ts";
+import { resetNeedsAttention } from "./reset-credit-operation.ts";
 
-function UsageTrack(props: { label?: string; heading?: JSX.Element; children: JSX.Element }) {
+function UsageTrack(props: {
+  label?: string;
+  heading?: JSX.Element;
+  resetLayout?: "columns" | "rows-on-phone";
+  children: JSX.Element;
+}) {
   return (
     <div
       class="model-providers__usage-window"
+      data-reset-layout={props.resetLayout}
       role={props.label === undefined ? undefined : "group"}
       aria-label={props.label}
     >
@@ -70,6 +81,7 @@ export function AccountUsageBars(props: {
               : t("usage.providerUsage.remaining", { percent: String(percent) });
           return {
             id,
+            quota,
             pending: value.loading,
             percent,
             tone: window && remainingTone(window),
@@ -217,6 +229,7 @@ export function AccountUsageBars(props: {
       ref={(el) => (chart = el)}
       class="model-providers__usage-bars"
       data-sorting={preview() ? true : undefined}
+      style={{ "--subscription-count": props.readings.length }}
       aria-label={t("modelProviders.limits.subscriptionLimits")}
     >
       <Loading fallback={<small role="status">{t("common.loading")}</small>}>
@@ -302,9 +315,7 @@ export function AccountUsageBars(props: {
                           aria-hidden="true"
                           style={{ width: (segment().percent ?? 0) + "%" }}
                         />
-                        <strong>
-                          {segment().percent === undefined ? "—" : segment().percent + "%"}
-                        </strong>
+                        <strong>{segment().percent === undefined ? "—" : segment().quota}</strong>
                       </ColumnButton>
                     </Show>
                   );
@@ -317,10 +328,10 @@ export function AccountUsageBars(props: {
           <For each={props.readings}>
             {(read, index) => {
               const credit = createMemo(() => {
-                const balance = accountCreditBalance(read.result().snapshot);
-                return balance
-                  ? formatNumber(balance.amount, { maximumSignificantDigits: 21 })
-                  : undefined;
+                const amount = accountCreditBalance(read.result().snapshot)?.amount;
+                return amount === undefined
+                  ? undefined
+                  : formatNumber(amount, { maximumFractionDigits: 0 });
               });
               return (
                 <span
@@ -338,17 +349,48 @@ export function AccountUsageBars(props: {
             }}
           </For>
         </UsageTrack>
+        <Show
+          when={props.readings.some((read) => {
+            const result = read.result();
+            const credits = result.resetCredits;
+            return (
+              credits?.availableCount !== undefined ||
+              credits?.pending ||
+              credits?.journalUnavailable ||
+              resetNeedsAttention(result.operation?.current?.phase) ||
+              result.confirmed
+            );
+          })}
+        >
+          <UsageTrack
+            label={t("modelProviders.limits.resetCredits")}
+            resetLayout={props.readings.length > 2 ? "rows-on-phone" : "columns"}
+          >
+            <For each={props.readings}>
+              {(read, index) => (
+                <AccountCreditControls
+                  read={read}
+                  column={{
+                    name: read.name(),
+                    grabbed: preview()?.source === index(),
+                    translate: translation(index()),
+                  }}
+                />
+              )}
+            </For>
+          </UsageTrack>
+        </Show>
         <For each={props.readings}>
           {(read) => {
             const outcome = () => {
-              const { error, snapshot } = read.result();
+              const { error, snapshot, stale } = read.result();
               const failure = error ?? snapshot?.error;
-              if (failure !== undefined) {
-                return failure
-                  ? t("modelProviders.limits.readFailed", { error: failure })
-                  : t("usage.providerUsage.unavailable");
-              }
-              return undefined;
+              return [
+                stale && t("modelProviders.resetCredits.cachedQuota"),
+                failure === undefined ? undefined : failure || t("usage.providerUsage.unavailable"),
+              ]
+                .filter(Boolean)
+                .join(" · ");
             };
             return (
               <Show when={outcome()}>

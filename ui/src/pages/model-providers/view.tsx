@@ -321,8 +321,7 @@ function ProviderAccess(props: ModelProvidersViewProps) {
   return (
     <SettingsSection
       carapace
-      title={t("modelProviders.accessTitle")}
-      description={t("modelProviders.accessDescription", { agent: props.credentialAgentLabel })}
+      title={t("modelProviders.providersForAgent", { agent: props.credentialAgentLabel })}
       actions={
         <>
           <a

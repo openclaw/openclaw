@@ -1,0 +1,20 @@
+# One signed Gateway/stdio journey owns physical writes, lost replies and cross-client recovery.
+# Exercise separately what its peer cannot see: native pre-write vs ambiguous replay,
+# browser non-dispatch, and preserving the selected workspace/credit across row reordering.
+# The comparison fixture covers counts under reorder; the mobile keyboard path separately
+# proves passive zero/read-only cells, focused disclosure and a single explicit confirmation.
+# Exact-key/expiry recovery is separate from credential publication, sign-in completion
+# and inventory relabel. Those page cases replace the manual-refresh relabel test.
+# The two-tab regression separates the lost A, settled B and fresh C keys, including
+# no spend on acknowledgment and a lost C reply after the final explicit click.
+# The mobile retest separates saved grant eligibility, device sign-in without a loopback
+# callback, a single consent click, and rendering fresh or missing per-account quotas.
+# A retained provider sample has no member; a native read can explicitly name a different
+# workspace. Separate fixtures verify that neither is attributed to the remaining login.
+# The transient toast is local to a confirmed action, unlike a persistent receipt. Cover
+# cancellation, late credential changes and failed quota refresh without losing recovery.
+# Selecting another offer restarts consent; a fresh balance retires success feedback even
+# if a later independent read fails. Exercise both at their caller-visible boundaries.
+# Verify the same active credit confirmation across portrait, landscape and desktop without
+# re-preparing the offer; keyboard focus, a full-row tap and the actual debit are independent.
+2365

@@ -25,6 +25,7 @@ import { parseOAuthAuthorizationInput } from "./provider-oauth-runtime.js";
 export { resolveEnvApiKey } from "../agents/model-auth-env.js";
 export { withPersonalAuthProfileStore } from "../agents/auth-profiles/personal-store.js";
 export { withAuthProfileStoreAtEffect } from "../agents/auth-profiles/store-runtime.js";
+export { recordAuthProfileQuotaAvailable } from "../agents/auth-profiles/usage.js";
 export { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 export { removeProviderAuthProfilesWithLock } from "../agents/auth-profiles/profiles.js";
 export { removeAuthProfileConfig } from "../plugins/provider-auth-helpers.js";

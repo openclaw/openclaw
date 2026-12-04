@@ -4,6 +4,7 @@ export const toolingIsolatedTestFiles = [
   "test/model-request-provider-policy.test.ts",
   // Personal account authority uses the host-owned shared-state broker.
   "test/codex-account-usage.integration.test.ts",
+  "test/codex-reset-credit-gateway.integration.test.ts",
   // The real migration owner acquires maintenance authority through the main-thread broker.
   "test/scripts/upgrade-survivor-migration-chain.test.ts",
   // The admitted Browser fixture mutates the global runtime config snapshot.

@@ -155,19 +155,12 @@ function createOptions(
   } as unknown as RespondOptions;
 }
 
-const handler = expectDefined(modelsAuthStatusHandlers["models.authStatus"], "auth-status handler");
-const logoutHandler = expectDefined(
-  modelsAuthStatusHandlers["models.authLogout"],
-  "logout handler",
-);
-const setApiKeyHandler = expectDefined(
-  modelsAuthStatusHandlers["models.authSetApiKey"],
-  "set-api-key handler",
-);
-const orderHandler = expectDefined(
-  modelsAuthOrderHandlers["models.authOrderSet"],
-  "auth-order handler",
-);
+const handlerFor = (handlers: typeof modelsAuthStatusHandlers, method: string) =>
+  expectDefined(handlers[method], method);
+const handler = handlerFor(modelsAuthStatusHandlers, "models.authStatus");
+const logoutHandler = handlerFor(modelsAuthStatusHandlers, "models.authLogout");
+const setApiKeyHandler = handlerFor(modelsAuthStatusHandlers, "models.authSetApiKey");
+const orderHandler = handlerFor(modelsAuthOrderHandlers, "models.authOrderSet");
 
 function mockHealthProvider(provider: AuthHealthSummary["providers"][number], now = 0) {
   mockHealthProviders([provider], now);
@@ -548,6 +541,23 @@ describe("models.authStatus", () => {
       expect(firstRespondCall(opts)?.[2]?.message).toContain("provider configuration");
     }
     expect(mocks.setAuthProfileOrder).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes OAuth grants with the same email without merging their profile slots", async () => {
+    const native = oauthCredential("openai", { email: "same@example.test" });
+    setPreparedProfiles({
+      "openai:work": native,
+      "openai:sharing": { ...native, authFlow: "chatgpt-token-sharing" },
+      "openai:identity": { ...native, authFlow: "chatgpt-identity" },
+    });
+    await useRealHealth();
+    const profiles = (await firstAuthStatusProvider())?.profiles ?? [];
+    expect(new Set(profiles.map((p) => p.email))).toEqual(new Set([native.email]));
+    expect(Object.fromEntries(profiles.map((p) => [p.profileId, p.authRequirement]))).toEqual({
+      "openai:work": undefined,
+      "openai:sharing": "api-key",
+      "openai:identity": null,
+    });
   });
 
   it("projects provider capabilities from the published lifecycle metadata", async () => {
