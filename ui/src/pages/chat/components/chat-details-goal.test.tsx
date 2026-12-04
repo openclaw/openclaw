@@ -120,6 +120,17 @@ it("retains the objective while hidden and keeps recovery available after the go
   }
 });
 
+it("offers review instead of retry when a saved goal request is invalid", () => {
+  const onCheck = vi.fn(async () => true);
+  const view = createGoalView({ recovery: { pending: false, retired: "invalid", onCheck } });
+  expect(view.getByRole("status").textContent).toContain(
+    "OpenClaw couldn’t restore the saved goal request. Review the current goal before making a new change.",
+  );
+  expect(view.queryByRole("button", { name: "Check outcome" })).toBeNull();
+  view.getByRole("button", { name: "Review current goal" }).click();
+  expect(onCheck).toHaveBeenCalledOnce();
+});
+
 it.each(["session", "goal", "presentation", "retry"] as const)(
   "retains a rejected goal edit through %s",
   async (changed) => {
