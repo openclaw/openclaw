@@ -42,6 +42,20 @@ export type NativeHookRelayProcessResponse = {
   failureDisposition?: Exclude<BeforeToolCallFailureDisposition, "blocked">;
 };
 
+/**
+ * Why a relay invocation failed at the transport rather than at policy.
+ *
+ * `client-disconnected` and `server-deadline` are observed by the parent bridge;
+ * `relay-timeout` and `relay-unavailable` are the child CLI's own fail-closed
+ * paths. A policy deny carries no cause at all, which is what makes "OpenClaw
+ * denied this" distinguishable from "OpenClaw could not be reached".
+ */
+export type NativeHookRelayTransportFailureCause =
+  | "client-disconnected"
+  | "server-deadline"
+  | "relay-timeout"
+  | "relay-unavailable";
+
 export type InvokeNativeHookRelayParams = {
   provider: unknown;
   relayId: unknown;
@@ -49,6 +63,21 @@ export type InvokeNativeHookRelayParams = {
   event: unknown;
   rawPayload: unknown;
   requireGeneration?: boolean;
+};
+
+/**
+ * In-process callbacks a relay invocation owner reports progress through.
+ *
+ * Deliberately not part of InvokeNativeHookRelayParams: those params cross the
+ * bridge as JSON, and admission is observable only to the caller that holds the
+ * invocation. A locator token proves the caller reached the right bridge; it does
+ * not prove the callback belongs to the run that bridge currently serves, so the
+ * parent needs the owner's own admission signal before it attributes anything
+ * about this invocation to that run.
+ */
+export type NativeHookRelayInvocationHooks = {
+  /** Called once generation, thread, and turn admission accepted this callback. */
+  onAdmitted?: () => void;
 };
 
 export type InvokeNativeHookRelayBridgeParams = InvokeNativeHookRelayParams & {
