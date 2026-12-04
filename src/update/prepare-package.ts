@@ -4,7 +4,6 @@ import { satisfies } from "semver";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { withInstallWorkspace } from "../infra/install-source-utils.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { npmInstallScriptsAllowArgs, resolveNpmLifecyclePolicy } from "../infra/update-global.js";
 import {
@@ -43,14 +42,6 @@ export async function preparePackage(params: {
   };
   // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
-  if (!bun) {
-    // Workspace selectors and module search paths belong to the invoking project.
-    for (const key of Object.keys(env)) {
-      if (/^(?:node_path|npm_config_(?:workspaces?|include_workspace_root))$/i.test(key)) {
-        delete env[key];
-      }
-    }
-  }
   const run = async (argv: string[], cwd: string) => {
     const result = await runCommandWithTimeout(argv, {
       cwd,
@@ -100,12 +91,7 @@ export async function preparePackage(params: {
       await fs.rm(archivePath);
     } else {
       // Admit the whole archive before npm can run any package's install scripts.
-      // npm strips the first component, so all admitted entries must share the manifest's root.
-      await inspectTarArchive({
-        ...archive,
-        entryFilter: ({ path: entry }) =>
-          entry === "package" || entry.startsWith("package/") ? "extract" : "skip",
-      });
+      await inspectTarArchive(archive);
       manifestBytes = await readArchiveEntry(archivePath, "package/package.json", {
         maxBytes: 1024 * 1024,
       });
@@ -179,72 +165,34 @@ export async function preparePackage(params: {
         throw new Error("Unable to determine the npm version for package installation.");
       }
       if (process.platform === "win32" && satisfies(npmVersion, "12.0.0 - 12.0.2")) {
+        // npm/cli#9914 (12.1.0) fixed matching --allow-scripts against Windows archive paths.
         throw new Error(
-          `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.2.1 or later and retry.`,
+          `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.1.0 or later and retry.`,
         );
       }
-      // Only the default global npmrc moves with --prefix. Use two synthetic paths outside
-      // staging: npm rejects release UUIDs in config-get output as possible secrets.
-      const probePrefix = path.join(
-        path.parse(path.resolve(prefix)).root,
-        "openclaw-npm-config-probe",
+      // --prefix also moves the default global npmrc; keep the one the operator's npm loads.
+      const globalConfig = readPackageManagerProbeValue(
+        await run([...params.npm, "config", "get", "globalconfig", "--global"], prefix),
       );
-      const globalConfigAt = async (location: string) =>
-        readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", location],
-            prefix,
-          ),
-        );
-      let globalConfig = await globalConfigAt(probePrefix);
-      if (
-        globalConfig === path.join(probePrefix, "etc", "npmrc") &&
-        (await globalConfigAt(path.join(probePrefix, "other"))) !== globalConfig
-      ) {
-        // A global npmrc can set prefix itself. Ask for the prefix *before* loading that file.
-        const ownerPrefix = readPackageManagerProbeValue(
-          await run(
-            [...params.npm, "prefix", "--global", "--globalconfig", path.join(prefix, "no-npmrc")],
-            prefix,
-          ),
-        );
-        globalConfig = path.join(ownerPrefix, "etc", "npmrc");
-      }
-      const install = (spec: string) =>
-        run(
-          [
-            ...params.npm,
-            "install",
-            "--global",
-            "--prefix",
-            prefix,
-            "--globalconfig",
-            globalConfig,
-            "--omit=dev",
-            "--no-fund",
-            "--no-audit",
-            "--ignore-scripts=false",
-            ...npmInstallScriptsAllowArgs(spec, prefix, policy),
-            spec,
-          ],
-          prefix,
-        );
       const spec = path.resolve(archivePath);
-      if (policy !== "unflagged" && spec.includes(",")) {
-        // Commas separate identities in npm's script allowlist. Install the same admitted bytes.
-        await withInstallWorkspace("openclaw-update-", async (workspace) => {
-          if (workspace.includes(",")) {
-            throw new Error(
-              "npm needs a private temporary directory without commas to approve the release's install scripts.",
-            );
-          }
-          const copy = path.join(workspace, "openclaw.tgz");
-          await fs.copyFile(spec, copy);
-          await install(copy);
-        });
-      } else {
-        await install(spec);
-      }
+      await run(
+        [
+          ...params.npm,
+          "install",
+          "--global",
+          "--prefix",
+          prefix,
+          "--globalconfig",
+          globalConfig,
+          "--omit=dev",
+          "--no-fund",
+          "--no-audit",
+          "--ignore-scripts=false",
+          ...npmInstallScriptsAllowArgs(spec, prefix, policy),
+          spec,
+        ],
+        prefix,
+      );
       const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(prefix);
       await fs.rename(path.join(globalRoot, "openclaw"), releaseRoot);
       await fs.rm(prefix, { recursive: true });

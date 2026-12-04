@@ -430,7 +430,7 @@ if (args[0] === 'pack') {
       if (source === "override") {
         vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", `file:${archive}`);
       }
-      const staging = path.join(root, "state,service");
+      const staging = path.join(root, "staging");
       await fs.mkdir(staging);
       const selected = await resolveTarget({
         kind: "package",
