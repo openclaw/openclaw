@@ -474,7 +474,7 @@ async function buildResponsesPayload(
         const holds = ["target({})", 'yield_control("restart checkpoint")'];
         if (nextCheckpoint === 1 && prompt.includes("sleep 30")) {
           // A detached shell would also wake the chat with a lost-process notice.
-          holds.unshift('exec({ command: "sleep 30", awaitResults: true })');
+          holds.unshift('exec({ command: "sleep 30", yieldMs: 60_000 })');
         }
         return buildToolCallEventsWithArgs("exec", {
           code: [
