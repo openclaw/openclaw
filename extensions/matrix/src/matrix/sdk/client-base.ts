@@ -22,6 +22,7 @@ import type { MatrixSnapshotStateRuntime } from "../crypto-state-store.js";
 import { awaitMatrixStartupWithAbort, throwIfMatrixStartupAborted } from "../startup-abort.js";
 import type { MatrixSyncState } from "../sync-state.js";
 import { bootstrapMatrixClientCrypto } from "./client-crypto-bootstrap.js";
+import { disableHeadlessMatrixRtc } from "./client-headless-rtc.js";
 import {
   resolveMatrixLocalTimeoutMs,
   type MatrixOwnDeviceInfo,
@@ -257,6 +258,7 @@ export abstract class MatrixClientBase {
         VerificationMethod.Reciprocate,
       ],
     });
+    disableHeadlessMatrixRtc(this.client);
     // SDK mappers and relations also call this method. Crypto retries belong to
     // the client generation, while their callers retain their own read authority.
     const decryptEventIfNeeded = this.client.decryptEventIfNeeded.bind(this.client);
