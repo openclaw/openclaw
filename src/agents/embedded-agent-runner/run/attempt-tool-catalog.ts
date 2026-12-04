@@ -9,6 +9,7 @@ import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
 } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
@@ -263,12 +264,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const explicitlyAllowedClientTool = (clientTools ?? []).some(({ function: fn }) =>
       Boolean(fn?.name?.trim() && clientToolMatchers.some((matches) => matches(fn.name))),
     );
-    // Refusal-only tools and auto-added controls cannot hide an empty allowlist.
-    const executionUnavailable = new Set(
-      [...uncompactedEffectiveTools, ...effectiveTools]
-        .filter((tool) => !isAgentToolExecutionAvailable(tool))
-        .map((tool) => normalizeToolPolicyName(tool.name)),
-    );
+    // Run-policy refusals (absent on main) and auto-added controls cannot hide an empty allowlist.
+    const runPolicyDenied = collectAllowedToolNames({
+      tools: uncompactedEffectiveTools.filter(isAgentToolRunPolicyDenied),
+    });
     const emptyAllowlistVisibleToolNames = deferredDirectoryToolsCallable
       ? collectAllowedToolNames({ tools: effectiveTools })
       : visibleAllowedToolNames;
@@ -276,12 +275,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       preparedToolBase.hasNativeWebSearch ||
       toolSearch.catalogToolCount >
         (preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? []).filter(
-          (entry) => !isAgentToolExecutionAvailable(entry.tool),
+          (entry) => runPolicyDenied.has(normalizeToolPolicyName(entry.name)),
         ).length ||
       ((catalogedClientToolNames.size > 0 || deferredDirectoryToolsCallable) &&
         explicitlyAllowedClientTool) ||
       [...emptyAllowlistVisibleToolNames].some(
-        (toolName) => !nonTaskControlNames.has(toolName) && !executionUnavailable.has(toolName),
+        (toolName) => !nonTaskControlNames.has(toolName) && !runPolicyDenied.has(toolName),
       );
     const toolSearchRunPlan = {
       visibleAllowedToolNames,

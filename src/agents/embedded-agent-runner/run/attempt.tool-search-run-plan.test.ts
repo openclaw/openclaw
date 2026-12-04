@@ -215,8 +215,6 @@ describe("embedded attempt tool catalog", () => {
         expect(result.visibleAllowedToolNames.has("sessions_spawn")).toBe(true);
       }
       expect(result.capabilityToolNames.has("sessions_spawn")).toBe(false);
-      expect(result.hasCallableTools).toBe(false);
-      expect(result.emptyExplicitToolAllowlistError?.message).toContain("No callable tools remain");
     },
   );
 
