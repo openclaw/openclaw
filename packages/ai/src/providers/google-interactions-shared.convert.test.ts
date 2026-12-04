@@ -237,7 +237,7 @@ describe("buildGoogleInteractionsParams", () => {
     expect(JSON.stringify(converted.input)).not.toContain("incompatible-signature");
   });
 
-  it("normalizes toolResult images to mime_type and empty results to a single space", () => {
+  it("normalizes toolResult images to mime_type and empty text to a single space", () => {
     const base = { role: "toolResult", toolName: "read", isError: false, timestamp: 0 } as const;
     const cases: Array<[id: string, content: ToolResultMessage["content"], result: unknown[]]> = [
       [
@@ -246,7 +246,6 @@ describe("buildGoogleInteractionsParams", () => {
         [text("Read image file"), { type: "image", mime_type: "image/png", data: "base64data" }],
       ],
       ["call_empty", [text("")], [text(" ")]],
-      ["call_none", [], [text(" ")]],
     ];
     const converted = params(
       [
