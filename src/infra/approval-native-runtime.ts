@@ -213,7 +213,6 @@ export function createChannelNativeApprovalRuntimeAsync<
         const completedTargets: ChannelApprovalNativePlannedTarget[] = [];
         for (const plannedTarget of plannedDelivery.targets) {
           const target = { plannedTarget, request, approvalKind, pendingContent };
-          let deliveryUncertain = false;
           try {
             const preparedTarget = await adapter.prepareTarget({ ...target });
             if (!preparedTarget) {
@@ -227,9 +226,7 @@ export function createChannelNativeApprovalRuntimeAsync<
             const entry = await adapter.deliverTarget({
               ...target,
               preparedTarget: preparedTarget.target,
-              onDeliveryUncertain: () => {
-                deliveryUncertain = true;
-              },
+              onDeliveryUncertain: () => uncertainTargets.push(plannedTarget),
             });
             if (!entry) {
               continue;
@@ -240,10 +237,6 @@ export function createChannelNativeApprovalRuntimeAsync<
             adapter.onDelivered?.({ ...target, preparedTarget, entry });
           } catch (error) {
             adapter.onDeliveryError?.({ ...target, error });
-          } finally {
-            if (deliveryUncertain) {
-              uncertainTargets.push(plannedTarget);
-            }
           }
         }
         deliveryPlan = plannedDelivery;

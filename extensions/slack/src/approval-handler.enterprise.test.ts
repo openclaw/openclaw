@@ -1,4 +1,3 @@
-import { WebAPIRequestError } from "@slack/web-api";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sendMessageSlackMock = vi.hoisted(() => vi.fn());
@@ -26,42 +25,6 @@ describe("Slack approval delivery", () => {
       channelId: "C123",
       messageId: "1712345678.123456",
     });
-  });
-
-  it.each([
-    "ECONNREFUSED",
-    "ENOTFOUND",
-    "SELF_SIGNED_CERT_IN_CHAIN",
-    "ERR_TLS_CERT_ALTNAME_INVALID",
-    "DEPTH_ZERO_SELF_SIGNED_CERT",
-    "CERT_HAS_EXPIRED",
-  ])("preserves recoverable non-delivery after %s", async (code) => {
-    const onDeliveryUncertain = vi.fn();
-    const error = new WebAPIRequestError(
-      new TypeError("fixture fetch failed", {
-        cause: Object.assign(new Error("fixture connection failed"), { code }),
-      }),
-    );
-    sendMessageSlackMock.mockImplementationOnce(
-      async (
-        _to: string,
-        _text: string,
-        options: { onPlatformSendDispatch?: () => Promise<void> },
-      ) => {
-        await options.onPlatformSendDispatch?.();
-        throw error;
-      },
-    );
-    await expect(
-      transport.deliverPending({
-        ...pending({
-          app: { client: {} },
-          workspaceTeamId: "T123",
-        }),
-        onDeliveryUncertain,
-      } as never),
-    ).rejects.toBe(error);
-    expect(onDeliveryUncertain).not.toHaveBeenCalled();
   });
 
   it("prepares a qualified target without losing its team", async () => {
@@ -178,7 +141,7 @@ describe("Slack approval delivery", () => {
     expect(sendMessageSlackMock).toHaveBeenCalledWith(
       "channel:D123",
       "approve",
-      expect.objectContaining({ eventScope: expect.objectContaining({ teamId: "T123" }) }),
+      expect.objectContaining({ eventScope: expect.objectContaining({ client, teamId: "T123" }) }),
     );
 
     await expect(

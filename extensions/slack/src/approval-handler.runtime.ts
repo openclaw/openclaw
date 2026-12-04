@@ -24,6 +24,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { inspectTlsCertificateError } from "openclaw/plugin-sdk/provider-http";
+import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { asBoolean, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { SLACK_APPROVAL_HEADER_BLOCK_ID } from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
@@ -40,36 +41,26 @@ import { setSlackSessionStatus } from "./session-status.js";
 import { parseSlackTarget } from "./target-parsing.js";
 import { truncateSlackText, truncateSlackTextByUtf8Bytes } from "./truncate.js";
 
-const SLACK_NOT_CONNECTED_CODES = new Set([
-  "EAI_AGAIN",
-  "ENOTFOUND",
-  "ECONNREFUSED",
-  "ENETUNREACH",
-  "EHOSTUNREACH",
-  "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_DNS_RESOLVE_FAILED",
-]);
-const SLACK_UNCERTAIN_API_ERRORS = new Set(["internal_error", "fatal_error"]);
-
 function isDefinitelyRejectedApprovalSend(error: unknown): boolean {
-  // Certificate validation fails before a POST is sent. Require a deterministic
-  // code, not a diagnostic message that merely mentions a certificate.
-  if (inspectTlsCertificateError(error)?.code) {
-    return true;
-  }
   return collectErrorGraphCandidates(error, (entry) => [entry.cause, entry.original]).some(
-    (entry) =>
-      entry instanceof PlatformMessageNotDispatchedError ||
-      entry instanceof WebAPIRateLimitedError ||
-      (entry instanceof WebAPIPlatformError &&
-        // The SDK also wraps incomplete responses that omit ok.
-        asBoolean(entry.data.ok) === false &&
-        !SLACK_UNCERTAIN_API_ERRORS.has(entry.data.error ?? "")) ||
-      (entry instanceof WebAPIHTTPError &&
-        entry.statusCode >= 400 &&
-        entry.statusCode < 500 &&
-        entry.statusCode !== 408) ||
-      SLACK_NOT_CONNECTED_CODES.has(extractErrorCode(entry) ?? ""),
+    (entry) => {
+      const code = extractErrorCode(entry);
+      return (
+        entry instanceof PlatformMessageNotDispatchedError ||
+        entry instanceof WebAPIRateLimitedError ||
+        (entry instanceof WebAPIPlatformError &&
+          asBoolean(entry.data.ok) === false &&
+          !["internal_error", "fatal_error"].includes(entry.data.error)) ||
+        (entry instanceof WebAPIHTTPError &&
+          entry.statusCode >= 400 &&
+          entry.statusCode < 500 &&
+          entry.statusCode !== 408) ||
+        classifyTransientNetworkErrorCode(code) === "pre-connect" ||
+        code === "EHOSTUNREACH" ||
+        code === "UND_ERR_DNS_RESOLVE_FAILED" ||
+        Boolean(inspectTlsCertificateError(entry)?.code)
+      );
+    },
   );
 }
 

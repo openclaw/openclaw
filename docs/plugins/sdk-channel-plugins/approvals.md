@@ -134,15 +134,6 @@ request. The request keeps that configuration through routing, presentation,
 delivery, and cleanup, so a hot reload does not redirect an in-flight approval.
 Standalone handlers keep their explicitly supplied configuration.
 
-When a native send may have reached the recipient but no receipt was confirmed,
-call the optional `onDeliveryUncertain` callback supplied to `deliverPending`,
-then let the original error propagate. The shared handler supplies this
-per-delivery reporter; direct transport callers need not supply one. Core records
-the uncertain target separately from confirmed deliveries and does not issue a
-manual fallback claiming the card was unsent. Do not fabricate a delivery receipt.
-Definite rejections and failures before dispatch keep their ordinary errors.
-Existing adapters can ignore the optional reporter and retain their behavior.
-
 `nativeRuntimeAsync` is split into a few smaller interfaces:
 
 - `availability` - whether the account is configured and whether a request
@@ -150,7 +141,7 @@ Existing adapters can ignore the optional reporter and retain their behavior.
 - `presentation` - map the shared approval view model into
   pending/resolved/expired native payloads or final actions
 - `transport` - prepare targets plus send/update/delete native approval
-  messages
+  messages. If a send may have succeeded without a receipt, call `onDeliveryUncertain?.()` before rethrowing so the handler does not replay the prompt.
 - `interactions` - optional bind/unbind/clear-action hooks for native buttons
   or reactions, plus an optional `cancelDelivered` hook. Implement
   `cancelDelivered` when `deliverPending` registers in-process or persistent
