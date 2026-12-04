@@ -1,4 +1,3 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { baseStatusOverviewSurface, getStatusOverviewRowValue } from "../status.test-support.ts";
 import { createMacosAppInstallOwner } from "../test-runtime-config-helpers.js";
@@ -65,9 +64,10 @@ describe("status-all format", () => {
   });
 
   it("distinguishes a shared Gateway from the model in an isolated setup", () => {
-    const stateDir = path.resolve("isolated-model");
-    row("Gateway check", { env: { OPENCLAW_STATE_DIR: stateDir } }).toMatch(/another setup/i);
-    row("Gateway check", { env: {} }).toBeUndefined();
+    const differentGatewayFolders = { cli: "my-setup", gateway: "shared-setup" };
+    row("Folders", { differentGatewayFolders }).toContain("shared-setup");
+    row("Folders", {}).toBeUndefined();
+    row("Gateway check", {}).toBeUndefined();
   });
 
   it("formats dashboard values consistently", () => {

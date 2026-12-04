@@ -73,7 +73,10 @@ import {
   formatUpdateRestartStatusValue,
 } from "./status-update-restart.ts";
 import { formatStatusConfigDiagnosticEntries } from "./status.format.js";
-import { resolveStatusAllConnectionDetails } from "./status.gateway-connection.ts";
+import {
+  resolveDifferentGatewayFolders,
+  resolveStatusAllConnectionDetails,
+} from "./status.gateway-connection.ts";
 import {
   resolveStatusGatewayProbeTimeoutMs,
   type StatusGatewayProbeBudget,
@@ -352,6 +355,10 @@ export async function statusAllCommand(
       ...overview,
       agentStatus,
       ...gatewaySnapshot,
+      differentGatewayFolders: await resolveDifferentGatewayFolders(
+        { ...gatewaySnapshot, env: overview.env },
+        opts,
+      ),
       gatewayService: daemon,
       nodeService,
       nodeOnlyGateway,

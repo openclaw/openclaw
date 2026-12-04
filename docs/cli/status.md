@@ -8,10 +8,9 @@ title: "openclaw status"
 
 Diagnostics for channels + sessions.
 
-With a non-default state directory, the overview notes that the Gateway may
-belong to another setup. The Gateway row checks the address shown; the service
-row checks the local service for the selected profile. Neither tests your model.
-See [Multiple gateways](/gateway/multiple-gateways#isolation-checklist).
+If the CLI uses a separate state directory and reaches the local profile's
+Gateway, status shows both folders only when it can verify that they differ.
+Gateway reachability does not test your model. See [Multiple gateways](/gateway/multiple-gateways#isolation-checklist).
 
 JSON includes `databaseEngines.families` (configured choices) and
 `databaseEngines.stores` (available physical/admitted evidence). The retained
