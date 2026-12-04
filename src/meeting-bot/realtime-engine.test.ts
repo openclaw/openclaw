@@ -325,6 +325,19 @@ describe("meeting realtime engine output ownership", () => {
     fixture.releaseWrite(1);
   });
 
+  it("stops capture when the replacement voice connection is rejected", async () => {
+    const connect = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error("denied"));
+    const fixture = await createEngineFixture({ connect });
+    fixture.callbacks.onReady?.();
+    fixture.callbacks.onClose?.("completed", "expired");
+    await vi.waitFor(() => expect(fixture.disposeTransport).toHaveBeenCalledOnce());
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(fixture.logger.warn).toHaveBeenCalledWith(expect.stringContaining("reconnect failed"));
+  });
+
   it("rearms continuity reset when the provider creates a fresh session before ready", async () => {
     const fixture = await createEngineFixture();
     fixture.event("session.continuity.reset", undefined, "client");

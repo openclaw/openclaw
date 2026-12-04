@@ -208,7 +208,7 @@ export type RealtimeVoiceBridgeCallbacks = {
   onToolCall?: (event: RealtimeVoiceToolCallEvent) => void;
   onReady?: () => void;
   onError?: (error: Error) => void;
-  onClose?: (reason: RealtimeVoiceCloseReason) => void;
+  onClose?: (reason: RealtimeVoiceCloseReason, cause?: "expired") => void;
 };
 
 export type RealtimeVoiceProviderConfig = Record<string, unknown>;
