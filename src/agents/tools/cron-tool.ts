@@ -27,7 +27,7 @@ import {
 } from "../cron-creator-authority-context.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
-import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
+import { AUTOMATIONS_TOOL_NAME, isPersonalAutomationEditAction } from "./automations-tool-name.js";
 import {
   type AnyAgentTool,
   jsonResult,
@@ -136,11 +136,10 @@ function assertCronSelfRemoveScope(
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const config = opts?.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const assertStreamConfigCurrent = captureCronStreamPolicyConfigCurrentness(opts);
-  const personalTask =
-    isSubagentSessionKey(opts?.agentSessionKey) && Boolean(readPersonalCronGrant(opts?.runId));
-  const managementAuthority = personalTask
-    ? undefined
-    : bindCronManagementGrant(opts?.runId, config);
+  const personal = readPersonalCronGrant(opts?.runId);
+  const personalTask = Boolean(personal && isSubagentSessionKey(opts?.agentSessionKey));
+  const managementAuthority =
+    personalTask || personal?.editsOnly ? undefined : bindCronManagementGrant(opts?.runId, config);
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
@@ -184,7 +183,10 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       let streamExecutionApproval: CronStreamExecApprovalReceipt | undefined;
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
-      if (personalTask && !["list", "get", "plan", "add", "update"].includes(action)) {
+      if (
+        !isPersonalAutomationEditAction(action) &&
+        (personal?.editsOnly || (personalTask && action !== "plan" && action !== "add"))
+      ) {
         throw new Error(
           operatorRefusalText("tool-policy-denies", `run the automation ${action} action`),
         );

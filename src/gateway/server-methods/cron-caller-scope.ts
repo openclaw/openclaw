@@ -203,6 +203,7 @@ export type CronCallerScope = {
   /** Attribution from the existing live creator grant, not management entitlement. */
   creatorProfileId?: string;
   personalProfileId?: string;
+  personalEditsOnly?: true;
   agentId: string;
   sessionKey?: string;
   accountId: string;
@@ -281,6 +282,7 @@ export function readCronCallerScope(
     ...(grantProvenance?.personalProfileId
       ? { personalProfileId: grantProvenance.personalProfileId }
       : {}),
+    ...(grantProvenance?.personalEditsOnly ? { personalEditsOnly: true } : {}),
     ...(grantProvenance?.creatorProfileId
       ? { creatorProfileId: grantProvenance.creatorProfileId }
       : {}),
@@ -456,8 +458,11 @@ export function cronJobMatchesCallerScope(params: {
     params.callerScope.manageAll();
     return true;
   }
-  // The opt-in task surface serves personal definitions only; do not add the legacy agent-wide inventory.
-  if (params.callerScope.personalProfileId && isSubagentSessionKey(params.callerScope.sessionKey)) {
+  // A personal-only grant cannot use the chat/account fallback to read or change another job.
+  if (
+    params.callerScope.personalEditsOnly ||
+    (params.callerScope.personalProfileId && isSubagentSessionKey(params.callerScope.sessionKey))
+  ) {
     return false;
   }
   // Command cron is an operator-admin automation surface, not a model-visible

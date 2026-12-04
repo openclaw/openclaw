@@ -1,28 +1,16 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
-import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import { participationAllowsTool } from "../agents/participation-ceiling.js";
+import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 
-export type PersonalCronSource = {
-  operatorAuthority?: AdmittedRunOperatorAuthority;
-  sessionEntry?: Pick<SessionEntry, "owner" | "createdActor">;
-};
-
-/** A shared chat, a selected participant, and the bot account are not personal ownership. */
-export function resolvePersonalCronProfileId({
-  operatorAuthority,
-  sessionEntry,
-}: PersonalCronSource) {
-  const id = operatorAuthority?.canonicalIdentity?.profileId;
-  if (
-    !id ||
-    operatorAuthority?.grant.automations === "none" ||
-    operatorAuthority?.participationCeiling
-  ) {
+/** A person manages their saved jobs as themselves, never as the owner of the chat. */
+export function resolvePersonalCronProfileId(authority: AdmittedRunOperatorAuthority | undefined) {
+  const id = authority?.canonicalIdentity?.profileId;
+  if (!id || authority.grant.automations === "none") {
     return undefined;
   }
-  const owner = sessionEntry?.owner?.actor;
-  return (owner?.type === "human" && owner.id === id) ||
-    sessionCreatorProfileId(sessionEntry?.createdActor) === id
+  const ceiling = authority.participationCeiling;
+  return !ceiling ||
+    (ceiling.profileId === id && participationAllowsTool(ceiling, AUTOMATIONS_TOOL_NAME))
     ? id
     : undefined;
 }

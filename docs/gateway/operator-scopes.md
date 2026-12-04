@@ -485,8 +485,9 @@ list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
 `sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
-`progress_card`. `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps
-the defaults.
+`progress_card`. A participant who already has automation access can also find and
+edit their own automations. This does not give them the inviter’s automations.
+`invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps the defaults.
 
 For example, replace a role's participant tools with file reads and discovery:
 

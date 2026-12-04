@@ -15,13 +15,12 @@ A command ladder and the common failure shapes for scheduled jobs. Part of the [
 
 ### Editing an automation from chat
 
-With automation access, you can create automations from any chat you own or created.
-From those chats you can also edit any automation you own or created, even if it
-was set up on the **Automations** page. You do not need to recreate it.
+With automation access, you can edit any automation you own or created from any chat.
+You do not need to own the chat, return to the original chat, or recreate the job.
+In a channel or group, use the account linked to your OpenClaw profile.
 
-If the current chat cannot edit the automation, try a chat you own or created, or
-choose **Edit** on the **Automations** page. If the automation is not yours, ask
-its owner or creator to make the change.
+If an explicit tool policy disables automations in that chat, use **Edit** on the
+**Automations** page. If the job is not yours, ask its owner or creator.
 
 ### Command ladder
 
