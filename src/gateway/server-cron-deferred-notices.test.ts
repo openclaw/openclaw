@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -144,6 +145,46 @@ it.each(scheduleEdits)(
     expect(await occurrenceNotices(edited, earlier)).toEqual(["Bring the umbrella"]);
   },
 );
+
+it("delivers a notice queued during an hourly run to its rescheduled one-shot", async () => {
+  const adapter = gateway();
+  const slot = Date.parse("2030-01-02T12:00:00Z");
+  const oneShot = slot + 5 * 60_000;
+  let now = slot - 1;
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      defaultAgentId: "main",
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+    }),
+  );
+  const job = await cron.add(
+    cronTestInput({
+      ...receiver,
+      schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+    }),
+  );
+  const marker = markCronJobActive(job.id);
+  try {
+    now = slot;
+    const expectedTarget = await captureSessionEventTargetForHost("main", SESSION, {
+      env: process.env,
+    });
+    expect(
+      await cron.wake({ mode: "next-heartbeat", text: "Bring the umbrella", expectedTarget }),
+    ).toEqual({ ok: true });
+    const edited = await cron.update(job.id, {
+      schedule: { kind: "at", at: new Date(oneShot).toISOString() },
+    });
+    expect(await occurrenceNotices(edited, oneShot - 1, false, adapter)).toEqual([]);
+    expect(await occurrenceNotices(edited, oneShot, true, adapter)).toEqual(["Bring the umbrella"]);
+  } finally {
+    clearCronJobActive(job.id, marker);
+    cron.stop();
+  }
+});
 
 it.each(["disable", "remove", "replace conversation"] as const)(
   "does not deliver a retired notice: %s",
