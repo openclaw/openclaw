@@ -48,6 +48,12 @@ import {
   type StoredClaw,
 } from "./claw-store.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
+import {
+  deleteEndedInvitePlaceholders,
+  selectInviteProfile,
+  type InviteRegistration,
+  type InviteRegistrationResult,
+} from "./invite-profile.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
@@ -68,6 +74,7 @@ import {
 } from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
 import { createRebindOperations } from "./rebind-operations.js";
+import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 import { createUnlinkOperations } from "./unlink-operations.js";
 
@@ -101,7 +108,6 @@ export type RedemptionSender = {
 };
 
 /** A tunnel-issued device token and the device key it is bound to. */
-export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string };
 
 /** Creates the authority owner over the persisted claw record. */
 export function createOpenClawIdAuthority(
@@ -225,6 +231,7 @@ export function createOpenClawIdAuthority(
       writeFailure = undefined;
     }
     record = next;
+    await deleteEndedInvitePlaceholders(previous, next, profiles);
     // Publish only committed People/display facts, before any network side effects.
     if (
       previous?.authority !== next.authority ||
@@ -496,11 +503,8 @@ export function createOpenClawIdAuthority(
      * Registers an owner-signed InviteCap and its proof key, sent directly by an
      * owner device (tunnel or loopback, never the mailbox).
      */
-    registerInvite(
-      input: { cap: unknown; proofKey: Uint8Array; existingProfileId?: string },
-      channel: Channel,
-    ): Promise<AuthorityAccepted | AuthorityRefusal> {
-      return serialize<AuthorityAccepted | AuthorityRefusal>(async () => {
+    registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {
+      return serialize<InviteRegistrationResult>(async () => {
         const stored = await load();
         if (!stored?.authority) {
           return { ok: false, code: "not_linked", detail: "this claw is not linked" };
@@ -521,40 +525,37 @@ export function createOpenClawIdAuthority(
           return { ok: false, code: result.code, detail: result.detail };
         }
         await assertSandboxGrantReady(input.cap);
-        let inviteReports = current.invite_reports;
-        if (input.existingProfileId !== undefined) {
-          const profile = (await profiles.inviteProfiles()).find(
-            ({ id }) => id === input.existingProfileId,
-          );
-          if (!profile) {
-            return {
-              ok: false,
-              code: "profile_unavailable",
-              detail:
-                "Choose a personal profile that is not linked to OpenClaw ID, or invite without an existing profile.",
-            };
-          }
-          const inviteId = Object.keys(result.state.invites).find(
-            (id) => !Object.hasOwn(current.authority.invites, id),
-          )!;
-          inviteReports = {
-            ...inviteReports,
-            [inviteId]: {
-              email: null,
-              display_name: null,
-              location_hint: null,
-              existingProfile: profile,
-            },
-          };
+        const inviteId = Object.keys(result.state.invites).find(
+          (id) => !Object.hasOwn(current.authority.invites, id),
+        )!;
+        const existingProfile = await selectInviteProfile(
+          input,
+          current,
+          result.state.invites[inviteId]!,
+          profiles,
+        );
+        if (existingProfile && "ok" in existingProfile) {
+          return existingProfile;
         }
         const next = { ...current, authority: result.state };
-        Object.assign(next, inviteReports ? { invite_reports: inviteReports } : {});
+        if (existingProfile) {
+          next.invite_reports = {
+            ...current.invite_reports,
+            [inviteId]: { email: null, display_name: null, location_hint: null, existingProfile },
+          };
+        }
         await commit(next);
-        return { ok: true, status: result.status, events: [...events, ...result.events] };
+        return {
+          ok: true,
+          status: result.status,
+          events: [...events, ...result.events],
+          ...(existingProfile?.placeholder ? { profileId: existingProfile.id } : {}),
+        };
       }).catch(refuseMemberRole);
     },
 
     ...createNodeInviteOperations({ serialize, load, commit }),
+    ...createTokenBindingOperations({ serialize, load, commit }),
 
     ...createRebindOperations({ serialize, load, commit }),
     ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),
@@ -612,26 +613,6 @@ export function createOpenClawIdAuthority(
       )?.peer_key;
     },
 
-    /** Records (or replaces) the device key a token was issued to. */
-    bindToken(deviceId: string, role: string, peerKey: string): Promise<void> {
-      return serialize(async () => {
-        const current = await load();
-        if (!current) {
-          return;
-        }
-        const others = (current.token_bindings ?? []).filter(
-          (binding) => binding.device_id !== deviceId || binding.role !== role,
-        );
-        await commit({
-          ...current,
-          token_bindings: [
-            ...others,
-            { device_id: deviceId, role, peer_key: peerKey, bound_at: nowSeconds() },
-          ],
-        });
-      });
-    },
-
     /** The tunnel-issued tokens bound to these device keys (from memory; load first). */
     tokensBoundTo(peerKeys: readonly string[]): DeviceTokenRef[] {
       return listBoundMemberTokens(record, peerKeys);
@@ -644,45 +625,6 @@ export function createOpenClawIdAuthority(
      */
     async orphanedTokens(): Promise<DeviceTokenRef[]> {
       return listOrphanedMemberTokens(await load());
-    },
-
-    /** Drops the bindings of tokens whose revocation was confirmed. */
-    unbindTokens(tokens: readonly DeviceTokenRef[]): Promise<void> {
-      return serialize(async () => {
-        const current = await load();
-        const confirmed = (binding: { device_id: string; role: string; peer_key: string }) =>
-          tokens.some(
-            (token) =>
-              token.deviceId === binding.device_id &&
-              token.role === binding.role &&
-              token.peerKey === binding.peer_key,
-          );
-        if (current && (current.token_bindings ?? []).some(confirmed)) {
-          await commit({
-            ...current,
-            token_bindings: (current.token_bindings ?? []).filter((binding) => !confirmed(binding)),
-          });
-        }
-      });
-    },
-
-    /** Drops the bindings of removed device keys; returns the (device, role) tokens to revoke. */
-    unbindPeers(peerKeys: readonly string[]): Promise<Array<{ deviceId: string; role: string }>> {
-      return serialize(async () => {
-        const current = await load();
-        const removed = (current?.token_bindings ?? []).filter((binding) =>
-          peerKeys.includes(binding.peer_key),
-        );
-        if (current && removed.length > 0) {
-          await commit({
-            ...current,
-            token_bindings: (current.token_bindings ?? []).filter(
-              (binding) => !peerKeys.includes(binding.peer_key),
-            ),
-          });
-        }
-        return removed.map((binding) => ({ deviceId: binding.device_id, role: binding.role }));
-      });
     },
 
     /** Only this member account's devices, without owner, invite or other-account details. */

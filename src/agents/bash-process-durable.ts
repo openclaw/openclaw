@@ -326,7 +326,7 @@ export async function startDurableExecProcess(
   const persistence = store;
   await supervisor().requireHost(input.env);
   const unitName = supervisor().unitName(session.id);
-  const logPath = path.join(ensureDurableLogDir(spillOwner), `${unitName}.log`);
+  const logPath = path.join(await ensureDurableLogDir(spillOwner), `${unitName}.log`);
   const log = await open(logPath, "wx", 0o600);
   await log.close();
   const record: DurableProcessRecord = {
