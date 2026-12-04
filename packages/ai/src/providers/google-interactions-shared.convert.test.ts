@@ -237,40 +237,36 @@ describe("buildGoogleInteractionsParams", () => {
     expect(JSON.stringify(converted.input)).not.toContain("incompatible-signature");
   });
 
-  it("normalizes toolResult image blocks to snake_case mime_type", () => {
-    const result: ToolResultMessage = {
-      role: "toolResult",
-      toolCallId: "call_read_1",
-      toolName: "read",
-      isError: false,
-      timestamp: 0,
-      content: [
-        text("Read image file"),
-        { type: "image", mimeType: "image/png", data: "base64data" },
+  it("normalizes toolResult images to mime_type and empty results to a single space", () => {
+    const base = { role: "toolResult", toolName: "read", isError: false, timestamp: 0 } as const;
+    const cases: Array<[id: string, content: ToolResultMessage["content"], result: unknown[]]> = [
+      [
+        "call_image",
+        [text("Read image file"), { type: "image", mimeType: "image/png", data: "base64data" }],
+        [text("Read image file"), { type: "image", mime_type: "image/png", data: "base64data" }],
       ],
-    };
+      ["call_empty", [text("")], [text(" ")]],
+      ["call_none", [], [text(" ")]],
+    ];
     const converted = params(
       [
-        user("Read the file"),
-        assistant([toolCall("call_read_1", "read", { path: "test.png" })]),
-        result,
+        user("Read"),
+        assistant(cases.map(([id]) => toolCall(id, "read", {}))),
+        ...cases.map(([toolCallId, content]) => ({ ...base, toolCallId, content })),
       ],
       {},
       { ...model, input: ["text", "image"] },
     );
     expect(converted.input).toEqual([
-      step("user_input", "Read the file"),
-      { type: "function_call", id: "call_read_1", name: "read", arguments: { path: "test.png" } },
-      {
+      step("user_input", "Read"),
+      ...cases.map(([id]) => ({ type: "function_call", id, name: "read", arguments: {} })),
+      ...cases.map(([call_id, , result]) => ({
         type: "function_result",
-        call_id: "call_read_1",
+        call_id,
         name: "read",
         is_error: false,
-        result: [
-          text("Read image file"),
-          { type: "image", mime_type: "image/png", data: "base64data" },
-        ],
-      },
+        result,
+      })),
     ]);
   });
 });

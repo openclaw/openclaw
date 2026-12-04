@@ -147,10 +147,13 @@ function convertMessages<T extends GoogleApiType>(
         type: "function_result",
         call_id: message.toolCallId,
         name: message.toolName || "tool",
-        result: message.content.map((item) =>
+        result: (message.content.length > 0
+          ? message.content
+          : [{ type: "text" as const, text: "" }]
+        ).map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
-            : { type: "text", text: sanitizeSurrogates(item.text) },
+            : { type: "text", text: sanitizeSurrogates(item.text) || " " },
         ),
         is_error: message.isError,
       });
