@@ -323,6 +323,9 @@ it.each([
                   error: "synthetic provider failure",
                   runAtMs: runningAtMs,
                   durationMs: 500,
+                  // Zero survives history decoding but is not a schedulable occurrence.
+                  // Replay queues a schedule notice only for a still-enabled job.
+                  nextRunAtMs: 0,
                 },
                 { storeKey: key },
               ),
@@ -447,7 +450,7 @@ it.each([
             if (!disabledDuringConversion) {
               await notified.promise;
               expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-                expect.stringContaining("10 consecutive run failures"),
+                expect.stringContaining("1 consecutive schedule errors"),
                 expect.objectContaining({ agentId: "main", jobId: "interrupted-monitor" }),
               );
             } else {
@@ -469,7 +472,7 @@ it.each([
               },
             });
             if (!disabledDuringConversion) {
-              expect(recovered.state.autoDisabled?.reason).toBe("consecutive-failures");
+              expect(recovered.state.autoDisabled?.reason).toBe("schedule-errors");
             }
             expect(recovered.state.runningAtMs).toBeUndefined();
             expect(settled.history).toEqual(after.history);
