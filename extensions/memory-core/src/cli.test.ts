@@ -792,7 +792,11 @@ it.each([false, true])(
     }
     if (index) {
       expect(sync).toHaveBeenCalled();
-      expectLogged(log, "Embeddings: ready", "llama.cpp server: metal (b10357 (689e227db))");
+      expectLogged(
+        log,
+        "Embeddings before indexing: ready",
+        "llama.cpp server: metal (b10357 (689e227db))",
+      );
     } else {
       expectLogged(log, "Vector store: indexed (unprobed)", "Provider: auto");
       expectNotLogged(log, "Vector store: unknown");
