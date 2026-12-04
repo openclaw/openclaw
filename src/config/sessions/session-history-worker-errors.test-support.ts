@@ -123,6 +123,7 @@ vi.mock("../../state/openclaw-agent-db-resources.js", async (importOriginal) => 
     return observed.unregister;
   },
 }));
+// mock-isolation: These pure controls observe close calls without opening a real agent database.
 vi.mock("../../state/openclaw-agent-db-readonly-scope.js", () => ({
   OpenClawAgentDatabaseReadOnlyScope: class {
     hasRetainedConnection = true;

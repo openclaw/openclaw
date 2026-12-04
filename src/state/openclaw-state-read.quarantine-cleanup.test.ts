@@ -41,6 +41,7 @@ vi.mock("./openclaw-agent-db-lease.js", async (importOriginal) => ({
   claimOpenClawAgentDatabaseLease: mock.claimAgentLease,
   releaseOpenClawAgentDatabaseLease: vi.fn(),
 }));
+// mock-isolation: Quarantine cleanup runs against a fake state reader, not a real SQLite connection.
 vi.mock("./openclaw-state-db-read-connection.js", () => ({
   closeRetainedOpenClawStateReadConnections: vi.fn(),
   closeIdleOpenClawStateReadConnections: vi.fn(),
