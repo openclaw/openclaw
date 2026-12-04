@@ -123,6 +123,33 @@ describe("resolveMcpLoopbackScopedTools", () => {
         scopeParams({ toolsAllow: allow, nodeExecAllowed: exact || undefined }),
       );
       expect(toolNames(scoped)).toEqual(expected);
+      expect(resolveGatewayScopedTools.mock.calls.at(-1)?.[0]).toMatchObject({
+        toolsAllow: allow,
+        toolsAllowMode: mode,
+      });
+    },
+  );
+
+  it.each([
+    { mode: "exact", allow: ["tool_describe", "dispatch_action"], queriesNodes: false },
+    { mode: "policy", allow: ["tool_describe", "dispatch_action"], queriesNodes: false },
+    { mode: "exact", allow: ["nodes"], queriesNodes: true },
+    { mode: "policy", allow: ["nodes"], queriesNodes: true },
+    { mode: "exact", allow: undefined, queriesNodes: true },
+    { mode: "policy", allow: undefined, queriesNodes: true },
+  ] as const)(
+    "queries node inventory for node-exec only when $mode allowlist permits exec or nodes: $allow",
+    async ({ mode, allow, queriesNodes }) => {
+      const resolve = mode === "exact" ? resolveExact : resolvePolicy;
+      await resolve(
+        scopeParams({
+          senderIsOwner: true,
+          nodeExecAllowed: true,
+          modelHasVision: false,
+          ...(allow ? { toolsAllow: [...allow] } : {}),
+        }),
+      );
+      expect(listNodes).toHaveBeenCalledTimes(queriesNodes ? 1 : 0);
     },
   );
 });

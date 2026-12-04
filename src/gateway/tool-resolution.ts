@@ -14,10 +14,18 @@ import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
 import { resolveConversationQuestionInputMode } from "../agents/conversation-capability-profile.js";
+import { CORE_TOOL_DEFINITIONS, OPENCLAW_CORE_TOOL_NAMES } from "../agents/core-tool-facts.js";
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
+import { compileGlobPatterns, matchesAnyGlobPattern } from "../agents/glob-pattern.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
+import {
+  collectConnectedNodePluginTools,
+  formatNodePrefixedToolCandidate,
+  NODE_PLUGIN_TOOL_NAME_RE,
+  type ConnectedNodePluginToolSnapshot,
+} from "../agents/openclaw-plugin-tools.collision-plan.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
   createSwarmCollectorWriteAuthority,
@@ -37,12 +45,17 @@ import {
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
+  type DeclaredToolAllowlistContext,
+  expandShippedCoreToolPolicyNames,
   hasRestrictiveAllowPolicy,
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
+  readToolAllowlistIntersection,
   replaceWithEffectiveToolAllowlist,
   resolveToolProfilePolicy,
+  type ToolPolicyLike,
 } from "../agents/tool-policy.js";
+import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import {
   captureFinalEffectiveCronCreatorToolAllowlist,
@@ -64,6 +77,11 @@ import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
 import { logWarn } from "../logger.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
+import {
+  createPluginToolConstructionCap,
+  isPolicyGroupWitnessPluginId,
+  type PluginToolConstructionCap,
+} from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveOperatorScopedToolDenylist } from "../security/dangerous-tools.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
@@ -76,6 +94,143 @@ import {
 } from "./tool-resolution-authority.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
+
+const INHERITED_ALLOWLIST_CONSUMER_TOOLS = [
+  "sessions_spawn",
+  "sessions_create",
+  "github_publish",
+] as const;
+
+function collectExpandedPolicyEntries(list: readonly string[] | undefined, out: Set<string>): void {
+  if (!list || list.length === 0) {
+    return;
+  }
+  for (const entry of expandShippedCoreToolPolicyNames([...list]) ?? []) {
+    if (entry && entry !== "group:plugins") {
+      out.add(entry);
+    }
+  }
+  for (const restriction of readToolAllowlistIntersection(list) ?? []) {
+    for (const entry of expandShippedCoreToolPolicyNames([...restriction]) ?? []) {
+      if (entry && entry !== "group:plugins") {
+        out.add(entry);
+      }
+    }
+  }
+}
+
+function collectPolicyGroupWitnessPluginIds(params: {
+  policies: ReadonlyArray<ToolPolicyLike | undefined>;
+  toolsAllow?: readonly string[];
+}): string[] {
+  const entries = new Set<string>();
+  for (const policy of params.policies) {
+    if (!policy) {
+      continue;
+    }
+    collectExpandedPolicyEntries(policy.allow, entries);
+    collectExpandedPolicyEntries(policy.deny, entries);
+  }
+  collectExpandedPolicyEntries(params.toolsAllow, entries);
+  return [...entries];
+}
+
+function mergeConnectedNodeDeclaredToolAllowlist(params: {
+  base: DeclaredToolAllowlistContext | undefined;
+  toolDenylist: string[] | undefined;
+  connectedNodeTools: ConnectedNodePluginToolSnapshot | undefined;
+  nonPluginMaterializedToolNames: ReadonlySet<string>;
+}): DeclaredToolAllowlistContext | undefined {
+  const { base, toolDenylist, connectedNodeTools, nonPluginMaterializedToolNames } = params;
+  const entries = connectedNodeTools?.entries ?? [];
+  const nameCounts = connectedNodeTools?.nameCounts;
+  if (entries.length === 0 || !nameCounts) {
+    return base;
+  }
+  const denylist = compileGlobPatterns({
+    raw: toolDenylist,
+    normalize: normalizeToolPolicyName,
+  });
+  if (matchesAnyGlobPattern("group:plugins", denylist)) {
+    return base;
+  }
+  const pluginIds = new Set(base?.pluginIds ?? []);
+  const pluginToolNames = new Set(base?.pluginToolNames ?? []);
+  // Track names that can already occupy `existingNormalized` before each paired-node
+  // entry runs in uncapped resolution so suffix bounds cover local/core collisions
+  // without suppressing genuine typo warnings.
+  const occupiedNames = new Set<string>();
+  for (const coreTool of CORE_TOOL_DEFINITIONS) {
+    const normalized = normalizeToolPolicyName(coreTool.id);
+    if (normalized) {
+      occupiedNames.add(normalized);
+    }
+  }
+  for (const name of base?.pluginToolNames ?? []) {
+    const normalized = normalizeToolPolicyName(name);
+    if (normalized) {
+      occupiedNames.add(normalized);
+    }
+  }
+  for (const name of nonPluginMaterializedToolNames) {
+    if (name) {
+      occupiedNames.add(name);
+    }
+  }
+  let added = false;
+  for (const entry of entries) {
+    const descriptor = entry.descriptor;
+    const pluginId = normalizeToolPolicyName(descriptor.pluginId);
+    if (
+      matchesAnyGlobPattern(pluginId, denylist) ||
+      matchesAnyGlobPattern(entry.normalizedName, denylist)
+    ) {
+      continue;
+    }
+    let entryAdded = false;
+    const needsPrefixedAlias =
+      (nameCounts.get(entry.normalizedName) ?? 1) !== 1 || occupiedNames.has(entry.normalizedName);
+    if ((nameCounts.get(entry.normalizedName) ?? 1) === 1) {
+      pluginToolNames.add(entry.normalizedName);
+      occupiedNames.add(entry.normalizedName);
+      entryAdded = true;
+    }
+    if (needsPrefixedAlias) {
+      for (let index = 0; index < 100; index += 1) {
+        const candidate = formatNodePrefixedToolCandidate(entry.nodeId, descriptor.name, index);
+        const normalized = normalizeToolPolicyName(candidate);
+        if (!NODE_PLUGIN_TOOL_NAME_RE.test(candidate) || !normalized) {
+          continue;
+        }
+        const denied = matchesAnyGlobPattern(normalized, denylist);
+        if (!denied) {
+          pluginToolNames.add(normalized);
+          entryAdded = true;
+        }
+        if (!occupiedNames.has(normalized)) {
+          if (!denied) {
+            occupiedNames.add(normalized);
+          }
+          break;
+        }
+      }
+    }
+    if (entryAdded) {
+      if (descriptor.pluginId.trim()) {
+        pluginIds.add(descriptor.pluginId);
+      }
+      added = true;
+    }
+  }
+  if (!added) {
+    return base;
+  }
+  return {
+    ...base,
+    pluginIds: [...pluginIds],
+    pluginToolNames: [...pluginToolNames],
+  };
+}
 
 /** Resolve the tools visible to a gateway caller after agent, channel, and surface policy. */
 export async function resolveGatewayScopedTools(
@@ -120,6 +275,8 @@ export async function resolveGatewayScopedTools(
     /** Host-projected canonical authority for native CLI tools absent from this bridge. */
     nativeCronCreatorToolAllowlist?: readonly string[];
     disablePluginTools?: boolean;
+    /** How `toolsAllow` narrows runtime construction; defaults to policy semantics. */
+    toolsAllowMode?: PluginToolConstructionCap["mode"];
     gatewayRequestedTools?: string[];
     /** Add the CLI-only, node-forced exec tool before applying the shared policy pipeline. */
     includeNodeExecTool?: boolean;
@@ -382,6 +539,160 @@ export async function resolveGatewayScopedTools(
     agentId: policyAgentId,
     model: { provider: params.modelProvider, id: params.modelId },
   });
+  const requestedConstructionMode = params.toolsAllowMode ?? "policy";
+  const policyGroupWitnessPluginIds =
+    params.toolsAllow !== undefined
+      ? collectPolicyGroupWitnessPluginIds({
+          policies: [
+            configuredToolPolicies.profilePolicyWithAlsoAllow,
+            configuredToolPolicies.providerProfilePolicyWithAlsoAllow,
+            configuredToolPolicies.globalPolicy,
+            configuredToolPolicies.globalProviderPolicy,
+            configuredToolPolicies.agentPolicy,
+            configuredToolPolicies.agentProviderPolicy,
+            groupPolicy,
+            senderPolicy,
+            sandboxPolicy,
+            subagentPolicy,
+            inheritedToolPolicy,
+          ],
+          toolsAllow: requestedConstructionMode === "policy" ? params.toolsAllow : undefined,
+        })
+      : undefined;
+  const baseRequestedConstructionCap: PluginToolConstructionCap | undefined =
+    params.toolsAllow !== undefined
+      ? {
+          mode: requestedConstructionMode,
+          allowlist: params.toolsAllow,
+          policyGroupWitnessPluginIds,
+        }
+      : undefined;
+  const initialConstructionCap = baseRequestedConstructionCap
+    ? createPluginToolConstructionCap(baseRequestedConstructionCap)
+    : undefined;
+  // Scheduled message admission may re-run configured policy filtering on a future
+  // reloaded config when `message` is allowed, so keep broad witness checks for that turn.
+  const requestedConstructionCap: PluginToolConstructionCap | undefined =
+    baseRequestedConstructionCap &&
+    params.messageActionTurnCapability &&
+    initialConstructionCap?.allowsCoreTool("message")
+      ? {
+          mode: baseRequestedConstructionCap.mode,
+          allowlist: baseRequestedConstructionCap.allowlist,
+        }
+      : baseRequestedConstructionCap;
+  const rawConstructionCap =
+    requestedConstructionCap === baseRequestedConstructionCap
+      ? initialConstructionCap
+      : requestedConstructionCap
+        ? createPluginToolConstructionCap(requestedConstructionCap)
+        : undefined;
+  const connectedNodeTools =
+    rawConstructionCap?.isNarrowing && !rawConstructionCap.isEmpty && !params.disablePluginTools
+      ? collectConnectedNodePluginTools()
+      : undefined;
+  let cachedBaseDeclaredToolAllowlist: DeclaredToolAllowlistContext | undefined;
+  let hasBaseDeclaredToolAllowlist = false;
+  const getBaseDeclaredToolAllowlist = (): DeclaredToolAllowlistContext | undefined => {
+    if (!hasBaseDeclaredToolAllowlist) {
+      hasBaseDeclaredToolAllowlist = true;
+      cachedBaseDeclaredToolAllowlist = buildDeclaredToolAllowlistContext({
+        config: params.cfg,
+        workspaceDir,
+        toolDenylist: catalogDenylist,
+      });
+    }
+    return cachedBaseDeclaredToolAllowlist;
+  };
+  // Tools that capture the parent's full policy surface for spawned children
+  // (or non-loopback cron jobs) must compute that inherited allowlist
+  // independently of runtime construction pruning.
+  const preservesUncappedInheritanceSurface = Boolean(
+    rawConstructionCap?.isNarrowing &&
+    ((shouldInheritEffectiveToolAllowlist &&
+      INHERITED_ALLOWLIST_CONSUMER_TOOLS.some((name) => rawConstructionCap.allowsCoreTool(name))) ||
+      (rawConstructionCap.allowsCoreTool(AUTOMATIONS_TOOL_NAME) &&
+        (surface !== "loopback" || (params.nativeCronCreatorToolAllowlist?.length ?? 0) > 0))),
+  );
+  // Preserve uncapped collision parity when a bundled tool is admitted by plugin id
+  // without allowing its bare name, or when its plugin id can act as a policy-group
+  // witness whose shadowing by an earlier tool changes policy expansion.
+  const policyModeBundledWitnessActiveNames =
+    rawConstructionCap?.isNarrowing &&
+    !rawConstructionCap.isEmpty &&
+    requestedConstructionCap?.mode === "policy" &&
+    (params.bundledTools?.length ?? 0) > 0
+      ? new Set<string>(
+          mergeConnectedNodeDeclaredToolAllowlist({
+            base: getBaseDeclaredToolAllowlist(),
+            toolDenylist: catalogDenylist,
+            connectedNodeTools,
+            nonPluginMaterializedToolNames: new Set([
+              ...OPENCLAW_CORE_TOOL_NAMES,
+              ...mediatedToolNames,
+            ]),
+          })?.pluginToolNames ?? [],
+        )
+      : undefined;
+  const preservesBundledToolCollisions = Boolean(
+    rawConstructionCap?.isNarrowing &&
+    !rawConstructionCap.isEmpty &&
+    params.bundledTools?.some((tool) => {
+      const meta = getPluginToolMeta(tool);
+      const allowed = meta
+        ? rawConstructionCap.allowsTool(meta.pluginId, tool.name, {
+            pluginIdTrusted: meta.ownerUnverified !== true,
+          })
+        : rawConstructionCap.allowsCoreTool(tool.name);
+      if (allowed && !rawConstructionCap.allowsCoreTool(tool.name)) {
+        return true;
+      }
+      if (!meta) {
+        return false;
+      }
+      return (
+        (rawConstructionCap.matchesPolicyGroupWitnessPluginId(meta.pluginId.trim().toLowerCase()) &&
+          rawConstructionCap.allowsCoreTool(meta.pluginId)) ||
+        isPolicyGroupWitnessPluginId({
+          rawPluginId: meta.pluginId,
+          constructionCap: rawConstructionCap,
+          activeToolNames: policyModeBundledWitnessActiveNames,
+        })
+      );
+    }),
+  );
+  const extraPolicyWitnessTargets =
+    params.bundledTools && params.bundledTools.length > 0 && rawConstructionCap?.isNarrowing
+      ? params.bundledTools
+          .map((tool) => normalizeToolPolicyName(tool.name))
+          .filter(
+            (name) =>
+              Boolean(name) &&
+              (rawConstructionCap.allowsCoreTool(name) ||
+                rawConstructionCap.isCoreCompanionTool(name)),
+          )
+      : undefined;
+  const runtimeToolConstructionCap =
+    !rawConstructionCap?.isNarrowing ||
+    preservesUncappedInheritanceSurface ||
+    preservesBundledToolCollisions
+      ? undefined
+      : requestedConstructionCap &&
+          extraPolicyWitnessTargets &&
+          extraPolicyWitnessTargets.length > 0
+        ? { ...requestedConstructionCap, extraPolicyWitnessTargets }
+        : requestedConstructionCap;
+  const constructionCap = runtimeToolConstructionCap
+    ? runtimeToolConstructionCap === requestedConstructionCap
+      ? rawConstructionCap
+      : createPluginToolConstructionCap(runtimeToolConstructionCap)
+    : undefined;
+  const includeCoreOpenClawTools =
+    !constructionCap ||
+    OPENCLAW_CORE_TOOL_NAMES.some(
+      (name) => constructionCap.allowsCoreTool(name) || constructionCap.isCoreCompanionTool(name),
+    );
+  const includePluginTools = !params.disablePluginTools && !constructionCap?.isEmpty;
   let messageToolAvailable = true;
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
@@ -454,13 +765,15 @@ export async function resolveGatewayScopedTools(
     allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
     allowMediaInvokeCommands: params.allowMediaInvokeCommands,
-    disablePluginTools: params.disablePluginTools,
+    disableCoreTools: !includeCoreOpenClawTools,
+    disablePluginTools: !includePluginTools,
     agentDir: params.agentDir,
     authProfileStore: params.authProfileStore,
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
     sandboxed,
     pluginToolAllowlist: collectExplicitAllowlist(catalogPolicies),
     pluginToolDenylist: catalogDenylist,
+    pluginToolConstructionCap: runtimeToolConstructionCap,
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
     inheritedToolAllowlist,
@@ -468,10 +781,19 @@ export async function resolveGatewayScopedTools(
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,
     delegatedToolPolicyUnavailable: Boolean(requesterPolicies.delegatedToolPolicy),
   };
-  const openClawTools = await createOpenClawToolsAsync(openClawToolOptions, { assertCurrent });
+  const openClawTools =
+    includeCoreOpenClawTools || includePluginTools
+      ? await createOpenClawToolsAsync(openClawToolOptions, { assertCurrent, connectedNodeTools })
+      : [];
   assertCurrent();
+  const canBuildNodeExecTool =
+    nodeExecSurface &&
+    params.nodeExecAvailable !== undefined &&
+    (!constructionCap ||
+      constructionCap.allowsCoreTool("exec") ||
+      constructionCap.isCoreCompanionTool("exec"));
   const execDefaults =
-    nodeExecSurface || mediatedToolNames.size > 0
+    canBuildNodeExecTool || mediatedToolNames.size > 0
       ? await resolvePreparedExecDefaultsAsync(
           prepareExecDefaults(
             {
@@ -488,7 +810,7 @@ export async function resolveGatewayScopedTools(
         )
       : undefined;
   const nodeExecDefaults =
-    nodeExecSurface &&
+    canBuildNodeExecTool &&
     execDefaults?.canRequestNode === true &&
     params.nodeExecAvailable?.(execDefaults.node) === true
       ? execDefaults
@@ -630,14 +952,23 @@ export async function resolveGatewayScopedTools(
     params.messageProvider,
   );
   let nativeCreatorTools = (params.nativeCronCreatorToolAllowlist ?? []).map((name) => ({ name }));
-  const declaredToolAllowlist = buildDeclaredToolAllowlistContext({
-    config: params.cfg,
-    workspaceDir,
-    toolDenylist: catalogDenylist,
-  });
-  // A turn that grants no tools cannot make any configured allowlist entry available, so
-  // skip the unknown-entry analysis instead of warning (or caching a warning) for it.
+  const baseDeclaredToolAllowlist = getBaseDeclaredToolAllowlist();
   const toolLessTurn = Array.isArray(params.toolsAllow) && params.toolsAllow.length === 0;
+  const narrowedByConstructionCap = Boolean(constructionCap?.isNarrowing) && !toolLessTurn;
+  const nonPluginMaterializedToolNames = new Set(
+    allTools
+      .filter((tool) => !getPluginToolMeta(tool))
+      .map((tool) => normalizeToolPolicyName(tool.name))
+      .filter(Boolean),
+  );
+  const declaredToolAllowlist = narrowedByConstructionCap
+    ? mergeConnectedNodeDeclaredToolAllowlist({
+        base: baseDeclaredToolAllowlist,
+        toolDenylist: catalogDenylist,
+        connectedNodeTools,
+        nonPluginMaterializedToolNames,
+      })
+    : baseDeclaredToolAllowlist;
   function filterGatewayToolPolicies(
     config: OpenClawConfig,
     onFilter?: Parameters<typeof applyToolPolicyPipeline>[0]["onFilter"],
@@ -665,7 +996,11 @@ export async function resolveGatewayScopedTools(
           senderPolicy,
           agentId: policyAgentId,
         }).map((step) =>
-          toolLessTurn ? Object.assign(step, { stripPluginOnlyAllowlist: false }) : step,
+          toolLessTurn
+            ? Object.assign(step, { stripPluginOnlyAllowlist: false })
+            : narrowedByConstructionCap
+              ? Object.assign(step, { suppressUnavailableCoreToolWarning: true })
+              : step,
         ),
         { policy: sandboxPolicy, label: "sandbox tools.allow" },
         { policy: subagentPolicy, label: "subagent tools.allow" },

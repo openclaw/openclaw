@@ -6,7 +6,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
-import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
+import {
+  attachToolAllowlistIntersection,
+  DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+} from "../agents/tool-policy.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
@@ -23,7 +26,10 @@ import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { markPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 import { createPluginRecord } from "./status.test-helpers.js";
-import { appendRuntimePluginToolGrant } from "./tool-grant-allowlist.js";
+import {
+  appendRuntimePluginToolGrant,
+  type PluginToolConstructionCap,
+} from "./tool-grant-allowlist.js";
 import {
   createNamedToolEntry,
   createOptionalToolManifest as createToolManifest,
@@ -115,6 +121,7 @@ function createResolveToolsParams(params?: {
   clientCaps?: string[];
   toolAllowlist?: readonly string[];
   toolDenylist?: readonly string[];
+  toolConstructionCap?: PluginToolConstructionCap;
   existingToolNames?: Set<string>;
   env?: NodeJS.ProcessEnv;
   suppressNameConflicts?: boolean;
@@ -130,6 +137,7 @@ function createResolveToolsParams(params?: {
     ...(params?.clientCaps ? { clientCaps: params.clientCaps } : {}),
     ...(toolAllowlist.length > 0 ? { toolAllowlist } : {}),
     ...(params?.toolDenylist ? { toolDenylist: [...params.toolDenylist] } : {}),
+    ...(params?.toolConstructionCap ? { toolConstructionCap: params.toolConstructionCap } : {}),
     ...(params?.existingToolNames ? { existingToolNames: params.existingToolNames } : {}),
     ...(params?.env ? { env: params.env } : {}),
     ...(params?.suppressNameConflicts ? { suppressNameConflicts: true } : {}),
@@ -2180,6 +2188,283 @@ describe("resolvePluginTools optional tools", () => {
     expectResolvedToolNames(tools, []);
     expect(browserFactory).not.toHaveBeenCalled();
     expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
+  });
+
+  it("skips plugin loading and factories outside a narrowing toolConstructionCap without opting in optional tools", () => {
+    const heavyFactory = vi.fn(() => makeTool("probe_heavy_tool"));
+    const siblingFactory = vi.fn(() => makeTool("sibling_tool"));
+    const optionalFactory = vi.fn(() => makeTool("probe_optional_tool"));
+    setRegistry([
+      createNamedToolEntry("probe-heavy", "probe_heavy_tool", {
+        declaredNames: ["probe_heavy_tool"],
+        factory: heavyFactory,
+      }),
+      createNamedToolEntry("sibling-plugin", "sibling_tool", {
+        declaredNames: ["sibling_tool"],
+        factory: siblingFactory,
+      }),
+      createNamedToolEntry("probe-optional", "probe_optional_tool", {
+        declaredNames: ["probe_optional_tool"],
+        optional: true,
+        factory: optionalFactory,
+      }),
+    ]);
+
+    for (const toolConstructionCap of [
+      { mode: "exact", allowlist: [] },
+      { mode: "policy", allowlist: [] },
+      { mode: "exact", allowlist: ["tool_describe", "dispatch_action"] },
+      { mode: "policy", allowlist: ["tool_describe", "dispatch_action"] },
+      { mode: "exact", allowlist: ["probe_optional_tool"] },
+      { mode: "policy", allowlist: ["probe_optional_tool"] },
+    ] satisfies PluginToolConstructionCap[]) {
+      const tools = resolvePluginTools(
+        createResolveToolsParams({
+          toolConstructionCap,
+        }),
+      );
+      expectResolvedToolNames(tools, []);
+    }
+    expect(heavyFactory).not.toHaveBeenCalled();
+    expect(siblingFactory).not.toHaveBeenCalled();
+    expect(optionalFactory).not.toHaveBeenCalled();
+    expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
+
+    const exactAllowed = resolvePluginTools(
+      createResolveToolsParams({
+        toolConstructionCap: { mode: "exact", allowlist: ["probe_heavy_tool"] },
+      }),
+    );
+    expectResolvedToolNames(exactAllowed, ["probe_heavy_tool"]);
+    expect(heavyFactory).toHaveBeenCalledTimes(1);
+    expect(siblingFactory).not.toHaveBeenCalled();
+    expect(optionalFactory).not.toHaveBeenCalled();
+  });
+
+  it("matches policy-mode globs, groups, plugin ids, intersections, and blank-only parity in toolConstructionCap", () => {
+    const heavyFactory = vi.fn(() => makeTool("probe_heavy_tool"));
+    const siblingFactory = vi.fn(() => makeTool("sibling_tool"));
+    setRegistry([
+      createNamedToolEntry("probe-heavy", "probe_heavy_tool", {
+        declaredNames: ["probe_heavy_tool"],
+        factory: heavyFactory,
+      }),
+      createNamedToolEntry("sibling-plugin", "sibling_tool", {
+        declaredNames: ["sibling_tool"],
+        factory: siblingFactory,
+      }),
+    ]);
+
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolAllowlist: ["*"],
+          toolConstructionCap: { mode: "policy", allowlist: ["probe_*"] },
+        }),
+      ),
+      ["probe_heavy_tool"],
+    );
+    expect(siblingFactory).not.toHaveBeenCalled();
+
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolAllowlist: ["*"],
+          toolConstructionCap: { mode: "policy", allowlist: ["probe-heavy"] },
+        }),
+      ),
+      ["probe_heavy_tool"],
+    );
+    expect(siblingFactory).not.toHaveBeenCalled();
+
+    const disjointIntersection = attachToolAllowlistIntersection(
+      ["probe_*", "sibling_*"],
+      [["probe_*"], ["sibling_*"]],
+    );
+    heavyFactory.mockClear();
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolAllowlist: ["*"],
+          toolConstructionCap: { mode: "policy", allowlist: disjointIntersection },
+        }),
+      ),
+      [],
+    );
+    expect(heavyFactory).not.toHaveBeenCalled();
+    expect(siblingFactory).not.toHaveBeenCalled();
+
+    // Blank-only non-empty allowlists stay closed in exact mode and allow-all in policy mode.
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolAllowlist: ["*"],
+          toolConstructionCap: { mode: "exact", allowlist: ["   "] },
+        }),
+      ),
+      [],
+    );
+    expect(heavyFactory).not.toHaveBeenCalled();
+
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolAllowlist: ["*"],
+          toolConstructionCap: { mode: "policy", allowlist: ["   "] },
+        }),
+      ),
+      ["probe_heavy_tool", "sibling_tool"],
+    );
+  });
+
+  it("preserves cross-plugin collision ownership under plugin-scoped policy caps", () => {
+    let pluginAMode: "emit" | "null" | "gated-cap" = "emit";
+    const pluginAFactory = vi.fn(() => {
+      if (pluginAMode === "null") {
+        return null;
+      }
+      if (pluginAMode === "gated-cap") {
+        return { ...makeTool("lookup"), requiredClientCaps: ["inline-widgets"] };
+      }
+      return makeTool("lookup");
+    });
+    const pluginBFactory = vi.fn(() => makeTool("lookup"));
+    const unrelatedFactory = vi.fn(() => makeTool("unrelated_tool"));
+    setRegistry([
+      createNamedToolEntry("plugin-a", "lookup", {
+        declaredNames: ["lookup"],
+        factory: pluginAFactory,
+      }),
+      createNamedToolEntry("plugin-b", "lookup", {
+        declaredNames: ["lookup"],
+        factory: pluginBFactory,
+      }),
+      createNamedToolEntry("unrelated-plugin", "unrelated_tool", {
+        declaredNames: ["unrelated_tool"],
+        factory: unrelatedFactory,
+      }),
+    ]);
+
+    // Plugin A wins lookup first, so a policy allowing only plugin-b must stay empty.
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolConstructionCap: { mode: "policy", allowlist: ["plugin-b"] },
+          suppressNameConflicts: true,
+        }),
+      ),
+      [],
+    );
+    expect(pluginAFactory).toHaveBeenCalledTimes(1);
+    expect(pluginBFactory).toHaveBeenCalledTimes(1);
+    expect(unrelatedFactory).not.toHaveBeenCalled();
+
+    // When plugin A declines (returns null or lacks current-turn clientCaps), plugin B wins.
+    for (const mode of ["null", "gated-cap"] as const) {
+      pluginAMode = mode;
+      expectResolvedToolNames(
+        resolvePluginTools(
+          createResolveToolsParams({
+            toolConstructionCap: { mode: "policy", allowlist: ["plugin-b"] },
+            suppressNameConflicts: true,
+          }),
+        ),
+        ["lookup"],
+      );
+    }
+    expect(unrelatedFactory).not.toHaveBeenCalled();
+  });
+
+  it("preserves transitive plugin-id collision chains and multi-tool allowlist shadows under narrowing caps", () => {
+    const p0Factory = vi.fn(() => makeTool("p1"));
+    const p1Factory = vi.fn(() => makeTool("lookup"));
+    const p2Factory = vi.fn(() => makeTool("lookup"));
+    const unrelatedFactory = vi.fn(() => makeTool("unrelated_tool"));
+    setRegistry([
+      createNamedToolEntry("p0", "p1", {
+        declaredNames: ["p1"],
+        factory: p0Factory,
+      }),
+      createNamedToolEntry("p1", "lookup", {
+        declaredNames: ["lookup"],
+        factory: p1Factory,
+      }),
+      createNamedToolEntry("p2", "lookup", {
+        declaredNames: ["lookup"],
+        factory: p2Factory,
+      }),
+      createNamedToolEntry("unrelated-plugin", "unrelated_tool", {
+        declaredNames: ["unrelated_tool"],
+        factory: unrelatedFactory,
+      }),
+    ]);
+
+    // p0 emits tool "p1" which blocks plugin p1, allowing p2 to win lookup under policy ["p2"].
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolConstructionCap: { mode: "policy", allowlist: ["p2"] },
+          suppressNameConflicts: true,
+        }),
+      ),
+      ["lookup"],
+    );
+    expect(p0Factory).toHaveBeenCalledTimes(1);
+    expect(p1Factory).not.toHaveBeenCalled();
+    expect(p2Factory).toHaveBeenCalledTimes(1);
+    expect(unrelatedFactory).not.toHaveBeenCalled();
+
+    // Non-default allowlists still retain earlier plugins that are selected via another
+    // tool name and emit a non-optional colliding tool from their manifest contract.
+    const shadowAFactory = vi.fn(() => [makeTool("tool_a"), makeTool("lookup")]);
+    const shadowBFactory = vi.fn(() => makeTool("lookup"));
+    setRegistry([
+      createNamedToolEntry("plugin-a", "tool_a", {
+        declaredNames: ["tool_a", "lookup"],
+        factory: shadowAFactory,
+      }),
+      createNamedToolEntry("plugin-b", "lookup", {
+        declaredNames: ["lookup"],
+        factory: shadowBFactory,
+      }),
+    ]);
+
+    expectResolvedToolNames(
+      resolvePluginTools(
+        createResolveToolsParams({
+          toolAllowlist: ["tool_a", "plugin-b"],
+          toolConstructionCap: { mode: "policy", allowlist: ["plugin-b"] },
+          suppressNameConflicts: true,
+        }),
+      ),
+      [],
+    );
+    expect(shadowAFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it("invokes a factory whose manifest declares a capped tool outside entry.names", () => {
+    const multiFactory = vi.fn(() => [makeTool("tool_a"), makeTool("tool_b")]);
+    const unrelatedFactory = vi.fn(() => makeTool("unrelated_tool"));
+    setRegistry([
+      createNamedToolEntry("multi-plugin", "tool_a", {
+        declaredNames: ["tool_a", "tool_b"],
+        factory: multiFactory,
+      }),
+      createNamedToolEntry("unrelated-plugin", "unrelated_tool", {
+        declaredNames: ["unrelated_tool"],
+        factory: unrelatedFactory,
+      }),
+    ]);
+
+    const tools = resolvePluginTools(
+      createResolveToolsParams({
+        toolConstructionCap: { mode: "exact", allowlist: ["tool_b"] },
+      }),
+    );
+
+    expectResolvedToolNames(tools, ["tool_b"]);
+    expect(multiFactory).toHaveBeenCalledTimes(1);
+    expect(unrelatedFactory).not.toHaveBeenCalled();
   });
 
   it("reports changed config diagnostics once without blaming the dependent plugin (#137694)", () => {

@@ -192,7 +192,9 @@ async function resolveNodeExecScope(
     !toolPolicyRestrictsTools(pickSandboxToolPolicy(params.context.conversationToolPolicy)) &&
     params.context.nodeExecAllowed === true &&
     !params.defaultMediatedToolNames?.length &&
-    resolveMediatedNativeTools(params.context.toolsAllow, mode).size === 0;
+    resolveMediatedNativeTools(params.context.toolsAllow, mode).size === 0 &&
+    (isToolAllowedByMcpScope(params.context.toolsAllow, mode, "exec") ||
+      isToolAllowedByMcpScope(params.context.toolsAllow, mode, "nodes"));
   if (!shouldResolveExec) {
     return params;
   }
@@ -201,18 +203,19 @@ async function resolveNodeExecScope(
   return { ...params, nodeExecAvailability };
 }
 
-function isComputerAllowedByMcpScope(
-  params: McpLoopbackScopeParams,
+function isToolAllowedByMcpScope(
+  toolsAllow: string[] | undefined,
   mode: LoopbackToolsAllowMode,
+  toolName: string,
 ): boolean {
-  const { toolsAllow } = params.context;
   if (mode === "exact") {
+    const target = normalizeToolPolicyName(toolName);
     return (
       toolsAllow === undefined ||
-      toolsAllow.some((name) => normalizeToolPolicyName(name) === "computer")
+      toolsAllow.some((name) => normalizeToolPolicyName(name) === target)
     );
   }
-  return applyEmbeddedAttemptToolsAllow([{ name: "computer" }], toolsAllow).length === 1;
+  return applyEmbeddedAttemptToolsAllow([{ name: toolName }], toolsAllow).length === 1;
 }
 
 type ResolvedNodeScope = {
@@ -226,7 +229,8 @@ async function resolvePairedComputerNodeScope(
 ): Promise<ResolvedNodeScope> {
   params.assertCurrent();
   const canReachOrdinaryComputerSurface =
-    isComputerAllowedByMcpScope(params, mode) && params.context.modelHasVision !== false;
+    isToolAllowedByMcpScope(params.context.toolsAllow, mode, "computer") &&
+    params.context.modelHasVision !== false;
   if (!canReachOrdinaryComputerSurface) {
     return { params };
   }
@@ -349,6 +353,7 @@ async function constructMcpLoopbackTools(
     messageActionTurnCapability: params.messageActionTurnCapability,
     memoryAudience: params.memoryAudience,
     toolsAllow,
+    toolsAllowMode: mode,
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,

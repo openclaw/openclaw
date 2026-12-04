@@ -3,6 +3,7 @@ import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
+import type { PluginToolConstructionCap } from "../plugins/tool-grant-allowlist.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { SkillSnapshot } from "../skills/types.js";
@@ -202,6 +203,8 @@ export type OpenClawToolsOptions = {
   cronSandboxContext?: CronToolOptions["sandboxContext"];
   pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];
+  /** Narrowing-only runtime cap applied before constructing core and plugin tools. */
+  pluginToolConstructionCap?: PluginToolConstructionCap;
   /** Whether the tool profile exposes Gateway management actions beyond maintenance. */
   gatewayManagementActionsAllowed?: boolean;
   /** Effective caller tool surface to persist on isolated cron agentTurn jobs. */
@@ -231,6 +234,8 @@ export type OpenClawToolsOptions = {
   assertCollectorWriteAuthority?: () => void;
   /** If true, skip plugin tool resolution and return only shipped core tools. */
   disablePluginTools?: boolean;
+  /** If true, skip core OpenClaw tool construction and resolve only plugin tools. */
+  disableCoreTools?: boolean;
   /** Override or extend the default hook context used by construction-time wrapping. */
   beforeToolCallHookContext?: HookContext;
   /** Trusted sender id from inbound context (not tool args). */

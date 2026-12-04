@@ -1,5 +1,6 @@
 import { selectApplicableRuntimeConfig } from "../config/config.js";
 import { isEmbeddedMode } from "../infra/embedded-mode.js";
+import { createPluginToolConstructionCap } from "../plugins/tool-grant-allowlist.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -21,6 +22,7 @@ import type { ListedFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import { prepareProgressCardToolForOpenClawTools } from "./openclaw-tools.registration.js";
 import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
+import { normalizeToolPolicyName } from "./tool-policy.js";
 import { hasGenerationToolAvailabilityAsync } from "./tools/media-tool-shared.js";
 import { createOpenClawDelegateToolsForRunAsync } from "./tools/openclaw-delegate-tool.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
@@ -28,6 +30,7 @@ import { resolveWorkspaceRoot } from "./workspace-dir.js";
 export async function prepareOpenClawTools(
   options: ListedFactoryOptions,
   shared: PreparedToolConstruction,
+  plan?: { witnessCoreToolNames?: ReadonlySet<string> },
 ) {
   const captured: ListedFactoryOptions = { ...options, config: shared.config };
   const { sessionAgentId } = resolveSessionAgentIds({
@@ -43,20 +46,32 @@ export async function prepareOpenClawTools(
     { allowKeychainPrompt: false },
   );
   captured.fsPolicy = resolveCapturedOpenClawToolsFsPolicy(captured, sessionAgentId);
-  const delegated = isEmbeddedMode()
-    ? []
-    : await createOpenClawDelegateToolsForRunAsync({ ...captured, sessionAgentId }, shared);
+  const rawConstructionCap = captured.pluginToolConstructionCap
+    ? createPluginToolConstructionCap(captured.pluginToolConstructionCap)
+    : undefined;
+  const constructionCap = rawConstructionCap?.isNarrowing ? rawConstructionCap : undefined;
+  const needsCoreTool = (toolName: string) =>
+    !constructionCap ||
+    constructionCap.allowsCoreTool(toolName) ||
+    constructionCap.isCoreCompanionTool(toolName) ||
+    plan?.witnessCoreToolNames?.has(normalizeToolPolicyName(toolName)) === true;
+  const delegated =
+    isEmbeddedMode() || !needsCoreTool("openclaw")
+      ? []
+      : await createOpenClawDelegateToolsForRunAsync({ ...captured, sessionAgentId }, shared);
   shared.assertCurrent();
   captured.assertInvocationCurrent?.();
   const webSearchConfigured =
     captured.webSearchEnabled === false || captured.config?.tools?.web?.search?.enabled === false
       ? undefined
-      : await prepareWebSearchConfiguration({
-          config: captured.config,
-          agentDir: captured.agentDir ?? resolveAgentDir(captured.config ?? {}, sessionAgentId),
-          authStore: captured.authProfileStore,
-          runtimeWebSearch: getActiveRuntimeWebToolsMetadataFromState()?.search,
-        });
+      : !captured.onWebSearchConfiguration && !needsCoreTool("web_search")
+        ? false
+        : await prepareWebSearchConfiguration({
+            config: captured.config,
+            agentDir: captured.agentDir ?? resolveAgentDir(captured.config ?? {}, sessionAgentId),
+            authStore: captured.authProfileStore,
+            runtimeWebSearch: getActiveRuntimeWebToolsMetadataFromState()?.search,
+          });
   shared.assertCurrent();
   captured.assertInvocationCurrent?.();
   const runtimeSnapshot = getActiveSecretsRuntimeConfigSnapshot();
@@ -71,14 +86,21 @@ export async function prepareOpenClawTools(
       ? undefined
       : resolveAgentWorkspaceDir(captured.config, sessionAgentId);
   const workspaceDir = resolveWorkspaceRoot(captured.workspaceDir ?? inferredWorkspaceDir);
-  const mediaPlan = resolveOptionalMediaToolFactoryPlan({
-    config: availabilityConfig,
-    workspaceDir,
-    authStore: captured.authProfileStore,
-    toolAllowlist: captured.pluginToolAllowlist,
-    toolDenylist: captured.pluginToolDenylist,
-    preparedModelRuntime: captured.preparedModelRuntime,
-  });
+  const needsImageGenerate = needsCoreTool("image_generate");
+  const needsVideoGenerate = needsCoreTool("video_generate");
+  const needsMusicGenerate = needsCoreTool("music_generate");
+  const needsPdf = needsCoreTool("pdf");
+  const mediaPlan =
+    needsImageGenerate || needsVideoGenerate || needsMusicGenerate || needsPdf
+      ? resolveOptionalMediaToolFactoryPlan({
+          config: availabilityConfig,
+          workspaceDir,
+          authStore: captured.authProfileStore,
+          toolAllowlist: captured.pluginToolAllowlist,
+          toolDenylist: captured.pluginToolDenylist,
+          preparedModelRuntime: captured.preparedModelRuntime,
+        })
+      : { imageGenerate: false, videoGenerate: false, musicGenerate: false, pdf: false };
   const prepareMediaAvailability = async (
     tool: "imageGenerate" | "videoGenerate" | "musicGenerate",
     providerKey:
@@ -98,13 +120,21 @@ export async function prepareOpenClawTools(
       providers: captured.preparedModelRuntime?.mediaCapabilityProviders?.[providerKey],
     }));
   const [imageGenerate, videoGenerate, musicGenerate, progressCardAvailable] = await Promise.all([
-    prepareMediaAvailability("imageGenerate", "imageGenerationProviders", "image"),
-    prepareMediaAvailability("videoGenerate", "videoGenerationProviders", "video"),
-    prepareMediaAvailability("musicGenerate", "musicGenerationProviders", "music"),
-    prepareProgressCardToolForOpenClawTools({ ...captured, agentId: sessionAgentId }),
+    needsImageGenerate
+      ? prepareMediaAvailability("imageGenerate", "imageGenerationProviders", "image")
+      : Promise.resolve(false),
+    needsVideoGenerate
+      ? prepareMediaAvailability("videoGenerate", "videoGenerationProviders", "video")
+      : Promise.resolve(false),
+    needsMusicGenerate
+      ? prepareMediaAvailability("musicGenerate", "musicGenerationProviders", "music")
+      : Promise.resolve(false),
+    needsCoreTool("progress_card")
+      ? prepareProgressCardToolForOpenClawTools({ ...captured, agentId: sessionAgentId })
+      : Promise.resolve(false),
   ]);
   let personalInstructionsEnabled = false;
-  if (!isEmbeddedMode()) {
+  if (!isEmbeddedMode() && needsCoreTool("personal_instructions")) {
     const profileOptions = { env: shared.env };
     const catalog = isUserProfileCatalogReady(resolveOpenClawStateSqlitePath(shared.env))
       ? undefined

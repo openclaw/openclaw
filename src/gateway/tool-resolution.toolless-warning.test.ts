@@ -68,4 +68,60 @@ describe("resolveGatewayScopedTools allowlist warnings", () => {
       expect.stringContaining("agents.greeter.tools.allow allowlist contains unknown entries"),
     ]);
   });
+
+  it("skips unknown-entry warnings on a narrowed turn without suppressing warnings on a later uncapped turn", async () => {
+    const cfg = configWithAgentAllow(["write", "process"]);
+    const narrowed = await resolveGatewayScopedTools({
+      cfg,
+      sessionKey: "agent:greeter:narrow-then-uncapped",
+      surface: "loopback",
+      toolsAllow: ["tool_describe", "dispatch_action"],
+      toolsAllowMode: "exact",
+      excludeToolNames: NATIVE_CLI_TOOLS,
+    });
+
+    expect(narrowed.agentId).toBe("greeter");
+    expect(unknownAllowlistWarnings()).toEqual([]);
+
+    await resolveGatewayScopedTools({
+      cfg,
+      sessionKey: "agent:greeter:narrow-then-uncapped",
+      surface: "loopback",
+      excludeToolNames: NATIVE_CLI_TOOLS,
+    });
+
+    expect(unknownAllowlistWarnings()).toEqual([
+      expect.stringContaining("agents.greeter.tools.allow allowlist contains unknown entries"),
+    ]);
+  });
+
+  it("keeps genuine typo warnings on narrowed turns while suppressing omitted shipped core tools", async () => {
+    const cfg = configWithAgentAllow(["write", "process", "definitely_not_a_real_tool"]);
+    await resolveGatewayScopedTools({
+      cfg,
+      sessionKey: "agent:greeter:narrow-typo",
+      surface: "loopback",
+      toolsAllow: ["tool_describe", "dispatch_action"],
+      toolsAllowMode: "exact",
+      excludeToolNames: NATIVE_CLI_TOOLS,
+    });
+
+    const narrowedWarnings = unknownAllowlistWarnings();
+    expect(narrowedWarnings).toEqual([expect.stringContaining("definitely_not_a_real_tool")]);
+    expect(narrowedWarnings[0]).not.toContain("write");
+    expect(narrowedWarnings[0]).not.toContain("process");
+
+    logWarn.mockClear();
+    await resolveGatewayScopedTools({
+      cfg,
+      sessionKey: "agent:greeter:narrow-typo",
+      surface: "loopback",
+      excludeToolNames: NATIVE_CLI_TOOLS,
+    });
+
+    const uncappedWarnings = unknownAllowlistWarnings();
+    expect(uncappedWarnings).toEqual([
+      expect.stringContaining("write, process, definitely_not_a_real_tool"),
+    ]);
+  });
 });
