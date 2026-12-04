@@ -70,10 +70,9 @@ async function resolvePowerShellPath(): Promise<string> {
   return "powershell.exe";
 }
 
-// SHELL values exec never runs commands with. Service users get placeholder shells
-// (macOS LaunchDaemons /usr/bin/false, Linux /usr/sbin/nologin) that exit 1 for every
-// command, and fish rejects the bash syntax models write.
-const UNUSABLE_EXEC_SHELLS = new Set(["false", "nologin", "fish"]);
+// Service users get placeholder shells (macOS LaunchDaemons /usr/bin/false, Linux
+// /usr/sbin/nologin) that exit 1 for every command, so exec never runs them.
+const NON_INTERACTIVE_SHELLS = new Set(["false", "nologin"]);
 
 function getPosixShellArgs(shellPath: string): string[] {
   switch (path.basename(shellPath)) {
@@ -81,6 +80,8 @@ function getPosixShellArgs(shellPath: string): string[] {
       return ["--noprofile", "--norc", "-c"];
     case "zsh":
       return ["-f", "-c"];
+    case "fish":
+      return ["--no-config", "-c"];
     default:
       return ["-c"];
   }
@@ -192,12 +193,18 @@ export async function getShellConfig(): Promise<ShellConfig> {
   }
 
   const envShell = process.env.SHELL?.trim();
-  const shell =
-    envShell && !UNUSABLE_EXEC_SHELLS.has(path.basename(envShell))
+  const envShellName = envShell ? path.basename(envShell) : "";
+  let shell =
+    envShell && envShellName !== "fish" && !NON_INTERACTIVE_SHELLS.has(envShellName)
       ? envShell
-      : ((await resolveShellFromPathAsync("bash")) ??
-        (await resolveShellFromPathAsync("sh")) ??
-        "sh");
+      : undefined;
+  // Models write bash: placeholder, unset and fish SHELL use bash, then sh, from PATH.
+  // Fish rejects bashisms, so it runs only when neither exists.
+  shell ??=
+    (await resolveShellFromPathAsync("bash")) ??
+    (await resolveShellFromPathAsync("sh")) ??
+    (envShellName === "fish" ? envShell : undefined) ??
+    "sh";
   return createArgvShellConfig(shell, getPosixShellArgs(shell));
 }
 

@@ -109,6 +109,12 @@ describe("getShellConfig", () => {
   it.each([
     { envShell: "/usr/bin/fish", binaries: ["sh", "bash"], expected: "bash", args: bashArgs },
     { envShell: "/usr/bin/fish", binaries: ["sh"], expected: "sh", args: ["-c"] },
+    {
+      envShell: "/usr/bin/fish",
+      binaries: [],
+      expected: "/usr/bin/fish",
+      args: ["--no-config", "-c"],
+    },
     { envShell: "/bin/zsh", binaries: ["sh", "bash"], expected: "/bin/zsh", args: ["-f", "-c"] },
     { envShell: "/bin/bash", binaries: ["sh"], expected: "/bin/bash", args: bashArgs },
     { envShell: undefined, binaries: ["sh", "bash"], expected: "bash", args: bashArgs },
