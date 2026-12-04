@@ -51,7 +51,7 @@ function describeMissingHarnessRegistration(
     ({ backend }) => normalizeProviderId(backend.id) === runtime,
   );
   if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
-    return `(reason=cli-backend-missing-model-provider, ownerPluginId=${cliBackend.pluginId}). CLI backend "${runtime}" is registered without modelProvider. Set modelProvider to the canonical model provider id in the plugin's registerCliBackend(...) call to enable the provider-to-runtime binding.`;
+    return `(reason=cli-backend-missing-model-provider, ownerPluginId=${cliBackend.pluginId}). OpenClaw found the "${cliBackend.pluginId}" plugin, but the plugin doesn't say which model provider it runs. Ask the plugin author to set modelProvider.`;
   }
 
   const context = getPluginRuntimeLoadContext(pluginRegistry);

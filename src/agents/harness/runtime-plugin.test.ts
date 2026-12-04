@@ -262,8 +262,10 @@ describe("harness runtime plugins", () => {
         pluginRegistry,
       });
       expect(error).toContain("reason=cli-backend-missing-model-provider, ownerPluginId=cli-owner");
-      expect(error).toContain('CLI backend "custom-cli" is registered without modelProvider');
-      expect(error).toContain("Set modelProvider to the canonical model provider id");
+      expect(error).toContain('Agent harness runtime "custom-cli" is unavailable.');
+      expect(error).toContain(
+        'OpenClaw found the "cli-owner" plugin, but the plugin doesn\'t say which model provider it runs. Ask the plugin author to set modelProvider.',
+      );
       expect(error).not.toContain("reinstall");
       expect(error).not.toContain("restart the Gateway");
 
