@@ -648,7 +648,7 @@ describe.runIf(browserMode)("chat file editor", () => {
     await click(panel, "Save");
     await expect
       .poll(() => panel.querySelector('[role="alert"]')?.textContent)
-      .toContain("File changed on disk since it was loaded.");
+      .toContain("The saved file changed. Your unsaved edits are still here.");
     await click(panel, "Reload");
     await expect.poll(() => editorOf(panel).getAttribute("contenteditable")).toBe("false");
     reloading.resolve({ content: "latest", hash: "hash-2", editable: true });
