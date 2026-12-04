@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as openclawRoot from "../../infra/openclaw-root.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
@@ -47,6 +48,14 @@ async function writeSkill(name: string, content = markdown) {
 async function loadSnapshot(config?: OpenClawConfig) {
   const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true });
   return await buildSkillSnapshot(workspace, { entries, config });
+}
+/** Load workspace entries while rewriting the delivered record (discovery provenance, root). */
+function loadEntries(overrides: { source?: string; baseDir?: string; filePath?: string }) {
+  const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true });
+  for (const entry of entries) {
+    Object.assign(entry.skill, overrides);
+  }
+  return entries;
 }
 async function materialize(
   delivery: Parameters<typeof materializeSkillResources>[0],
@@ -461,6 +470,76 @@ it
     await expect(prepare(await loadSnapshot())).rejects.toMatchObject(
       invalidBundle(/skill="linked".*root=.*linked/s),
     );
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "delivers hardlinked skill trees inside the OpenClaw package root and keeps rejecting mutable roots",
+  async () => {
+    const directory = await writeSkill("package-hardlink");
+    // Discovery admits the tree, then the package manager shares its inode with
+    // the package cache: the same bytes are hardlinked outside the tree.
+    const entries = loadEntries({ source: "openclaw-extra" });
+    const cached = path.join(workspace, "package-cache", "SKILL.md");
+    await fs.mkdir(path.dirname(cached), { recursive: true });
+    await fs.link(path.join(directory, "SKILL.md"), cached);
+    expect((await fs.stat(path.join(directory, "SKILL.md"))).nlink).toBeGreaterThan(1);
+    const snapshot = await buildSkillSnapshot(workspace, { entries });
+    // A mutable root outside package ownership keeps the rejection.
+    await expect(prepare(snapshot)).rejects.toMatchObject(
+      invalidBundle(/skill="package-hardlink".*hardlink/s),
+    );
+    const roots = vi
+      .spyOn(openclawRoot, "resolveOpenClawPackageRootsSync")
+      .mockReturnValue([workspace]);
+    try {
+      const delivery = await prepare(snapshot);
+      const materialized = await materialize(delivery!);
+      const skill = materialized.snapshot.resolvedSkills!.find(
+        (entry) => entry.name === "package-hardlink",
+      )!;
+      expect(await read(skill.filePath)).toBe(markdown);
+    } finally {
+      roots.mockRestore();
+    }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "delivers a bundled-plugin skill through a symlinked root that resolves into the package",
+  async () => {
+    await writeSkill("triage");
+    const packageTree = path.join(workspace, "dist", "extensions", "browser", "skills", "triage");
+    await fs.mkdir(packageTree, { recursive: true });
+    await fs.writeFile(path.join(packageTree, "SKILL.md"), markdown);
+    await fs.writeFile(path.join(packageTree, "reference.md"), "page triage\n");
+    const linkedRoot = path.join(workspace, ".openclaw", "plugin-skills", "triage");
+    await fs.mkdir(path.dirname(linkedRoot), { recursive: true });
+    await fs.symlink(packageTree, linkedRoot);
+    const entries = loadEntries({
+      source: "openclaw-extra",
+      baseDir: linkedRoot,
+      filePath: path.join(linkedRoot, "SKILL.md"),
+    });
+    const cached = path.join(workspace, "package-cache", "triage-SKILL.md");
+    await fs.mkdir(path.dirname(cached), { recursive: true });
+    await fs.link(path.join(packageTree, "SKILL.md"), cached);
+    expect((await fs.stat(path.join(packageTree, "SKILL.md"))).nlink).toBeGreaterThan(1);
+    const snapshot = await buildSkillSnapshot(workspace, { entries });
+    const roots = vi
+      .spyOn(openclawRoot, "resolveOpenClawPackageRootsSync")
+      .mockReturnValue([workspace]);
+    try {
+      const delivery = await prepare(snapshot);
+      expect(delivery!.skills.flatMap((entry) => entry.files.map((file) => file.path))).toEqual(
+        expect.arrayContaining(["SKILL.md", "reference.md"]),
+      );
+      const materialized = await materialize(delivery!);
+      const skill = materialized.snapshot.resolvedSkills!.find((entry) => entry.name === "triage")!;
+      expect(await read(skill.filePath)).toBe(markdown);
+    } finally {
+      roots.mockRestore();
+    }
   },
 );
 

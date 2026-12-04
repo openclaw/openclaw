@@ -48,6 +48,7 @@ import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { ExplicitSkillSelection, SkillSnapshot, SkillResourceSourceReader } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
+import { resolveSkillTreeHardlinkPolicy } from "./skill-hardlink-policy.js";
 import { prepareSkillReadIndex, resolveSkillResourceCandidates } from "./skill-read-index.js";
 
 const log = createSubsystemLogger("skills/resources");
@@ -96,6 +97,9 @@ export async function readSkillResourceFiles(
   try {
     return await readSkillBundleTree(skill.baseDir, shouldSyncSkillPath, {
       symlinks: "follow-within-root",
+      // Discovery admits bundled and package-owned trees with package-manager
+      // hardlinks; delivery must not fail those turns on the same read.
+      hardlinks: resolveSkillTreeHardlinkPolicy(skill),
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {

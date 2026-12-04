@@ -89,6 +89,23 @@ it.runIf(posix)("accepts a symlink root but rejects linked resources", async () 
   await expect(readSkillLibraryTree(target)).rejects.toThrow();
 });
 
+it.runIf(posix)(
+  "reads hardlinked trees only when the caller allows package-manager hardlinks",
+  async () => {
+    const directory = await makeTree({ "scripts/run.sh": resource.content });
+    const shared = path.join(path.dirname(directory), "package-cache.md");
+    await fs.link(path.join(directory, "SKILL.md"), shared);
+    expect((await fs.stat(path.join(directory, "SKILL.md"))).nlink).toBeGreaterThan(1);
+    await expect(readSkillBundleTree(directory)).rejects.toMatchObject({
+      code: "INVALID_BUNDLE",
+      message: expect.stringContaining("hardlink"),
+    });
+    await expect(
+      readSkillBundleTree(directory, undefined, { hardlinks: "allow" }),
+    ).resolves.toMatchObject([{ path: "SKILL.md" }, { path: "scripts/run.sh" }]);
+  },
+);
+
 it.each(["removed", ...(posix ? ["broken"] : [])])(
   "reports a %s root with path diagnostics",
   async (kind) => {

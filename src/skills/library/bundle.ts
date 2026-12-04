@@ -396,10 +396,12 @@ export async function readSkillBundleTree(
   includePath?: (filePath: string) => boolean,
   options?: {
     symlinks?: "reject" | "follow-within-root";
+    hardlinks?: "reject" | "allow";
     assertFileAccess?: (requestedPath: string, canonicalPath: string) => void;
   },
 ): Promise<SkillLibraryFile[]> {
   const symlinks = options?.symlinks ?? "reject";
+  const hardlinks = options?.hardlinks ?? "reject";
   const include = includePath ? (entry: { path: string }) => includePath(entry.path) : undefined;
   const walked = await walkDirectory(directory, {
     // Inspect one extra level: walkDirectory otherwise silently skips deeper content.
@@ -442,7 +444,7 @@ export async function readSkillBundleTree(
     validateSkillBundlePath(portablePath);
     const read = await safeRoot
       .read(entry.relativePath, {
-        hardlinks: "reject",
+        hardlinks,
         symlinks,
         maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
       })
