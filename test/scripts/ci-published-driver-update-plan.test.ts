@@ -15,6 +15,7 @@ import {
   requiredWorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
+import { writePackageTarball } from "./docker-all-harness.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const updateWorkflow = readWorkflow(".github/workflows/ci-published-driver-update.yml");
@@ -31,6 +32,12 @@ const baseContext = {
 } as const;
 const candidatePackage = "synthetic candidate package\n";
 const cellScript = 'bash "$CELL_SCRIPT" "$CANDIDATE" "$ARTIFACTS"';
+function stageCandidate(root: string, version: string) {
+  const packages = path.join(root, ".artifacts/published-driver-package");
+  mkdirSync(packages, { recursive: true });
+  writePackageTarball(packages, "openclaw", version, "openclaw-candidate.tgz");
+}
+
 function fixture(
   label: string,
   inherited: NodeJS.ProcessEnv = { SystemRoot: process.env.SystemRoot, BASH_ENV: "", ENV: "" },
@@ -121,6 +128,9 @@ it("keeps candidate execution read-only with permissions granted by its caller",
     readWorkflow(".github/workflows/ci.yml").jobs["published-driver-update"].permissions,
   ).toEqual(updateWorkflow.permissions);
   expect(checkout.with["persist-credentials"]).toBe(false);
+  expect(updateJob.steps.indexOf(updateStep("Verify candidate checksum"))).toBeLessThan(
+    updateJob.steps.indexOf(updateStep("Resolve published driver")),
+  );
   const download = actionStep("actions/download-artifact@");
   expect(download.with["artifact-ids"]).toBe("${{ inputs.candidate_artifact_id }}");
   expect(download.with["github-token"]).toBe("${{ github.token }}");
@@ -204,7 +214,7 @@ it.each([
   };
   const cacheMode = String(evaluateWorkflowExpression(driver.env.DRIVER_CACHE_MODE, context));
   const f = fixture("cache-mode");
-  f.file("package.json", JSON.stringify({ version: "2026.9.7" }));
+  stageCandidate(f.file("."), "2026.9.7");
   f.file(
     "scripts/lib/release-version.mjs",
     readFileSync("scripts/lib/release-version.mjs", "utf8"),
@@ -316,10 +326,10 @@ it.each([
     ]) {
       copyFileSync(`scripts/lib/${name}`, path.join(lib, name));
     }
-    writeFileSync(
-      path.join(root, "package.json"),
-      JSON.stringify({ version: callerVersion ?? candidateVersion }),
-    );
+    stageCandidate(root, candidateVersion);
+    if (callerVersion) {
+      writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: callerVersion }));
+    }
     writeExecutable(path.join(bin, "npm"), ["#!/bin/sh", `echo '"2026.11.5"'`]);
     const callerContext = callerVersion
       ? evaluateWorkflowExpression(
@@ -340,7 +350,6 @@ it.each([
         BASH_ENV: "",
         ENV: "",
         TARGET_CONTEXT_REF: callerContext,
-        CANDIDATE_VERSION: callerVersion ? candidateVersion : "",
         QUALIFICATION_BASELINES_JSON: JSON.stringify({
           upgradeBaseline: "openclaw@2026.9.37",
           upgradeSurvivorBaselines: ["openclaw@2026.10.10", "openclaw@2026.9.37"],

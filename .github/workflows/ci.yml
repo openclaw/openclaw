@@ -1731,22 +1731,18 @@ jobs:
 
       - name: Setup protocol coverage compatibility dependencies
         id: protocol_dependencies
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.checkout_revision != github.workflow_sha }}
+        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && needs.preflight.outputs.frozen_target == 'true' }}
         uses: ./.ci-harness/.github/actions/setup-node-env
         with:
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
           install-bun: "false"
 
       - name: Check mobile protocol event coverage
-        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && (github.event_name != 'workflow_dispatch' || needs.preflight.outputs.checkout_revision == github.workflow_sha || steps.protocol_dependencies.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && needs.preflight.outputs.run_protocol_event_coverage == 'true' && (needs.preflight.outputs.frozen_target != 'true' || steps.protocol_dependencies.outcome == 'success') }}
         env:
-          OPENCLAW_CI_CHECKOUT_REVISION: ${{ needs.preflight.outputs.checkout_revision }}
-          OPENCLAW_CI_WORKFLOW_REVISION: *workflow_sha
+          FROZEN_TARGET: &frozen_target ${{ needs.preflight.outputs.frozen_target }}
         run: |
-          # Different-revision dispatches may need their candidate-owned tsx
-          # shim; current workflow source runs the dependency-free .mts owner.
-          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] &&
-            [ "$OPENCLAW_CI_CHECKOUT_REVISION" != "$OPENCLAW_CI_WORKFLOW_REVISION" ]; then
+          if [ "$FROZEN_TARGET" = "true" ]; then
             node scripts/check-protocol-event-coverage.mjs
           else
             node scripts/check-protocol-event-coverage.mts
@@ -1841,7 +1837,6 @@ jobs:
       control_ui_i18n_result: ${{ steps.control_ui_i18n_result.outputs.result }}
       published_driver_artifact_id: ${{ steps.published_driver_package_upload.outputs.artifact-id }}
       published_driver_sha256: ${{ steps.published_driver_package.outputs.sha256 }}
-      published_driver_version_json: ${{ steps.published_driver_package.outputs.version_json }}
       native_runtime_artifact_id: ${{ steps.native_runtime_upload.outputs.artifact-id }}
       bundled_recovery_runtime: ${{ steps.native_runtime_package.outputs.bundled-recovery }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
@@ -2034,20 +2029,12 @@ jobs:
       - name: Package published-driver candidate
         id: published_driver_package
         if: ${{ !cancelled() && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') && needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == (inputs.pull_request_merge_sha || github.sha) }}
-        env:
-          PR_MERGE_SHA: *pr_merge_sha
         run: |
           OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0 node --import ./scripts/tsx.mjs scripts/write-unified-entry-dts.ts
           node scripts/package-openclaw-for-docker.mjs --skip-build \
             --allow-unreleased-changelog --output-dir .artifacts/published-driver-package \
             --output-name openclaw-candidate.tgz
           echo "sha256=$(sha256sum .artifacts/published-driver-package/openclaw-candidate.tgz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          if [[ -n "$PR_MERGE_SHA" ]]; then
-            set -o pipefail
-            version_json=$(tar -xOf .artifacts/published-driver-package/openclaw-candidate.tgz package/package.json | jq -ce '.version | strings | select(length > 0)')
-            test -n "$version_json"
-            echo "version_json=$version_json" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Upload published-driver candidate
         id: published_driver_package_upload
@@ -2079,7 +2066,7 @@ jobs:
       - name: Verify built browser native host
         if: ${{ !cancelled() && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') && needs.preflight.outputs.run_browser_native_host == 'true' && (needs.preflight.outputs.frozen_target != 'true' || hashFiles('extensions/browser/src/browser/extension-install.native-host.e2e.test.ts') != '') }}
         env:
-          FROZEN_TARGET: &frozen_target ${{ needs.preflight.outputs.frozen_target }}
+          FROZEN_TARGET: *frozen_target
           OPENCLAW_E2E_USE_PREBUILT_DIST: "1"
           OPENCLAW_VITEST_WORKER_CACHE: "1"
           OPENCLAW_VITEST_MAX_WORKERS: "1"
@@ -6918,7 +6905,6 @@ jobs:
     with:
       candidate_artifact_id: ${{ needs.build-artifacts.outputs.published_driver_artifact_id }}
       candidate_sha256: ${{ needs.build-artifacts.outputs.published_driver_sha256 }}
-      candidate_version: ${{ inputs.pull_request_merge_sha && fromJSON(needs.build-artifacts.outputs.published_driver_version_json) || '' }}
       target_context_ref: &upgrade_target_context_ref ${{ inputs.pull_request_merge_sha && 'main' || inputs.target_context_ref || github.base_ref || github.ref_name }}
       qualification_baselines_json: ${{ inputs.qualification_baselines_json }}
 

@@ -583,14 +583,7 @@ function evaluateSdkCachePublication(
   );
 }
 
-function runPreflightNodeInvocation(
-  script: string,
-  options: {
-    checkoutRevision: string;
-    eventName: "pull_request" | "push" | "workflow_dispatch";
-    workflowRevision: string;
-  },
-) {
+function runPreflightNodeInvocation(script: string, env: NodeJS.ProcessEnv) {
   const root = tempDirs.make("openclaw-preflight-runtime-");
   const binDir = path.join(root, "bin");
   const argsPath = path.join(root, "node-args");
@@ -604,9 +597,7 @@ function runPreflightNodeInvocation(
   const result = runWorkflowCommand("bash", ["-c", script], {
     env: {
       ...process.env,
-      GITHUB_EVENT_NAME: options.eventName,
-      OPENCLAW_CI_CHECKOUT_REVISION: options.checkoutRevision,
-      OPENCLAW_CI_WORKFLOW_REVISION: options.workflowRevision,
+      ...env,
       OPENCLAW_NODE_ARGS: argsPath,
       PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
     },
@@ -7292,6 +7283,10 @@ describe("ci workflow guards", () => {
       workflow.jobs["security-fast"].steps,
       "Check mobile protocol event coverage",
     );
+    const protocolDependencies = requiredWorkflowStep(
+      workflow.jobs["security-fast"].steps,
+      "Setup protocol coverage compatibility dependencies",
+    );
     const workflowSha = "a".repeat(40);
     const otherSha = "b".repeat(40);
     const cases = [
@@ -7309,6 +7304,7 @@ describe("ci workflow guards", () => {
       ["pull request", "pull_request", otherSha, "", false, false],
       ["different-revision dispatch", "workflow_dispatch", otherSha, otherSha, false, true],
       ["different-revision release gate", "workflow_dispatch", otherSha, otherSha, true, true],
+      ["admitted merge dispatch", "workflow_dispatch", otherSha, workflowSha, true, true, otherSha],
     ] as const;
 
     for (const [
@@ -7318,14 +7314,28 @@ describe("ci workflow guards", () => {
       targetRef,
       releaseGate,
       usesCompatibilityTooling,
+      mergeSha = "",
     ] of cases) {
+      const frozen = usesCompatibilityTooling && !mergeSha;
       const context = {
         eventName,
         releaseGate,
         repository: "openclaw/openclaw",
         runAttempt: 1,
-        steps: { checkout_ref: { outputs: { sha: checkoutRevision } } },
-        preflightOutputs: { checkout_revision: checkoutRevision },
+        steps: {
+          checkout_ref: { outputs: { sha: checkoutRevision } },
+          node_setup: { outputs: {}, outcome: "success" },
+          protocol_dependencies: {
+            outputs: {},
+            outcome: frozen ? "success" : "skipped",
+          },
+        } as const,
+        inputs: { pull_request_merge_sha: mergeSha },
+        preflightOutputs: {
+          checkout_revision: checkoutRevision,
+          run_protocol_event_coverage: "true",
+          frozen_target: String(frozen),
+        },
         targetRef,
         workflowSha,
       };
@@ -7335,34 +7345,25 @@ describe("ci workflow guards", () => {
         usesCompatibilityTooling,
         usesCompatibilityTooling,
       ]);
-      const invocationOptions = (step: WorkflowStep) => ({
-        checkoutRevision: String(
-          evaluateWorkflowExpression(step.env?.OPENCLAW_CI_CHECKOUT_REVISION, context),
-        ),
-        eventName,
-        workflowRevision: String(
-          evaluateWorkflowExpression(step.env?.OPENCLAW_CI_WORKFLOW_REVISION, context),
-        ),
-      });
+      expect(evaluateStep(protocolDependencies), label).toBe(frozen);
+      expect(evaluateStep(checkProtocolCoverage), label).toBe(true);
+      const invoke = (step: WorkflowStep, ...variables: string[]) => {
+        const env: NodeJS.ProcessEnv = { GITHUB_EVENT_NAME: eventName };
+        for (const name of variables) {
+          env[name] = String(evaluateWorkflowExpression(step.env?.[name], context));
+        }
+        return runPreflightNodeInvocation(expectDefined(step.run, "CI command"), env);
+      };
       expect(
-        runPreflightNodeInvocation(
-          expectDefined(buildManifest.run, "manifest script"),
-          invocationOptions(buildManifest),
-        ),
+        invoke(buildManifest, "OPENCLAW_CI_CHECKOUT_REVISION", "OPENCLAW_CI_WORKFLOW_REVISION"),
         label,
       ).toEqual(
         usesCompatibilityTooling
           ? ["--import", "tsx", ".ci-harness/scripts/ci-build-manifest.mjs"]
           : [".ci-harness/scripts/ci-build-manifest.mjs"],
       );
-      expect(
-        runPreflightNodeInvocation(
-          expectDefined(checkProtocolCoverage.run, "protocol coverage script"),
-          invocationOptions(checkProtocolCoverage),
-        ),
-        label,
-      ).toEqual([
-        usesCompatibilityTooling
+      expect(invoke(checkProtocolCoverage, "FROZEN_TARGET"), label).toEqual([
+        frozen
           ? "scripts/check-protocol-event-coverage.mjs"
           : "scripts/check-protocol-event-coverage.mts",
       ]);

@@ -9,9 +9,6 @@ on:
       candidate_sha256:
         required: true
         type: string
-      candidate_version:
-        description: Version from the pinned PR merge package
-        type: string
       candidate_run_id:
         description: Source workflow run (empty for current run)
         default: ""
@@ -86,22 +83,45 @@ jobs:
           install-bun: "false"
           install-deps: "false"
           cache-mode: "off"
+      - name: Download candidate package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 2
+        with:
+          artifact-ids: ${{ inputs.candidate_artifact_id }}
+          path: .artifacts/published-driver-package
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id || github.run_id }}
+          merge-multiple: true
+      - name: Verify candidate checksum
+        env:
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+          CANDIDATE_FILE_NAME: ${{ inputs.candidate_file_name || 'openclaw-candidate.tgz' }}
+        run: |
+          [[ "$CANDIDATE_FILE_NAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ ]]
+          if [ "$CANDIDATE_FILE_NAME" != openclaw-candidate.tgz ]; then
+            mv ".artifacts/published-driver-package/$CANDIDATE_FILE_NAME" \
+              .artifacts/published-driver-package/openclaw-candidate.tgz
+          fi
+          actual=$(sha256sum .artifacts/published-driver-package/openclaw-candidate.tgz)
+          test "${actual%% *}" = "$CANDIDATE_SHA256"
       - name: Resolve published driver
         if: inputs.native_systemd_mode != 'system'
         id: driver
         timeout-minutes: 1
         env:
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
-          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           QUALIFICATION_BASELINES_JSON: ${{ inputs.qualification_baselines_json }}
           DRIVER_CACHE_MODE: ${{ github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && 'read-write' || 'restore' }}
         run: |
           node --input-type=module <<'NODE'
           import { execFileSync } from "node:child_process";
-          import { appendFileSync, readFileSync } from "node:fs";
+          import { appendFileSync } from "node:fs";
           import { classifyReleaseTrain, compareReleaseVersions, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
           const targetContextRef = (process.env.TARGET_CONTEXT_REF ?? "").replace(/^refs\/heads\//u, "");
-          const candidateVersion = process.env.CANDIDATE_VERSION || JSON.parse(readFileSync("package.json", "utf8")).version;
+          const archive = ".artifacts/published-driver-package/openclaw-candidate.tgz";
+          const manifest = execFileSync("tar", ["-xOf", archive, "package/package.json"], { encoding: "utf8" });
+          const candidateVersion = JSON.parse(manifest).version;
+          if (typeof candidateVersion !== "string" || !candidateVersion) throw new Error("Missing candidate version in the verified package");
           const candidate = parseReleaseVersion(candidateVersion);
           // PR-head dispatch refs need not carry the candidate's release line.
           const frozenTarget = targetContextRef.startsWith("extended-stable/") ||
@@ -160,27 +180,6 @@ jobs:
         with:
           path: .cache/published-driver-install/${{ steps.driver.outputs.version }}/driver.tar
           key: published-driver-update-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/e2e/Dockerfile') }}-${{ steps.driver.outputs.version }}
-      - name: Download candidate package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        timeout-minutes: 2
-        with:
-          artifact-ids: ${{ inputs.candidate_artifact_id }}
-          path: .artifacts/published-driver-package
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate_run_id || github.run_id }}
-          merge-multiple: true
-      - name: Verify candidate checksum
-        env:
-          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
-          CANDIDATE_FILE_NAME: ${{ inputs.candidate_file_name || 'openclaw-candidate.tgz' }}
-        run: |
-          [[ "$CANDIDATE_FILE_NAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ ]]
-          if [ "$CANDIDATE_FILE_NAME" != openclaw-candidate.tgz ]; then
-            mv ".artifacts/published-driver-package/$CANDIDATE_FILE_NAME" \
-              .artifacts/published-driver-package/openclaw-candidate.tgz
-          fi
-          actual=$(sha256sum .artifacts/published-driver-package/openclaw-candidate.tgz)
-          test "${actual%% *}" = "$CANDIDATE_SHA256"
       - name: Update published driver to candidate
         if: inputs.native_systemd_mode != 'system'
         timeout-minutes: 20
