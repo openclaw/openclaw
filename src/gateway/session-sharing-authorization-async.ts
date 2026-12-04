@@ -377,6 +377,7 @@ export async function resolveSessionMutationAuthorizationAsync(
   const stopCommand =
     !params.participationRequired &&
     chatParams?.suppressCommandInterpretation !== true &&
+    chatParams?.widgetPrompt !== true &&
     chatParams?.intent === undefined &&
     chatMessage?.ok === true &&
     isAbortRequestText(chatMessage.message);
