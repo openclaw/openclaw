@@ -1,41 +1,9 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { z } from "zod";
 import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { projectSessionEntryNumericSnapshot } from "./session-entry-numeric-snapshot.js";
-import type { SessionLifecycleRestartRequester } from "./session-run-lifecycle-projection.js";
 import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
-import type { InternalSessionEntry, SessionEntry } from "./types.js";
-
-const lifecycleRestartRequesterSchema = z
-  .strictObject({
-    runId: z.string().min(1),
-    sessionId: z.string().min(1),
-    sourceInputId: z.string().min(1).optional(),
-    sourceRunId: z.string().min(1).optional(),
-    operatorSource: z.unknown(),
-  })
-  .refine(
-    (requester) => requester.sourceRunId === undefined || requester.sourceRunId === requester.runId,
-  );
-
-function decodeLifecycleRestartRequester(value: unknown): SessionLifecycleRestartRequester {
-  const parsed = lifecycleRestartRequesterSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new Error("Session lifecycle restart requester is invalid.");
-  }
-  const requester = parsed.data;
-  return {
-    runId: requester.runId,
-    sessionId: requester.sessionId,
-    ...(requester.sourceInputId !== undefined ? { sourceInputId: requester.sourceInputId } : {}),
-    ...(requester.sourceRunId !== undefined ? { sourceRunId: requester.sourceRunId } : {}),
-    operatorSource:
-      requester.operatorSource === null
-        ? null
-        : decodeQueuedOperatorRecoverySource(requester.operatorSource),
-  };
-}
+import type { SessionEntry } from "./types.js";
 
 export function hasValidSessionEntryIdentity(entry: {
   sessionId?: unknown;
@@ -77,24 +45,17 @@ export function parseSqliteSessionEntryRecord(
 }
 
 /** Admit unknown persisted or imported metadata once, before typed consumers use it. */
-export function admitCanonicalSessionEntry(value: Record<string, unknown>): InternalSessionEntry {
-  const entry: InternalSessionEntry = projectCanonicalSessionEntryShape(value);
+export function admitCanonicalSessionEntry(value: Record<string, unknown>): SessionEntry {
+  const entry = projectCanonicalSessionEntryShape(value);
   if (value.delegatedOperatorSource !== undefined) {
     entry.delegatedOperatorSource = decodeQueuedOperatorRecoverySource(
       value.delegatedOperatorSource,
     );
   }
-  if (value.lifecycleRestartRequester !== undefined) {
-    entry.lifecycleRestartRequester = decodeLifecycleRestartRequester(
-      value.lifecycleRestartRequester,
-    );
-  }
   return { ...entry, ...projectSessionEntryNumericSnapshot(entry) };
 }
 
-export function parseCanonicalSqliteSessionEntry(
-  row: SessionEntryJsonRow,
-): InternalSessionEntry | null {
+export function parseCanonicalSqliteSessionEntry(row: SessionEntryJsonRow): SessionEntry | null {
   const record = parseSqliteSessionEntryRecord(row);
   return record ? admitCanonicalSessionEntry(record) : null;
 }

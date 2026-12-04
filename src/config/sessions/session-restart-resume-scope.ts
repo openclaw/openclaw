@@ -2,17 +2,11 @@ import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
-/** Legacy source-less markers remain eligible; an explicit refusal cannot own a reply. */
-export function hasRecoverableRestartResumeSource(marker: RestartResumeMarker): boolean {
-  return marker.operatorSource?.kind !== "unavailable";
-}
-
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,
 ): boolean {
-  const sourceId = marker.sourceRunId ?? marker.sourceInputId;
-  return sourceId === undefined || sourceId === runId;
+  return marker.sourceRunId === undefined || marker.sourceRunId === runId;
 }
 
 export type PendingSessionShellCalls = {
@@ -24,7 +18,7 @@ export type PendingSessionShellCalls = {
     accountId?: string;
     threadId?: string | number;
     replyToId?: string;
-    operatorSource?: NonNullable<RestartResumeMarker["operatorSource"]>;
+    operatorSource?: RestartResumeMarker["operatorSource"];
   };
 };
 
@@ -59,44 +53,33 @@ export function createLiveRestartResumeMarker(
     InternalSessionEntry,
     "lifecycleRunId" | "lifecycleRestartScope" | "resumeAfterRestart"
   >,
-  {
-    sourceInputId: liveInputId,
-    sourceRunId: liveRunId,
-    operatorSource: liveSource,
-    ...marker
-  }: Omit<RestartResumeMarker, "scope" | "operatorSource"> & {
-    /** Null is positive custody of an admitted system turn, not a missing requester. */
-    operatorSource?: RestartResumeMarker["operatorSource"];
-  },
+  { sourceRunId: liveRunId, ...marker }: Omit<RestartResumeMarker, "scope">,
 ): RestartResumeMarker {
   const scope = resolveRestartResumeScope();
-  const pendingContinuation =
-    !entry.lifecycleRunId &&
-    entry.resumeAfterRestart !== undefined &&
-    !isRestartResumeEntryOutOfScope(entry, scope);
+  const previous =
+    !isRestartResumeEntryOutOfScope(entry, scope) &&
+    (!entry.lifecycleRunId || entry.resumeAfterRestart?.sourceRunId === entry.lifecycleRunId)
+      ? entry.resumeAfterRestart
+      : undefined;
   let sourceRunId = liveRunId;
-  let sourceInputId = liveInputId;
-  if (pendingContinuation) {
+  if (!entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope)) {
     sourceRunId = entry.resumeAfterRestart?.sourceRunId;
-    sourceInputId = entry.resumeAfterRestart?.sourceInputId;
   } else if (sourceRunId !== entry.lifecycleRunId) {
     sourceRunId = undefined;
-  }
-  if (!pendingContinuation && (sourceRunId || sourceInputId !== entry.lifecycleRunId)) {
-    sourceInputId = undefined;
   }
   return createRestartResumeMarker(
     {
       ...marker,
-      ...(sourceInputId ? { sourceInputId } : {}),
       ...(sourceRunId ? { sourceRunId } : {}),
-      // A repeated shutdown preserves the same pending continuation's source policy.
-      // Fresh work needs positive custody; null retains an admitted system turn explicitly.
-      operatorSource: pendingContinuation
-        ? entry.resumeAfterRestart?.operatorSource
-        : liveSource === undefined
-          ? { kind: "unavailable", reason: "no-source" }
-          : liveSource,
+      // A later cancellation callback can arrive after its input custody closed. An
+      // exact saved requester survives that loss; a newly captured source otherwise wins.
+      operatorSource:
+        marker.operatorSource?.kind === "unavailable" &&
+        sourceRunId &&
+        sourceRunId === liveRunId &&
+        previous?.sourceRunId === sourceRunId
+          ? (previous.operatorSource ?? marker.operatorSource)
+          : (marker.operatorSource ?? previous?.operatorSource),
     },
     scope,
   );
@@ -124,4 +107,18 @@ export function selectPendingRestartShellCalls(
   return marker.sourceRunId && marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;
+}
+
+/** Recover only the marker's source or its exact backend's accepted shell-call receipt. */
+export function selectRestartResumeOperatorSource(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+): NonNullable<RestartResumeMarker["operatorSource"]> {
+  return (
+    marker.operatorSource ??
+    selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource ?? {
+      kind: "unavailable",
+      reason: "no-source",
+    }
+  );
 }

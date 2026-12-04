@@ -58,15 +58,13 @@ export function applySessionEntryWritePolicy(
         delete normalizedEntry.pendingShellCalls;
       }
     }
-    const sourceId =
-      normalizedEntry.resumeAfterRestart?.sourceRunId ??
-      normalizedEntry.resumeAfterRestart?.sourceInputId;
+    const sourceRunId = normalizedEntry.resumeAfterRestart?.sourceRunId;
     const nextRunId = normalizedEntry.lifecycleRunId;
     if (
-      sourceId &&
+      sourceRunId &&
       nextRunId &&
       nextRunId !== canonicalPreviousEntry.lifecycleRunId &&
-      nextRunId !== sourceId
+      nextRunId !== sourceRunId
     ) {
       // Admission has transferred this row to another run. Its shutdown must not recover
       // receipts or requester authority from a predecessor whose marker clear failed.
@@ -85,25 +83,6 @@ export function applySessionEntryWritePolicy(
   const sameSession =
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
     canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision;
-  const restartRequester = Object.hasOwn(normalizedEntry, "lifecycleRestartRequester")
-    ? normalizedEntry.lifecycleRestartRequester
-    : sameSession && canonicalPreviousEntry.lifecycleRunId === normalizedEntry.lifecycleRunId
-      ? canonicalPreviousEntry.lifecycleRestartRequester
-      : undefined;
-  if (
-    (!canonicalPreviousEntry || sameSession) &&
-    normalizedEntry.archivedAt === undefined &&
-    !normalizedEntry.incognito &&
-    normalizedEntry.status === undefined &&
-    restartRequester !== undefined &&
-    restartRequester.sessionId === normalizedEntry.sessionId &&
-    restartRequester.runId === normalizedEntry.lifecycleRunId
-  ) {
-    normalizedEntry = { ...normalizedEntry, lifecycleRestartRequester: restartRequester };
-  } else {
-    // A successor must supply its own custody; stale bookkeeping cannot restore the old run.
-    delete normalizedEntry.lifecycleRestartRequester;
-  }
   // Archive keeps the catalog for restore. Only the admitted writer can change it.
   if (!sameSession || normalizedEntry.incognito) {
     delete normalizedEntry.skillLibraryAuthoringPresentation;

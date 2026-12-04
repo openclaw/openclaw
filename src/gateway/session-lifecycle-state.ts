@@ -28,7 +28,7 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
-import { captureSessionLifecycleRestartRequester } from "./session-restart-resume-source.js";
+import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -70,16 +70,13 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     )
       ? true
       : undefined;
-  const restartRequester =
-    runId && (phase === "start" || resumeOnShutdown)
-      ? captureSessionLifecycleRestartRequester({
-          runId,
-          sessionKey: params.sessionKey,
-          agentId: params.agentId,
-          sessionId: params.event.sessionId,
-          lifecycleGeneration: params.event.lifecycleGeneration,
-        })
-      : undefined;
+  const clientRunId = params.clientRunId ?? params.event.clientRunId;
+  const operation = resumeOnShutdown
+    ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
+      (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
+    : undefined;
+  // The controller lookup selects one live operation; the lifecycle writer owns target checks.
+  const restartOperatorSource = captureSessionRestartOperatorSource(operation);
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
     cfg: getRuntimeConfig(),
     key: params.sessionKey,
@@ -96,7 +93,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         phase,
         sessionEntry,
         resumeOnShutdown,
-        restartRequester,
+        restartOperatorSource,
       );
     } catch (error) {
       // Drain settlement transfers the outcome to deletion, not to a successful write.
@@ -117,7 +114,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 phase,
                 sessionEntry,
                 resumeOnShutdown,
-                restartRequester,
+                restartOperatorSource,
               ),
           },
         )
@@ -133,7 +130,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   resumeOnShutdown?: true,
-  restartRequester?: ReturnType<typeof captureSessionLifecycleRestartRequester>,
+  restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
 ): Promise<void> {
   if (!sessionEntry.entry) {
     return;
@@ -144,9 +141,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     sessionEntry.entry.lifecycleRunId === startedRunId &&
     sessionEntry.entry.status === undefined &&
     sessionEntry.entry.endedAt === undefined &&
-    sessionEntry.entry.abortedLastRun !== true &&
-    (!restartRequester ||
-      sessionEntry.entry.lifecycleRestartRequester?.sourceRunId === startedRunId)
+    sessionEntry.entry.abortedLastRun !== true
   ) {
     // Fresh plain-input admission already committed the marker. Live events carry backend
     // timing until settlement persists it; yielded runs still need a resume write.
@@ -215,20 +210,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
         gatewayShutdown: resumeOnShutdown,
-        restartRequester:
-          restartRequester?.sessionId === sessionEntry.entry.sessionId &&
-          (!restartRequester.agentId || restartRequester.agentId === sessionEntry.agentId) &&
-          (!restartRequester.storePath ||
-            restartRequester.storePath === sessionEntry.storePath ||
-            restartRequester.storePath === sessionEntry.capturedReadSource?.path)
-            ? {
-                runId: restartRequester.runId,
-                sessionId: restartRequester.sessionId,
-                sourceInputId: restartRequester.sourceInputId,
-                ...(phase === "start" ? { sourceRunId: restartRequester.runId } : {}),
-                operatorSource: restartRequester.operatorSource,
-              }
-            : undefined,
+        restartOperatorSource,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview

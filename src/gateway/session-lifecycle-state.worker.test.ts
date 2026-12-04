@@ -5,7 +5,6 @@ import { buildCreatedSessionGoal } from "../config/sessions/goals-transitions.js
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { createSessionCompoundWorkerFixture } from "../config/sessions/session-compound-worker.test-support.js";
-import { admitSessionShellCall } from "../config/sessions/session-shell-call.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import {
@@ -86,13 +85,12 @@ it("retains missed shutdown markers in terminal writes without marking resets or
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const f = createSessionCompoundWorkerFixture();
-    const operatorSource = { kind: "unavailable" } as const;
-    const shellSource = {
+    const savedSource = {
       kind: "channel-owner",
       sender: { channelId: "discord", accountId: "default", senderId: "111" },
     } as const;
-    const missingSource = { kind: "unavailable", reason: "no-source" } as const;
-    const retained = { sourceRunId: "previous", operatorSource };
+    const retained = { sourceRunId: "previous", operatorSource: savedSource };
+    const sameRun = { sourceRunId: "running", operatorSource: savedSource };
     const cases: Array<{
       name: string;
       key?: string;
@@ -100,116 +98,30 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       stopReason?: string;
       stale?: boolean;
       unstarted?: boolean;
-      omitExecutionStarted?: boolean;
       unstartedRunId?: string;
-      shellRunId?: string;
       entry?: Partial<SessionEntry>;
       marker?: SessionEntry["resumeAfterRestart"];
     }> = [
-      {
-        name: "missing",
-        shutdown: true,
-        marker: { sourceRunId: "running", operatorSource: missingSource },
-      },
+      { name: "missing", shutdown: true, marker: { sourceRunId: "running" } },
       {
         name: "replaced-execution",
         shutdown: true,
         entry: { resumeAfterRestart: retained },
-        marker: { sourceRunId: "running", operatorSource: missingSource },
+        marker: { sourceRunId: "running" },
       },
       {
-        name: "matching-execution",
+        name: "same-execution",
         shutdown: true,
-        entry: { resumeAfterRestart: { sourceRunId: "running", operatorSource } },
-        marker: { sourceRunId: "running", operatorSource },
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
       },
       {
-        name: "matching-accepted-input",
-        shutdown: true,
-        unstarted: true,
-        unstartedRunId: "running",
-        entry: { resumeAfterRestart: { sourceInputId: "running", operatorSource: shellSource } },
-        marker: { sourceInputId: "running", operatorSource: shellSource },
-      },
-      {
-        name: "settled-command-keeps-verified-backend",
-        shutdown: true,
-        omitExecutionStarted: true,
-        entry: { resumeAfterRestart: { sourceRunId: "running", operatorSource } },
-        marker: { sourceRunId: "running", operatorSource },
-      },
-      {
-        name: "settled-command-keeps-exact-shell-receipt",
-        shutdown: true,
-        omitExecutionStarted: true,
-        shellRunId: "running",
-        entry: { resumeAfterRestart: { sourceRunId: "running" } },
-        marker: { sourceRunId: "running", operatorSource: shellSource },
-      },
-      {
-        name: "input-marker-cannot-donate-backend-receipts",
-        shutdown: true,
-        omitExecutionStarted: true,
-        shellRunId: "running",
-        entry: { resumeAfterRestart: { sourceInputId: "running" } },
-        marker: { sourceInputId: "running", operatorSource: missingSource },
-      },
-      {
-        name: "mixed-marker-cannot-donate-predecessor-receipts",
-        shutdown: true,
-        omitExecutionStarted: true,
-        shellRunId: "previous",
-        entry: { resumeAfterRestart: { sourceRunId: "previous", sourceInputId: "running" } },
-        marker: { sourceInputId: "running", operatorSource: missingSource },
-      },
-      {
-        name: "out-of-scope-backend-is-not-retained",
-        shutdown: true,
-        omitExecutionStarted: true,
-        shellRunId: "running",
-        entry: { resumeAfterRestart: { scope: "previous", sourceRunId: "running" } },
-        marker: { operatorSource: missingSource },
-      },
-      {
-        name: "replaced-accepted-input",
+        name: "same-execution-cancellation",
         shutdown: true,
         unstarted: true,
         unstartedRunId: "running",
-        entry: { resumeAfterRestart: { sourceInputId: "previous", operatorSource: shellSource } },
-        marker: { operatorSource: missingSource },
-      },
-      {
-        name: "matching-shell-receipt",
-        shutdown: true,
-        shellRunId: "running",
-        marker: { sourceRunId: "running", operatorSource: shellSource },
-      },
-      {
-        name: "predecessor-shell-receipt",
-        shutdown: true,
-        shellRunId: "previous",
-        marker: { sourceRunId: "running", operatorSource: missingSource },
-      },
-      {
-        name: "current-refusal-before-shell-receipt",
-        shutdown: true,
-        shellRunId: "running",
-        entry: { resumeAfterRestart: { sourceRunId: "running", operatorSource } },
-        marker: { sourceRunId: "running", operatorSource },
-      },
-      {
-        name: "unbound-previous-source",
-        shutdown: true,
-        entry: { resumeAfterRestart: { operatorSource } },
-        marker: { sourceRunId: "running", operatorSource: missingSource },
-      },
-      {
-        name: "different-restart-scope",
-        shutdown: true,
-        entry: {
-          resumeAfterRestart: { scope: "previous", sourceRunId: "running", operatorSource },
-        },
-        marker: { sourceRunId: "running", operatorSource: missingSource },
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
       },
       { name: "reset" },
       { name: "stop", shutdown: true, stopReason: "aborted" },
@@ -220,7 +132,7 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         shutdown: true,
         unstarted: true,
         unstartedRunId: "running",
-        marker: { operatorSource: missingSource },
+        marker: {},
       },
       {
         name: "pending-continuation",
@@ -245,24 +157,7 @@ it("retains missed shutdown markers in terminal writes without marking resets or
           updatedAt: 1_000,
           ...test.entry,
         };
-        if (test.shellRunId) {
-          initial.activeWriterRunId = test.shellRunId;
-        }
         replaceSessionEntrySync(scope, initial);
-        if (test.shellRunId) {
-          await admitSessionShellCall({
-            target: scope,
-            fallbackFence: { ...scope, expectedWriterRunId: test.shellRunId },
-            runId: test.shellRunId,
-            callId: "call",
-            captureNotice: async () => ({
-              channel: "discord",
-              to: "111",
-              operatorSource: shellSource,
-            }),
-          });
-          replaceSessionEntrySync(scope, { ...initial, activeWriterRunId: "running" });
-        }
         if (test.entry?.resumeAfterRestart) {
           replaceSessionEntrySync(scope, initial);
           expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(
@@ -288,13 +183,13 @@ it("retains missed shutdown markers in terminal writes without marking resets or
               phase: "end",
               aborted: true,
               stopReason: test.stopReason ?? "restart",
-              ...(test.omitExecutionStarted ? {} : { executionStarted: !test.unstarted }),
+              executionStarted: !test.unstarted,
             },
           },
         });
-        expect
-          .soft(loadExactSessionEntry(scope)?.entry.resumeAfterRestart, test.name)
-          .toEqual(test.marker);
+        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart, test.name).toEqual(
+          test.marker,
+        );
       }
     } finally {
       resetGatewayWorkAdmission();

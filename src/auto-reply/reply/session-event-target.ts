@@ -127,8 +127,8 @@ export async function captureSessionEventTargetForHost(
     assertCaptureCurrent?: () => void;
     /** Prepared host policy survives adapters that translate or clear the original tool cap. */
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
-    /** Original host-issued source; null preserves a positively identified system caller. */
-    operatorAuthority?: AdmittedRunOperatorAuthority | null;
+    /** Original host-issued source; the producer owns its lifetime until enqueue. */
+    operatorAuthority?: AdmittedRunOperatorAuthority;
     /** Deferred requester reference, admitted by the event's start owner. */
     operatorSource?: RestartRecoveryOperatorSource;
     /**
@@ -142,7 +142,7 @@ export async function captureSessionEventTargetForHost(
     scheduledRequester?: SessionEventScheduledRequester["requester"];
   } = {},
 ): Promise<SessionEventTarget> {
-  const operatorAuthority = options.operatorAuthority ?? undefined;
+  const operatorAuthority = options.operatorAuthority;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
@@ -293,8 +293,7 @@ export async function captureSessionEventTargetForHost(
       operatorSource: options.operatorSource,
       scheduledOrigin,
       producingRunModel,
-      ...(options.operatorAuthority === null ||
-      options.scheduledRequester ||
+      ...(options.scheduledRequester ||
       options.operatorSource ||
       (callerAgentMatches &&
         (resolveRequesterPrincipalKey(caller) ||

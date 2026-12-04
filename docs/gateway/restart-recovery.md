@@ -17,20 +17,12 @@ survives. A lost source settles a sub-agent with a visible failure; its registry
 completion wakes the requester. A root with no remaining child settlement or
 delivery receives the ordinary resume input to inspect and reconcile instead.
 The transcript remains the agent's context; the Gateway does not reconstruct or
-replay the old execution. Accepted inputs and running turns retain their original
-requester's bounded authentication source with the exact session and lifecycle
-identity. A shutdown marker carries that source into the next process. Startup
-revalidates the source and current session access before admitting the continuation;
-a shared session's owner or another participant cannot replace it. A revoked,
-missing, or mismatched requester source fails recovery rather than falling back to
-another person. An explicitly admitted system turn retains its system authority
-without borrowing a human session owner's access. Older explicit markers without
-a captured source keep the session-principal recovery policy.
-
-When only delegated work remains active, the root's recovery input retains the
-original child's requester. If several unfinished children have different
-requesters, the Gateway records an unavailable source and reports that recovery
-could not proceed. An independently interrupted root turn keeps its own requester.
+replay the old execution. For a captured interrupted turn, the shutdown marker
+retains its original requester's bounded authentication source. Startup revalidates
+that source and current session access before admitting the continuation; a shared
+session's owner or another participant cannot replace it. A revoked or unavailable
+source fails recovery rather than falling back to another person. Older markers
+without a captured source record a visible refusal and require a new message.
 
 Scheduled automation retains its cron owner, even when it runs in an ordinary
 conversation. Shutdown does not turn an interrupted occurrence into an operator
@@ -107,44 +99,9 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-Unmarked crash recovery uses the requester recorded for that exact session and
-lifecycle. An accepted input keeps its input identity; once its backend starts,
-recovery also knows which execution owns any saved tool results. If no matching
-lifecycle, yielded-continuation, or shell source can be recovered, startup records
-an unavailable-source refusal instead of borrowing the session owner's access.
-A recorded system admission with no person remains distinct from a legacy marker
-whose source was never recorded. Startup does not infer requester authority from
-queued-input provenance, an unrelated child, or another execution's shell receipt.
-Existing explicit legacy restart markers keep their recorded source policy.
-This includes the retired `mainRestartRecovery` cycle marker when its run was
-interrupted and aborted within the six hours before startup. Its one-time bridge
-keeps the existing scope and eligibility limits, and never replaces a captured
-requester source or turns an unknown crash into legacy recovery.
-
-A direct upgrade from 2026.11.1 or 2026.11.2 preserves a settled requester yield when the
-shared and affected agent databases still identify that released writer and its
-schema versions, and the complete stored child cohort matches the same session
-and lifecycle. A recorded signed-in requester must also match that exact run,
-agree across the cohort and with any retained root source, and decode under the
-current source contract. Its marker retains the original snapshot for current
-admission; removed access still refuses. Migration also converts each eligible
-parent-completion row before its dispatcher can resume; settled child history
-without an outstanding wake remains unchanged. A recorded requester keeps
-that source, a required or invalid source refuses, and an explicitly source-less
-released non-collector keeps System custody. A consistently qualified cohort gives
-its root marker that same custody and records the exact yielding run in its wake,
-so neither path can borrow the conversation
-owner's role after a cold restart. Where no child establishes positive custody,
-the qualified historical source-less marker retains its existing policy.
-Gateway startup and `openclaw doctor --fix` capture this evidence before
-schema admission replaces the writer metadata, then materialize the run-bound
-marker under their existing exclusive migration and backup owners.
-The original run must also pass the supervisor's scope check; migration does not
-relabel older unscoped work with a successor's token.
-Missing source fields alone do not qualify.
-If this compatibility migration fails or is interrupted after the database version
-advances, a later start may refuse automatic continuation. The session and
-transcript remain available; send a fresh message to continue.
+Unmarked crash recovery has no requester source captured by graceful shutdown.
+Without an exact recorded source, it records a visible refusal. It does not
+reconstruct authority from the session owner or queued-input provenance.
 
 On upgrade from the retired restart-recovery subsystem (through 2026.10.9),
 startup and `openclaw doctor --fix` also repair tombstoned root sessions, with or
@@ -700,21 +657,10 @@ authentication source and current session access, bounded by that source's origi
 scopes, model limits, and current policy. Its accepted access-grant custody is
 resumed rather than requested anew. A revoked or unavailable captured source
 prevents resume; the session owner or a later participant cannot replace it.
-If shutdown interrupts an accepted turn before its backend starts, its saved
-requester remains bound to that input. An interrupted backend can also recover
-the requester saved with its exact shell receipt; an earlier run's receipt
-cannot supply authority for a later turn.
 
-For older markers without a captured source, a session with a human owner uses
-that recorded principal's current role, scopes, and session access, narrowed by the
-session's current permission mode and tool policy. When no owner is set, the human
-creator is used. On a Gateway
-without `gateway.roles`, a profile has no authority of its own: the input uses the
-authenticated connection the person last sent from in that session (its device,
-sign-in method and scopes), revalidated against current pairing, auth and profile
-state, and never more than that connection had. A person who never sent from an
-authenticated connection in that session cannot be resumed there. A removed
-principal or lost access prevents automatic resume. An admission failure records
+Older markers and crash-recovered runs without an exact recorded source do not
+automatically resume. The session owner, creator, and other participants cannot
+supply the missing sign-in. An admission failure records
 a visible interruption notice in the existing session, with a bounded, redacted
 diagnostic. The warning identifies the session, interrupted run, and admission
 stage. Resolve the reported error, then send a new message to continue. Archived
@@ -723,14 +669,12 @@ without a recorded yield wait does not read or restore its cold transcript; the
 cleared marker does not trigger recovery again on the next restart.
 The Gateway never substitutes an administrator. A recorded connection is only a basis for
 revalidation, never a saved grant.
-Sessions with no human principal use ordinary system-event authority; if it lacks
-a needed capability, the agent must ask for an authorized input.
 
 WebChat keeps the original prompt and restart input as separate transcript entries.
 Channel replies use the current route, except that an unresolved shell command’s
 reply uses its recorded route and reply anchor or stays local. Recovery does not
 replay a browser connection or pending approval. Captured sources are revalidated,
-not portable grants; older markers use the principal policy above.
+not portable grants; older markers without one require a new message.
 On a Gateway without roles, recovery still requires the current, revalidated
 authority of the recorded device. A resumed Control UI task
 can update pinned dashboard widgets under that admitted authority without a
@@ -792,16 +736,15 @@ recovery path. Its single resume input reconciles the stopped children's work;
 it is not re-parked waiting for their old executions. A stopped child also needs
 reconciliation when other children still have reachable waits.
 
-Startup admits pending completion custody against the requester's current
-principal, session ID, and lifecycle revision. It never reuses the previous
-process's authority. A saved source is re-admitted, and an explicit System source
-remains System. Historical child records without usable custody are refused; the
-conversation owner's role cannot replace the missing source. This covers nested yielded requesters and captured results
+Startup admits pending completion custody from the child's recorded requester
+source, session ID, and lifecycle revision. It never reuses the previous
+process's authority. This covers nested yielded requesters and captured results
 that were waiting for a busy or yielded requester. The whole outstanding cohort
 keeps one requester authority, including when a paused child continues in a new
 turn. Normal delivery records the receipt so another restart cannot deliver it
 again. Archived, replaced, reset, or unauthorized requesters cannot acquire this
-custody.
+custody. A child without a recorded requester source is also refused; startup
+does not substitute the session principal or System authority.
 
 When the requester's access has ended (its saved grant or access record is gone,
 or its profile was deleted), startup settles that child's delivery once instead of
@@ -812,11 +755,10 @@ person who started it has ended. Ask them or a Gateway admin to restore that acc
 then start the task again." Results whose latest recorded time (result capture,
 end, or delivery attempt; creation time only when nothing later exists) is more
 than 7 days old settle without a notice; the Gateway logs one count per recovery
-pass. Any other failure, including other refusals, an unavailable access policy or
-a busy database, leaves the delivery pending for the next restart. Missing
-historical custody follows this pending disposition: the Gateway logs the refusal
-and retains the saved result. Inspect that work and send a fresh authorized request
-instead of treating a conversation's ownership as permission to continue it.
+pass. Missing requester sources settle through the same owner, with a notice
+explaining that the original sign-in was not saved and a new message is required.
+Any other failure, including other refusals, an unavailable access policy or a
+busy database, leaves the delivery pending for the next restart.
 
 If shutdown interrupts the requester after a captured child result was committed
 to its transcript, that result is already delivered. The Gateway resumes the

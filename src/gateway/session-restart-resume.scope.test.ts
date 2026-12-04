@@ -10,11 +10,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
-import {
-  createLiveRestartResumeMarker,
-  restartResumeMarkerMatchesRun,
-  selectPendingRestartShellCalls,
-} from "../config/sessions/session-restart-resume-scope.js";
+import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -31,61 +27,19 @@ const setScope = (scope: string | undefined) =>
   vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
 
 it("retains the interrupted source across shutdown only within the same pending continuation", () => {
-  const operatorSource = { kind: "unavailable" } as const;
-  const missingSource = { kind: "unavailable", reason: "no-source" };
-  const entry = {
-    resumeAfterRestart: { scope: "first", sourceRunId: "original", operatorSource },
-  };
+  const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
   try {
     setScope("first");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBe("original");
-    expect(createLiveRestartResumeMarker(entry, {}).operatorSource).toEqual(operatorSource);
-    const legacy = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
-    expect(createLiveRestartResumeMarker(legacy, { operatorSource })).toEqual(
-      legacy.resumeAfterRestart,
-    );
     const active = { ...entry, lifecycleRunId: "replacement" };
-    expect(createLiveRestartResumeMarker(active, {}).operatorSource).toEqual(missingSource);
-    expect(createLiveRestartResumeMarker(active, { operatorSource }).operatorSource).toEqual(
-      operatorSource,
-    );
-    expect(
-      createLiveRestartResumeMarker(active, { operatorSource: null }).operatorSource,
-    ).toBeNull();
     expect(
       createLiveRestartResumeMarker(active, { sourceRunId: "original" }).sourceRunId,
     ).toBeUndefined();
     expect(createLiveRestartResumeMarker(active, { sourceRunId: "replacement" }).sourceRunId).toBe(
       "replacement",
     );
-    expect(
-      createLiveRestartResumeMarker(active, {
-        sourceInputId: "replacement",
-        operatorSource,
-      }),
-    ).toEqual({ scope: "first", sourceInputId: "replacement", operatorSource });
-    expect(
-      createLiveRestartResumeMarker(active, { sourceInputId: "original", operatorSource })
-        .sourceInputId,
-    ).toBeUndefined();
-    const accepted = { sourceInputId: "replacement", operatorSource };
-    expect(restartResumeMarkerMatchesRun(accepted, "replacement")).toBe(true);
-    expect(restartResumeMarkerMatchesRun(accepted, "original")).toBe(false);
-    expect(
-      selectPendingRestartShellCalls(
-        {
-          sessionId: "session",
-          updatedAt: 1,
-          pendingShellCalls: { runId: "replacement", calls: [] },
-        },
-        accepted,
-      ),
-    ).toBeUndefined();
     setScope("second");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
-    expect(createLiveRestartResumeMarker(entry, {}).operatorSource).toEqual(missingSource);
-    expect(createLiveRestartResumeMarker(legacy, {}).operatorSource).toEqual(missingSource);
-    expect(createLiveRestartResumeMarker({}, {}).operatorSource).toEqual(missingSource);
   } finally {
     vi.unstubAllEnvs();
   }
@@ -155,8 +109,7 @@ async function crashSession(
 }
 
 function observeAdmission() {
-  // Restart admission starts with the session principal's authority. Stop there: reaching it
-  // is the resume decision under test.
+  // Stop at requester admission: reaching it is the scope decision under test.
   const admission = vi
     .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
     .mockRejectedValue(new Error("Stop after observing crash recovery admission"));
@@ -242,7 +195,6 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
         scope: "token-a",
         sourceRunId: "crash-twice-run",
-        operatorSource: { kind: "unavailable", reason: "no-source" },
       });
       await resumeMarkedSessions({
         context: createContext([], () => cfg),

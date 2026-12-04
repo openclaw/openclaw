@@ -78,10 +78,6 @@ import {
   type DatabaseTarget,
 } from "./state-upgrade-databases.js";
 import {
-  planLegacyYieldRestartUpgrade,
-  RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE,
-} from "./state-upgrade-restart-yields.js";
-import {
   beginStateUpgradeRestore,
   captureStateUpgradeConvergenceRestore,
   pruneGenerations,
@@ -122,21 +118,6 @@ export async function upgradeStateDirectory(params: {
     convergenceClean = false;
     log.warn(`${id}: ${formatErrorMessage(error)} Run openclaw doctor --fix. Startup will retry.`);
   };
-  let releasedYieldMigration: DoctorStartupMigration | undefined;
-  try {
-    releasedYieldMigration = await planLegacyYieldRestartUpgrade({
-      cfg: snapshot.config,
-      env,
-      inventory,
-    });
-  } catch (error) {
-    warnMigration("released requester-yield migration planning", error);
-    log.warn(RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE);
-  }
-  const planDataMigrations = async (cfg: typeof snapshot.config) => [
-    ...(await planDoctorStartupMigrations({ cfg, env })),
-    ...(releasedYieldMigration ? [releasedYieldMigration] : []),
-  ];
   // This exact-build receipt is independent of update verification and cannot
   // treat a missing build ID as a match. Invalid config keeps its existing path.
   let convergedBuild: string | undefined;
@@ -268,9 +249,11 @@ export async function upgradeStateDirectory(params: {
       const protectedTargets = floorRaisingDatabases(inventory.targets);
       let dataMigrations: readonly DoctorStartupMigration[] = [];
       let dataPlanningFailed = false;
-      if (convergenceNeeded || heartbeatMigration || releasedYieldMigration) {
+      if (convergenceNeeded || heartbeatMigration) {
         try {
-          dataMigrations = await withArtifactPreservingStateReads(() => planDataMigrations(config));
+          dataMigrations = await withArtifactPreservingStateReads(() =>
+            planDoctorStartupMigrations({ cfg: config, env }),
+          );
         } catch (error) {
           dataPlanningFailed = true;
           if (outdated.length === 0) {
@@ -578,7 +561,7 @@ export async function upgradeStateDirectory(params: {
             admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
             if (upgraded || heartbeatMigration || dataPlanningFailed) {
               try {
-                dataMigrations = await planDataMigrations(config);
+                dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
               } catch (error) {
                 warnMigration("automation migration planning", error);
               }

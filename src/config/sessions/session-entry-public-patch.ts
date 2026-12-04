@@ -38,10 +38,6 @@ function generationValidPrivateFieldsForSameSession(
     ...(existingEntry.lifecycleRunId !== undefined
       ? { lifecycleRunId: existingEntry.lifecycleRunId }
       : {}),
-    ...(existingEntry.lifecycleRestartRequester?.runId === existingEntry.lifecycleRunId &&
-    existingEntry.lifecycleRestartRequester?.sessionId === existingEntry.sessionId
-      ? { lifecycleRestartRequester: existingEntry.lifecycleRestartRequester }
-      : {}),
     ...(existingEntry.pendingProjectGitUrl !== undefined
       ? { pendingProjectGitUrl: existingEntry.pendingProjectGitUrl }
       : {}),

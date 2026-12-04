@@ -27,7 +27,7 @@ import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
-import { readSqliteUserVersion, readSqliteWriterAppVersion } from "../infra/sqlite-user-version.js";
+import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
 import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing.js";
@@ -87,8 +87,6 @@ export type DatabaseTarget = {
   version: number;
   minReader: number;
   engine: "sqlite" | "postgres";
-  /** Writer observed before startup admission updates schema metadata. */
-  appVersion?: string;
 };
 
 export type StateUpgradeInventory = {
@@ -104,7 +102,7 @@ function readVersion(
 ): { version: number; appVersion?: string } {
   const user = readSqliteUserVersion(db);
   if (kind !== "state") {
-    return { version: user, appVersion: readSqliteWriterAppVersion(db) };
+    return { version: user };
   }
   try {
     const row = readStateSchemaVersionMetadata(db);
@@ -117,48 +115,10 @@ function readVersion(
   }
 }
 
-function needsPrivateSqliteInspection(pathname: string): boolean {
-  return (
-    isArtifactPreservingStateRead() ||
-    (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-  );
-}
-
-/** Inspect stopped-state bytes without recovering a journal in the original file. */
-export async function inspectStateUpgradeSqliteDatabase<T>(
-  pathname: string,
-  inspect: (readable: string) => T,
-): Promise<T> {
-  try {
-    if (needsPrivateSqliteInspection(pathname)) {
-      const prepared = await prepareSqliteReadOnlyLocation(pathname, {
-        preserveSourceArtifacts: true,
-      });
-      try {
-        return inspect(prepared.location);
-      } finally {
-        await prepared.cleanupAsync();
-      }
-    }
-    return inspect(pathname);
-  } catch (error) {
-    // SQLite checks the header on first read. A raw header probe here would close a
-    // descriptor of a live database and release this process's POSIX locks on it.
-    if (isSqliteNotADatabaseError(error)) {
-      throw new Error(
-        `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-}
-
 export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  options?: { admittedAgentTargets: readonly { agentId: string; path: string }[] },
 ): Promise<StateUpgradeInventory> {
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
@@ -191,7 +151,6 @@ export async function discoverDatabases(
       return {
         anchor: readEngineAnchorIdentity(db, pathname),
         version: version.version,
-        appVersion: version.appVersion,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -210,7 +169,34 @@ export async function discoverDatabases(
             : undefined,
       };
     };
-    const image = await inspectStateUpgradeSqliteDatabase(pathname, inspect);
+    let image;
+    try {
+      if (
+        isArtifactPreservingStateRead() ||
+        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
+      ) {
+        const prepared = await prepareSqliteReadOnlyLocation(pathname, {
+          preserveSourceArtifacts: true,
+        });
+        try {
+          image = inspect(prepared.location);
+        } finally {
+          await prepared.cleanupAsync();
+        }
+      } else {
+        image = inspect(pathname);
+      }
+    } catch (error) {
+      // SQLite checks the header on first read. A raw header probe here would close a
+      // descriptor of a live database and release this process's POSIX locks on it.
+      if (isSqliteNotADatabaseError(error)) {
+        throw new Error(
+          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     if (image.state) {
       metadataRows = image.state.metadataRows;
       stateAppVersion = image.state.appVersion;
@@ -228,26 +214,10 @@ export async function discoverDatabases(
         path: resolveOpenClawRegisteredAgentDatabasePath(pathname, entry.path),
       }));
     }
-    const { version, minReader, appVersion } = physical ?? image;
-    targets.push({
-      kind,
-      agentId,
-      path: pathname,
-      version,
-      minReader,
-      engine: anchor.engine,
-      ...(appVersion ? { appVersion } : {}),
-    });
+    const { version, minReader } = physical ?? image;
+    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
-  if (options) {
-    // Doctor already owns discovery and refusals. Inspect only its admitted stores before
-    // version migration; an unrelated unreadable store must not erase this captured plan.
-    for (const target of options.admittedAgentTargets) {
-      await add("agent", target.path, target.agentId);
-    }
-    return { targets, metadataRows, stateAppVersion };
-  }
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
@@ -387,7 +357,7 @@ export async function hasLegacyStateSources(
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: needsPrivateSqliteInspection(sourcePath),
+            artifactPreservingReadOnly: isArtifactPreservingStateRead(),
           });
           if (rows.store || rows.state) {
             hasLegacySource = true;

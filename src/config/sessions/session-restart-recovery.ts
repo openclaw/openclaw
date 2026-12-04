@@ -7,10 +7,10 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
 import {
-  hasRecoverableRestartResumeSource,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
+  selectRestartResumeOperatorSource,
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -33,9 +33,9 @@ export async function hasSessionRestartResume(
   return (
     entry?.sessionId === target.sessionId &&
     marker !== undefined &&
-    hasRecoverableRestartResumeSource(marker) &&
     !isRestartResumeEntryOutOfScope(entry) &&
-    restartResumeMarkerMatchesRun(marker, runId)
+    restartResumeMarkerMatchesRun(marker, runId) &&
+    selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
   );
 }
 
@@ -107,8 +107,7 @@ export function resolveInterruptedShellNoticeRoute(
 ) {
   const route = pending.notice;
   return route &&
-    (marker.operatorSource === undefined ||
-      isDeepStrictEqual(route.operatorSource, marker.operatorSource))
+    (!marker.operatorSource || isDeepStrictEqual(route.operatorSource, marker.operatorSource))
     ? route
     : undefined;
 }

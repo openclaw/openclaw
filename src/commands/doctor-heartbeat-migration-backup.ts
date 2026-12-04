@@ -1,9 +1,7 @@
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { resolveStateDir } from "../config/paths.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import type { DoctorProgressMeasure } from "../infra/doctor-progress.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import type { ExistingAgentDatabaseTarget } from "../infra/session-sqlite-migration-readers.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
 import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
@@ -12,10 +10,6 @@ import { isArtifactPreservingStateRead } from "../state/artifact-preserving-stat
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { stateEngineInput } from "../state/openclaw-state-db-engine-input.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import {
-  planLegacyYieldRestartUpgrade,
-  RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE,
-} from "../state/state-upgrade-restart-yields.js";
 import type { BackupSqliteSnapshotFact } from "./backup-resource-inventory.js";
 import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
@@ -24,7 +18,6 @@ import {
   backupDoctorMigrationDatabases,
   needsSharedStateMigrationBackup,
 } from "./doctor-migration-backup.js";
-import type { DoctorStartupMigration } from "./doctor-startup-migrations.js";
 
 /** Version migrations settle before retirement captures its same-schema rollback group. */
 export async function prepareDoctorMigrationBackups(params: {
@@ -35,43 +28,10 @@ export async function prepareDoctorMigrationBackups(params: {
   automaticRepair: boolean;
   runtime: Pick<RuntimeEnv, "log">;
   measure: DoctorProgressMeasure;
-}): Promise<DoctorStartupMigration | undefined> {
+}) {
   const { schemas, env, check, verifiedSnapshots, automaticRepair, runtime, measure } = params;
   const { prepareDoctorDatabaseMigrations } = await import("./doctor-schema-migrations.js");
   const databaseTargets = await resolveMigrationDatabaseTargets(schemas);
-  let releasedYieldMigration: DoctorStartupMigration | undefined;
-  if (
-    schemas.pendingMigrations?.some(
-      (migration) => migration.kind === "state" && migration.foundVersion === 22,
-    ) &&
-    schemas.pendingMigrations.some(
-      (migration) => migration.kind === "agent" && migration.foundVersion === 27,
-    )
-  ) {
-    try {
-      const [{ createConfigIO }, { discoverDatabases }] = await Promise.all([
-        import("../config/io.factory.js"),
-        import("../state/state-upgrade-databases.js"),
-      ]);
-      const { config: cfg } = await createConfigIO({
-        env,
-        observe: false,
-        pluginValidation: "core-only",
-      }).readConfigFileSnapshot();
-      const inventory = await discoverDatabases(resolveStateDir(env), cfg, env, {
-        admittedAgentTargets: databaseTargets ?? [],
-      });
-      releasedYieldMigration = await planLegacyYieldRestartUpgrade({
-        cfg,
-        env,
-        inventory,
-      });
-    } catch (error) {
-      runtime.log(
-        `Could not plan released requester-yield migration: ${formatErrorMessage(error)} ${RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE}`,
-      );
-    }
-  }
   const backups = await measure("doctor.database-migrations", () =>
     prepareDoctorDatabaseMigrations({
       env,
@@ -103,7 +63,6 @@ export async function prepareDoctorMigrationBackups(params: {
   for (const message of [...heartbeatBackups.changes, ...heartbeatBackups.warnings]) {
     runtime.log(message);
   }
-  return releasedYieldMigration;
 }
 
 /** Agent stores Doctor may migrate: discovered, and neither refused nor indeterminate. */

@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
-import {
-  resolveSessionYieldRestartSource,
-  resolveSessionYieldWait,
-} from "../agents/subagents/registry/subagent-registry-read.js";
+import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
@@ -19,9 +15,9 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
-  hasRecoverableRestartResumeSource,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
+  selectRestartResumeOperatorSource,
 } from "../config/sessions/session-restart-resume-scope.js";
 import {
   derivePersistedSessionLifecyclePatch,
@@ -162,43 +158,18 @@ async function persistRunningSessions(
               );
               continue;
             }
-            const parkedSource =
-              !session.independentOperatorSource && session.parkedRequesterRuns
-                ? resolveSessionYieldRestartSource(
-                    sessionKey,
-                    entry,
-                    session.agentId,
-                    session.parkedRequesterRuns,
-                  )
-                : undefined;
-            const savedRequester = entry.lifecycleRestartRequester;
-            // A yielded turn keeps its own admitted requester after its live operation ends.
-            const parkedRequester =
-              parkedSource !== undefined &&
-              savedRequester &&
-              savedRequester.runId === entry.lifecycleRunId &&
-              savedRequester.sessionId === entry.sessionId
-                ? savedRequester
-                : undefined;
             const marker = createLiveRestartResumeMarker(entry, {
-              sourceInputId: parkedRequester
-                ? parkedRequester.sourceInputId
-                : session.sourceInputId,
-              sourceRunId: parkedRequester ? parkedRequester.sourceRunId : session.sourceRunId,
+              sourceRunId: session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
-              operatorSource: parkedRequester
-                ? parkedRequester.operatorSource
-                : parkedSource === undefined
-                  ? session.operatorSource
-                  : parkedSource,
+              operatorSource: session.operatorSource,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             // The callback belongs to the uniquely selected live run, never to a stored route.
             const notice =
               params.collectNotice &&
               session.sourceRunId &&
-              hasRecoverableRestartResumeSource(marker) &&
-              restartResumeMarkerMatchesRun(marker, session.sourceRunId)
+              restartResumeMarkerMatchesRun(marker, session.sourceRunId) &&
+              selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;
             preserve.push({ session, preserve: queued.preserve, notice });
@@ -467,11 +438,6 @@ async function resumeRestartStore(
               parked,
               skip,
               windows,
-              yieldedSource: parked
-                ? resolveSessionYieldRestartSource(sessionKey, selected, agentId, [
-                    ...getSubagentRunsForRequesterSession(sessionKey),
-                  ])
-                : undefined,
             });
             const { orphanedRun, marker } = resolved;
             stale = resolved.stale;
@@ -552,16 +518,13 @@ async function resumeRestartStore(
               sessionKey,
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
-              operatorSource:
-                marker.operatorSource === undefined
-                  ? pendingShell?.notice?.operatorSource
-                  : marker.operatorSource,
+              operatorSource: selectRestartResumeOperatorSource(entry, marker),
               assertCurrent: () => signal.throwIfAborted(),
             });
             requesterSignal = authority?.authority.signal;
             admissionStage = "target";
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
-              operatorAuthority: marker.operatorSource === null ? null : authority?.authority,
+              operatorAuthority: authority?.authority,
               assertCurrent: () => signal.throwIfAborted(),
             });
             if (captured.sessionId !== entry.sessionId) {

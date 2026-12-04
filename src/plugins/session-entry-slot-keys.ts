@@ -87,7 +87,6 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "inheritedToolAllow",
   "delegatedToolPolicy",
   "lifecycleRunId",
-  "lifecycleRestartRequester",
   "lifecycleRestartScope",
   "lastRunId",
   "activeWriterRunId",

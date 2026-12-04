@@ -9,12 +9,10 @@ import {
 import { createDoctorWriteAuthority } from "../commands/doctor-policy-custody.js";
 import type { DoctorOptions } from "../commands/doctor-prompter.js";
 import * as doctorMode from "../commands/doctor-repair-mode.js";
-import type { DoctorStartupMigration } from "../commands/doctor-startup-migrations.js";
 import * as updatePhase from "../commands/doctor/shared/update-phase.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { formatDoctorProgressPhase } from "../infra/doctor-progress.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { withSqliteSnapshotFailureScope } from "../infra/sqlite-error-diagnostics.js";
 import { withSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
@@ -41,7 +39,6 @@ import { withDeferredDebugProxyCapture } from "../proxy-capture/runtime-deferral
 import type { RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
-import { RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE } from "../state/state-upgrade-restart-yields.js";
 import {
   createDoctorHealthFindingBuffer,
   recordDoctorHealthWarnings,
@@ -354,7 +351,6 @@ async function runDoctorHealthFlowWithResult(
           );
         }
       }
-      let releasedYieldMigration: DoctorStartupMigration | undefined;
       if (maintenance) {
         const { checkDoctorDatabaseMigrationsPending, prepareDoctorMigrationBackups } =
           await import("../commands/doctor-heartbeat-migration-backup.js");
@@ -362,7 +358,7 @@ async function runDoctorHealthFlowWithResult(
         await tracePending("database-migrations", () =>
           checkDoctorDatabaseMigrationsPending({ schemas, env: process.env, automaticRepair }),
         );
-        releasedYieldMigration = await prepareDoctorMigrationBackups({
+        await prepareDoctorMigrationBackups({
           schemas,
           env: process.env,
           check: options.fullIntegrityCheck ? "full" : "quick",
@@ -414,18 +410,6 @@ async function runDoctorHealthFlowWithResult(
         }),
       );
       resources.use(configResult);
-      if (releasedYieldMigration?.pending === "work") {
-        try {
-          const migrated = await releasedYieldMigration.apply();
-          for (const message of [...migrated.changes, ...migrated.warnings]) {
-            doctorRuntime.log(message);
-          }
-        } catch (error) {
-          doctorRuntime.log(
-            `Could not preserve released requester yields: ${formatErrorMessage(error)} ${RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE}`,
-          );
-        }
-      }
       const retriedJournal = preparedRuntime.deletionJournalDeferred
         ? await startup.retryDeferredDoctorDeletionJournal(
             preparedRuntime,

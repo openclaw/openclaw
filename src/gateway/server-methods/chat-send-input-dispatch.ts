@@ -424,17 +424,6 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
-              lifecycleRestartRequester: {
-                runId: clientRunId,
-                sessionId: admittedSessionId,
-                sourceInputId: clientRunId,
-                operatorSource: captureQueuedOperatorRecoverySource(
-                  admission.operatorAuthority,
-                ) ?? {
-                  kind: "unavailable",
-                  reason: "no-source",
-                },
-              },
               lastRunId: undefined,
               lastInteractionAt: admissionStartedAt,
             },

@@ -5,7 +5,6 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
-import { captureSessionRestartOperatorSource } from "../../gateway/session-restart-resume-source.js";
 import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -114,7 +113,6 @@ export function createReplyInputAdmission(params: {
         )
       ) {
         bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
-        const operatorSource = captureSessionRestartOperatorSource(replyOperation);
         const persisted = await recorder.persistApproved({
           target: {
             agentId: followupRun.run.agentId,
@@ -142,15 +140,6 @@ export function createReplyInputAdmission(params: {
                 runId: params.runId,
                 ts: Date.now(),
                 data: { phase: "start", startedAt: replyOperation.startedAtMs },
-              },
-              restartRequester: {
-                runId: params.runId,
-                sessionId: entry.sessionId,
-                sourceInputId: params.sourceTurnId,
-                operatorSource:
-                  operatorSource === undefined
-                    ? { kind: "unavailable", reason: "no-source" }
-                    : operatorSource,
               },
             }),
             activeWriterRunId: params.runId,

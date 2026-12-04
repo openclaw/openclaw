@@ -9,10 +9,6 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { activeSessionOperations } from "../../sessions/session-controller.state.js";
-import { captureGatewayAuthPolicy } from "../auth-policy.js";
-import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
-import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
-import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -24,29 +20,10 @@ import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-suppo
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
 
-it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
+it.for(["fresh", "failed-clear"] as const)(
   "retains accepted restart intent after pre-runtime dispatch settles (%s)",
   async (prior) => {
     await using fixture = await createFixture({ active: false });
-    const operator = createOperatorClient({
-      profileName: `prestart-restart-${prior}`,
-      scopes: fixture.client.connect.scopes ?? [],
-    });
-    const profileId = operator.authenticatedUserProfile!.profileId;
-    fixture.context.resolveGatewayContext = () => fixture.context;
-    fixture.client.authenticatedUserId = operator.authenticatedUserId;
-    fixture.client.authenticatedUserProfile = operator.authenticatedUserProfile;
-    fixture.client.internal = {
-      authenticatedOperator: true,
-      operatorAccessAuthority: resolveGatewayOperatorAccessAuthority(
-        profileId,
-        fixture.context.getRuntimeConfig(),
-      ),
-    };
-    fixture.client.authPolicy = captureGatewayAuthPolicy(fixture.context.getRuntimeConfig(), {
-      role: "operator",
-      authMethod: "token",
-    });
     if (prior === "failed-clear") {
       const predecessor = { sourceRunId: "earlier-execution" };
       await sessionWriter.patchSessionEntryCore(fixture.scope, () => ({
@@ -81,65 +58,28 @@ it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
       expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual(predecessor);
     }
     let admittedEntry: ReturnType<typeof loadSessionEntry>;
-    let savedMarker: NonNullable<ReturnType<typeof loadSessionEntry>>["resumeAfterRestart"];
     const { dispatchInboundMessage } = await vi.importActual<
       typeof import("../../auto-reply/dispatch.js")
     >("../../auto-reply/dispatch.js");
     dispatchInboundMessageMock.mockImplementation(
-      (params: Parameters<typeof dispatchInboundMessage>[0]) => {
-        const authority = params.replyOptions?.operatorAuthority;
-        assert(authority);
-        const source = captureQueuedOperatorRecoverySource(authority);
-        expect(source, `Accepted requester source: ${JSON.stringify(source)}`).toMatchObject({
-          kind: "gateway",
-          snapshot: { profileId, authPolicy: { authMethod: "token" } },
-        });
-        return dispatchInboundMessage({
+      (params: Parameters<typeof dispatchInboundMessage>[0]) =>
+        dispatchInboundMessage({
           ...params,
           replyResolver: async (_ctx, options) => {
             const operation = options?.replyOperation;
             assert(operation);
-            // The real reply runner binds admitted custody before starting its backend.
-            await operation.bindToolAuthoritySnapshotAsync({
-              personalToolOwner: { operatorAuthority: authority },
-              fingerprint: () => "prestart-restart-policy",
-              fingerprintAsync: async () => "prestart-restart-policy",
-              project: () => "prestart-restart-policy",
-              projectAsync: async () => "prestart-restart-policy",
-            });
             admittedEntry = loadSessionEntry(fixture.scope);
             markGatewayRestartDraining();
-            if (prior === "saved-before-terminal") {
-              await persistRunningSessionsForRestart({ cfg: {} });
-              savedMarker = loadSessionEntry(fixture.scope)?.resumeAfterRestart;
-              expect(savedMarker?.sourceInputId).toBe(fixture.params.idempotencyKey);
-              expect(savedMarker?.sourceRunId).toBeUndefined();
-              expect(savedMarker?.operatorSource).toMatchObject({
-                kind: "gateway",
-                snapshot: { profileId, authPolicy: { authMethod: "token" } },
-              });
-            }
             operation.abortForRestart();
             return {};
           },
-        });
-      },
+        }),
     );
     try {
       const response = await fixture.send();
       expect(response.mock.calls[0]?.[0]).toBe(true);
       await fixture.finishDispatch();
       expect(admittedEntry?.lifecycleRunId).toBe(fixture.params.idempotencyKey);
-      expect(admittedEntry?.lifecycleRestartRequester).toMatchObject({
-        runId: fixture.params.idempotencyKey,
-        sessionId: fixture.scope.sessionId,
-        sourceInputId: fixture.params.idempotencyKey,
-        operatorSource: {
-          kind: "gateway",
-          snapshot: { profileId, authPolicy: { authMethod: "token" } },
-        },
-      });
-      expect(admittedEntry?.lifecycleRestartRequester?.sourceRunId).toBeUndefined();
       expect(admittedEntry?.resumeAfterRestart).toBeUndefined();
       expect(
         [...activeSessionOperations()].some(
@@ -147,18 +87,7 @@ it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
         ),
       ).toBe(false);
       await persistRunningSessionsForRestart({ cfg: {} });
-      const resumed = loadSessionEntry(fixture.scope)?.resumeAfterRestart;
-      expect(resumed).toMatchObject({
-        sourceInputId: fixture.params.idempotencyKey,
-        operatorSource: {
-          kind: "gateway",
-          snapshot: { profileId, authPolicy: { authMethod: "token" } },
-        },
-      });
-      expect(resumed?.sourceRunId).toBeUndefined();
-      if (prior === "saved-before-terminal") {
-        expect(resumed).toEqual(savedMarker);
-      }
+      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual({});
     } finally {
       resetGatewayWorkAdmission();
     }
@@ -169,7 +98,7 @@ it.for(["held", "setup-error"] as const)(
   "preserves accepted input before runtime start (%s)",
   async (outcome) => {
     await using fixture = await createFixture({ active: false });
-    const runId = outcome === "held" ? `prestart-${"x".repeat(4097)}` : `prestart-${outcome}`;
+    const runId = `prestart-${outcome}`;
     fixture.params.idempotencyKey = runId;
     // Crash recovery before runtime start compares the scope admission recorded.
     vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", "token-a");
@@ -210,7 +139,6 @@ it.for(["held", "setup-error"] as const)(
         lastRunError: expect.stringContaining("Accepted input setup failed"),
       });
       expect(entry?.lifecycleRunId).toBeUndefined();
-      expect(entry?.lifecycleRestartRequester).toBeUndefined();
       expect(fixture.readTranscript()).toContainEqual(
         expect.objectContaining({
           type: "custom_message",

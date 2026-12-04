@@ -1,14 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createChannelParticipantAdmissionEvidence } from "../../test/helpers/channel-admission-evidence.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { prepareChannelRunAdmission } from "../auto-reply/reply/channel-run-admission.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
-import { createChannelAdmissionAudit } from "../channels/message-access/admission-evidence.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -19,7 +16,6 @@ import {
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import {
   beginGatewayBootLifecycle,
   completeGatewayBootLifecycle,
@@ -50,123 +46,22 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
   prepareAgentRestartRecovery,
   resumeMarkedSessions,
   persistRunningSessionsForRestart,
 } from "./session-restart-resume.js";
-import { startSystemChannelRun } from "./session-restart-resume.test-support.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
-it.for(["admitted", "missing", "closed"] as const)(
-  "resumes source-less channel work only with live system custody (%s)",
-  (kind) =>
-    withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg: OpenClawConfig = {
-        agents: { entries: { main: {} } },
-        gateway: {
-          roles: {
-            default: "admin",
-            definitions: {
-              admin: {
-                scopes: ["operator.admin"],
-                agents: "*",
-                sessions: { others: "write" },
-              },
-            },
-          },
-        },
-      };
-      setRuntimeConfigSnapshot(cfg);
-      const owner = ensureProfileForEmail(`system-restart-owner-${kind}@example.test`);
-      setUserProfileRole(owner.id, "admin");
-      const gateway = createContext([], () => cfg);
-      gateway.resolveGatewayContext = () => gateway;
-      const runId = `channel-system-${kind}`;
-      const target = {
-        agentId: "main",
-        sessionKey: `agent:main:test:dm:${kind}`,
-        sessionId: `channel-system-session-${kind}`,
-      };
-      replaceSessionEntrySync(target, {
-        sessionId: target.sessionId,
-        updatedAt: 1,
-        lifecycleRunId: runId,
-        createdActor: { type: "human", source: "profile", id: owner.id },
-      });
-      const legacy = expectDefined(
-        await prepareSessionSystemTurnAuthority({
-          context: gateway,
-          ...target,
-        }),
-        "independently recoverable human session owner",
-      );
-      expect(legacy.authority.profileId).toBe(owner.id);
-      expect(legacy.authority.scopes).toContain("operator.admin");
-      legacy.release();
-      const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
-      const audit = createChannelAdmissionAudit({ enabled: true });
-      const admission = prepareChannelRunAdmission({
-        cfg,
-        runId,
-        agentId: target.agentId,
-        ingressKind: "channel",
-        boundary: "auto-reply.agent-runner",
-        evidence: createChannelParticipantAdmissionEvidence({
-          audit,
-          channelId: "test",
-          participantId: "unlinked-sender",
-        }),
-      });
-      const enqueue = vi
-        .spyOn(sessionEvents, "enqueueSessionEventForHost")
-        .mockImplementation((text, options) => {
-          expect(prepareSessionEventInput(text, options).operatorAuthority).toBeUndefined();
-          return {
-            id: "system-restart-input",
-            accepted: Promise.resolve({ ok: true }),
-            settled: Promise.resolve({
-              status: "completed",
-              executionStarted: true,
-              delivered: false,
-            }),
-            cancel: () => false,
-          };
-        });
-      try {
-        if (kind !== "missing") {
-          await admission.admit("embedded");
-          if (kind === "closed") {
-            admission.close();
-          }
-        }
-        await withSessionTurn(target, async (operation) => {
-          const active = expectDefined(operation, "channel reply owner");
-          active.attachBackend({ kind: "embedded", runId, cancel() {} });
-          await persistRunningSessionsForRestart({ cfg });
-        });
-        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
-          sourceRunId: runId,
-          ...(kind === "admitted"
-            ? { operatorSource: null }
-            : { operatorSource: { kind: "unavailable", reason: "no-source" } }),
-        });
-        admission.close();
-        releaseAgentRunContext(runId, claim);
-        await resumeMarkedSessions({
-          context: gateway,
-          signal: new AbortController().signal,
-          log: { warn() {} },
-        });
-        expect(enqueue).toHaveBeenCalledTimes(kind === "admitted" ? 1 : 0);
-      } finally {
-        admission.close();
-        releaseAgentRunContext(runId, claim);
-        audit.close();
-        enqueue.mockRestore();
-      }
-    }),
-);
+const recordedRestartSource = {
+  kind: "channel-owner",
+  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+} as const;
+const restartConfig = () => ({
+  agents: { entries: { main: {} } },
+  commands: { ownerAllowFrom: ["discord:111"] },
+});
 
 it.for(["current-writer", undefined] as const)(
   "logs the interrupted writer (%s), not a historical run, with the refusal notice",
@@ -197,7 +92,8 @@ it.for(["current-writer", undefined] as const)(
         signal: new AbortController().signal,
         log: { warn },
       });
-      const refusal = "Error: Queued operator authority cannot be recovered; submit a new request.";
+      const refusal =
+        "OperatorRefusalError: I did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
       expect(warn).toHaveBeenCalledWith(
         `Skipped restart resume for ${target.sessionKey}: ${refusal} ${JSON.stringify({
           sessionId: "unavailable-source",
@@ -212,7 +108,7 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            `The Gateway restarted, but this run could not resume. ${refusal} Resolve this error, then send a new message to continue.`,
+            "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           details: { error: refusal },
         },
       });
@@ -220,22 +116,58 @@ it.for(["current-writer", undefined] as const)(
     }),
 );
 
+it("records an actionable refusal for an old restart marker without a requester", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:missing-restart-source",
+      sessionId: "missing-restart-source",
+    };
+    replaceSessionEntrySync(target, { sessionId: "missing-restart-source", updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {},
+    });
+    const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    try {
+      await resumeMarkedSessions({
+        context: createContext([], () => cfg),
+        signal: new AbortController().signal,
+        log: { warn: vi.fn() },
+      });
+      expect(enqueue).not.toHaveBeenCalled();
+      const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+      expect(report.ok && report.value?.content).toContain(
+        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+      );
+      expect(report.ok && report.value?.content).toContain(
+        "Send a new message to start the task with your current permissions.",
+      );
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+    } finally {
+      enqueue.mockRestore();
+    }
+  }));
+
 it.for(["aborted", "draining"] as const)(
   "retains restart custody while admission is %s by another restart",
   (mode, test) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = { agents: { entries: { main: {} } } };
+      const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:pending-resume",
-        sessionId: "pending-resume",
-      };
+      const target = { agentId: "main", sessionKey: "agent:main:pending-resume" };
       replaceSessionEntrySync(target, {
-        sessionId: target.sessionId,
+        sessionId: "pending-resume",
         updatedAt: 110,
+        lifecycleRunId: "predecessor",
+        startedAt: 110,
       });
-      await startSystemChannelRun({ cfg, target, runId: "predecessor", startedAt: 110 });
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: { sourceRunId: "predecessor", operatorSource: recordedRestartSource },
+      });
       const controller = new AbortController();
       const entered = createDeferredCore();
       const accepted = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
@@ -265,7 +197,7 @@ it.for(["aborted", "draining"] as const)(
       void recovery.catch(() => {});
       try {
         await withinTest(entered.promise, test.signal);
-        const predecessor = { sourceRunId: "predecessor", operatorSource: null };
+        const predecessor = { sourceRunId: "predecessor", operatorSource: recordedRestartSource };
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(predecessor);
         if (mode === "aborted") {
           const error = new Error("Another restart interrupted admission");
@@ -276,13 +208,13 @@ it.for(["aborted", "draining"] as const)(
           markGatewayRestartDraining();
           replaceSessionEntrySync(target, {
             ...loadExactSessionEntry(target)!.entry,
-            resumeAfterRestart: { operatorSource: null },
+            resumeAfterRestart: { operatorSource: recordedRestartSource },
           });
           accepted.resolve({ ok: true });
           await recovery;
         }
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          mode === "aborted" ? predecessor : { operatorSource: null },
+          mode === "aborted" ? predecessor : { operatorSource: recordedRestartSource },
         );
         expect(enqueue).toHaveBeenCalledOnce();
       } finally {
@@ -294,15 +226,11 @@ it.for(["aborted", "draining"] as const)(
     }),
 );
 
-it("retains crash recovery across failed admission and a clean intermediate boot", async (test) =>
+it("records the missing-requester refusal after deferred crash recovery becomes available", async (test) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
+    const cfg = restartConfig();
     setRuntimeConfigSnapshot(cfg);
-    const target = (name: string) => ({
-      agentId: "main",
-      sessionKey: `agent:main:${name}`,
-      sessionId: name,
-    });
+    const target = (name: string) => ({ agentId: "main", sessionKey: `agent:main:${name}` });
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     await beginGatewayBootLifecycle(process.env, 100);
     for (const [name, startedAt] of [
@@ -314,7 +242,15 @@ it("retains crash recovery across failed admission and a clean intermediate boot
         sessionId: name,
         updatedAt: startedAt,
       });
-      await startSystemChannelRun({ cfg, target: target(name), runId: name, startedAt });
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey: target(name).sessionKey,
+        event: {
+          runId: name,
+          sessionId: name,
+          ts: startedAt,
+          data: { phase: "start", startedAt },
+        },
+      });
       expect(loadExactSessionEntry(target(name))?.entry.lifecycleRunId).toBe(name);
     }
     const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
@@ -412,9 +348,14 @@ it("retains crash recovery across failed admission and a clean intermediate boot
       expect(recovered.id).toBeDefined();
       expect(recovered.restartResumeWindow).toBeUndefined();
       await recover(recovered, "retry");
-      expect(resume.mock.calls.map(([, options]) => options.sessionKey)).toEqual([
-        "agent:main:predecessor",
-      ]);
+      expect(resume).not.toHaveBeenCalled();
+      const report = await readLatestSessionTranscriptReport(
+        { ...target("predecessor"), sessionId: "predecessor" },
+        ["run-failed-before-reply"],
+      );
+      expect(report.ok && report.value?.content).toContain(
+        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+      );
       expect(loadExactSessionEntry(target("predecessor"))?.entry.lifecycleRunId).toBeUndefined();
       for (const name of ["older", "intermediate"]) {
         expect(loadExactSessionEntry(target(name))?.entry).toMatchObject({
@@ -434,7 +375,7 @@ it("retains crash recovery across failed admission and a clean intermediate boot
         next,
       );
       await resumeMarkedSessions({ context, signal: new AbortController().signal, log });
-      expect(resume).toHaveBeenCalledOnce();
+      expect(resume).not.toHaveBeenCalled();
     } finally {
       resume.mockRestore();
     }

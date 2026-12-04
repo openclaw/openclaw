@@ -803,6 +803,7 @@ it
             readRestartSession(instance.state.agentDir("main"), rootKey)?.resumeAfterRestart,
           ).toBeUndefined();
           expect(instance.logs()).not.toContain("Queued operator authority cannot be recovered");
+          expect(instance.logs()).not.toContain("requester-source-unavailable");
           expect(rootReceivedRecovery).toBe(false);
         }
         expect(readCapturedInputs()).toHaveLength(1);
