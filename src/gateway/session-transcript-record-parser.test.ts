@@ -45,6 +45,72 @@ test("retains an oversized record's ID after its message field", () => {
   expect(parsed?.record.id).toBe("outer-id");
 });
 
+test("retains transport correlation on an oversized record's placeholder", () => {
+  const transport = { channel: "discord", messageId: 'discord"\\msg-1' };
+  const parsed = parseTranscriptRecord(
+    JSON.stringify({
+      type: "message",
+      id: "outer-id",
+      message: {
+        role: "user",
+        content: "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES),
+        __openclaw: { transport },
+      },
+    }),
+  );
+
+  expect(parsed?.record.message).toMatchObject({
+    role: "user",
+    __openclaw: { truncated: true, reason: "oversized", transport },
+  });
+});
+
+test("ignores a structured payload's own transport key when recovering correlation", () => {
+  const parsed = parseTranscriptRecord(
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            transport: { channel: "not-the-channel", messageId: "not-the-message" },
+          },
+          { type: "text", text: "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES) },
+        ],
+        __openclaw: { transport: { channel: "slack", messageId: "1793736900.000001" } },
+      },
+    }),
+  );
+
+  expect(parsed?.record.message).toMatchObject({
+    __openclaw: {
+      truncated: true,
+      reason: "oversized",
+      transport: { channel: "slack", messageId: "1793736900.000001" },
+    },
+  });
+});
+
+test("omits an unbounded transport id instead of copying it into the placeholder", () => {
+  const oversizedId = "m".repeat(2048);
+  const parsed = parseTranscriptRecord(
+    JSON.stringify({
+      type: "message",
+      message: {
+        role: "user",
+        content: "x".repeat(MAX_TRANSCRIPT_PARSE_LINE_BYTES),
+        __openclaw: { transport: { channel: "discord", messageId: oversizedId } },
+      },
+    }),
+  );
+
+  expect(parsed?.record.message).toMatchObject({
+    __openclaw: { truncated: true, reason: "oversized", transport: { channel: "discord" } },
+  });
+  expect(JSON.stringify(parsed?.record)).not.toContain(oversizedId);
+});
+
 test.each([
   { parentId: null, timestamp: "2026-10-16T12:00:00Z" },
   { parentId: 'parent"\\id', timestamp: 1.7e21 },

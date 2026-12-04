@@ -1,7 +1,7 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { jsonStringByteLengthUpToLimit, jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER } from "../sessions/transcript-display-row.js";
 
 export type TranscriptRecord = {
@@ -27,6 +27,18 @@ const TRANSCRIPT_STRING_FIELD_REGEXES = {
 };
 const TRANSCRIPT_PARENT_ID_NULL_RE = /"parentId"\s*:\s*null/;
 const TRANSCRIPT_TIMESTAMP_NUMBER_RE = /"timestamp"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/;
+// Transport correlation lives in `message.__openclaw.transport` as a flat object. A structured
+// content part may carry its own "transport" key, so the metadata object is located first and
+// only its body is searched.
+const TRANSCRIPT_TRANSPORT_OBJECT_RE = /"transport"\s*:\s*\{((?:[^{}]|\\.)*)\}/;
+const TRANSCRIPT_TRANSPORT_FIELD_REGEXES = {
+  channel: /"channel"\s*:\s*"((?:\\.|[^"\\])*)"/,
+  messageId: /"messageId"\s*:\s*"((?:\\.|[^"\\])*)"/,
+} as const;
+// Two correlation ids share a small part of the charged placeholder budget; an id that large
+// is not an identity a client could match anyway.
+const TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES = 1024;
+const MAX_OVERSIZED_TRANSCRIPT_METADATA_CANDIDATES = 8;
 
 function extractJsonStringFieldPrefix(
   prefix: string,
@@ -76,6 +88,59 @@ function extractJsonStringFieldSuffix(source: string, field: string): string | u
       continue;
     }
     return readNonBlankString(safeParseJson(`"${match[1]}"`));
+  }
+  return undefined;
+}
+
+function readTransportFromMetadataWindow(window: string): Record<string, string> | undefined {
+  const body = TRANSCRIPT_TRANSPORT_OBJECT_RE.exec(window)?.[1];
+  if (!body) {
+    return undefined;
+  }
+  const transport: Record<string, string> = {};
+  for (const [field, pattern] of Object.entries(TRANSCRIPT_TRANSPORT_FIELD_REGEXES)) {
+    const raw = pattern.exec(body)?.[1];
+    if (raw === undefined) {
+      continue;
+    }
+    const value = readNonBlankString(safeParseJson(`"${raw}"`));
+    // Charge the encoded form: escapes and surrogate pairs grow the written string.
+    if (
+      value &&
+      jsonStringByteLengthUpToLimit(value, TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES) <=
+        TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES
+    ) {
+      transport[field] = value;
+    }
+  }
+  return Object.keys(transport).length > 0 ? transport : undefined;
+}
+
+/**
+ * Recover `message.__openclaw.transport` from a line too large to parse.
+ *
+ * Content parts can carry their own `transport` key, so the scan is anchored on the
+ * `__openclaw` metadata object rather than the first `transport` in the line. That metadata is
+ * small, so a bounded window after each anchor is enough to read it.
+ */
+function recoverOversizedTranscriptTransport(source: string): Record<string, string> | undefined {
+  const windowBytes = TRANSCRIPT_TRANSPORT_MAX_FIELD_BYTES * 8;
+  let anchors = 0;
+  for (
+    let index = source.indexOf('"__openclaw"');
+    index >= 0;
+    index = source.indexOf('"__openclaw"', index + 1)
+  ) {
+    if (!isJsonObjectFieldToken(source, index)) {
+      continue;
+    }
+    if (++anchors > MAX_OVERSIZED_TRANSCRIPT_METADATA_CANDIDATES) {
+      return undefined;
+    }
+    const transport = readTransportFromMetadataWindow(source.slice(index, index + windowBytes));
+    if (transport) {
+      return transport;
+    }
   }
   return undefined;
 }
@@ -281,6 +346,10 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
   const idempotencyKey =
     extractJsonStringFieldPrefix(prefix, "idempotencyKey") ??
     extractJsonStringFieldSuffix(line, "idempotencyKey");
+  // The transport block sits in message metadata, so it may fall outside the prefix when a
+  // structured content payload precedes it; fall back to the bounded suffix scan.
+  const transport =
+    recoverOversizedTranscriptTransport(prefix) ?? recoverOversizedTranscriptTransport(line);
   const record: Record<string, unknown> = {
     ...(type ? { type } : {}),
     ...(id ? { id } : {}),
@@ -290,7 +359,11 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
       role,
       ...(idempotencyKey ? { idempotencyKey } : {}),
       content: [{ type: "text", text: TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER }],
-      __openclaw: { truncated: true, reason: "oversized" },
+      __openclaw: {
+        truncated: true,
+        reason: "oversized",
+        ...(transport ? { transport } : {}),
+      },
     },
   };
   return {
