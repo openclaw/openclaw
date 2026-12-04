@@ -31,12 +31,11 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import {
   captureLocalServiceOutput,
+  createLocalServiceError,
   createLocalServiceLease,
-  formatLocalServiceDiagnosticTail,
   formatLocalServiceExit,
   type LocalServiceDiagnostics,
 } from "./provider-local-service-diagnostics.js";
-import { LocalServiceError } from "./provider-local-service-error.js";
 import {
   forceStopLocalServiceProcess,
   hasLocalServiceProcessExited,
@@ -455,10 +454,11 @@ async function startAndWaitForLocalService(params: {
   });
   const spawnError = await waitForSpawnResult(child, signal);
   if (spawnError) {
-    throw new LocalServiceError(provider, `failed to start: ${spawnError.message}`, {
-      stderrTail: formatLocalServiceDiagnosticTail(diagnostics),
-      cause: spawnError,
-    });
+    throw createLocalServiceError(
+      diagnostics,
+      `failed to start: ${spawnError.message}`,
+      spawnError,
+    );
   }
   diagnostics.spawnedAt = Date.now();
 
@@ -482,16 +482,13 @@ async function startAndWaitForLocalService(params: {
       return;
     }
     if (diagnostics.exit) {
-      throw new LocalServiceError(
-        provider,
+      throw createLocalServiceError(
+        diagnostics,
         `exited before readiness with ${formatLocalServiceExit(diagnostics.exit)}`,
-        { exit: diagnostics.exit, stderrTail: formatLocalServiceDiagnosticTail(diagnostics) },
       );
     }
     if (monotonicNow() >= deadline) {
-      throw new LocalServiceError(provider, `did not become ready at ${healthUrl}`, {
-        stderrTail: formatLocalServiceDiagnosticTail(diagnostics),
-      });
+      throw createLocalServiceError(diagnostics, `did not become ready at ${healthUrl}`);
     }
     await sleepWithAbort(PROBE_INTERVAL_MS, signal, { ref: false });
   }

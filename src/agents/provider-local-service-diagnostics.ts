@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import {
   collectNestedErrorCandidates,
   extractErrorCodeOrErrno,
@@ -9,13 +10,14 @@ import { isSensitiveFieldKey, redactSensitiveText } from "../logging/redact.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { setProcessTimeout } from "../process/process-deadline.js";
 import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
-import { LocalServiceError, type LocalServiceExit } from "./provider-local-service-error.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES = 8 * 1024;
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_LINES = 64;
 const LOCAL_SERVICE_EXIT_OBSERVATION_MS = 250;
+
+type LocalServiceExit = { code: number | null; signal: NodeJS.Signals | null };
 
 export type LocalServiceDiagnostics = {
   providerId: string;
@@ -132,7 +134,8 @@ export async function attachLocalServiceDiagnostics(
   signal?: AbortSignal | null,
 ): Promise<unknown> {
   if (!signal?.aborted && error instanceof Error && error.name !== "AbortError") {
-    const diagnostics = lease && leaseDiagnostics.get(lease)?.diagnostics;
+    const owned = lease && leaseDiagnostics.get(lease);
+    const diagnostics = owned?.diagnostics;
     if (
       diagnostics &&
       collectNestedErrorCandidates(error).some((candidate) =>
@@ -162,14 +165,11 @@ export async function attachLocalServiceDiagnostics(
         }
       }
       if (diagnostics.exit) {
-        return new LocalServiceError(
-          diagnostics.providerId,
+        return createLocalServiceError(
+          diagnostics,
           `exited with ${formatLocalServiceExit(diagnostics.exit)}`,
-          {
-            exit: diagnostics.exit,
-            stderrTail: getLocalServiceDiagnosticTail(lease),
-            cause: error,
-          },
+          error,
+          owned?.headers,
         );
       }
     }
@@ -186,7 +186,23 @@ export async function attachLocalServiceDiagnostics(
   return error;
 }
 
-export function formatLocalServiceDiagnosticTail(
+export function createLocalServiceError(
+  diagnostics: LocalServiceDiagnostics,
+  detail: string,
+  cause?: unknown,
+  headers?: HeadersInit,
+): Error {
+  const tail = formatLocalServiceDiagnosticTail(diagnostics, headers);
+  return Object.assign(
+    new Error(`${diagnostics.providerId} local service ${detail}${tail}`, { cause }),
+    {
+      name: "LocalServiceError",
+      code: Symbol.for(LOCAL_SERVICE_ERROR_CODE),
+    },
+  );
+}
+
+function formatLocalServiceDiagnosticTail(
   diagnostics: LocalServiceDiagnostics,
   headers?: HeadersInit,
 ): string {

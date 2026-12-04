@@ -136,9 +136,6 @@ export function formatAssistantErrorText(
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
   }
-  if (msg.errorCode === LOCAL_SERVICE_ERROR_CODE && raw) {
-    return raw;
-  }
   const providerRefusalText = formatProviderRefusalText(msg);
   if (providerRefusalText) {
     return providerRefusalText;
@@ -338,9 +335,10 @@ export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ): { text: string; providerAuthored?: true } {
-  if (msg.errorCode === LOCAL_SERVICE_ERROR_CODE && msg.errorMessage?.trim()) {
-    // This is the host's bounded, redacted process diagnostic, not arbitrary network prose.
-    return { text: msg.errorMessage.trim() };
+  const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
+  if (localFailure?.error?.message) {
+    // Display the bounded host diagnostic, never provider prose under a lookalike code.
+    return { text: localFailure.error.message };
   }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };

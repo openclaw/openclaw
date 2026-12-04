@@ -351,32 +351,6 @@ const collectEvents = async (params: Parameters<typeof openStream>[0] = {}) =>
 const collectManaged = async (params: Parameters<typeof openManaged>[0]) =>
   Array.fromAsync(await openManaged(params));
 
-it("identifies a refused local daemon without blaming it for remote connection failures", async () => {
-  for (const [baseUrl, port, redirected, message] of [
-    ["http://127.0.0.1:11434", 11434, false, "Ollama isn’t responding. Check that it’s running."],
-    ["http://127.0.0.1:11434", 3128, false, "fetch failed"],
-    ["http://127.0.0.1:11434", 11434, true, "fetch failed"],
-    ["http://ollama-host:11434", 11434, false, "fetch failed"],
-  ] as const) {
-    guardedFetch.mockImplementationOnce(async (request: GuardedFetchCall) => {
-      if (redirected) {
-        request.onResponse?.(302);
-      }
-      throw new TypeError("fetch failed", {
-        cause: Object.assign(new Error("connect failed"), {
-          code: "ECONNREFUSED",
-          syscall: "connect",
-          address: "127.0.0.1",
-          port,
-        }),
-      });
-    });
-    expect(await collectEvents({ baseUrl, model: { provider: "ollama" } })).toMatchObject([
-      { type: "error", error: { errorCode: "ECONNREFUSED", errorMessage: message } },
-    ]);
-  }
-});
-
 function rejectWhenAborted(signal: AbortSignal): Promise<never> {
   return new Promise((_, reject) => {
     const rejectWithReason = () =>

@@ -1,4 +1,3 @@
-import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -365,7 +364,6 @@ const TRANSPORT_ERRORS = [
 
 export function isKnownTransportErrorCode(value: string): boolean {
   return (
-    value === LOCAL_SERVICE_ERROR_CODE ||
     value === "UND_ERR_BODY_TIMEOUT" ||
     TRANSPORT_ERRORS.some(({ code }) => code.exec(value)?.[0] === value) ||
     inspectTlsCertificateError({ code: value })?.code === value

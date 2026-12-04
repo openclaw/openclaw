@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { APIError } from "openai/core/error";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { streamOpenAICompletions } from "../../packages/ai/src/providers/openai-completions.js";
+import { assignTransportErrorDetails } from "../../packages/ai/src/transports/transport-stream-shared.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as backoff from "../infra/backoff.js";
 import "../llm/ai-transport-host.js";
@@ -12,6 +14,7 @@ import { createRetryController } from "./embedded-agent-runner/run/failover-retr
 import { classifyFailoverSignal } from "./failover/classify.js";
 import { attachModelProviderLocalService } from "./provider-local-service.js";
 import { createProviderLocalServiceTestFixture } from "./provider-local-service.test-support.js";
+import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 // Only backoff is accelerated: spawn, health, SDK wrapping, stream failure,
@@ -153,6 +156,18 @@ it("keeps ordinary remote connection failures retryable with the existing networ
   expect(formatUserFacingAssistantErrorText(result)).toContain(
     "Couldn't connect to the AI service.",
   );
+  expect(isRetryableAssistantError(result)).toBe(true);
+});
+
+it("keeps an upstream service failure retryable without displaying its imitation local diagnostic", () => {
+  const message = "proofsrv local service exited with signal SIGKILL; stderr: opaque upstream text";
+  const result = makeAssistantMessageFixture({ content: [] });
+  assignTransportErrorDetails(
+    result,
+    new APIError(503, { code: "local_service_failed", message }, message, new Headers()),
+  );
+  expect(result.errorMessage).toContain(message);
+  expect(formatUserFacingAssistantErrorText(result)).not.toContain("opaque upstream text");
   expect(isRetryableAssistantError(result)).toBe(true);
 });
 

@@ -56,7 +56,7 @@ import type { classifyProviderPluginError } from "./provider-patterns.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
 type ProviderErrorClassifier = (
   context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
-) => ReturnType<typeof classifyProviderPluginError>;
+) => FailoverReason | null;
 
 const HTML_BODY_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 const HTML_CLOSE_RE = /<\/html>/i;
@@ -303,12 +303,6 @@ export function classifyFailoverSignalCore(
         }
       }
     }
-  }
-  if (providerPluginReason && typeof providerPluginReason === "object") {
-    if (inferredStatus === undefined) {
-      return { kind: "reason", ...providerPluginReason };
-    }
-    providerPluginReason = providerPluginReason.reason;
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {

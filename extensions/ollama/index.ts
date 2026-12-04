@@ -84,11 +84,7 @@ import {
   createConfiguredOllamaCompatStreamWrapper,
   resolveConfiguredOllamaProviderConfig,
 } from "./src/stream-compat.js";
-import {
-  OLLAMA_INCOMPLETE_STREAM_ERROR,
-  OLLAMA_LOCAL_REFUSAL_MESSAGE,
-  isOllamaLocalRefusal,
-} from "./src/stream-contract.js";
+import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./src/stream-contract.js";
 import { createLazyConfiguredOllamaStreamFn } from "./src/stream-registration.js";
 import { createOllamaUsageHooks } from "./src/usage-registration.js";
 import { createLazyOllamaWebSearchProvider } from "./src/web-search-provider-registration.js";
@@ -612,14 +608,8 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
     wrapStreamFn: createConfiguredOllamaCompatStreamWrapper,
     matchesContextOverflowError: ({ errorMessage }) =>
       matchesOllamaContextOverflowError(errorMessage),
-    classifyFailoverReason: (error) =>
-      isOllamaLocalRefusal(error)
-        ? { reason: "route_unavailable", sameModelRetry: true }
-        : error.errorMessage.trim() === OLLAMA_INCOMPLETE_STREAM_ERROR
-          ? "server_error"
-          : undefined,
-    formatUserFacingError: (error) =>
-      isOllamaLocalRefusal(error) ? OLLAMA_LOCAL_REFUSAL_MESSAGE : undefined,
+    classifyFailoverReason: ({ errorMessage }) =>
+      errorMessage.trim() === OLLAMA_INCOMPLETE_STREAM_ERROR ? "server_error" : undefined,
   }) satisfies Partial<ProviderPlugin>;
 
 export default definePluginEntry({

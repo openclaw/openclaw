@@ -517,8 +517,6 @@ function createRawOllamaStreamFn(
             auditContext: "ollama-stream.chat",
           },
           body: serializedBody,
-          localDaemon:
-            model.provider === "ollama" && localModel && !model.remote && !localServiceLease,
           exactModel,
           shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
           onResponse: (received) =>
