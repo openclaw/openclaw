@@ -26,16 +26,17 @@ export function createWorkerPlacementTools(params: {
   skillsSnapshot?: SkillSnapshot;
   createApprovalTransport?: ExecToolDefaults["createApprovalTransport"];
 }) {
-  // Workers have no node/sandbox execution transport; host approval grants are not portable.
-  const execUnavailable =
-    params.execAuthority === undefined ||
-    params.execAuthority.host === "sandbox" ||
-    params.execAuthority.host === "node";
   const execAuthority = params.execAuthority ?? {
     host: "gateway" as const,
     security: "deny" as const,
     ask: "off" as const,
   };
+  // Workers cannot forward commands to another node.
+  if (execAuthority.host === "node") {
+    throw new Error(
+      `Hosted sessions can’t use exec host=${execAuthority.host}. Move this session to the Gateway to use its configured exec host.`,
+    );
+  }
   const policy = projectEffectiveExecPolicy({
     base: execAuthority,
     overrides: execAuthority,
@@ -47,7 +48,10 @@ export function createWorkerPlacementTools(params: {
     codingRoot: params.cwd,
     containmentRoot: params.containmentRoot,
     includeBaseCodingTools: true,
-    shellTools: execUnavailable ? "patch-only" : "full",
+    shellTools:
+      params.execAuthority === undefined || execAuthority.host === "sandbox"
+        ? "patch-only"
+        : "full",
     execDefaults: {
       ...params.policy.execDefaults,
       // Only the node can authorize an executable directory on its own filesystem.
@@ -68,7 +72,6 @@ export function createWorkerPlacementTools(params: {
       workerMemoryBoundary: params.execAuthority?.memoryBoundary,
       strictInlineEval: execAuthority.strictInlineEval,
       safeBins: execAuthority.safeBins ?? [],
-      node: execAuthority.host === "node" ? execAuthority.node : undefined,
       createApprovalTransport: params.createApprovalTransport,
       autoReviewer: () => {
         throw new Error("Worker automatic review requires the Gateway approval transport");

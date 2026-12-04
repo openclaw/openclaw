@@ -190,6 +190,19 @@ installed supervisor recognizing their tool names. Updated nodes continue
 advertising the Gateway tools expected by older Gateways, preserving those
 tools when the node is updated first.
 
+Hosted sessions offer `exec` and `process` when the effective exec host is
+`gateway`. Commands run on the device hosting the session. `auto` resolves to
+`gateway` without sandboxing, or `sandbox` when sandboxing is active.
+
+If the effective host is `node`, tool preparation stops with an error and a next
+step. Workers cannot forward commands to another device.
+Move the session back to the Gateway to use its configured
+exec host. For `node` execution, you can instead send `/exec host=gateway` in the
+hosted session to run commands on its device. This session override takes
+precedence over `agents.entries.<id>.tools.exec.host` and the global
+`tools.exec.host`. A `sandbox` exec host keeps the allowed file and computer tools
+without shell tools. Keep sessions that need sandboxed commands on the Gateway.
+
 This setting enables supervised session turns on the paired device, including
 Gateway-owned workspace transfer and result reconciliation. The Gateway prepares
 the tool definitions and filesystem policy before the worker starts using tools.

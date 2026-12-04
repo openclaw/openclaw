@@ -68,13 +68,13 @@ function resolvedAuthority(
 async function authority(overrides: TurnOverrides = {}, computerAvailable = false) {
   const input = turn(overrides);
   const resolved = await resolvedAuthority(input, computerAvailable);
-  const { policy, capabilityProfile, exec, execUnavailable } = resolved;
+  const { policy, capabilityProfile, exec } = resolved;
   const tools: AnyAgentTool[] = createWorkerPlacementTools({
     ...placement,
     policy,
     cwd: input.workspaceDir,
     containmentRoot: input.workspaceDir,
-    execAuthority: execUnavailable ? undefined : exec,
+    execAuthority: exec,
     permissionMode: input.permissionMode,
     sessionId: input.sessionId,
     runId: input.runId,
@@ -134,7 +134,6 @@ describe("resolveWorkerToolAuthority", () => {
       const overrides: TurnOverrides = { config: { tools: { exec: { host: "gateway", mode } } } };
       const result = await resolvedAuthority(overrides);
       expect(result.exec).toMatchObject({ mode });
-      expect(result.execUnavailable).toBe(false);
       expect(await authority(overrides)).toEqual(expect.arrayContaining(["exec", "process"]));
     },
   );
@@ -289,21 +288,48 @@ describe("resolveWorkerToolAuthority", () => {
     },
   );
 
-  it.each(["sandbox", "node"] as const)(
-    "withholds exec and process when the captured host is %s",
-    async (host) => {
-      expect(
-        await resolvedAuthority({
-          config: { tools: { exec: { host, mode: "full" } } },
-          toolsAllow: ["exec", "process"],
-        }),
-      ).toMatchObject({
-        exec: { host, security: "full", ask: "off" },
-      });
-      const tools = await authority({ config: { tools: { exec: { host, mode: "full" } } } });
-      expect(tools.filter((name) => name === "exec" || name === "process")).toEqual([]);
+  it("withholds exec and process when the captured host is sandbox", async () => {
+    const tools = await authority({
+      config: { tools: { exec: { host: "sandbox", mode: "full" } } },
+    });
+    expect(tools.filter((name) => name === "exec" || name === "process")).toEqual([]);
+  });
+
+  it.each([
+    ["global config", { config: { tools: { exec: { host: "node", mode: "full" } } } }],
+    ["agent", { config: { agents: { entries: { main: { tools: { exec: { host: "node" } } } } } } }],
+    ["session", { execSession: sessionNode }],
+    ["turn", { execOverrides: { host: "node" } }],
+    [
+      "scheduled turn",
+      {
+        config: { tools: { exec: { host: "node" } } },
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: placement.sessionKey,
+          ownerAccountId: "default",
+          execTarget: { host: "gateway" },
+        },
+      },
+    ],
+  ] satisfies Array<[string, TurnOverrides]>)(
+    "refuses unsupported exec from the %s at the hosted tool-surface boundary",
+    async (_name, overrides) => {
+      await expect(authority(overrides)).rejects.toThrow(
+        "Hosted sessions can’t use exec host=node. Move this session to the Gateway to use its configured exec host.",
+      );
     },
   );
+
+  it("restores hosted shell tools when the session overrides node exec with gateway", async () => {
+    expect(
+      await authority({
+        config: { tools: { exec: { host: "node" } } },
+        execSession: { execHost: "gateway" },
+      }),
+    ).toEqual(expect.arrayContaining(["exec", "process"]));
+  });
 
   it.each([
     ["deny", { security: "deny", ask: "off" }],

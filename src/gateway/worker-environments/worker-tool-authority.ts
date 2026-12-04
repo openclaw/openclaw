@@ -104,9 +104,6 @@ export async function resolveWorkerToolAuthority(params: {
           modelId: params.modelRef.model,
         }),
       });
-      // Node/sandbox execution remains outside the worker-local exec transport.
-      const execUnavailable =
-        turn.scheduledToolPolicy?.execTarget !== undefined && defaults.effectiveHost !== "gateway";
       const { effectiveHost: host, security, node: configuredNode } = defaults;
       const node = configuredNode?.trim();
       const { strictInlineEval, backgroundMs, timeoutSec, cleanupMs, configuredPathPrepend } =
@@ -129,7 +126,7 @@ export async function resolveWorkerToolAuthority(params: {
         safeBins: [],
         ...(host === "node" ? { host, ...(node ? { node } : {}) } : { host }),
       };
-      if (execUnavailable) {
+      if (turn.scheduledToolPolicy?.execTarget !== undefined && host === "sandbox") {
         logWarn(
           "Worker exec/process withheld: captured exec policy requires another execution host. Run this turn locally.",
         );
@@ -160,7 +157,6 @@ export async function resolveWorkerToolAuthority(params: {
         capabilityProfile,
         policy: Object.keys(execDefaults).length ? { ...corePolicy, execDefaults } : corePolicy,
         exec,
-        execUnavailable,
         presentation,
         installedSkills,
       };
