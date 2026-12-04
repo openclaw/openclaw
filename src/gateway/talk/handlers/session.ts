@@ -470,6 +470,27 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               requestedModel: normalizeOptionalString(params.model),
               defaultModel: transcriptionConfig.model,
             });
+        // The streaming transcription model runs on the Gateway's provider credential under the caller's role.
+        if ("provider" in resolution) {
+          const runAuthority = await retainTalkClientRunAuthority({
+            client,
+            context,
+            hasCurrentClientAuthority,
+          });
+          try {
+            if (runAuthority.operatorAuthority?.modelPolicy) {
+              const model =
+                normalizeOptionalString(resolution.providerConfig.model) ??
+                resolution.provider.defaultModel;
+              admitOperatorTurnModel(
+                runAuthority.operatorAuthority,
+                model ? { provider: resolution.provider.id, model } : undefined,
+              );
+            }
+          } finally {
+            runAuthority.release();
+          }
+        }
         assertCurrent();
         const releaseAuthority = sessionMutationAuthorization?.retain?.();
         let session: ReturnType<typeof createTalkTranscriptionRelaySession>;
