@@ -7,7 +7,6 @@ import {
   setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { composeSessionTranscriptWriteAssertion } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -334,16 +333,18 @@ export function activateCodexAttemptTurn(
       throw new Error("codex app-server turn is no longer accepting steering");
     }
   };
-  const workspaceOnly = resolveAttemptFsWorkspaceOnly({ config: params.config, sessionAgentId });
+  const workspaceOnly = resolveAttemptFsWorkspaceOnly({
+    config: params.config,
+    sessionAgentId,
+    requireWorkspaceOnly: params.requireWorkspaceOnly,
+  });
   const imageContext = {
     workspaceDir: connection.effectiveWorkspace,
     agentWorkspaceDir: params.workspaceDir,
     model: params.model,
     config: params.config,
+    agentId: sessionAgentId,
     workspaceOnly,
-    localRoots: workspaceOnly
-      ? undefined
-      : getAgentScopedMediaLocalRoots(params.config ?? {}, sessionAgentId, params.workspaceDir),
     sandbox:
       connection.sandbox?.enabled && connection.sandbox.fsBridge
         ? { root: connection.sandbox.workspaceDir, bridge: connection.sandbox.fsBridge }

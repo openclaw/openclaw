@@ -124,7 +124,6 @@
 .usage-toolbar,
 .daily-chart-header,
 .sessions-card-header,
-.sessions-card-meta,
 .timeseries-header-row,
 .context-breakdown-header,
 .session-detail-header {
@@ -840,11 +839,6 @@
   font-size: 12px;
 }
 
-.usage-empty-block--compact {
-  padding: 10px;
-  border-style: solid;
-}
-
 .usage-summary-grid,
 .session-summary-grid,
 .usage-insights-grid,
@@ -922,8 +916,7 @@
 
 .usage-summary-sub,
 .session-summary-meta,
-.usage-list-sub,
-.usage-section-meta {
+.usage-list-sub {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -1163,8 +1156,8 @@
 }
 
 .context-breakdown-item {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: baseline;
   padding: 8px 0;
@@ -1222,7 +1215,6 @@
 }
 
 .context-breakdown-item .mono {
-  max-width: 80%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1276,84 +1268,6 @@
 .usage-trend-section .cost-breakdown {
   padding-top: 16px;
   border-top: 1px solid var(--border);
-}
-
-.usage-summary-strip--windows {
-  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
-}
-
-.cost-window {
-  display: grid;
-  align-content: start;
-  gap: 4px;
-  min-width: 0;
-  padding: 14px 16px;
-}
-
-.cost-window__label {
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-}
-
-.cost-window__value {
-  color: var(--text-strong);
-  font-size: 1.375rem;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
-}
-
-.cost-window__meta {
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Mini daily columns: tinted by value; the newest day stands out; hover reads a day out. */
-.usage-bars {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 36px;
-  margin-top: 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-
-.usage-bars__bar {
-  flex: 1 1 0;
-  min-width: 2px;
-  border-radius: 2px 2px 0 0;
-  background: color-mix(in srgb, var(--accent) var(--usage-bar-tint, 45%), transparent);
-}
-
-.usage-bars__bar--current {
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
-}
-
-.usage-bars__bar--hover {
-  background: var(--text-strong);
-}
-
-.usage-bars__tip {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 4px);
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.usage-bars__tip b {
-  color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
 }
 
 /* One shrinkable column: a wide child must not widen its card past the grid track. */
@@ -1621,13 +1535,9 @@
   gap: 14px;
 }
 
-.sessions-card-stats {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
+/* Sort controls share the count row and stay together at its end. */
 .sessions-sort {
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1951,7 +1861,6 @@
 
   .usage-date-range,
   .usage-query-actions,
-  .sessions-card-meta,
   .timeseries-controls {
     justify-content: flex-start;
   }
@@ -2159,8 +2068,7 @@
     width: 16px;
     height: 16px;
     background: var(--text-tertiary);
-    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
-      center / contain no-repeat;
+    mask: var(--select-chevron-mask);
   }
 
   .usage-filter-sheet__facets .usage-filter-trigger[aria-expanded="true"] .settings-count {

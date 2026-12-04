@@ -34,10 +34,59 @@ export const OperatorScopeSchema = z.enum([
 ]);
 
 export const GatewayOperatorRoleDefinitionSchema = z.strictObject({
-  sessions: z.strictObject({
-    /** Maximum access to another person's sessions without explicit membership. */
-    others: z.enum(["none", "invited", "view", "suggest", "write"]),
-  }),
+  sessions: z
+    .strictObject({
+      /** Maximum access to another person's sessions without explicit membership. */
+      others: z.enum(["none", "invited", "view", "suggest", "write"]),
+      maxInvitedAccess: z.enum(["read", "suggest", "send"]).optional(),
+      invitedPermission: z.enum(["read-only", "guarded", "workspace", "full"]).optional(),
+      invitedTools: z.array(z.string().trim().min(1)).transform(uniqueValues).optional(),
+      invitedAlsoAllow: z.array(z.string().trim().min(1)).transform(uniqueValues).optional(),
+    })
+    .refine(
+      (sessions) =>
+        sessions.invitedPermission === undefined ||
+        sessions.others === "invited" ||
+        sessions.maxInvitedAccess !== undefined,
+      {
+        message:
+          'invitedPermission requires sessions.others "invited" or sessions.maxInvitedAccess',
+        path: ["invitedPermission"],
+      },
+    )
+    .refine(
+      (sessions) =>
+        sessions.maxInvitedAccess === undefined ||
+        sessions.others === "invited" ||
+        sessions.others === "view" ||
+        sessions.others === "suggest",
+      {
+        message: 'maxInvitedAccess requires sessions.others to be "invited", "view", or "suggest"',
+        path: ["maxInvitedAccess"],
+      },
+    )
+    .refine(
+      (sessions) => sessions.invitedTools === undefined || sessions.maxInvitedAccess !== undefined,
+      {
+        message: "invitedTools requires sessions.maxInvitedAccess",
+        path: ["invitedTools"],
+      },
+    )
+    .refine(
+      (sessions) =>
+        sessions.invitedAlsoAllow === undefined || sessions.maxInvitedAccess !== undefined,
+      {
+        message: "invitedAlsoAllow requires sessions.maxInvitedAccess",
+        path: ["invitedAlsoAllow"],
+      },
+    )
+    .refine(
+      (sessions) => sessions.invitedTools === undefined || sessions.invitedAlsoAllow === undefined,
+      {
+        message:
+          "sessions policy cannot set both invitedTools and invitedAlsoAllow in the same scope (merge invitedAlsoAllow into invitedTools, or remove invitedTools and use defaults + invitedAlsoAllow)",
+      },
+    ),
   /** Require sandbox isolation for newly created sessions, or inherit agent policy by default. */
   sandbox: z.enum(["inherit", "required"]).optional(),
   /** Agent IDs available for session creation and runs, or all agents when set to "*". */

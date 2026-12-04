@@ -10,6 +10,7 @@ import {
   resolveMemoryDreamingPluginConfig,
   resolveSessionTranscriptsDirForAgent,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -18,11 +19,8 @@ import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
-import {
-  previewRemDreaming,
-  runDreamingSweepPhases,
-  seedHistoricalDailyMemorySignals,
-} from "./dreaming-phases.js";
+import { previewRemDreaming, seedHistoricalDailyMemorySignals } from "./dreaming-phases.js";
+import { runDreamingSweepPhases } from "./dreaming-sweep-phases.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
 import { previewRemHarness } from "./rem-harness.js";
 import { appendSessionCorpusLines } from "./session-ingestion.js";
@@ -323,6 +321,20 @@ async function seedRemRecallSources(
 }
 
 describe("memory-core dreaming phases", () => {
+  it("identifies a signal ingestion failure in the log and the workspace's dreaming history", async () => {
+    const { sweep, logger } = createHarness(INLINE_CONFIG);
+    provenanceMock.mockRejectedValueOnce(new Error("worker task timed out"));
+
+    const result = await sweep();
+
+    const error = "worker task timed out (while ingesting signals)";
+    expect(result).toEqual({ narratives: [], failed: true });
+    expect(logger.error).toHaveBeenCalledWith(`memory-core: light dreaming failed: ${error}`);
+    expect(await readMemoryHostEvents({ workspaceDir })).toMatchObject([
+      { type: "memory.dream.completed", phase: "light", outcome: "failed", error },
+    ]);
+  });
+
   it("ranks a valid duplicate ahead of an invalid dreaming timestamp", async () => {
     const now = new Date("2026-04-15T12:00:00.000Z");
     const snippet = "Use bounded retries for provider requests.";
@@ -666,9 +678,7 @@ describe("memory-core dreaming phases", () => {
     const sessionIngestion = await dreamingTestState.readSessionIngestionState(workspaceDir);
     expect(firstSessionIngestion).toStrictEqual(sessionIngestion);
     expect(Object.keys(sessionIngestion.files)).toContain(`main:sessions/main/${transcriptName}`);
-    expect(Object.keys(sessionIngestion.seenMessages)).toContain(
-      `main:sessions/main/${transcriptName}`,
-    );
+    expect(Object.keys(sessionIngestion.seenMessages)).toContain(`main:${transcriptName}`);
     const corpus = await fs.readFile(corpusPath(), "utf-8");
     expect(corpus).toContain("Move backups to S3 Glacier.");
     expect(corpus).toContain("OPENAI_API_KEY=sk-1234567890abcdef");
@@ -743,7 +753,7 @@ describe("memory-core dreaming phases", () => {
       lineCount: 0,
       excludedReason: "hookExternalContentSource:gmail",
     });
-    expect(excludedState.seenMessages).not.toHaveProperty("main:sessions/main/gmail-session");
+    expect(excludedState.seenMessages).not.toHaveProperty("main:gmail-session");
     const excludedCorpus = await fs.readFile(corpusFile, "utf-8");
     expect(excludedCorpus).toContain("Keep this trusted interactive claim.");
     expect(excludedCorpus).not.toContain("Never retain this imported Gmail claim.");
@@ -773,7 +783,7 @@ describe("memory-core dreaming phases", () => {
       lineCount: 0,
       excludedReason: "forgotten",
     });
-    expect(forgottenState.seenMessages).not.toHaveProperty("main:sessions/main/gmail-session");
+    expect(forgottenState.seenMessages).not.toHaveProperty("main:gmail-session");
     const forgottenCorpus = await fs.readFile(corpusFile, "utf-8");
     expect(forgottenCorpus).not.toContain("Never retain this imported Gmail claim.");
     expect(forgottenCorpus).toContain("Keep this trusted interactive claim.");
@@ -1243,7 +1253,7 @@ describe("memory-core dreaming phases", () => {
   });
 
   it("checkpoints daily notes once per dreaming day without refreshing recall timestamps", async () => {
-    // #67091: unchanged notes must contribute again on the next ingestion day.
+    // Unchanged notes must contribute again on the next ingestion day.
     await write(
       "memory/2026-04-03.md",
       "# 2026-04-03\n\n- Move backups to S3 Glacier.\n- Keep retention at 365 days.",
@@ -1338,4 +1348,3 @@ describe("previewRemHarness", () => {
     expect(preview.deep.candidates[0]?.snippet).toContain("Always check weather");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

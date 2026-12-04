@@ -157,6 +157,7 @@ const LEGACY_CHILD_DISPATCHES = [
 ].map(childDispatch);
 const PHASED_CHILD_DISPATCHES = [
   "normalCi",
+  "stableClientCompatibility",
   "pluginPrereleaseIndependent",
   "pluginPrereleaseCandidate",
   "releaseChecksIndependent",
@@ -685,15 +686,15 @@ export async function restoreOriginalPublicationAdmission({ request, client, cac
     throw new Error("cached publication plan differs from its authenticated original");
   }
   const source = validatePublicationSourceBinding(plan);
-  // Older Q bound an explicit empty, retired publication-artifact input.
-  // Its signed source bytes stay untouched; only compare the effective operands.
-  const effectiveCoverage = (coverage) => {
-    if (coverage.publication_artifact_source_json !== "") {
-      return coverage;
-    }
-    const { publication_artifact_source_json: _retired, ...current } = coverage;
-    return current;
-  };
+  // Older Q bound explicit empty values for these retired inputs. Its signed
+  // source bytes stay untouched; only compare the effective operands.
+  const effectiveCoverage = (coverage) =>
+    Object.fromEntries(
+      Object.entries(coverage).filter(
+        ([key, value]) =>
+          value !== "" || (key !== "publication_artifact_source_json" && key !== "telegram_waiver"),
+      ),
+    );
   if (
     publicationSourceJson(effectiveCoverage(source.coverage)) !==
       publicationSourceJson(effectiveCoverage(request.coverage)) ||
@@ -820,6 +821,10 @@ function requiredChildKeysForManifest(manifest) {
     manifest.validationInputs,
     manifest.version === 4 ? 3 : 2,
   );
+  // Receipts written before stable-client coverage keep their original inventory.
+  if (!Object.hasOwn(manifest.childRuns ?? {}, "stableClientCompatibility")) {
+    selectedKeys.delete("stableClientCompatibility");
+  }
   // validateParentManifest authenticates the explicit policy before selection;
   // an older beta receipt without this marker still requires its full child set.
   if (manifest.validationInputs?.coveragePolicy === "npm-beta-v1") {
@@ -1396,6 +1401,9 @@ export function validateParentManifest(value, expected) {
     : Object.fromEntries(
         [
           ["normalCi", "normal CI"],
+          ...(Object.hasOwn(childRuns, "stableClientCompatibility")
+            ? [["stableClientCompatibility", "stable client compatibility"]]
+            : []),
           ["npmTelegram", "npm Telegram"],
           ...(value.version === 4
             ? [
@@ -2583,6 +2591,19 @@ async function recoveryChildProjection(plan, selection, client) {
   };
 }
 
+function requirePinnedRecoveryPlan(plan) {
+  if (plan.evidenceReuse.requested) {
+    throw new Error(
+      "Pinned recovery requires a direct qualification plan, not a reused aggregate verdict",
+    );
+  }
+  if (!plan.sourceAdmission.coverage.publication_artifact_source_json) {
+    throw new Error(
+      "Pinned recovery requires the original admission to select publication_artifact_source_json. Ordinary reuse_evidence=true does not qualify, and the source cannot be added to an existing run.",
+    );
+  }
+}
+
 // Sealing reuses this one observation of the original plan and child runs.
 // The full verifier still re-reads them before the manifest is written.
 async function resolveReleaseRecovery(sourceRunId, client, normalCiSelection) {
@@ -2593,16 +2614,10 @@ async function resolveReleaseRecovery(sourceRunId, client, normalCiSelection) {
     request: original.plan.sourceAdmission,
     client,
   });
-  if (
-    String(run.id) !== runId ||
-    run.status !== "completed" ||
-    plan.evidenceReuse.requested ||
-    !plan.sourceAdmission.coverage.publication_artifact_source_json
-  ) {
-    throw new Error(
-      "Recovery requires a terminal direct original plan with explicitly retained publication bytes",
-    );
+  if (String(run.id) !== runId || run.status !== "completed") {
+    throw new Error("Pinned recovery requires the original qualification run to be terminal");
   }
+  requirePinnedRecoveryPlan(plan);
   const effective = await recoveryChildProjection(plan, normalCiSelection, client);
   const childRuns = new Map();
   const childAttempts = {};
@@ -2861,14 +2876,7 @@ async function loadRecoveryEvidence({ verifier, trustedIdentity, ...options }) {
     workflowSha: parentRun.head_sha,
     workflowRef: parentRun.head_branch,
   });
-  if (
-    plan.evidenceReuse.requested ||
-    !plan.sourceAdmission.coverage.publication_artifact_source_json
-  ) {
-    throw new Error(
-      "Recovery requires the original direct qualification plan with explicitly retained publication bytes",
-    );
-  }
+  requirePinnedRecoveryPlan(plan);
   const authenticated = await restoreOriginalPublicationAdmission({
     request: plan.sourceAdmission,
     client,
@@ -3173,7 +3181,8 @@ async function validateStrictChildRun({
     jobs = evidence.jobs;
   } else {
     jobs =
-      run.conclusion === "success" && child.manifestKey !== "productPerformance"
+      run.conclusion === "success" &&
+      !["productPerformance", "stableClientCompatibility"].includes(child.manifestKey)
         ? []
         : await client.getParentJobs(runId);
   }
@@ -3255,6 +3264,14 @@ function qualificationReuseIdentity(admission) {
     })
   ) {
     throw new Error("Qualification reuse transport differs from its authenticated Q identity");
+  }
+  // Admission authenticates the original schedule. Reuse compares measured
+  // coverage, which is identical whether independent jobs waited for npm or not.
+  if (envelope.laneInputs?.preflight_first === "true") {
+    delete envelope.laneInputs.preflight_first;
+    if (!Object.keys(envelope.laneInputs).length) {
+      delete envelope.laneInputs;
+    }
   }
   // Each receipt authenticates its own P and dispatch locator. Reuse binds the
   // candidate qualification and coverage, not the revision that evaluates it.
@@ -4085,7 +4102,8 @@ async function validateReleaseEvidenceGraph(
     }
     const packet = parseFastTrackPacket(fastTrackRequest);
     const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-    if (packet.request.policy === "approved-fast-track-v1") {
+    // Beta-prerelease fast-tracks carry no reference and skip delta measurement.
+    if (packet.request.policy === "approved-fast-track-v1" && packet.request.reference) {
       if (
         execFileSync("git", ["-C", repositoryRoot, "rev-parse", "--is-shallow-repository"], {
           encoding: "utf8",

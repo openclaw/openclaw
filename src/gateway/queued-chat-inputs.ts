@@ -1,11 +1,15 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
+import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
+import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
+  isOwedExecOutputForRetirement,
+  isMissingOwedExecRequester,
   parseSessionPendingInputMessage,
   readOwedKind,
 } from "../config/sessions/session-pending-input-value.js";
@@ -77,6 +81,22 @@ export async function continueSessionQueuedInputs(
   };
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
+    const message = parseSessionPendingInputMessage(row.message_json);
+    const owedKind = readOwedKind(row.message_json);
+    const owedText = message.content;
+    const owedSource = asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource;
+    if (
+      isOwedExecOutputForRetirement(message) &&
+      typeof owedText === "string" &&
+      isMissingOwedExecRequester(owedSource) &&
+      row.origin_source_json === null &&
+      (options.endCause === undefined || options.endCause === "restart-unrecoverable")
+    ) {
+      // A failed atomic output retirement remains queued for recovery; never fall through
+      // to the ordinary refusal path, which could discard the owed bytes.
+      await retireLegacyOwedOutput(target, row, assertCurrent);
+      return undefined;
+    }
     if (options.endCause) {
       await failQueuedInput(target, row, assertCurrent, options.endCause);
       return undefined;
@@ -84,21 +104,30 @@ export async function continueSessionQueuedInputs(
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
     try {
-      const message = parseSessionPendingInputMessage(row.message_json);
-      const owedKind = readOwedKind(row.message_json);
-      const owedText = message.content;
       if (owedKind && typeof owedText === "string") {
         // A result owed to this chat wakes its turn from the stored row; that turn appends it once.
-        // Like the live wake, one failed attempt gets one retry from the stored row.
+        // Like the live wake, one failed attempt gets one retry from the stored row. The wake runs
+        // as the requester whose turn started the command, admitted again from its recorded
+        // source. A legacy row without custody cannot borrow the session principal.
+        const source = owedSource;
         const owed = {
           id: row.idempotency_key,
           to: chatRef(target),
           kind: owedKind,
           text: owedText,
         };
-        withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
-          wakeOwedExec(owed, {}, undefined, 1),
-        );
+        await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
+          const requester = await captureOwedRequesterTarget(
+            owed.to,
+            source,
+            context,
+            assertCurrent,
+          );
+          // The admission is held until the last attempt settles, so the retry keeps it too.
+          void wakeOwedExec(owed, { expectedTarget: requester.target }, undefined, 1).finally(() =>
+            requester.release(),
+          );
+        });
         return undefined;
       }
       if (message["__openclaw"]?.activeSteer) {
@@ -152,6 +181,7 @@ export async function continueSessionQueuedInputs(
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
               : row.request_hash,
+            operatorAuthority: authority,
             requesterProfile: {
               id: authority.profileId,
               displayName: profile.displayName,

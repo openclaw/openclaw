@@ -116,8 +116,8 @@ export async function handleSendChat(
   if (
     isInitialChatHistoryUnavailable(host) &&
     (opts?.intent ||
-      opts?.resumeQueuedMessageEditId ||
-      !canSubmitBeforeChatHistory(messageOverride ?? host.chatMessage))
+      (!opts?.resumeQueuedMessageEditId &&
+        !canSubmitBeforeChatHistory(messageOverride ?? host.chatMessage)))
   ) {
     return undefined;
   }
@@ -515,6 +515,7 @@ export async function handleSendChat(
   const mentionOffset = quotedMessage.length - userMessage.length;
   const effectiveMentions = submitted.mentions?.map((mention) => ({
     profileId: mention.profileId,
+    access: mention.access,
     start: mention.start + mentionOffset,
     end: mention.end + mentionOffset,
   }));
@@ -532,7 +533,7 @@ export async function handleSendChat(
   const submitMessage = async (guard: ChatSubmitGuard) => {
     if (host.chatLoading && (intent || rawParsedCommand || isInlineEditSubmission)) {
       // Commands and row edits retain their draft until history resolves.
-      if (!(await loadChatHistory(host))) {
+      if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return;
       }
       expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
@@ -569,25 +570,23 @@ export async function handleSendChat(
       return;
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
-    const initialTurnPending = host.hasPendingInitialTurn?.(submittedSessionKey) === true;
-    const applyRunPolicy = hasDirectSessionRun(host) || isInitialChatHistoryUnavailable(host);
+    const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
+    const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
     // The edited row hands its place to the replacement and is retired by the same
     // store write, so a rejected write leaves the original queued and editable.
     const resumedEdit =
       requestedEditId && resumedEditCandidate?.id === requestedEditId ? resumedEditCandidate : null;
     // Editing preserves the row's delivery choice; current composer defaults must
     // not turn an explicitly queued message into a steer or interrupt.
-    const followUpMode = initialTurnPending
+    const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : resumedEdit
         ? (resumedEdit.source.queueMode ?? "queue")
         : (opts?.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const activeRunQueueMode =
-      !intent && applyRunPolicy && followUpMode !== "queue" ? followUpMode : undefined;
     const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
-    const refreshSessions = Boolean(intent) || isChatResetCommand(message);
+    const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
     const sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !deliveredAttachments.length) {
@@ -595,6 +594,7 @@ export async function handleSendChat(
     }
     const admission = captureChatOutboxAdmission(host, host.sessionKey);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
+    const sendRunId = generateUUID();
     let queued: ChatQueueItem = {
       storageScope: outboxStorageScope(host),
       id: generateUUID(),
@@ -605,9 +605,9 @@ export async function handleSendChat(
       createdAt: Date.now(),
       ...(resumedEdit?.orderKey !== undefined ? { orderKey: resumedEdit.orderKey } : {}),
       attachments: deliveredAttachments.length ? deliveredAttachments : undefined,
-      refreshSessions,
+      refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
-      sendRunId: generateUUID(),
+      sendRunId,
       sendState,
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent
@@ -658,7 +658,9 @@ export async function handleSendChat(
     }
 
     queued = chatOutboxOwner(host).keep(host, admission.scope, queued);
-    scheduleChatScroll(host, true, true, { source: "manual" });
+    if (!resumedEdit) {
+      scheduleChatScroll(host, true, true, { source: "manual" });
+    }
     const admissionResult = chatOutboxOwner(host).admit(
       host,
       admission,
@@ -706,7 +708,7 @@ export async function handleSendChat(
       return;
     }
     setChatError(host, null);
-    opts?.onOutboxAdmitted?.();
+    opts?.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
     const sendResult = await withChatSubmitHandoff(
       host,
       queued,
@@ -720,7 +722,9 @@ export async function handleSendChat(
         deliverChatQueueItem(host, deliveryItem, {
           ...cleared,
           previousGoalDraftMode,
-          ...(allowActiveRunSend ? { allowActiveRunSend: true } : {}),
+          queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
+          // An explicit mode travels on the row and may be cleared by idle history.
+          ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
           ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
           ...(pendingSettings ? { pendingSettings } : {}),
           restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),

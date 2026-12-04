@@ -1,7 +1,7 @@
 // `update.run`: admit the request, record the run, answer with its ID, then prepare the
 // release in the background. A pending trial ends with a cooperative restart; the launcher
 // switches and the Gateway that starts next finishes the run (src/update/gateway-trial.ts).
-import { prepareCommandOwnerAuthority } from "../../auto-reply/command-auth.js";
+import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
 import {
@@ -36,7 +36,9 @@ import { wakeUpdateRunWatcher } from "../update-run-watcher.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { admitGatewayUpdateRequest } from "./update-admission.js";
 import { appUpdateNoticePublisher } from "./update-app-notice.js";
-import { updateHandlers as legacyUpdateHandlers } from "./update.js";
+import { updateRecoveryCleanupHandler } from "./update-cleanup.js";
+import { updateReportHandler } from "./update-report.js";
+import { updateStatusHandlers } from "./update-status.js";
 
 export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const { respond, client, context } = request;
@@ -84,7 +86,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     if (reason) {
       const message =
         reason === "owner_required"
-          ? `Only the OpenClaw owner can start an update from chat. ${formatCommandOwnerHint({ cfg: config, channel: requester.channel, id: requester.senderId })}`
+          ? `Only the OpenClaw owner can start an update from chat. ${formatCommandOwnerHint({ cfg: config, channel: requester.channel, accountId: requester.accountId, id: requester.senderId })}`
           : "Updates from chat are disabled (commands.restart=false). Use the OpenClaw app or ask the Gateway operator to update OpenClaw.";
       respond(true, {
         runId: null,
@@ -232,6 +234,7 @@ async function runUpdateInBackground(
   });
   const restart = {
     reason: "update.run",
+    updateRunId: runId,
     sessionKey: options.sessionKey,
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
@@ -254,6 +257,8 @@ async function readInstallStatus() {
 
 /** All owned installs update through prepared releases. */
 export const routedUpdateHandlers: GatewayRequestHandlers = {
-  ...legacyUpdateHandlers,
+  ...updateStatusHandlers,
+  "update.report": updateReportHandler,
+  "update.recovery.cleanup": updateRecoveryCleanupHandler,
   "update.run": updateRunHandler,
 };

@@ -1,5 +1,5 @@
 {
-  "commit": "2d4ab292114df2ab9670c91c9b846f701c565bd7",
+  "commit": "6a27c358fd6ccffdaa274b0760eb99085835b588",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -86,6 +86,7 @@
       "AgentHarnessCompactResult",
       "AgentHarnessDeliveryDefaults",
       "AgentHarnessModelCatalogParams",
+      "AgentHarnessModelRequestPolicyError",
       "AgentHarnessNativeCompaction",
       "AgentHarnessNativeCompactionParams",
       "AgentHarnessNativeCompactionRequest",
@@ -95,6 +96,7 @@
       "AgentHarnessResetParams",
       "AgentHarnessResultClassification",
       "AgentHarnessRuntimeArtifactBinding",
+      "AgentHarnessRuntimeUpdateRequiredError",
       "AgentHarnessSessionCleanupError",
       "AgentHarnessSessionDeletionMutation",
       "AgentHarnessSessionDeletionParams",
@@ -190,6 +192,7 @@
       "awaitAgentEndSideEffects",
       "awaitAgentHarnessAgentEndHook",
       "bootstrapHarnessContextEngine",
+      "buildAgentHarnessBasePrompt",
       "buildAgentHarnessUserInputAnswers",
       "buildAgentHookContextChannelFields",
       "buildAgentRuntimePlan",
@@ -214,6 +217,7 @@
       "classifyAgentHarnessTerminalOutcome",
       "classifyEmbeddedAgentRunResultForModelFallback",
       "clearActiveEmbeddedRun",
+      "compactCatalogForSkillRead",
       "compactContextEngineWithSafetyTimeout",
       "compactWithSafetyTimeout",
       "consumeAdjustedParamsForToolCall",
@@ -246,6 +250,7 @@
       "formatErrorMessage",
       "formatFastModeAutoProgressText",
       "formatPrePromptPrecheckLog",
+      "formatSubagentProgressReference",
       "formatToolAggregate",
       "formatToolExecutionErrorMessage",
       "formatToolProgressOutput",
@@ -279,6 +284,7 @@
       "isToolWrappedWithBeforeToolCallHook",
       "isTranscriptOnlyOpenClawAssistantMessage",
       "listNodes",
+      "listToolPromptGuidance",
       "loadAgentHarnessMcpConfig",
       "loadCodexBundleMcpThreadConfig",
       "logAgentRuntimeToolDiagnostics",
@@ -363,6 +369,7 @@
       "toolPolicy",
       "wrapToolWithBeforeToolCallHook"
     ],
+    "agent-lifecycle": ["isAgentLifecycleYieldedWaiting", "resolveAgentRunLifecycleTerminalFacts"],
     "agent-media-payload": [
       "AgentMediaPayload",
       "buildAgentMediaPayload",
@@ -861,6 +868,7 @@
       "ChannelCommandConversationContext",
       "ChannelDirectoryAdapter",
       "ChannelDirectoryEntry",
+      "ChannelDisplayMention",
       "ChannelDoctorAdapter",
       "ChannelDoctorConfigMutation",
       "ChannelDoctorEmptyAllowlistAccountContext",
@@ -872,6 +880,7 @@
       "ChannelGroupContext",
       "ChannelLegacyStateMigrationPlan",
       "ChannelLogSink",
+      "ChannelMentionAdapter",
       "ChannelMessageActionAdapter",
       "ChannelMessageActionContext",
       "ChannelMessageActionDiscoveryContext",
@@ -1665,8 +1674,11 @@
     "context-engine-transcript-runtime": [
       "SessionTranscriptMessageEntry",
       "SessionTranscriptReadFenceError",
+      "SessionTranscriptReplayGroup",
+      "SessionTranscriptReplayGroupsParams",
       "SessionTranscriptVisibleMessageDeltaParams",
       "SessionTranscriptVisibleMessageDeltaResult",
+      "readSessionTranscriptReplayGroups",
       "readSessionTranscriptVisibleMessageDelta"
     ],
     "control-ui": [
@@ -1680,10 +1692,15 @@
       "ControlUiChannelSettingsView",
       "ControlUiComponentHandle",
       "ControlUiComponents",
+      "ControlUiComposerHandle",
+      "ControlUiComposerTask",
+      "ControlUiComposerTaskStep",
       "ControlUiConnection",
       "ControlUiDashboardProps",
       "ControlUiDialogProps",
       "ControlUiDisposer",
+      "ControlUiDraftProposal",
+      "ControlUiDraftProposalOutcome",
       "ControlUiHost",
       "ControlUiNavigationItem",
       "ControlUiPage",
@@ -1691,6 +1708,7 @@
       "ControlUiPageTarget",
       "ControlUiPanel",
       "ControlUiPlugin",
+      "ControlUiRecoveryStorageV1",
       "ControlUiReplacement",
       "ControlUiSession",
       "ControlUiSessionListQuery",
@@ -1710,7 +1728,8 @@
       "DoctorMemoryStatusPayload",
       "MemorySearchResponse",
       "createSessionHeaderLink",
-      "defineControlUiPlugin"
+      "defineControlUiPlugin",
+      "translateControlUiMessage"
     ],
     "control-ui-link-reader": [
       "ControlUiLinkReaderDescriptor",
@@ -1723,7 +1742,8 @@
     "conversation-binding-inspection-runtime": [
       "ConversationBindingInspection",
       "inspectConversationBinding",
-      "inspectConversationBindingAsync"
+      "inspectConversationBindingAsync",
+      "prepareConversationBindingInspections"
     ],
     "conversation-runtime": [
       "BindingTargetKind",
@@ -1817,7 +1837,9 @@
       "OpenClawPluginService",
       "OpenClawPluginServiceContext",
       "OpenClawPluginServiceContextV2",
+      "OpenClawPluginServiceContextV3",
       "OpenClawPluginServiceV2",
+      "OpenClawPluginServiceV3",
       "OpenClawPluginSessionsChangedEvent",
       "OpenClawPluginToolContext",
       "OpenClawPluginToolFactory",
@@ -1850,6 +1872,8 @@
       "PluginRuntime",
       "PluginRuntimeLifecycleRegistration",
       "PluginServiceSchedulerV1",
+      "PluginServiceSessionWorkContextV1",
+      "PluginServiceSessionWorkV1",
       "PluginSessionActionContext",
       "PluginSessionActionRegistration",
       "PluginSessionActionResult",
@@ -2000,6 +2024,7 @@
       "stripTargetKindPrefix",
       "tryReadSecretFileSync"
     ],
+    "cron-tool-defaults": ["CronToolDefaultsMode", "resolveCronToolDefaults"],
     "database-engine-runtime": [
       "DatabaseEngineInput",
       "getDatabaseEngineInput",
@@ -2063,8 +2088,16 @@
       "decisionResultV2ToV1",
       "decodeSystemOneResponse",
       "encodeSystemOneQuestions",
+      "isDecisionBatchV1Representable",
       "validateDecisionBatchV2",
       "validateDecisionResultV2"
+    ],
+    "decisions-http-runtime": [
+      "DecisionHttpExecution",
+      "DecisionHttpRoute",
+      "DecisionHttpUnavailable",
+      "evaluateDecisionHttp",
+      "executeDecisionHttp"
     ],
     "decisions-openai-runtime": ["evaluateOpenAICompatibleDecision", "supportsOpenAIDecisionBatch"],
     "dedupe-runtime": [
@@ -2113,6 +2146,7 @@
       "isValidDiagnosticTraceFlags",
       "isValidDiagnosticTraceId",
       "normalizeDiagnosticLane",
+      "normalizeDiagnosticTraceContext",
       "normalizeDiagnosticValue",
       "onDiagnosticEvent",
       "onInternalDiagnosticEvent",
@@ -2227,9 +2261,11 @@
       "GatewayIngressPrincipal",
       "GatewayIngressPrincipalBindingV1",
       "GatewayIngressPrincipalOptionsV1",
+      "GatewayIngressPrincipalRecovery",
       "GatewayIngressRequestOptionsV1",
       "GatewayIngressSocketV1",
-      "GatewayPluginReadCookieV1"
+      "GatewayPluginReadCookieV1",
+      "captureGatewayIngressPersonPrincipal"
     ],
     "gateway-method-runtime": [
       "GatewayMethodDispatchError",
@@ -2237,10 +2273,12 @@
       "GatewayMethodDispatchResponse",
       "dispatchGatewayMethod"
     ],
+    "gateway-request-authority": ["GatewayRequestAuthorityV1", "getGatewayRequestAuthorityV1"],
     "gateway-runtime": [
       "DEFAULT_PLUGIN_NODE_CAPABILITY_TTL_MS",
       "ErrorCodes",
       "GatewayClient",
+      "GatewayPublicationReaderV1",
       "GatewayRequestHandlerOptions",
       "GatewayRequestHandlers",
       "GatewayRpcOpts",
@@ -2271,9 +2309,12 @@
       "isImplicitLocalGatewayTargetFromCli",
       "isLoopbackHost",
       "isNodeCommandAllowed",
+      "isSessionAccessRefreshingError",
+      "loadGatewayReaderIdentityV1",
       "mintPluginNodeCapabilityToken",
       "normalizePluginNodeCapabilityScopedUrl",
       "parseTimeoutMsWithFallback",
+      "prepareGatewayPublicationReaderV1",
       "prepareGitHubPublicationRequesterV2",
       "preparePersonalGitHubSessionActionV2",
       "redactSensitiveUrlLikeString",
@@ -2392,6 +2433,7 @@
       "ReplyPayloadDelivery",
       "ReplyPayloadDeliveryPin",
       "adaptMessagePresentationForChannel",
+      "agentControlText",
       "applyPresentationActionLimits",
       "hasInteractiveReplyBlocks",
       "hasLegacyInteractiveReplyBlocks",
@@ -2418,7 +2460,9 @@
       "resolveMessagePresentationActionValue",
       "resolveMessagePresentationButtonAction",
       "resolveMessagePresentationControlValue",
-      "resolveMessagePresentationOptionAction"
+      "resolveMessagePresentationOptionAction",
+      "stampAgentControlValue",
+      "stampAgentControls"
     ],
     "json-schema-validator": ["JsonSchemaValidatorProvider", "createJsonSchemaValidatorProvider"],
     "json-store": ["loadJsonFile", "saveJsonFile", "writeJsonFileAtomically"],
@@ -2576,6 +2620,7 @@
       "ExtractStructuredWithModelParams",
       "RunMediaUnderstandingFileParams",
       "RunMediaUnderstandingFileResult",
+      "createAudioInputBudgetReader",
       "createChannelPreflightAudio",
       "describeImageFile",
       "describeImageFileWithModel",
@@ -2747,6 +2792,7 @@
       "listChatCommands",
       "listNativeCommandSpecs",
       "listNativeCommandSpecsForConfig",
+      "loadCommandArgMenuModelCatalog",
       "mergeNativeCommandSpecs",
       "parseCommandArgs",
       "resolveCommandArgChoices",
@@ -2797,7 +2843,8 @@
       "PluginCommandNativeCandidate",
       "PluginCommandReplyOptions",
       "PluginCommandRuntime",
-      "createPluginCommandRuntime"
+      "createPluginCommandRuntime",
+      "pluginCommandResultContinuesAgent"
     ],
     "plugin-config-runtime": [
       "createPluginConfigParser",
@@ -2843,7 +2890,9 @@
       "OpenClawPluginService",
       "OpenClawPluginServiceContext",
       "OpenClawPluginServiceContextV2",
+      "OpenClawPluginServiceContextV3",
       "OpenClawPluginServiceV2",
+      "OpenClawPluginServiceV3",
       "OpenClawPluginToolContext",
       "OpenClawPluginToolFactory",
       "PluginAgentEventEmitParams",
@@ -2868,6 +2917,8 @@
       "PluginHookBeforeChannelIngressContext",
       "PluginHookBeforeChannelIngressEvent",
       "PluginHookBeforeChannelIngressResult",
+      "PluginHookBeforeModelRequestEvent",
+      "PluginHookBeforeModelRequestResult",
       "PluginHookInboundClaimContext",
       "PluginHookInboundClaimEvent",
       "PluginHookInboundClaimResult",
@@ -2881,6 +2932,10 @@
       "PluginHookSkillContext",
       "PluginJsonValue",
       "PluginLogger",
+      "PluginMetricFamily",
+      "PluginMetricFamilyDeclaration",
+      "PluginMetricLabels",
+      "PluginMetrics",
       "PluginNextTurnInjection",
       "PluginNextTurnInjectionEnqueueResult",
       "PluginNextTurnInjectionRecord",
@@ -2888,6 +2943,8 @@
       "PluginRunContextPatch",
       "PluginRuntimeLifecycleRegistration",
       "PluginServiceSchedulerV1",
+      "PluginServiceSessionWorkContextV1",
+      "PluginServiceSessionWorkV1",
       "PluginSessionActionContext",
       "PluginSessionActionRegistration",
       "PluginSessionActionResult",
@@ -2962,6 +3019,12 @@
       "ProviderWebSocketSessionPolicy",
       "ProviderWrapStreamFnContext",
       "RealtimeTranscriptionProviderPlugin",
+      "RepositoryActor",
+      "RepositoryAdmission",
+      "RepositoryConnectionIdentity",
+      "RepositoryCredentialScope",
+      "RepositoryIntegration",
+      "RepositoryOperation",
       "SpeechProviderPlugin",
       "StorageBackend",
       "StorageObjectInfo",
@@ -2983,6 +3046,10 @@
       "WorkerProfileSuggestionDiscovery",
       "WorkerProvider",
       "WorkerProviderError",
+      "WorkerResourceReceipt",
+      "WorkerRetentionObservation",
+      "WorkerRetentionOperation",
+      "WorkerRetentionPolicy",
       "WorkerSshEndpoint",
       "WorkerSshIdentity",
       "WorkerSshIdentityRequest",
@@ -3034,6 +3101,9 @@
       "OpenAICodexAuthIdentity",
       "OpenClawConfig",
       "ProviderAuthContext",
+      "ProviderAuthFailure",
+      "ProviderAuthFailureReason",
+      "ProviderAuthRecovery",
       "ProviderAuthResult",
       "SecretInput",
       "SecretInputMode",
@@ -3078,6 +3148,7 @@
       "normalizeSecretInput",
       "omitEnvKeysCaseInsensitive",
       "promptSecretRefForSetup",
+      "providerAuthFailureFromOAuthError",
       "readClaudeCliCredentialsCached",
       "readCodexCliCredentialsCached",
       "removeProviderAuthProfilesWithLock",
@@ -3189,9 +3260,11 @@
       "MediaPayloadInput",
       "OutboundReplyPayload",
       "ReasoningReplyPayload",
+      "ReplyMediaFailure",
       "ReplyPayload",
       "ReplyPayloadTtsSupplement",
       "SendableOutboundReplyParts",
+      "appendReplyMediaFailures",
       "buildMediaPayload",
       "buildTtsSupplementMediaPayload",
       "copyReplyPayloadMetadata",
@@ -3278,6 +3351,7 @@
       "resolveTextChunkLimit",
       "settleReplyDispatcher"
     ],
+    "resource-profile": ["ResourceProfile", "getResourceProfile", "onResourceProfileChange"],
     "root-walk": ["RootWalkEntry", "RootWalkOptions", "walkRootDirectory"],
     "routing": [
       "DEFAULT_ACCOUNT_ID",
@@ -3522,10 +3596,12 @@
       "SessionCatalogListProviderParams",
       "SessionCatalogLocator",
       "SessionCatalogNodeHostBindingsOptions",
+      "SessionCatalogProfileRelation",
       "SessionCatalogProvider",
       "SessionCatalogPullRequestSummary",
       "SessionCatalogReadProviderParams",
       "SessionCatalogSession",
+      "SessionCatalogSourceProfileRelation",
       "SessionCatalogStartTerminalProviderParams",
       "SessionCatalogTerminalPlan",
       "SessionCatalogTranscriptItem",
@@ -3567,6 +3643,8 @@
       "SessionDiscussionProvider",
       "SessionDiscussionState",
       "buildControlUiSessionPath",
+      "parseControlUiSessionPath",
+      "prepareStoredSessionControlUiPathResolver",
       "registerSessionDiscussionProvider"
     ],
     "session-store-runtime": [
@@ -4104,6 +4182,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.11.8",
+  "release": "v2026.12.1",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

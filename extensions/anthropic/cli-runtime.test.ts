@@ -359,6 +359,16 @@ describe("Claude native stdio boundary", () => {
     },
   );
 
+  it("retires the process after a failed turn instead of keeping it warm", async () => {
+    // A turn that ended in an error result (for example a usage
+    // limit) was kept warm for the 10-minute idle window like a successful one, so repeated
+    // failures piled up idle `claude` processes.
+    const context = await createContext("foreground-error");
+    const records = await collect(context);
+    expect(records.at(-1)).toMatchObject({ type: "result", is_error: true });
+    expectRetired(context, Number(await readFixture(context, "fixture.pid")));
+  });
+
   const allowRead = { behavior: "allow" as const, updatedInput: { file_path: "approved.txt" } };
   it.for([
     ["success", false, true, "local_bash"],

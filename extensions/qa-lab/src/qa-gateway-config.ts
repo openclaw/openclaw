@@ -159,15 +159,16 @@ export function buildQaGatewayConfig(params: {
     ]),
   ];
   const resolveModelEntry = (modelRef: string) => {
-    // Codex owns its app-server transport. OpenClaw provider params would make
-    // the forced parity cell an authored route that Codex correctly rejects.
+    const runtimePolicy =
+      params.runtimeSelection === "configured" && params.forcedRuntime
+        ? { agentRuntime: { id: params.forcedRuntime } }
+        : {};
+    // Codex owns its app-server transport. Authored provider parameters can trigger fallback.
     if (params.forcedRuntime === "codex") {
-      if (params.runtimeSelection === "configured") {
-        return { agentRuntime: { id: "codex" as const } };
-      }
-      return {};
+      return runtimePolicy;
     }
     return {
+      ...runtimePolicy,
       params: provider.resolveModelParams({
         modelRef,
         fastMode: params.fastMode,

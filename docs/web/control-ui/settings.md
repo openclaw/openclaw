@@ -29,9 +29,17 @@ The **Add account** search and command palette session-settings workspace
 search use the same comparison-only matching. Filtering does not start sign-in or
 change the selected provider, device, or project.
 
+Choosing **Set up a model** from a chat or a new session opens **Models** for that agent. You can switch agents in Settings before connecting an account.
+
 In **Models**, choose **Add account** to save a provider sign-in or API key for an agent.
 **Accounts** lists saved access; keys supplied by config or the environment stay
-managed at their source. **Sign out** removes a saved sign-in. Removing a provider
+managed at their source. **Sign out** removes a saved sign-in. When a provider
+plugin supports it, the account shows **Sign out on this device** (removes the
+saved sign-in from this Gateway only; the provider grant and other devices keep
+working) and **Disconnect account** (asks the provider to revoke the grant, then
+removes the saved sign-in; if the provider refuses, the sign-in stays saved and
+you can try again). The plugin may name the disconnect action and add a link to
+the provider's connected-apps page. Removing a provider
 also removes its saved accounts and may stop active replies; the confirmation
 explains whether shared accounts and other agents are affected.
 
@@ -57,13 +65,21 @@ In Memory's **Settings** tab, unfinished number text such as `1e` restores the l
 
 In **Models**, **Add account** offers the credential-only sign-in methods declared by installed provider plugins. Connecting saves the credential without selecting its starter model. If model restrictions hide every model of the provider, saving its API key or sign-in adds `<provider>/*` to them so its models appear in the model picker; restrictions that already name some of its models stay unchanged. Choose **Models → Add account → On this Gateway** to find existing connections or open [setup and explicit model activation](/start/onboarding). Saving credentials does not activate a model; testing and using a model remains a separate choice for the selected agent. If saving has already started, cancellation keeps the dialog open until the saved result arrives. Leaving the page closes pending sign-in input and lets an active save finish, so a later sign-in can start without losing saved accounts.
 
-Model pickers show the authentication methods available to the selected agent. In **Models** settings, this muted information appears on the right of each open option row; the closed control shows only the model name and icon. A single subscription or an explicitly selected account includes its email when available; multiple accounts and mixed API/subscription credentials are shown without guessing which account will run. **Utility Model → Auto** also shows the recommended small model derived from the global primary model, including an explicit account selection inherited from that model. Providers without a recommended small model say so. Agent-specific overrides still take precedence when the agent runs; **Utility Model** lists the agents with their own utility settings and links to each one.
+Model pickers show the authentication methods available to the selected agent. In **Models** settings, this muted information appears on the right of each open option row; the closed control shows only the model name and icon. A single subscription or an explicitly selected account includes its email when available; multiple accounts and mixed API/subscription credentials are shown without guessing which account will run. **Utility Model → Auto** also shows the recommended small model derived from the global primary model, including an explicit account selection inherited from that model. Providers without a recommended small model say so. Agent-specific overrides still take precedence when the agent runs; **Utility Model** lists each override by model name and links to the agent that uses it. If two models share a name, the list also shows the configured reference. If no exact catalog match has a name, the reference appears instead. If a linked agent is no longer available to you, its settings link does not open another agent. Choose **Open Agents settings** to return to the current selection.
 
-To set one agent's utility model, open **Settings → Agents → Overview → Utility model**. **Inherit default** removes the agent's own primary, **Disabled for this agent** saves an empty primary, and a model choice saves that model. The agent's own utility fallbacks are kept, in order, for every choice. A configured model that is currently unavailable stays shown and selected.
+**Settings → Agents → Overview → Model selection** uses the same **Model**, **Effort**, and **Speed** rows as **Models**. Each choice applies only to the selected agent, including the default agent. **Inherit default** removes an override; selecting the same value as the shared default pins that value. **Off** is an explicit speed preference, not inheritance.
+
+Expand **More settings** for the fallback model, subagent model, utility model, utility fallback model, and decision model. On either fallback row, the picker changes the first fallback and keeps the rest in order. **Edit fallback chain** opens the full ordered list. **No fallback model** sets an empty chain; restoring the default removes the chain override. An agent with its own primary model and no configured fallbacks uses no fallbacks for that model.
+
+To set one agent's utility model, open **Settings → Agents → Overview → More settings → Utility model**. **Inherit default** removes the agent's own primary, **Disabled for this agent** saves an empty primary, and a model choice saves that model. The agent's own utility fallbacks are kept, in order, for every choice. A configured model that is currently unavailable stays shown and selected.
+
+**Models → More settings → Subagent model** sets `agents.defaults.subagents.model`, the model for subagents and for sessions that agents start. **Not set** clears it: a child of the same agent then keeps the model of the session that started it, and a child started under another agent uses that agent's own model. To set it for one agent, open **Settings → Agents → Overview → More settings → Subagent model**. That choice applies to children that run as that agent, and **Inherit default** removes it. A saved fallback chain is kept as written for every choice. A model named in the request still takes priority, and ACP runtime spawns follow their own rule; see [sub-agent defaults](/tools/subagents/tool-reference).
 
 Inbox account alerts distinguish **Sign in** from **Update API key**. Accounts without a known recovery method show **Review account**. These actions open **Models** so you can repair the saved account.
 
 Open panels share provider sign-in status. Configuration edits keep that status until the Gateway publishes updated authentication information; credential changes, reconnects, and expiry deadlines still refresh it.
+
+A Gateway without a model opens first-run **Models** (`/settings/model-providers?firstRun=1`), the same page as **Settings → Models** for the agent the app is using. Models found on the Gateway's computer, such as an on-device model or a saved sign-in, appear above **Connect a provider**; nothing is tested or used until you choose it. **Find local models** checks local model servers such as Ollama, LM Studio and llama.cpp. A model activated from these first-run choices opens guided setup when it answers; an already configured model offers **Check model**, then **Continue setup**.
 
 During first-run **Models**, reloading the browser resumes an unfinished provider wizard on the same running Gateway without repeating your answers. Continue from its current question, or choose **Cancel** to release provider choices once the Gateway confirms cancellation. Unsubmitted input is not saved. If the Gateway restarted or no longer has the wizard, **Check again** refreshes the current setup without starting another provider attempt; the recovery guard remains until a model can be verified or the pending attempt expires.
 
@@ -331,7 +347,9 @@ If the Gateway disconnects while the catalog is open, search and filter choices
 are kept and results reload when it reconnects.
 
 Opening a plugin shows its description, publisher when available, skills, tools,
-MCP servers, and full README on one overview. Select a tool to read its full
+MCP servers, and full README on one overview. Installed tools use their display
+names when available. Tools with the same name also show their identifiers so
+you can tell them apart. Select a tool with details to see its identifier and full
 description. Expand an MCP server to see its published endpoint, transport,
 authentication method, requested permissions, and setup notes when available.
 These describe the connection; account connection status is shown separately.
@@ -356,9 +374,11 @@ Existing `#configuration` links still open the editor. Local controls and the
 installed README remain available when optional ClawHub metadata cannot load.
 The **Featured** shelf and its **View all** list keep ClawHub’s curated order.
 Plugins already on this Gateway show **Installed** instead of **Install**, even
-when disabled. Within each category,
-ClawHub's selected priorities appear first, followed by remaining plugins in
-download order. **View all** preserves that order. Computer use groups interactive
+when disabled. Each category shelf and its **View all** list show ClawHub’s pinned
+plugins in their chosen order, then other official plugins, then community plugins.
+Within each unpinned group, higher download counts come first. Installed plugins
+stay visible in the categories where they are pinned, even when disabled. You can
+find other installed plugins through search. Computer use groups interactive
 desktop and browser control. Other and uncategorized plugins remain available
 through search and installed-plugin management instead of homepage sections.
 Search queries
@@ -502,6 +522,11 @@ creation. Keeping the app open lets creation finish when the agent is ready.
 
 Inside **Settings**, the dedicated sidebar puts the **Settings** title, agent picker, and any back arrow on one row, followed by a **Search settings** field for quickly finding settings sections. **Ask OpenClaw** sits above the **Preferences** group.
 
+To check an error in a ready **Ask OpenClaw** chat, send `explain error:` followed
+by the error text with private values removed. OpenClaw explains recognized
+errors and suggests one next step without running it or asking the configured
+model. If the panel can't start, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
+
 Form edits save automatically. If the connection changes while edits are pending,
 autosave pauses until you choose **Save** to keep them or **Reload Config** to
 discard them and load the current configuration. A successful reload resumes
@@ -511,15 +536,32 @@ autosave for new edits; an offline reload keeps the pending draft.
 **Save**. They hold connection settings such as bot tokens, and writing a
 half-typed value can restart the channel against it, so they don't autosave.
 While a channel has edits, its dialog footer shows **Unsaved changes** with
-**Discard** and **Save**. Closing the dialog with Escape, a click outside it,
-or the close button asks whether to save, discard, or keep editing; **Run
-setup** asks the same before setup starts. Leaving the page keeps the edits
+**Discard** and **Save**. Close the dialog, press Escape, or click outside it to
+return to the list without saving. Reopen the channel to continue editing.
+If a Save needs attention, the dialog still asks what to do. **Run setup**
+also asks you to resolve pending edits before it starts. Leaving the page keeps the edits
 without saving them: a notice names every channel with edits, and each of those
 channels shows **Unsaved changes** in the list until you save or discard.
 If a field you edited was changed elsewhere in the meantime, Save writes
 nothing and names the field: **Reload** takes the newer value, **Overwrite**
 keeps yours. If the connection drops during Save, the dialog checks the saved
 configuration once reconnected and shows whether the change was saved.
+
+**Settings → Team → Roles** manages [named operator roles](/gateway/operator-scopes#named-operator-roles)
+for administrators (`operator.admin`). The list shows the role for people without
+one, how many GitHub logins are mapped, and each role with the people who
+currently resolve to it. Opening a role shows what it allows in the person's own
+sessions and in sessions they're invited to, then its settings: other people's
+sessions, sandboxing, agents, invited access, the agent's permission and tools
+on invited turns, and Gateway permissions. Role edits save only when you select
+**Save**; if someone else changed the role after you started editing, Save
+writes nothing and **Reload** shows their version. **New role** starts from a
+preset, **Duplicate** copies a role (optionally moving some of its people to the
+copy), **Assign people** changes each chosen person's role, and **Delete** first
+moves the role's people and GitHub mappings to another role. The default role
+can't be deleted. People whose role changes reconnect. This is the only place
+in the Control UI to change an existing person's role; Remote access shows each
+member's role and picks one only when inviting.
 
 Devices node-binding controls also pause while configuration reloads, so a pending
 read cannot overwrite a new selection.
@@ -532,7 +574,10 @@ shows **Loading schema…** until a schema is available.
 In an agent's **Tools** tab, expand a tool group to browse its tools and policy
 details. Browser Find searches group summaries and tools in expanded groups.
 Selecting a tool in **Tool preview** opens its group and focuses its details.
-Collapsing a group closes its tool details.
+The preview shows the current session by name when available, or by its
+session key.
+**Link to this tool** opens the same details in a new tab or from a saved URL,
+without changing the tool's access. Collapsing a group closes its tool details.
 
 In an agent's **Files** editor, **Add file** opens a missing optional workspace
 document. Saving creates it only if it is still missing. If another editor or
@@ -599,7 +644,7 @@ Incomplete array-row edits stay with their item when you remove earlier rows or 
 
 When you remove a list item or map entry with the keyboard, focus moves to the next remaining row, to the previous row after removing the last one, or to the collection's add button once it is empty. A rejected removal keeps focus on its remove button.
 
-On desktop web, the active agent’s avatar appears at the top of the icon rail. Clicking it opens the agent menu; in team mode the identity opens the workspace menu. Command-palette search (⌘K) sits below the Pages, Sessions, and Online buttons. Each view has one header row. In Sessions, its title is the owner-filter chip (**My sessions**, **Involving me**, **All owners**, or a person’s name), followed by the remaining filters and a collapse button. The rail owns **New session**, which opens the team new-session menu in team mode; **Home** at the bottom of the icon rail toggles the Home panel and reflects the active agent’s Home activity and attention state. When something needs action — failed or overdue cron jobs, expiring or expired model auth — the rail’s **Inbox** button shows an attention badge. Open Inbox to inspect the items and navigate to their owning pages. The rail identity shows the agent's avatar (identity image or emoji), with its name in the accessible label and no hover tooltip; active-run status appears on the owning session row. Its menu starts with **Create new agent**, followed by **Show all** when multiple agents are configured, then compact agent rows. **Show all** opens Sessions across agents; choosing a named row opens that agent's main conversation. Hover or keyboard-focus an agent row to reveal its settings gear, which opens that agent's settings without selecting the row. The selector has no pin controls, search field, or separate active-agent actions. Creation requires administrator access and starts with a dialog to name the agent and choose or generate its avatar. Submitting immediately opens the named agent’s chat and selects its row at the top. OpenClaw verifies inference before saving the agent and its named greeting or enabling replies; a failed check explains the problem without creating an agent. The agent asks you to choose one of four roles, then asks for more detail about what you want to achieve. The conversation remains available when you leave and return. Choosing an agent scopes Chat plus Usage, Automations, Workboard, and Sessions to that agent. Each scoped page exposes an **Agent** control with **All agents** as an escape; this widens the shared page scope without changing the concrete chat agent, while direct session links still open their target. The Agents settings page keeps its own [URL selection](/web/urls#route-table) and does not follow the shared page scope. The profile icon at the bottom of the navigation rail remains available offline, with connection state in its accessible label and tooltip. It opens the app/account menu, whose profile identity header is followed by **Settings**, **Updates**, **Usage**, mobile pairing, **Get the apps**, **Help** (**Get support** for official OpenClaw support, Discord for social chat, Docs for self-service help, and the changelog), an offline retry action when needed, the version/build chip, and the color-mode toggle. The build chip opens the About page. When the gateway runs from a source checkout on a branch other than `main`, the footer also shows that branch name in red so a non-release gateway is obvious at a glance (release installs never show it). Shift-Command-Comma on Apple platforms or Ctrl-Shift-Comma elsewhere opens **Settings** without overriding the browser's plain Command-Comma shortcut. Collapsing the sidebar (⌘B) hides the navigation list while keeping the icon rail and its personal shortcuts available. Clicking the active rail view toggles its list; selecting another view opens that list. Opening Home or a pinned session, page, plugin, or person collapses the list on desktop while keeping the rail available. The rail keeps its own width instead of reducing the saved list width. The sidebar is the only navigation chrome on desktop, with no top bar. Narrow viewports swap the sidebar for a slide-over drawer behind a compact header row holding the drawer toggle, brand, and command-palette search; on phones, Chat absorbs that navigation row into its title bar, with the menu and search controls beside the session title.
+On desktop web, the active agent’s avatar appears at the top of the icon rail. Clicking it opens the agent menu; in team mode the identity opens the workspace menu. Command-palette search (⌘K) sits below the Pages, Sessions, and Online buttons. Each view has one header row. In Sessions, its title is the owner-filter chip (**My sessions**, **Involving me**, **All owners**, or a person’s name), followed by the remaining filters and a collapse button. The rail owns **New session**, which opens the team new-session menu in team mode; **Home** at the bottom of the icon rail toggles the Home panel and reflects the active agent’s Home activity and attention state. The rail’s **Inbox** badge flags items that need attention, such as model accounts that need sign-in. Open Inbox to inspect those items. A red dot on the **Automations** clock means at least one automation in the current agent view has failed. Open Automations to inspect its runs. The rail identity shows the agent's avatar (identity image or emoji), with its name in the accessible label and no hover tooltip; active-run status appears on the owning session row. Its menu starts with **Create new agent**, followed by **Show all** when multiple agents are configured, then compact agent rows. **Show all** opens Sessions across agents; choosing a named row opens that agent's main conversation. Hover or keyboard-focus an agent row to reveal its settings gear, which opens that agent's settings without selecting the row. The selector has no pin controls, search field, or separate active-agent actions. Creation requires administrator access and starts with a dialog to name the agent and choose or generate its avatar. Submitting immediately opens the named agent’s chat and selects its row at the top. OpenClaw verifies inference before saving the agent and its named greeting or enabling replies; a failed check explains the problem without creating an agent. The agent asks you to choose one of four roles, then asks for more detail about what you want to achieve. The conversation remains available when you leave and return. Choosing an agent scopes Chat plus Usage, Automations, Workboard, and Sessions to that agent. Each scoped page exposes an **Agent** control with **All agents** as an escape; this widens the shared page scope without changing the concrete chat agent, while direct session links still open their target. The Agents settings page keeps its own [URL selection](/web/urls#route-table) and does not follow the shared page scope. The profile icon at the bottom of the navigation rail remains available offline, with connection state in its accessible label and tooltip. It opens the app/account menu, whose profile identity header is followed by **Settings**, **Updates**, **Usage**, **Get the apps**, **Help** (**Get support** for official OpenClaw support, Discord for social chat, Docs for self-service help, and the changelog), an offline retry action when needed, the version/build chip, and the color-mode toggle. The build chip opens the About page. When the gateway runs from a source checkout on a branch other than `main`, the footer also shows that branch name in red so a non-release gateway is obvious at a glance (release installs never show it). Shift-Command-Comma on Apple platforms or Ctrl-Shift-Comma elsewhere opens **Settings** without overriding the browser's plain Command-Comma shortcut. Collapsing the sidebar (⌘B) hides the navigation list while keeping the icon rail and its personal shortcuts available. Clicking the active rail view toggles its list; selecting another view opens that list. Opening Home or a pinned session, page, plugin, or person collapses the list on desktop while keeping the rail available. The rail keeps its own width instead of reducing the saved list width. The sidebar is the only navigation chrome on desktop, with no top bar. Narrow viewports swap the sidebar for a slide-over drawer behind a compact header row holding the drawer toggle, brand, and command-palette search; on phones, Chat absorbs that navigation row into its title bar, with the menu and search controls beside the session title.
 
 The macOS Web experience and Tauri desktop app on macOS, Linux, and Windows share the desktop web rail and panel layout, with panel and content headers centered in the 52px titlebar row.
 On desktop web and in these apps, Sessions, Pages, and Online have a trailing **Collapse sidebar** button; the Sessions title is followed by its filter control. **New session** stays in the rail and opens the team new-session menu in team mode. Collapsing leaves only **Expand sidebar** beside the persistent rail.
@@ -803,7 +848,7 @@ Open **Activity** from the sidebar’s **Pages** view, or visit `/activity` unde
 - Each session can show a rolling recap in one to three sentences: what was done and where the work stands. Recaps use the agent's [utility model](/gateway/config-agents/models#agents-defaults-model) and are shared across clients and Gateway restarts. Initial loading uses shimmer placeholders; an existing recap shimmers while refreshing. A failed refresh keeps the last recap and identifies the refresh failure. **Retry recap** requests another attempt after the Gateway's cooldown. Read-only viewers can read cached recaps but cannot request generation. On a page with mixed permissions, view-only sessions do not block recap generation for writable sessions.
 - Sessions with a GitHub checkout show associated branch PRs and their added/removed line counts. Hover or keyboard-focus a PR to preview its details, or select it to open GitHub. Before an open PR exists, the branch shows its diff against the default branch, including uncommitted work. These are checkout/PR statistics, not cumulative session edit counts; unavailable counts stay hidden, and retained stale data carries a warning.
 - Branch PR cache and quota-backoff windows use elapsed time, so wall-clock corrections do not shorten or extend them.
-- **Current work** shows running and queued sessions from the Gateway. Open a session to inspect its tool activity in Chat.
+- **Current work** shows running and queued sessions from the Gateway. Rows show the agent’s name when available. Agents with the same name include their IDs so you can tell them apart. Open a session to inspect its tool activity in Chat.
 - **Run inspector** is deep-link only and reads the Gateway's durable, immutable `audit.run.inspect` safe-only projection. The RPC contains required `decisionDisplays` and never a raw `decisions` field. Use **Inspect run** on an active session or open `/activity?view=run&run=<percent-encoded-run-id>` directly. Reloading or revisiting the link queries the Gateway again; it never reconstructs identity from browser-local events.
 
 The Sessions view owns its query independently of the sidebar. Its people filter uses the Gateway's full visible-session associations before pagination, not the four-avatar participant preview. `sessions.list` accepts `involvingProfileId` and `includePeople`; the response reports the resolved selected profile ID, bounded people counts, and `peopleIncomplete`. Only Gateway profiles appear as people. Remote, agent, and unresolved identities cannot acquire profile names or links through an equal raw ID. Counts and dates describe associated sessions, not a person's last input; recorded participation, verified creation, and assigned responsibility remain distinct from permission to see a session. Old profile links follow profile merges. The people popover notes incomplete participant history; a footer identifies truncated results.

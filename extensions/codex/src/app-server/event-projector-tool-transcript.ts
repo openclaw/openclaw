@@ -9,6 +9,7 @@ import {
   type AgentMessage,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { withToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -121,6 +122,10 @@ export class CodexToolTranscriptProjection {
     return this.messages;
   }
 
+  rawToolName(callId: string): string | undefined {
+    return this.rawCallsById.get(callId)?.name;
+  }
+
   recordToolApprovalReview(
     toolCallId: string,
     reviewId: string,
@@ -167,7 +172,7 @@ export class CodexToolTranscriptProjection {
       contentItems: CodexDynamicToolCallOutputContentItem[];
       details?: unknown;
     },
-    resultContentSource?: "network",
+    resultContentSource?: ToolTranscriptResultInput["resultContentSource"],
   ): void {
     this.recordToolResult({
       id: params.callId,
@@ -598,15 +603,20 @@ export class CodexToolTranscriptProjection {
         output: text,
       });
     }
+    const missingResults = [...missingTranscript, ...missingTrajectory].filter(
+      ([id]) => !params.retainedCommands?.get(id),
+    );
+    if (missingResults.length === 0) {
+      return undefined;
+    }
     if (params.terminalDisposition === "tool_error") {
-      this.recordMissingToolError([...missingTranscript, ...missingTrajectory]);
+      this.recordMissingToolError(missingResults);
       return undefined;
     }
     if (params.terminalDisposition === "diagnostic_only") {
       return undefined;
     }
-    const missingCount = new Set([...missingTranscript, ...missingTrajectory].map(([id]) => id))
-      .size;
+    const missingCount = new Set(missingResults.map(([id]) => id)).size;
     return missingCount === 1
       ? MISSING_TOOL_RESULT_ERROR
       : `${MISSING_TOOL_RESULT_ERROR} missingToolResultCount=${missingCount}`;
@@ -648,9 +658,12 @@ export class CodexToolTranscriptProjection {
     }
     this.resultIds.add(params.id);
     this.progress.recordTranscriptResult(params);
-    const message = attachCodexMirrorIdentity(
-      this.createToolResultMessage(params),
-      `${this.turnId}:tool:${params.id}:result`,
+    const message = withToolResultContentSource(
+      attachCodexMirrorIdentity(
+        this.createToolResultMessage(params),
+        `${this.turnId}:tool:${params.id}:result`,
+      ),
+      params.resultContentSource,
     );
     this.messages.push(message);
     this.options.checkpointMessage?.({
@@ -702,7 +715,6 @@ export class CodexToolTranscriptProjection {
     return {
       ...message,
       __openclaw: {
-        ...(params.resultContentSource ? { resultContentSource: params.resultContentSource } : {}),
         // rawResponseItem precedes Codex history normalization/truncation. It is
         // better evidence than stdout, but not an exact model-request receipt.
         toolOutput: {

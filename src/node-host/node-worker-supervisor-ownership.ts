@@ -1,6 +1,10 @@
 import type { NodeWorkerCapacitySnapshot } from "../infra/node-runner-inventory.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { WorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
+import {
+  NODE_WORKER_EXECUTION_ENV,
+  type NodeExecutionContext,
+} from "../worker/node-execution-context.js";
 import type {
   NodeWorkerEnvironmentStopInput,
   NodeWorkerLaunchInput,
@@ -16,6 +20,7 @@ import {
   type NodeWorkerManagedIdentityTransport,
   type NodeWorkerPlatformTrust,
 } from "./node-worker-environment.js";
+import type { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerTerminalOutcome } from "./node-worker-launch-observation.js";
 import type {
   NodeWorkerContainerIdentity,
@@ -94,6 +99,7 @@ export function nodeWorkerEnvironmentMatches(
 }
 
 export type NodeWorkerActiveTurn = {
+  gatewayProxy?: Awaited<ReturnType<typeof openNodeWorkerGatewayProxy>>;
   claim: NodeWorkerLaunchClaim;
   mcp?: ReturnType<typeof createNodeWorkerMcpTurn>;
   done: Promise<void>;
@@ -238,6 +244,7 @@ export function createNodeWorkerObservedTerminal(
 export type NodeWorkerActiveOwnership = NodeWorkerRunningChild | NodeWorkerObservedTerminal;
 
 export type NodeWorkerSupervisorOptions = {
+  gatewayProxyEnv?: NodeJS.ProcessEnv;
   bundleRoot?: string;
   env?: NodeJS.ProcessEnv;
   capacity?: number;
@@ -246,10 +253,13 @@ export type NodeWorkerSupervisorOptions = {
   workspace?: NodeWorkerWorkspaceRuntime;
   containerEngine?: NodeWorkerContainerEngine;
   containerImage?: string;
+  filesystemIsolation?: boolean;
   /** Node-local canonical models captured before the runtime yields. */
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;
   /** Captured by the dedicated ephemeral node owner, never a launch descriptor. */
   managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
+  /** Platform-selected local tool settings, excluded from workspace preparation. */
+  executionContext?: NodeExecutionContext;
   /** Platform trust captured by that same dedicated node owner. */
   platformTrust?: NodeWorkerPlatformTrust;
 };
@@ -264,20 +274,26 @@ export function prepareNodeWorkerSupervisorEnvironment(
     : options.managedIdentityTransport;
   const platformTrust = options.containerEngine ? undefined : options.platformTrust;
   const workerEnv = snapshotNodeWorkerExecutionEnv(env, managedIdentityTransport, platformTrust);
+  const execution =
+    !options.containerEngine && options.executionContext
+      ? JSON.stringify(options.executionContext)
+      : undefined;
   return {
     nativeInferenceSnapshot: options.nativeInferenceSnapshot,
     workerEnv,
     managedIdentityTransport,
     engineEnv: { ...process.env, ...env },
-    projectWorkerEnv: (homeDir?: string) =>
-      homeDir
+    projectWorkerEnv: (homeDir?: string) => ({
+      ...(homeDir
         ? snapshotNodeWorkerExecutionEnv(
             workerEnv,
             managedIdentityTransport,
             platformTrust,
             homeDir,
           )
-        : workerEnv,
+        : workerEnv),
+      ...(execution === undefined ? {} : { [NODE_WORKER_EXECUTION_ENV]: execution }),
+    }),
   };
 }
 
@@ -305,6 +321,7 @@ export function nodeWorkerReceiptMatchesOwner(
 }
 
 export type NodeWorkerChildLifecycleOptions = {
+  gatewayProxyEnv?: NodeJS.ProcessEnv;
   onProcessesChanged?: NodeWorkerSupervisorOptions["onProcessesChanged"];
   bundleRoot: string;
   nativeInferenceSnapshot?: NodeWorkerNativeInferenceSnapshot;
@@ -317,6 +334,7 @@ export type NodeWorkerChildLifecycleOptions = {
   containerEngine?: NodeWorkerContainerEngine;
   containerLifecycle?: NodeWorkerContainerLifecycle;
   containerImage?: string;
+  filesystemIsolation?: boolean;
   starting: ReadonlyMap<string, Promise<NodeWorkerLaunchReceipt>>;
   initialize: () => Promise<void>;
   isClosed: () => boolean;

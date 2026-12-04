@@ -127,7 +127,7 @@ function holdOwnershipRead() {
   };
 }
 
-async function setup(missingAuth = false) {
+async function setup(missingAuth: boolean) {
   const config = createOpenAIChatMetadataConfig(ids);
   config.gateway = {
     roles: {

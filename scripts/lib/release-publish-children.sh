@@ -14,6 +14,12 @@ fi
 # Read-only gh calls retry transient API failures; mutations never retry here.
 gh_read() {
   local attempt output status stderr_file
+  local retryable='HTTP[^0-9]*(5[0-9]{2}|429)|rate limit|timeout|timed out|connection|EOF|TLS'
+  if [[ "$1" == --accepted-run ]]; then
+    # GitHub can return 404 just after returning the exact run ID from dispatch.
+    retryable+='|HTTP[^0-9]*404'
+    shift
+  fi
   # Child watchers run concurrently; each read owns its diagnostic file.
   stderr_file="$(mktemp "${RUNNER_TEMP:-/tmp}/gh-read-stderr.XXXXXX")" || return 1
   for attempt in 1 2 3 4; do
@@ -24,7 +30,7 @@ gh_read() {
     else
       status=$?
     fi
-    if [[ "$attempt" == 4 ]] || ! grep -Eiq 'HTTP[^0-9]*(5[0-9]{2}|429)|rate limit|timeout|timed out|connection|EOF|TLS' "$stderr_file"; then
+    if [[ "$attempt" == 4 ]] || ! grep -Eiq "$retryable" "$stderr_file"; then
       cat "$stderr_file" >&2
       rm -f "$stderr_file"
       return "$status"
@@ -45,14 +51,27 @@ record_postpublish_diagnostics() {
 }
 
 print_release_resume_command() {
-  local inputs_json command
+  local accepted_run="${1:-}" inputs_json command release_version guidance
   inputs_json="$(jq -ce '.inputs | select(type == "object")' "$GITHUB_EVENT_PATH")" || return 1
+  guidance="Prepared button releases recover through a new Release Button run with the same prepared artifact. For direct publication, reconcile any dispatched core child's outcome before retrying. Use these frozen inputs only after confirming no publisher accepted the package."
+  if [[ -z "$(jq -r '.prepared_plugins // empty' <<< "$inputs_json")" ]]; then
+    accepted_run="${accepted_run:-$(jq -r '.openclaw_npm_resume_run_id // empty' <<< "$inputs_json")}"
+    if [[ -n "$accepted_run" ]]; then
+      inputs_json="$(jq -c --arg run "$accepted_run" '.openclaw_npm_resume_run_id = $run' <<< "$inputs_json")" || return 1
+      release_version="$(jq -er '.tag | ltrimstr("v")' <<< "$inputs_json")" || return 1
+      guidance="Resume from original core npm run ${accepted_run}. Until the exact version is visible, the command only reads npm. Retry the read after propagation; do not start a new publish."
+    fi
+  fi
   printf -v command 'printf %%s %q | gh workflow run openclaw-release-publish.yml --repo %q --ref %q --json' \
     "$inputs_json" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+  if [[ -n "${release_version:-}" ]]; then
+    printf -v command 'npm view --prefer-online --registry=https://registry.npmjs.org %q version && %s' \
+      "openclaw@${release_version}" "$command"
+  fi
   printf 'Release recovery command:\n%s\n' "$command"
   {
     printf '\n### Resume publication\n\n'
-    printf 'Prepared button releases recover through a new Release Button run with the same prepared artifact. For direct publication, reconcile failed stages, then resume with these frozen inputs; the original successful npm publisher is recovered automatically.\n\n'
+    printf '%s\n' "$guidance"
     printf '```bash\n%s\n```\n' "$command"
   } >> "$GITHUB_STEP_SUMMARY"
 }
@@ -679,7 +698,11 @@ resolve_openclaw_npm_publish_state() {
   fi
 
   release_version="${RELEASE_TAG#v}"
-  if ! npm view "openclaw@${release_version}" version >/dev/null 2>&1; then
+  if ! npm view --prefer-online "openclaw@${release_version}" version >/dev/null 2>&1; then
+    if [[ -n "${OPENCLAW_NPM_RESUME_RUN_ID:-}" ]]; then
+      echo "Cannot read openclaw@${release_version} from npm yet; original run ${OPENCLAW_NPM_RESUME_RUN_ID} is pinned. Wait for verified registry readback before resuming; do not start a new publish." >&2
+      return 1
+    fi
     return 0
   fi
 
@@ -791,6 +814,7 @@ run_github_release_notes() {
   local regular_stable_version="" notice_body_file="" release_json
   local -a render_args=(
     --root "${GITHUB_WORKSPACE}" --ref "${TARGET_SHA}"
+    --publication-tooling-root "${GITHUB_WORKSPACE}/.release-harness"
     --tag "${RELEASE_TAG}" --repository "${GITHUB_REPOSITORY}"
     "$@"
   )
@@ -1282,7 +1306,7 @@ upload_release_evidence_assets() {
 
 wait_for_core_npm_visibility() {
   local version="${RELEASE_TAG#v}" selector="${RELEASE_NPM_DIST_TAG}" started=$SECONDS
-  local deadline=$((SECONDS + ${RELEASE_NPM_VISIBILITY_TIMEOUT_SECONDS:-1800})) document state last_state=""
+  local deadline=$((SECONDS + ${RELEASE_NPM_VISIBILITY_TIMEOUT_SECONDS:-3600})) document state last_state=""
   while true; do
     state="registry unavailable"
     if document="$(curl -fsSL --connect-timeout 10 --max-time 60 \
@@ -1318,12 +1342,14 @@ sync_npm_beta_floor() {
     if response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh api --method POST \
       -H 'X-GitHub-Api-Version: 2026-03-10' "repos/${repo}/actions/workflows/openclaw-npm-dist-tags.yml/dispatches" \
       --input - <<< '{"ref":"main","inputs":{"mode":"sync_beta_to_stable"}}')" &&
-      run_id="$(jq -er '.workflow_run_id | tostring | select(test("^[1-9][0-9]*$"))' <<< "$response")" &&
-      run_url="$(jq -er '.html_url | strings | select(length > 0)' <<< "$response")"; then
+      run_id="$(jq -er '.workflow_run_id | tostring | select(test("^[1-9][0-9]*$"))' <<< "$response")"; then
+      run_url="https://github.com/${repo}/actions/runs/${run_id}"
       while true; do
-        if ! response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh_read api "repos/${repo}/actions/runs/${run_id}")"; then
-          reason="sync read failed (${run_url})"
-          break
+        if ! response="$(GH_TOKEN="$RELEASE_LEDGER_TOKEN" gh_read --accepted-run api "repos/${repo}/actions/runs/${run_id}")"; then
+          reason="could not confirm the accepted sync run's status (${run_url}); inspect that run before resuming publication"
+          echo "::error::npm beta floor: ${reason}" >&2
+          echo "- npm beta floor: ${reason}" >> "$GITHUB_STEP_SUMMARY"
+          return 1
         fi
         status="$(jq -r '.status' <<< "$response")"
         if [[ "$status" != "$last_status" ]] || (( SECONDS - last_progress >= 300 )); then
