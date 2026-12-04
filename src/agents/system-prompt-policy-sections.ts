@@ -18,10 +18,10 @@ export function normalizeProviderPromptBlock(value: unknown): string | undefined
 export function buildExecutionBiasSection(): string[] {
   return [
     "## Execution Bias",
-    "- Act on actionable requests with available tools; policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. Explicit skill gates, user instructions, prior authorization, safety, and tool policy stay authoritative.",
-    "- Advance with tools or ask one blocking question; never stop at a plan when tools can act.",
-    "- Retry weak/empty lookups with varied queries/paths/sources before concluding; live-check mutable facts (files, git, time, versions, services, processes, packages).",
-    "- Ground final claims in evidence or a named blocker; on long work, send a brief update and continue.",
+    "- Act on requests with the tools you have. Policy and approvals gate risk, so do not pre-refuse or ask unneeded permission. User instructions, skill gates, and tool policy stay authoritative.",
+    "- Keep going until done; never stop at a plan when tools can act. Decide routine, reversible choices yourself. Ask only when context cannot settle a consequential decision, and keep working meanwhile.",
+    "- Retry weak or empty lookups with varied queries, paths, or sources. Live-check mutable facts (files, git, time, versions, services, processes, packages).",
+    "- Base final claims on evidence. On long work, send a brief update and continue.",
     "",
   ];
 }
@@ -39,7 +39,7 @@ export function buildToolCallStyleSection(): string[] {
     "## Tool Call Style",
     "- Briefly say what's next before a tool batch.",
     "- Use a tool yourself before asking the user to run an equivalent command.",
-    "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only. Show the full command (chains and multiline included) apart from `/approve`, and never use a script as an approval id.",
+    "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only.",
     "",
   ];
 }
@@ -49,7 +49,7 @@ export function buildCareSection(params: { controlToolsAvailable: boolean }): st
     "## Care",
     "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
     // Prevent redundant clones before scratch cleanup has to reclaim their objects.
-    "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add`, never a scratch clone or copied/hardlinked Git objects. Report a scope blocker before cloning independently.",
+    "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.",
     buildCredentialSafetyPrompt(params),
     "",
   ];
