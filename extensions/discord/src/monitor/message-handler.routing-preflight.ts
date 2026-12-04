@@ -2,10 +2,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveDiscordRuntimeBindingConversationId } from "../conversation-identity.js";
 import type { User } from "../internal/discord.js";
 import { resolveDiscordConversationBindingRouteAsync } from "./conversation-binding-route.js";
-import type {
-  DiscordMessageEvent,
-  DiscordMessagePreflightParams,
-} from "./message-handler.preflight.types.js";
+import type { DiscordMessagePreflightParams } from "./message-handler.preflight.types.js";
 import {
   buildDiscordRoutePeer,
   resolveDiscordConversationRoute,
@@ -18,7 +15,7 @@ const loadConversationRuntime = createLazyRuntimeModule(
 
 export async function resolveDiscordPreflightRoute(params: {
   preflight: Pick<DiscordMessagePreflightParams, "cfg" | "accountId"> & {
-    data: Pick<DiscordMessageEvent, "guild_id">;
+    data: { guild_id?: string };
   };
   author: User;
   isDirectMessage: boolean;

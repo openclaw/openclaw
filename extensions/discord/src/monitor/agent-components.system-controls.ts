@@ -17,15 +17,13 @@ import type {
 import { replyUnavailableComponentInteraction } from "./agent-components-context.js";
 import { resolveInteractionCustomId } from "./agent-components-data.js";
 import { resolveAuthorizedComponentInteraction } from "./agent-components-guild-auth.js";
-import {
-  dispatchDiscordComponentEvent,
-  resolveDiscordComponentEventRoute,
-} from "./agent-components.dispatch.js";
+import { dispatchDiscordComponentEvent } from "./agent-components.dispatch.js";
 import { dispatchPluginDiscordInteractiveEvent } from "./agent-components.plugin-interactive.js";
 import type {
   AgentComponentContext,
   AgentComponentMessageInteraction,
 } from "./agent-components.types.js";
+import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 
 const AGENT_BUTTON_KEY = "agent";
 const AGENT_SELECT_KEY = "agentsel";
@@ -120,11 +118,7 @@ async function runAgentControlInteraction(params: {
         logError(`${label}: failed to consume the controls: ${String(err)}`);
       }
     }
-    try {
-      await interaction.acknowledge();
-    } catch (err) {
-      logError(`${label}: failed to answer the interaction: ${String(err)}`);
-    }
+    await interaction.acknowledge();
   };
   const pluginDispatch = await dispatchPluginDiscordInteractiveEvent({
     ...authorized,
@@ -147,17 +141,26 @@ async function runAgentControlInteraction(params: {
     return;
   }
   // The conversation's session owns the tap, as if the user had typed the value.
-  const input = { ...authorized, interaction };
-  const route = await resolveDiscordComponentEventRoute(input).catch(async (error: unknown) => {
+  const { ctx, interactionCtx, channelCtx } = authorized;
+  const { effectiveRoute: route } = await resolveDiscordPreflightRoute({
+    preflight: { cfg: ctx.cfg, accountId: ctx.accountId, data: interaction.rawData },
+    ...interactionCtx,
+    author: interactionCtx.user,
+    messageChannelId: interactionCtx.channelId,
+    earlyThreadParentId: channelCtx.parentId,
+  }).catch(async (error: unknown) => {
     // A matched plugin can decline. Release only our provisional disable, not the plugin's replacement.
     if (disabled && pluginDispatch !== "replaced-controls") {
       await interaction.editReply({ components });
     }
     throw error;
   });
-  await answerTap();
+  await answerTap().catch((err: unknown) =>
+    logError(`${label}: failed to answer the interaction: ${String(err)}`),
+  );
   await dispatchDiscordComponentEvent({
-    ...input,
+    ...authorized,
+    interaction,
     eventText,
     route,
     replyToId: messageId,

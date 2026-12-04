@@ -191,17 +191,11 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
   const { registerSessionBindingAdapter, unregisterSessionBindingAdapter } =
     await import("openclaw/plugin-sdk/thread-bindings-session-runtime");
   const { resolveDiscordPreflightRoute } = await import("./message-handler.routing-preflight.js");
-  const thread = { id: "300000001", guildId: "300000002", parentId: "300000003" };
-  const scope = { channel: "discord", accountId: "default" };
   const bound = "agent:worker:subagent:bound-thread";
-  const record = {
-    conversation: { ...scope, conversationId: thread.id },
-    bindingId: "thread-b",
-    targetKind: "subagent" as const,
-    targetSessionKey: bound,
-    status: "active" as const,
-    boundAt: 1,
-  };
+  const { createThreadBinding } = await import("./message-handler.preflight.test-helpers.js");
+  const record = createThreadBinding({ targetSessionKey: bound, metadata: { agentId: "worker" } });
+  const { conversationId: id, parentConversationId: parentId, ...scope } = record.conversation;
+  const thread = { id, parentId: parentId!, guildId: "guild-1" };
   const adapter = {
     ...scope,
     listBySession: () => [record],

@@ -10,6 +10,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -19,6 +20,7 @@ import {
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { createDiscordRestClient } from "../client.js";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
+import { resolveAgentComponentRoute } from "./agent-components-context.js";
 import type {
   AgentComponentContext,
   AgentComponentInteraction,
@@ -36,7 +38,6 @@ import {
 } from "./dm-command-auth.js";
 import { formatDiscordUserTag } from "./format.js";
 import { buildDiscordInboundAccessContext } from "./inbound-context.js";
-import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 import { buildDirectLabel, buildGuildLabel } from "./reply-context.js";
 import { deliverDiscordReply } from "./reply-delivery.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
@@ -61,25 +62,6 @@ function buildDiscordComponentConversationLabel(
   });
 }
 
-export async function resolveDiscordComponentEventRoute({
-  ctx,
-  interaction,
-  interactionCtx,
-  channelCtx,
-}: Pick<
-  Parameters<typeof dispatchDiscordComponentEvent>[0],
-  "ctx" | "interaction" | "interactionCtx" | "channelCtx"
->) {
-  const { effectiveRoute } = await resolveDiscordPreflightRoute({
-    preflight: { cfg: ctx.cfg, accountId: ctx.accountId, data: interaction.rawData },
-    ...interactionCtx,
-    author: interactionCtx.user,
-    messageChannelId: interactionCtx.channelId,
-    earlyThreadParentId: channelCtx.parentId,
-  });
-  return effectiveRoute;
-}
-
 export async function dispatchDiscordComponentEvent(params: {
   ctx: AgentComponentContext;
   interaction: AgentComponentInteraction;
@@ -92,12 +74,18 @@ export async function dispatchDiscordComponentEvent(params: {
   eventText: string;
   commandSource?: "native";
   replyToId?: string;
-  route?: Awaited<ReturnType<typeof resolveDiscordPreflightRoute>>["effectiveRoute"];
+  route?: ResolvedAgentRoute;
   routeOverrides?: { sessionKey?: string; agentId?: string; accountId?: string };
 }): Promise<void> {
   const { ctx, interaction, interactionCtx, channelCtx, guildInfo, eventText } = params;
   const { channelConfig, commandAuthorized, member } = params;
-  const route = params.route ?? (await resolveDiscordComponentEventRoute(params));
+  const route =
+    params.route ??
+    resolveAgentComponentRoute({
+      ctx,
+      ...interactionCtx,
+      parentId: channelCtx.parentId,
+    });
   const sessionKey = params.routeOverrides?.sessionKey ?? route.sessionKey;
   const agentId = params.routeOverrides?.agentId ?? route.agentId;
   const accountId = params.routeOverrides?.accountId ?? route.accountId;
