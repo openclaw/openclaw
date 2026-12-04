@@ -1091,8 +1091,9 @@ const enSettings = {
       warmImage:
         "Warm images require Linux. To keep this operating system, set Warm images to Auto or Off.",
       machineClass: "Enter 1 to 128 characters for Device class.",
-      ttl: "For Max lifetime, enter a time greater than zero, such as 8h or 90m.",
-      idleTimeout: "For Idle stop, enter a time greater than zero, such as 45m for 45 minutes.",
+      ttl: "For Max lifetime, enter a time greater than zero with a unit, such as 8h or 90m.",
+      idleTimeout:
+        "For Idle stop, enter a time greater than zero with a unit, such as 45m for 45 minutes.",
       binary: "Enter the full path to the Crabbox executable, or leave Crabbox binary empty.",
       setupEnv:
         "Enter at most 16 unique POSIX environment variable names. CRABBOX_ENV_ALLOW is reserved.",
@@ -1103,7 +1104,7 @@ const enSettings = {
       setupEnvRequiresSetup: "Enter a setup command or clear the setup environment names.",
       readyWorkers: "Enter a whole number of zero or more, or leave ready cloud devices empty.",
       suspendAfter:
-        "Leave Suspend after empty or enter a time of at least 1 minute, such as 45m or 2h.",
+        "Enter at least 1 minute for Suspend after, using a unit as in 45m or 2h. Or leave it empty.",
       saveFailed: "Couldn’t save the profile. Reload the config and try again.",
       deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
     },
