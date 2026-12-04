@@ -409,9 +409,9 @@ function* readSessionTranscriptSearch(
           (SELECT ${position} AS pos LIMIT 1 OFFSET 0) WHERE pos > 0 LIMIT 1 OFFSET 0))`;
     }
     const snippets = [
-      (sqliteCjk ? expression.cast<string>(fullText.identity(textIndex), "text") : sql.lit("")).as(
-        "sort_id",
-      ),
+      sqliteCjk
+        ? expression.cast<string>(fullText.identity(textIndex), "text").as("sort_id")
+        : sql.lit("").as("sort_id"),
       snippet,
       snippetFocus,
       snippetLine.as("snippet_line"),
