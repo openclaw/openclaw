@@ -28,10 +28,12 @@ import type { ExtractedFileImage } from "../../media-understanding/extracted-fil
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
+import { isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
 import {
@@ -667,6 +669,26 @@ async function resolveReplyFromConfig(
     ) {
       provider = resolvedChannelModelOverride.ref.provider;
       model = resolvedChannelModelOverride.ref.model;
+    }
+    // Host-generated wake turns in cron sessions (e.g. exec completion) carry no
+    // scheduled automation, so they would resolve the agent default model instead
+    // of the model the cron run used.  Fall back to the model recorded on the
+    // session entry only when no higher-priority selection (turn override, stored
+    // override, or channel override) has resolved a model, preserving the
+    // precedence established by #125880.
+    if (
+      !opts?.scheduledAutomation &&
+      !hasResolvedTurnModelOverride &&
+      !hasEffectiveStoredModelOverride &&
+      !resolvedChannelModelOverride &&
+      !sessionModelSelectionLocked &&
+      isCronSessionKey(sessionKey) &&
+      isHostGeneratedInputProvenance(finalized.InputProvenance) &&
+      sessionEntry.modelProvider &&
+      sessionEntry.model
+    ) {
+      provider = sessionEntry.modelProvider;
+      model = sessionEntry.model;
     }
 
     const conversation =
