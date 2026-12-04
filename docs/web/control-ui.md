@@ -818,7 +818,7 @@ refresh is pending or fails.
 To discover official Templates, open the agent switcher from the avatar at the top
 of the left rail, choose **New agent**, then select **Browse templates**
 next to the dialog’s Close button. You can also open
-**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+**ClawHub → Templates** (find **ClawHub** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and

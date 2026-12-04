@@ -471,6 +471,11 @@ async function buildResponsesPayload(
       }
       if (hasDeclaredTool(toolDeclarationBody, "exec")) {
         const encodedTarget = encodeCodeModeTarget("qa_restart_wait", {});
+        const holds = ["target({})", 'yield_control("restart checkpoint")'];
+        if (nextCheckpoint === 1 && prompt.includes("sleep 30")) {
+          // A detached shell would also wake the chat with a lost-process notice.
+          holds.unshift('exec({ command: "sleep 30", yieldMs: 60_000 })');
+        }
         return buildToolCallEventsWithArgs("exec", {
           code: [
             `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
@@ -478,7 +483,7 @@ async function buildResponsesPayload(
             'if (!target) throw new Error("qa_restart_wait unavailable");',
             // Bridge calls drain inside exec; explicitly yield while this hold is pending.
             // The restart scenario must interrupt a real wait call, not a timing guess.
-            'await Promise.all([target({}), yield_control("restart checkpoint")]);',
+            `await Promise.all([${holds.join(", ")}]);`,
             `return "CHECKPOINT-${nextCheckpoint}";`,
           ].join("\n"),
         });
