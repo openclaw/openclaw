@@ -8,9 +8,12 @@ import {
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
+import { loadPluginRegistryHandle } from "../../../plugins/loader.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { createApiKeyCredential } from "../../auth-profiles/credential-fixtures.test-support.js";
+import { computeNextProfileUsageStats } from "../../auth-profiles/usage-failure-state.js";
+import { isProfileInCooldown } from "../../auth-profiles/usage-state.js";
 import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { FailoverError } from "../../failover-error.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
@@ -27,6 +30,7 @@ import {
   makeAssistantFailureInput,
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
+import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
@@ -210,6 +214,80 @@ async function streamIncompleteMistralResponseOverLoopback() {
 }
 
 describe("handleEmbeddedAssistantFailure", () => {
+  it("keeps the Zen key available to a healthy fallback after a model access refusal", async () => {
+    const cfg = createModelFallbackConfig("opencode/refused-model", ["opencode/healthy-model"]);
+    const registry = loadPluginRegistryHandle({
+      config: { plugins: { allow: ["opencode"], entries: { opencode: { enabled: true } } } },
+      onlyPluginIds: ["opencode"],
+      env: { VITEST: "true", OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0" },
+      installRecords: {},
+      cache: false,
+      throwOnLoadError: true,
+    });
+    const owner = registry.providers.find(({ provider }) => provider.id === "opencode")?.provider;
+    expect(owner?.classifyFailoverReason).toBeTypeOf("function");
+
+    const profileId = "opencode:fixture";
+    const input = makeAssistantFailureInput(
+      { provider: "opencode", model: "refused-model", content: [] },
+      { profileId },
+    );
+    setAttempt(
+      input,
+      buildEmbeddedRunnerAssistant({
+        provider: "opencode",
+        model: "refused-model",
+        stopReason: "error",
+        errorMessage:
+          '403 {"error":{"message":"Upstream request failed: Model access is disabled","type":"api_error"}}',
+      }),
+    );
+    input.providerOwner = owner;
+    input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+      resolveAuthProfileFailureReason({ ...options, failoverReason });
+    const store = input.preparedRuntime.attemptAuthProfileStore;
+    store.profiles[profileId] = createApiKeyCredential("opencode", "fixture-key");
+    const now = 1_800_000_000_000;
+    input.failover.maybeMarkAuthProfileFailure = async ({ reason, modelId }) => {
+      if (reason) {
+        store.usageStats = {
+          [profileId]: computeNextProfileUsageStats({ existing: {}, now, reason, modelId }),
+        };
+      }
+    };
+    const run = vi.fn(async (_provider: string, model: string) => {
+      // Synthetic transport uses the same key for both models and honors its recorded cooldown.
+      if (isProfileInCooldown(store, profileId, now, model)) {
+        throw new Error("Fixture key is in cooldown for this model");
+      }
+      if (model === "refused-model") {
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("Zen refusal did not advance to model fallback");
+      }
+      return "healthy response";
+    });
+
+    await expect(
+      runWithModelFallback({
+        cfg,
+        provider: "opencode",
+        model: "refused-model",
+        manifestPlugins: [],
+        skipAuthProfileRuntime: true,
+        run,
+      }),
+    ).resolves.toMatchObject({
+      model: "healthy-model",
+      result: "healthy response",
+      attempts: [{ provider: "opencode", model: "refused-model", reason: "model_not_found" }],
+    });
+    expect(run.mock.calls.map(([provider, model]) => [provider, model])).toEqual([
+      ["opencode", "refused-model"],
+      ["opencode", "healthy-model"],
+    ]);
+    expect(isProfileInCooldown(store, profileId, now, "refused-model")).toBe(true);
+  });
+
   it.each([
     "404 model not found",
     "404 model_not_found",
