@@ -282,8 +282,6 @@ export type PreparedCliRunContext = {
   openClawHistoryPrompt?: string;
   /** Quoted updates for the prepared native resume or the stopped turns after its fork checkpoint. */
   resumeContext?: string;
-  /** Rendered reseed row whose saved images accompany a fresh fork opening. */
-  freshForkImageTurn?: string;
   forkImages?: RunCliAgentParams["images"];
   forkReplay?: import("../../config/sessions/cli-session-binding.js").CliForkReplay;
   transcriptCursor?: CliSessionBinding["transcriptCursor"];

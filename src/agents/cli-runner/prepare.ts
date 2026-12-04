@@ -1579,12 +1579,7 @@ async function prepareCliRunContextWithinReadFence(
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
       forkReplay: sessionPromptContext?.forkReplay,
-      freshForkImageTurn: sessionPromptContext?.freshForkImageTurn,
-      forkImages:
-        sessionPromptContext?.freshForkImageTurn &&
-        !openClawHistoryPrompt?.includes(sessionPromptContext.freshForkImageTurn)
-          ? undefined
-          : sessionPromptContext?.forkImages,
+      forkImages: sessionPromptContext?.forkImages,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,

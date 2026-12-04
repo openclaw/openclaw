@@ -140,7 +140,8 @@ export async function executePreparedCliRun(
       ? params.cliSessionBinding?.forkNextResume &&
         params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
       : !params.cliSessionBinding?.forkNextResume);
-  const resumeContext = preparedResume ? context.resumeContext : undefined;
+  const preparedFresh = !cliSessionIdToUse && !resolveCliSessionId(context.reusableCliSession);
+  const resumeContext = preparedResume || preparedFresh ? context.resumeContext : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
     .filter(Boolean)
     .join("\n\n");
@@ -187,11 +188,10 @@ export async function executePreparedCliRun(
     prompt = request.prompt;
     promptContext = readCliPromptContext(request);
   }
-  const imageTurn = context.forkReplay
-    ? resumeContext
-    : !cliSessionIdToUse && context.freshForkImageTurn;
+  // Task text (including quoted history) cannot stand in for a handoff removed by a hook.
   const sentForkHandoff =
-    imageTurn && composeCliPromptContext(prompt, promptContext).includes(imageTurn);
+    resumeContext &&
+    (usePluginOwnedExecution ? promptContext?.prependContext : prompt)?.includes(resumeContext);
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||

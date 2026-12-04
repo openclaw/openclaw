@@ -1,5 +1,5 @@
 import path from "node:path";
-import { assert, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
@@ -8,7 +8,6 @@ import {
 } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
-  forkSessionFromParentTranscript,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { saveMediaBuffer } from "../../media/store.js";
@@ -17,7 +16,6 @@ import {
   PROGRESS_CARD_REFRESH_SOURCE_TOOL,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -26,12 +24,10 @@ import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-s
 import { loadCliSessionPromptContext } from "./session-history.js";
 
 it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) => {
-  const env = captureEnv(["OPENCLAW_STATE_DIR"]);
-  onTestFinished(() => env.restore());
-  const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-cli-preserved-").make();
-  setTestEnvValue("OPENCLAW_STATE_DIR", dir);
+  const dirs = useSessionStoreTempDirs(onTestFinished, "openclaw-cli-preserved-");
   onTestFinished(clearRuntimeConfigSnapshot);
   setRuntimeConfigSnapshot({});
+  const dir = dirs.make();
   const target = {
     agentId: "main",
     sessionId: "history",
@@ -148,6 +144,9 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       ...makeUserMessage("Delegate the ORCHID-123 lookup", 31_000),
       idempotencyKey: "channel-message-42",
     });
+    const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+    onTestFinished(() => env.restore());
+    setTestEnvValue("OPENCLAW_STATE_DIR", dir);
     const paste = async (tick: number, caption: string, png: Buffer) => {
       const saved = await saveMediaBuffer(png, "image/png");
       return append(tick, {
@@ -165,38 +164,6 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       "A queued request for another turn",
       createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 }),
     );
-    const sessionKey = "agent:main:fork";
-    const copy = await forkSessionFromParentTranscript({
-      ...target,
-      sessionKey,
-      parentSessionKey: target.sessionKey,
-      parentEntry: { sessionId: target.sessionId, updatedAt: 1 },
-    });
-    assert(copy.status === "created");
-    const childTarget = { ...target, sessionKey, sessionId: copy.transcript.sessionId };
-    await upsertSessionEntryCore(childTarget, { sessionId: childTarget.sessionId, updatedAt: 1 });
-    const fresh = (reason: "missing-transcript" | "auth-unknown" = "missing-transcript") =>
-      load({
-        ...childTarget,
-        sessionTarget: childTarget,
-        nativeSessionId: undefined,
-        rawTranscriptReseedReason: reason,
-        allowRawTranscriptReseed: true,
-        forkRequesterUserEntryId: imageOnly.messageId,
-        forkImageInput: { workspaceDir: dir },
-        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-          target: { ...childTarget, sessionEntry: undefined },
-          input: { text: "Read the code" },
-        }),
-      });
-    expect((await fresh("auth-unknown")).forkImages).toBeUndefined();
-    expect((await fresh()).forkImages).toEqual([
-      { type: "image", data: png.toString("base64"), mimeType: "image/png" },
-    ]);
-    await appendTranscriptMessage(childTarget, {
-      message: makeUserMessage("Read the code", 33_000),
-    });
-    expect((await fresh()).forkImages).toBeUndefined();
     const forkBinding = {
       sessionId: "native-session",
       resumeCheckpointId: "run-4",
