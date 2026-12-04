@@ -209,15 +209,12 @@ export function SidebarAutomations(props: {
       history: [],
     };
     const status = automationsFilter().status;
+    const unread = newResults.read();
     for (const job of shown()) {
       const group = job.enabled ? "active" : job.oneShotEnded ? "history" : "paused";
       if (status === "all" || status === group) {
         rows[
-          group !== "history" && failing(job)
-            ? "attention"
-            : newResults.read().has(job.id)
-              ? "results"
-              : group
+          group !== "history" && failing(job) ? "attention" : unread.has(job.id) ? "results" : group
         ].push(job);
       }
     }
