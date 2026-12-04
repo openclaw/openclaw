@@ -21,6 +21,7 @@ import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RetryAction, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
+import { registerUpdateHistoryEnglish } from "../../i18n/locales/en-update-history.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatDateMs, formatDateTimeMs } from "../../lib/format.ts";
@@ -28,6 +29,7 @@ import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts
 import "../../styles/updates-history.css";
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
+registerEnglishCatalog(registerUpdateHistoryEnglish);
 
 const STRIP_RUNS = 10;
 const OLDER_PAGE = 10;
