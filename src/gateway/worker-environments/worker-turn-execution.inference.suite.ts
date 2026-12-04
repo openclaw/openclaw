@@ -1,16 +1,26 @@
+import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
   WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE,
   WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
+import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
+import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { collectToolAuditEvents } from "../../agents/tool-attempt-events.test-support.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { addTestHook } from "../../plugins/hooks.test-fixtures.js";
 import {
   parseWorkerLaunchDescriptor,
   type WorkerLaunchPlan,
 } from "../../worker/launch-descriptor.js";
 import { roundTripWorkerLaunchDescriptor } from "../../worker/launch-descriptor.test-support.js";
+import { StaleWorkerBuildError } from "./admission.js";
 import { getWorkerTurnModelObserver } from "./placement-turn-claim-events.js";
 import { WorkerRunnerCapacityError, type WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
@@ -302,6 +312,77 @@ export function registerWorkerTurnInferenceTests(): void {
       expect(onExecutionPhase).not.toHaveBeenCalled();
       expect(runLocal).not.toHaveBeenCalled();
       expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+    },
+  );
+
+  it.each([
+    { matcher: undefined, expectStale: true },
+    { matcher: "sessions_spawn", expectStale: false },
+  ])(
+    "fails closed with StaleWorkerBuildError only when a before_tool_call hook matches worker placement tools (%j)",
+    async ({ matcher, expectStale }) => {
+      await seedActivePlacement();
+      const input = turn(`run-stale-${matcher ?? "all"}`);
+      await using runtime = await acquireAgentRunPreparedModelRuntime({
+        config: input.config,
+        agentId: input.agentId,
+        agentDir: resolveAgentDir(input.config, input.agentId),
+        workspaceDir: input.workspaceDir,
+        runtimePluginSelections: [{ provider: input.provider, modelId: input.model }],
+      });
+      const registry = runtime.snapshot.pluginRegistry;
+      assert(registry);
+      const initialHookCount = registry.typedHooks.length;
+      addTestHook({
+        registry,
+        pluginId: "worker-stale-check",
+        hookName: "before_tool_call",
+        ...(matcher ? { matcher: [matcher] } : {}),
+        handler: () => undefined,
+      });
+      initializeGlobalHookRunner(registry);
+      const environment = attachedEnvironment();
+      environment.bootstrapReceipt!.protocolFeatures =
+        environment.bootstrapReceipt!.protocolFeatures.filter(
+          (feature) => feature !== WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+        );
+      const launchTurn = vi.fn(async () => {
+        throw new WorkerRunnerCapacityError();
+      });
+      const reconcileActivePlacement = vi.fn(async () => {});
+      const provider = createWorkerSessionTurnPlacementProvider({
+        placements,
+        reconcileActivePlacement,
+        environments: {
+          ...unusedEnvironments(),
+          get: () => environment,
+          acquireTurnCredential: async () => credential(),
+          startTunnel: async () =>
+            createWorkerTurnTunnel({
+              launchTurn,
+              reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
+            }),
+        },
+      });
+      try {
+        await expect(
+          provider.executeTurn(
+            { ...sessionTarget, runId: input.runId },
+            {
+              ...input,
+              pluginGeneration: runtime.pluginGeneration,
+              toolsAllow: ["exec", "sessions_spawn"],
+            },
+            vi.fn(),
+          ),
+        ).rejects.toBeInstanceOf(expectStale ? StaleWorkerBuildError : WorkerRunnerCapacityError);
+        expect(reconcileActivePlacement).toHaveBeenCalledTimes(expectStale ? 1 : 0);
+        expect(launchTurn).toHaveBeenCalledTimes(expectStale ? 0 : 1);
+      } finally {
+        registry.typedHooks.length = initialHookCount;
+        resetGlobalHookRunner();
+        input.preparedRunAdmission.close();
+      }
     },
   );
 }

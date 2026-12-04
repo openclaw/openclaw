@@ -34,6 +34,7 @@ import { createWorkerExecApprovalRpc } from "./worker-exec-approval.js";
 import type { WorkerGatewayToolSink } from "./worker-gateway-tool-contract.js";
 import { createWorkerModelObservationRpc } from "./worker-model-observer.js";
 import { workerSessionToolErrorResult } from "./worker-session-tool-result.js";
+import { createWorkerToolAdmissionRpc } from "./worker-tool-admission.js";
 import { createWorkerComputerRpc } from "./worker-turn-computer-rpc.js";
 import { refreshWorkerGitHubBinding } from "./worker-turn-github-rpc.js";
 import type * as rpc from "./worker-turn-rpc.types.js";
@@ -700,24 +701,17 @@ export function createWorkerTurnRpc(options: rpc.WorkerTurnRpcOptions) {
       if (placement === "invalid") {
         return "placement-mismatch" as const;
       }
-      const environmentFailure = validateWorkerConnectionIdentity({
-        store,
-        identity,
-        nowMs: now(),
-      });
-      if (
-        environmentFailure &&
-        !(environmentFailure === "credential-expired" && placement === "durable")
-      ) {
-        return environmentFailure;
-      }
-      return null;
+      const failure = validateWorkerConnectionIdentity({ store, identity, nowMs: now() });
+      return failure && !(failure === "credential-expired" && placement === "durable")
+        ? failure
+        : null;
     },
     commitTranscript,
     pushLiveEvent,
     getToolSurface: (identity: WorkerConnectionIdentity) =>
       withToolSurface(identity, (runtime) => runtime.getSurface(identity)),
     execApproval: createWorkerExecApprovalRpc(options, validateAttachedWorkerRequest),
+    admitTool: createWorkerToolAdmissionRpc(options, validateAttachedWorkerRequest),
     refreshGitHubBinding,
     invokeGatewayTool,
     cancelGatewayTool: (
