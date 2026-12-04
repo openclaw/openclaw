@@ -462,7 +462,6 @@ export async function dispatchGatewayMethodInProcess<T>(
             ]),
             privateCompletion: options?.privateCompletion,
             replyExpectation: options?.replyExpectation,
-            producingRunModel: options?.producingRunModel,
             settleWakeReplay: options?.settleWakeReplay,
             subagentCompletions: options?.subagentCompletions,
             cancelOnDeadline: options?.cancelOnDeadline,

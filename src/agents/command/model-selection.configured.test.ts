@@ -28,6 +28,11 @@ import * as modelProfiles from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import * as modelThinking from "../model-thinking-default.js";
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
+import {
+  createSubagentRunRecord,
+  taskCompletionEvents,
+} from "../subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import * as sessionPersistence from "./attempt-execution.shared.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
@@ -207,11 +212,13 @@ function createRestrictedFixture() {
   return { ...fixture, operatorAuthority, opts };
 }
 
-describe("completion turn with its producing run's model", () => {
+describe("subagent completion turn with its spawning run's model", () => {
+  const childSessionKey = "agent:main:subagent:spawned-worker";
+  const childRunId = "spawned-worker-run";
   const opts = {
     message: "Process the completion",
     allowModelOverride: false,
-    producingRunModel: { provider: "custom", model: "child" },
+    internalEvents: taskCompletionEvents({ childSessionKey }),
   };
   const createCompletionFixture = (entry: SessionEntry) => {
     const fixture = createFixture();
@@ -220,20 +227,72 @@ describe("completion turn with its producing run's model", () => {
     fixture.store[sessionKey] = entry;
     return fixture;
   };
+  // The spawn records its run's model in the child's completion custody.
+  const spawnChild = (requesterSessionKey = sessionKey) => {
+    const child = createSubagentRunRecord({
+      runId: childRunId,
+      childSessionKey,
+      requesterSessionKey,
+    });
+    const run = <T>(work: () => T): T => work();
+    subagentRuns.set(childRunId, child);
+    subagentRuns.bindCompletionAuthority(
+      child,
+      {
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "owner",
+          scopes: ["operator.write"],
+        }),
+        scopes: ["operator.write"],
+        requesterOrigin: undefined,
+        signal: new AbortController().signal,
+        assertCurrent() {},
+        release() {},
+        run,
+        runWithRequester: run,
+      },
+      undefined,
+      undefined,
+      { provider: "custom", model: "child" },
+    );
+    return child;
+  };
+  afterEach(() => {
+    const child = subagentRuns.get(childRunId);
+    if (child) {
+      subagentRuns.releaseCompletionAuthority(child);
+      subagentRuns.delete(childRunId);
+    }
+  });
 
-  it("runs on the producing run's model instead of the agent default", async () => {
+  it("runs on the spawning run's model while the child's custody is held", async () => {
+    spawnChild();
     const fixture = createCompletionFixture(sessionEntry());
     await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("child"));
     await expect(fixture.unchanged()).resolves.toMatchObject(expectedRoute("base"));
   });
 
+  it("uses the agent default once the custody is gone", async () => {
+    subagentRuns.releaseCompletionAuthority(spawnChild());
+    const fixture = createCompletionFixture(sessionEntry());
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("base"));
+  });
+
+  it("ignores a completion naming a child another session spawned", async () => {
+    spawnChild("agent:main:other-requester");
+    const fixture = createCompletionFixture(sessionEntry());
+    await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("base"));
+  });
+
   it("keeps the session's stored selection", async () => {
+    spawnChild();
     const fixture = createCompletionFixture(sessionEntry());
     fixture.userSelection("manual");
     await expect(fixture.unchanged({ opts })).resolves.toMatchObject(expectedRoute("manual"));
   });
 
-  it("keeps a locked session off the producing run's model", async () => {
+  it("keeps a locked session off the spawning run's model", async () => {
+    spawnChild();
     const fixture = createCompletionFixture(sessionEntry({ modelSelectionLocked: true }));
     await expect(fixture.unchanged({ opts })).resolves.toMatchObject({
       provider: "custom",

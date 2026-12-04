@@ -26,7 +26,6 @@ import {
   formatAgentInternalEventsForPrompt,
   type AgentInternalEvent,
 } from "../../internal-events.js";
-import type { ModelRef } from "../../model-ref-shared.js";
 import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
@@ -130,7 +129,6 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   isCompletionOwnedByRequesterYield?: () => boolean;
   /** Exact source reserved synchronously by the durable registry handoff. */
   controllerInput?: SessionControllerInput;
-  producingRunModel?: ModelRef;
   signal?: AbortSignal;
   onAccepted?: () => void;
   onExecutionStarted?: () => void;
@@ -532,7 +530,6 @@ async function runSubagentAnnounceFlowBound(
           onExecutionStarted: params.onExecutionStarted,
           resolveGatewayContext: params.resolveGatewayContext,
           controllerInput: params.controllerInput,
-          producingRunModel: params.producingRunModel,
         });
         await reportDeliveryResult(delivery);
       },

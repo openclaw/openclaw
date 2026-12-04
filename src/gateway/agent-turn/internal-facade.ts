@@ -352,7 +352,6 @@ export function createInternalAgentTurnFacade(
                 executionSource: dispatchOptions.executionSource,
                 privateCompletion: dispatchOptions.privateCompletion,
                 replyExpectation: dispatchOptions.replyExpectation,
-                producingRunModel: dispatchOptions.producingRunModel,
                 settleWakeReplay: dispatchOptions.settleWakeReplay,
                 subagentCompletions: dispatchOptions.subagentCompletions,
               });

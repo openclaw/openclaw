@@ -345,6 +345,21 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       : undefined;
   }
 
+  /**
+   * The spawning run's model for a completion turn in the requester session. Only a child this
+   * session spawned counts: the turn's completion events name the child, never the model.
+   */
+  getCompletionProducingRunModel(requesterSessionKey: string, childSessionKey: string) {
+    for (const child of getSubagentRunsForRequesterSession(requesterSessionKey)) {
+      const model =
+        child.childSessionKey === childSessionKey ? this.getProducingRunModel(child) : undefined;
+      if (model) {
+        return model;
+      }
+    }
+    return undefined;
+  }
+
   /** Retain the accepted terminal postimage before a later turn replaces the session row. */
   recordRequesterCompletion(sessionKey: string, agentId: string, runId: string): void {
     for (const child of getSubagentRunsForRequesterSession(sessionKey)) {

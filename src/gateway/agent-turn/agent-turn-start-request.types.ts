@@ -1,4 +1,3 @@
-import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -12,8 +11,6 @@ export type AgentTurnStartRequest = {
   privateCompletion?: true;
   /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
-  /** Host-captured model of the run that produced this input; not accepted from the wire. */
-  producingRunModel?: ModelRef;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
   assertAdmissionCurrent?: () => void;

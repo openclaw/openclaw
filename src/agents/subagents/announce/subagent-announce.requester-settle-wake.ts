@@ -596,7 +596,6 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             isSourceSessionEffectsAllowed,
             sourceReceiptAdmission,
             controllerInput: reservedInput,
-            producingRunModel: subagentRuns.getProducingRunModel(currentSettledEntry),
             onAccepted: acceptDispatch,
             onExecutionStarted: acceptDispatch,
             onBeforeDispatch: async () => {

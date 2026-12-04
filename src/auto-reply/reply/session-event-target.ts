@@ -174,6 +174,7 @@ export async function captureSessionEventTargetForHost(
       lookupCronRunExecSource(callerRunId)?.agentId === agentId)
       ? true
       : undefined;
+  // In memory only: after a Gateway restart a pending wake runs on the agent default.
   const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
