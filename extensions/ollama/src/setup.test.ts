@@ -628,6 +628,24 @@ describe("ollama setup", () => {
     },
   );
 
+  it.each([
+    [404, "GET /api/tags (HTTP 404)"],
+    [503, "GET /api/tags (HTTP 503)"],
+    [200, "GET /api/tags"],
+  ] as const)(
+    "does not pull after an invalid inventory response (HTTP %i)",
+    async (status, detail) => {
+      const { configure, fetchMock, nextConfig } = startNonInteractive({});
+      fetchMock.mockResolvedValueOnce(new Response("{}", { status }));
+
+      await expect(configure({ customModelId: "qwen3:4b" })).rejects.toThrow(detail);
+      expect(fetchMock.mock.calls.map(([url]) => requestUrl(url))).toEqual([
+        "http://127.0.0.1:11434/api/tags",
+      ]);
+      expect(nextConfig).toEqual({});
+    },
+  );
+
   it("propagates unreachable guidance to the caller without exiting", async () => {
     const { configure, runtime, nextConfig } = startNonInteractive({
       tagsError: new Error("connect ECONNREFUSED"),

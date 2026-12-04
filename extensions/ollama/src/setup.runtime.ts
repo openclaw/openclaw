@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
+import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { WizardCancelledError, type WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -68,6 +69,12 @@ function buildOllamaUnreachableLines(baseUrl: string): string[] {
     "Start or restart the Ollama server for this address.",
     "If Ollama is not installed on that machine, download it at https://ollama.com/download",
   ];
+}
+
+function formatOllamaInventoryFailure(baseUrl: string, error: unknown): string {
+  const host = URL.parse(baseUrl)?.origin ?? "the configured address";
+  const status = error instanceof LiveModelCatalogHttpError ? ` (HTTP ${error.status})` : "";
+  return `Could not list installed Ollama models on ${host}: GET /api/tags${status}.`;
 }
 
 function buildOllamaCloudSigninLines(signinUrl?: string): string[] {
@@ -201,9 +208,7 @@ export async function promptAndConfigureOllama(params: {
       if (signal?.aborted) {
         throw error;
       }
-      const host = URL.parse(baseUrl)?.origin ?? "the configured address";
-      const status = error instanceof LiveModelCatalogHttpError ? ` (HTTP ${error.status})` : "";
-      const message = `Could not list installed Ollama models on ${host}: GET /api/tags${status}.`;
+      const message = formatOllamaInventoryFailure(baseUrl, error);
       if (attempt > 0) {
         throw new WizardCancelledError(message);
       }
@@ -447,10 +452,15 @@ export async function configureOllamaNonInteractive(params: {
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
   }
-  const { reachable, models: listedModels } = await fetchOllamaModels(baseUrl);
-  if (!reachable) {
-    throw new Error(buildOllamaUnreachableLines(baseUrl).join("\n"));
-  }
+  const { models: listedModels } = await fetchOllamaModels(baseUrl, {
+    discoveryMode: "strict",
+  }).catch((error: unknown) => {
+    if (isTransientNetworkError(error)) {
+      const host = URL.parse(baseUrl)?.origin ?? "the configured address";
+      throw new Error(buildOllamaUnreachableLines(host).join("\n"), { cause: error });
+    }
+    throw new Error(formatOllamaInventoryFailure(baseUrl, error), { cause: error });
+  });
 
   const explicitModel = normalizeOllamaModelName(params.opts.customModelId);
   const { models, requestedCloudAuth: cloudAuth } = await resolveNonInteractiveOllamaModels(
