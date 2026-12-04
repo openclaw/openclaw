@@ -57,7 +57,9 @@ describe("runEmbeddedAttempt cwd/workspace split", () => {
     });
     expect(
       hoisted.createAgentSessionMock.mock.calls.at(-1)?.[0]?.customTools?.map((tool) => tool.name),
-    ).toEqual(["tool_search", "tool_describe", "dispatch_action", ...allowed]);
+    ).toEqual(
+      ["tool_search", "tool_describe", "dispatch_action", "message", ...allowed].toSorted(),
+    );
     expect(hoisted.defaultResourceLoaderInitMock.mock.calls[0]?.[0]).toHaveProperty(
       "cwd",
       taskRepo,
