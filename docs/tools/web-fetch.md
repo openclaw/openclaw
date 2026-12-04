@@ -236,6 +236,11 @@ Current runtime behavior:
   official Firecrawl plugin; third-party external fetch plugins stay excluded.
 - If Readability is disabled, `web_fetch` skips straight to the selected
   provider fallback. If no provider is available, the request fails.
+- Providers follow redirects on their own, outside the host policy. When
+  `ssrfPolicy.blockedHostnames` or a hostname allowlist is set, `web_fetch`
+  skips the provider fallback and returns the direct-fetch error. Otherwise a
+  provider result whose reported final URL is on a blocked or private host is
+  refused.
 
 ## Custom request headers
 

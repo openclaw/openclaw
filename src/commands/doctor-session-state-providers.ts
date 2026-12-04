@@ -29,8 +29,7 @@ import { hasSessionActiveAutoModelFallback } from "../config/sessions/model-over
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { updateLegacySessionStore } from "../infra/state-migrations.legacy-session-store.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
-import { listPluginDoctorSessionRouteStateOwners } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { DoctorSessionRouteStateOwner } from "../plugins/doctor-session-route-state-owner-types.js";
 import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
@@ -324,23 +323,24 @@ function scanEntryForOwner(params: {
 export async function preparePluginSessionStateDoctorScan(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
-}): Promise<void> {
-  await preparePluginDoctorContractModules({
+}): Promise<DoctorSessionRouteStateOwner[]> {
+  const owners = await readPluginDoctorContracts({
     config: params.cfg,
     env: params.env,
-    surfaces: ["sessionRouteStateOwners"],
+    surface: "sessionRouteStateOwners",
   });
   await prepareProviderModelPolicySurfaces();
+  return owners;
 }
 
 export function createPluginSessionStateDoctorScanner(params: {
   agentId?: string;
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
+  owners: readonly DoctorSessionRouteStateOwner[];
 }) {
   const repairs: DoctorSessionRouteStateRepair[] = [];
   const manualReview: DoctorSessionRouteStateManualReview[] = [];
-  let owners: DoctorSessionRouteStateOwner[] | undefined;
   const routeByAgentId = new Map<string, DoctorSessionRouteState>();
   const explicitSelections = new Map<
     string,
@@ -364,7 +364,7 @@ export function createPluginSessionStateDoctorScanner(params: {
       if (!entryMayContainPluginSessionRouteState(key, entry)) {
         return;
       }
-      owners ??= listPluginDoctorSessionRouteStateOwners({ config: params.cfg, env: params.env });
+      const owners = params.owners;
       if (owners.length === 0) {
         return;
       }

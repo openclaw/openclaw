@@ -401,10 +401,15 @@ describe("web_fetch", () => {
   it.each([
     ["download", "application/pdf", "%PDF-1.6"],
     ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
-  ])("reads document %s through a provider or reports that it cannot", async (path, type, body) => {
-    global.fetch = withFetchPreconnect(
-      vi.fn(async () => new Response(body, { headers: { "content-type": type } })),
-    );
+    [
+      "asset-id",
+      "application/octet-stream",
+      "%PDF-1.6",
+      { "content-disposition": "attachment; filename=report.pdf" },
+    ],
+  ])("reads document %s", async (path, type, body, extra?: Record<string, string>) => {
+    const headers = { "content-type": type, ...extra };
+    global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
     const tool = fallbackTool({ cacheTtlMinutes: 0 });
     await expect(execute(tool, path)).rejects.toThrow(/document/i);
     setProvider(async () => ({ text: "Quarterly revenue: 42" }));
@@ -427,6 +432,35 @@ describe("web_fetch", () => {
       extractMode: "markdown",
       maxChars: 20_000,
     });
+  });
+
+  it.each([
+    ["blocked hostnames", { ssrfPolicy: { blockedHostnames: ["blocked.example"] } }, undefined],
+    ["a hostname allowlist", {}, ["example.com"]],
+  ])(
+    "returns the direct-fetch error without the provider under %s",
+    async (_policy, fetch: FetchConfig, hostnameAllowlist) => {
+      failDirectFetch();
+      const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
+      setProvider(providerExecute);
+      const tool = createWebFetchTool({
+        config: { tools: { web: { fetch } } },
+        sandboxed: false,
+        hostnameAllowlistRef: { value: hostnameAllowlist },
+      });
+
+      await expect(execute(tool, "host-policy")).rejects.toThrow("network failed");
+      expect(providerExecute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a provider result whose final URL is on a private host", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "private body", finalUrl: "http://127.0.0.1:8082/" }));
+
+    await expect(execute(fallbackTool(), "private-final-url")).rejects.toThrow(
+      "private/internal/special-use",
+    );
   });
 
   it("cancels an unread error response when provider fallback throws", async () => {
