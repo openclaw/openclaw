@@ -34,7 +34,6 @@ import java.net.Socket
 import java.net.URL
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderAuthControllerTest {
@@ -100,8 +99,13 @@ class ProviderAuthControllerTest {
     val port = ServerSocket(0, 1, address).use { it.localPort }
     val callbacks = LinkedBlockingQueue<Runnable>()
     val caller = Executor { callbacks.add(it) }.asCoroutineDispatcher()
-    val binding = CoroutineScope(caller).launch(start = CoroutineStart.UNDISPATCHED) { bindLoopbackRedirect(port)?.close() }
-    val resume = requireNotNull(callbacks.poll(30, TimeUnit.SECONDS))
+    // The test runs the bind itself, so the caller is suspended before the socket exists.
+    val ioTasks = LinkedBlockingQueue<Runnable>()
+    val io = Executor { ioTasks.add(it) }.asCoroutineDispatcher()
+    val binding = CoroutineScope(caller).launch(start = CoroutineStart.UNDISPATCHED) { bindLoopbackRedirect(port, io)?.close() }
+    assertFalse(binding.isCompleted)
+    requireNotNull(ioTasks.poll()).run()
+    val resume = requireNotNull(callbacks.poll())
     binding.cancel()
     resume.run()
     assertTrue(binding.isCompleted)

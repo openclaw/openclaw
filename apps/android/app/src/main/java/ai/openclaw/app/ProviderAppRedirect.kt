@@ -20,6 +20,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 
 /** The default browser, when its Auth Tab can hand a sign-in redirect back to the app that opened it. */
 internal fun authTabBrowser(context: Context): String? =
@@ -68,11 +69,14 @@ internal fun providerLoopbackRedirect(
 
 private const val MAX_LOOPBACK_CLIENTS = 4
 
-internal suspend fun bindLoopbackRedirect(port: Int): ServerSocket? {
+internal suspend fun bindLoopbackRedirect(
+  port: Int,
+  io: CoroutineContext = Dispatchers.IO,
+): ServerSocket? {
   // Keep the handle even if cancellation discards the return from the IO dispatcher.
   var socket: ServerSocket? = null
   try {
-    withContext(Dispatchers.IO) {
+    withContext(io) {
       socket = ServerSocket(port, MAX_LOOPBACK_CLIENTS, InetAddress.getByName("127.0.0.1"))
     }
     return socket
