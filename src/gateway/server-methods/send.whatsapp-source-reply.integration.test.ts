@@ -1,7 +1,15 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { installMessageToolTerminalHook } from "../../agents/embedded-agent-runner/run/message-tool-terminal.js";
+import {
+  createTerminalTestModel,
+  terminalResponse,
+  terminalToolCall,
+} from "../../agents/embedded-agent-runner/run/message-tool-terminal.test-support.js";
+import { Agent, type AgentTool } from "../../agents/runtime/index.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createMessageTool } from "../../agents/tools/message-tool-execution.js";
 import {
@@ -164,6 +172,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
         currentMessagingTarget: sourcePeer,
         currentChatType: "direct",
         currentSourceTurnId: sourceTurnId,
+        currentMessageId: "wa-run",
       },
     });
     const tool = createMessageTool({
@@ -177,6 +186,7 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
       currentChannelProvider: "whatsapp",
       currentChannelId: sourcePeer,
       currentChatType: "direct",
+      currentMessageId: "wa-run",
       messageActionTurnCapability: capability,
     });
     const executeTool = (toolCallId: string, args: Record<string, unknown>) =>
@@ -194,6 +204,64 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
         },
         () => tool.execute(toolCallId, args),
       );
+    const runTurn = async (
+      callId: string,
+      args: Record<string, unknown>,
+      { steer = false, route = true }: { steer?: boolean; route?: boolean },
+    ) => {
+      let answered: unknown;
+      let steered = false;
+      const messageTool: AgentTool = {
+        ...tool,
+        execute: async (id) => {
+          const result = await executeTool(id, { action: "send", ...args });
+          answered = result.details;
+          return result;
+        },
+      };
+      const readTool: AgentTool = {
+        ...tool,
+        name: "read",
+        parameters: Type.Object({}),
+        execute: async () => {
+          steered = true;
+          agent.steer({ role: "user", content: "What are the emails?", timestamp: 2 });
+          return { content: [], details: {} };
+        },
+      };
+      const steps = [
+        ...(steer ? [[terminalToolCall("read", `${callId}-read`)]] : []),
+        [terminalToolCall("message", callId, { action: "send", ...args })],
+      ];
+      let continued = false;
+      const agent: Agent = new Agent({
+        initialState: { model: createTerminalTestModel(), tools: [messageTool, readTool] },
+        streamFn: () => {
+          const calls = steps.shift();
+          continued ||= !calls;
+          return calls
+            ? terminalResponse(calls, "toolUse")
+            : terminalResponse([{ type: "text", text: "Document summary" }], "stop");
+        },
+      });
+      installMessageToolTerminalHook({
+        agent,
+        sourceReplyDeliveryMode: "automatic",
+        ...(route
+          ? {
+              config: cfg,
+              currentProvider: "whatsapp",
+              currentAccountId: "default",
+              currentChannelId: sourcePeer,
+              currentMessageId: "wa-run",
+              sessionKey: sourceSessionKey,
+            }
+          : {}),
+      });
+      await agent.prompt("Summarize the document.");
+      expect(steered).toBe(steer);
+      return { continued, details: answered };
+    };
     const readAssistantMessages = async (sessionKey: string, targetSessionId: string) =>
       (
         await loadTranscriptEvents({
@@ -269,6 +337,37 @@ it("mirrors a Gateway-delivered WhatsApp DM message-tool reply once without leak
           },
         },
       ]);
+
+      const quote = { replyTo: "wa-steered" };
+      const marked = {
+        sourceReplyRoute: "current-source",
+        messageDelivery: { sourceReplyDelivered: true },
+      };
+      for (const [message, args, options, continued, answersTurn, final] of [
+        ["quote", quote, {}, false, false, false],
+        ["quote-final", { ...quote, final: true }, {}, false, false, false],
+        ["quote-steered", quote, { steer: true }, true, false, false],
+        ["quote-progress", { ...quote, final: false }, {}, true, false, false],
+        ["reply", { replyTo: "wa-run" }, {}, false, true, true],
+        ["quote-elsewhere", { ...quote, to: otherPeer }, {}, true, false, undefined],
+        ["quote-no-route", quote, { route: false }, true, false, false],
+      ] as const) {
+        const turn = await runTurn(message, { message, ...args }, options);
+        expect(turn.continued, message).toBe(continued);
+        if (answersTurn) {
+          expect(turn.details, message).toMatchObject(marked);
+        } else {
+          expect(turn.details, message).not.toHaveProperty("sourceReplyRoute");
+          expect(turn.details, message).not.toHaveProperty("messageDelivery.sourceReplyDelivered");
+        }
+        await executeTool(message, { action: "send", message, ...args });
+        const saved = (await readAssistantMessages(sourceSessionKey, sessionId)).filter((entry) =>
+          JSON.stringify(entry).includes(`"text":"${message}"`),
+        );
+        expect(saved, message).toMatchObject(
+          final === undefined ? [] : [{ openclawDeliveryMirror: { final } }],
+        );
+      }
     } finally {
       listenerLease?.dispose();
       revokeMessageActionTurnCapability(capability);

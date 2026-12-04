@@ -156,6 +156,74 @@ it.each([
   expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
 });
 
+type QuotedReplyCase = {
+  quoted?: string;
+  chatType?: "direct" | "group";
+  threadTs?: string;
+  deliveredTo?: string;
+  channel?: string;
+  threadsOff?: boolean;
+};
+it.each<[string, QuotedReplyCase, { answers: boolean; saved: boolean }]>([
+  ["direct chat quoting a steered message", {}, { answers: false, saved: true }],
+  [
+    "direct chat quoting the run's own message",
+    { quoted: "wa-run" },
+    { answers: true, saved: true },
+  ],
+  ["group quoting another message", { chatType: "group" }, { answers: false, saved: false }],
+  ["direct chat inside a thread", { threadTs: "thread-1" }, { answers: false, saved: false }],
+  [
+    "quote sent to another recipient",
+    { deliveredTo: "+15550002222" },
+    { answers: false, saved: false },
+  ],
+  ["direct chat with threads off", { threadsOff: true }, { answers: false, saved: true }],
+  [
+    "Slack direct chat with threads off",
+    { channel: "slack", threadsOff: true },
+    { answers: false, saved: false },
+  ],
+  ["Feishu direct chat", { channel: "feishu" }, { answers: false, saved: false }],
+])(
+  "keeps saving separate from answering the turn: %s",
+  async (_name, variant, { answers, saved }) => {
+    const { quoted = "wa-steered", chatType = "direct", threadTs, deliveredTo } = variant;
+    const params = source(variant.channel ?? "whatsapp", "+15550001111", {
+      sourceReplyFinal: true,
+      idempotencyKey: "send-1",
+      actionParams: { target: "+15550001111", message: "answer", replyTo: quoted },
+      toolContext: {
+        currentChatType: chatType,
+        currentMessageId: "wa-run",
+        currentSourceTurnId: "turn-1",
+        ...(threadTs ? { currentThreadTs: threadTs } : {}),
+        ...(variant.threadsOff
+          ? { currentThreadTs: "wa-run", replyToMode: "off", sameChannelThreadRequired: false }
+          : {}),
+      },
+      deliveredPayload: {
+        ok: true,
+        messageId: "wa-out",
+        ...(deliveredTo ? { toJid: deliveredTo, channelId: deliveredTo } : {}),
+        receipt: { replyToId: quoted, parts: [{ replyToId: quoted }] },
+      },
+    });
+    expect(isDeliveredCurrentSourceReply(params)).toBe(answers);
+    await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(saved);
+    expect(transcriptMocks.append).toHaveBeenCalledTimes(saved ? 1 : 0);
+    if (saved) {
+      expect(transcriptMocks.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionKey: params.sessionKey,
+          text: "answer",
+          deliveryMirror: expect.objectContaining({ final: answers }),
+        }),
+      );
+    }
+  },
+);
+
 it("keeps a non-send action outside transcript ownership", async () => {
   const params = source("testchat", "direct:user-1", {
     action: "thread-reply",

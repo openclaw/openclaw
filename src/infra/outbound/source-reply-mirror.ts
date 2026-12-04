@@ -291,6 +291,22 @@ function isCurrentSourceConversation(
   );
 }
 
+function isWhatsAppDirectChatQuote(
+  params: SourceReplyTranscriptMirrorParams,
+): params is MirrorableSourceReplyTranscriptParams {
+  const receipt = resolveDeliveryReceipt(params);
+  return (
+    (params.action === "send" || params.action === "poll") &&
+    params.toolContext?.currentChatType === "direct" &&
+    normalizeOptionalLowercaseString(params.channel) === "whatsapp" &&
+    normalizeOptionalString(receipt?.replyToId) !== undefined &&
+    normalizeOptionalString(receipt?.threadId) === undefined &&
+    resolveCurrentThreadId(params, params.actionParams.threadId) === undefined &&
+    hasCurrentSourceContext(params) &&
+    matchesCurrentSourceTarget(params, "match")
+  );
+}
+
 type SourceReplyMatch = boolean | (() => Promise<boolean>);
 
 function resolveOwnerCurrentConversationMatch(
@@ -430,7 +446,8 @@ function isEligibleSourceReplyTranscriptMirror(
   return (
     !(deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) &&
     matchesDeliveredSourceTargets(params, deliveryFact) &&
-    isCurrentSourceConversation(params, params.sourceReplyFinal === true)
+    (isCurrentSourceConversation(params, params.sourceReplyFinal === true) ||
+      isWhatsAppDirectChatQuote(params))
   );
 }
 
@@ -478,6 +495,7 @@ export async function mirrorDeliveredSourceReplyToTranscript(
     return false;
   }
   const sourceTurnId = normalizeOptionalString(params.toolContext?.currentSourceTurnId);
+  const sourceReplyFinal = params.sourceReplyFinal && isCurrentSourceConversation(params, true);
   const writerFence = getOwnedSessionTranscriptWriterFence({ sessionKey: params.sessionKey });
   const mediaRuntime =
     params.mediaAccess && mirror.mediaUrls.length ? await loadManagedMedia() : undefined;
@@ -501,14 +519,14 @@ export async function mirrorDeliveredSourceReplyToTranscript(
           text: mirror.text,
           mediaUrls: mirror.mediaUrls.length ? mirror.mediaUrls : undefined,
           idempotencyKey:
-            params.sourceReplyFinal === true && params.idempotencyKey && sourceTurnId
+            sourceReplyFinal === true && params.idempotencyKey && sourceTurnId
               ? `${params.idempotencyKey}:terminal-receipt:${sourceTurnId}`
               : params.idempotencyKey,
-          ...(params.sourceReplyFinal !== undefined
+          ...(sourceReplyFinal !== undefined
             ? {
                 deliveryMirror: {
                   kind: "message-tool-source-reply" as const,
-                  final: params.sourceReplyFinal,
+                  final: sourceReplyFinal,
                   ...(params.toolCallId ? { toolCallId: params.toolCallId } : {}),
                   ...(sourceTurnId ? { sourceTurnId } : {}),
                 },
