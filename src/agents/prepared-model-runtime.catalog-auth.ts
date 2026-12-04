@@ -303,7 +303,7 @@ export function createPreparedAccountCatalogAccess(
           promise: Promise.resolve()
             .then(async () => {
               assertCurrent(captured);
-              const outcomes = await params.load();
+              const outcomes = await params.load(() => assertCurrent(captured));
               assertCurrent(captured);
               captured.pending = undefined;
               // Refresh retires old projections and response hints only after discovery succeeds.

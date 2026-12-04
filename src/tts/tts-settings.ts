@@ -234,11 +234,6 @@ export function resolveTtsPersonaFromPrefs(
   return personaId ? config.personas[personaId] : undefined;
 }
 
-export type TtsProviderPreference = {
-  provider: TtsProvider;
-  source: "prefs" | "persona" | "config";
-};
-
 type TtsSettingsSnapshotParams = {
   cfg: OpenClawConfig;
   preparedTtsPreferences?: PreparedTtsPreferences;
@@ -273,16 +268,12 @@ function projectTtsSettingsSnapshot(
 ) {
   const personaId = resolveTtsPersonaIdFromPrefs(config, prefs);
   const persona = personaId ? config.personas[personaId] : undefined;
-  const prefsProvider = normalizeConfiguredSpeechProviderId(prefs.tts?.provider);
-  const personaProvider = normalizeConfiguredSpeechProviderId(persona?.provider);
-  const configuredProvider = config.providerSource === "config" ? config.provider : undefined;
-  const providerPreference: TtsProviderPreference | undefined = prefsProvider
-    ? { provider: prefsProvider, source: "prefs" }
-    : personaProvider
-      ? { provider: personaProvider, source: "persona" }
-      : configuredProvider
-        ? { provider: configuredProvider, source: "config" }
-        : undefined;
+  // What the user asked for, for status display; which provider runs is decided in
+  // tts-provider-resolution.ts.
+  const preferredProvider =
+    normalizeConfiguredSpeechProviderId(prefs.tts?.provider) ??
+    normalizeConfiguredSpeechProviderId(persona?.provider) ??
+    (config.providerSource === "config" ? config.provider : undefined);
   return {
     autoMode:
       normalizeTtsAutoMode(sessionAuto) ?? resolveTtsAutoModeFromPrefs(prefs) ?? config.auto,
@@ -290,9 +281,8 @@ function projectTtsSettingsSnapshot(
     maxLength: prefs.tts?.maxLength ?? DEFAULT_TTS_MAX_LENGTH,
     ...(persona ? { persona } : {}),
     ...(personaId ? { personaId } : {}),
-    ...(providerPreference
-      ? { preferredProvider: providerPreference.provider, providerPreference }
-      : {}),
+    ...(preferredProvider ? { preferredProvider } : {}),
+    prefs,
     prefsPath,
     summarize: prefs.tts?.summarize ?? DEFAULT_TTS_SUMMARIZE,
   };

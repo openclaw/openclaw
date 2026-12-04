@@ -102,7 +102,7 @@ suite.define(() => {
         }
         // The cause is on the line itself, without opening the details.
         expect(await failure.locator(".chat-run-failure__title").textContent()).toBe(
-          "Fixture didn’t accept the saved credentials",
+          "fixture didn’t accept the saved credentials",
         );
         // Reloading reads the same cause back from the stored transcript.
         await page.reload();
@@ -110,7 +110,7 @@ suite.define(() => {
         const stored = page.locator(".chat-run-failure").first();
         await stored.waitFor({ timeout: 30_000 });
         expect(await stored.locator(".chat-run-failure__title").textContent()).toBe(
-          "Fixture didn’t accept the saved credentials",
+          "fixture didn’t accept the saved credentials",
         );
         await stored.getByRole("button", { name: "Open Models", exact: true }).click();
         await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));

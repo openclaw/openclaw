@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { BindOptions, Endpoint } from "../../crates/openclaw-iroh-node/index.js";
+import { parseUnixGatewayUrl } from "../../packages/gateway-client/src/unix-target.js";
 import {
   ed25519SignerFromSeed,
   fingerprint,
@@ -201,7 +202,7 @@ async function start() {
 }
 
 async function requestThrough(tunnel: Awaited<ReturnType<typeof start>>) {
-  const socketPath = tunnel.url.slice("ws+unix:".length, -":/".length);
+  const { socketPath } = parseUnixGatewayUrl(tunnel.url)!;
   return await new Promise<number | undefined>((resolve, reject) => {
     const request = http.get({ socketPath, path: "/healthz", agent: false }, (response) => {
       response.resume();
