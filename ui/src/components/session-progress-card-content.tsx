@@ -174,12 +174,10 @@ export function ProgressRuntime(props: {
         )
       : [];
     if (parts.length) {
-      return [
-        props.terminalOutcome ? t(`sessionProgressCard.outcome.${props.terminalOutcome}`) : "",
-        t("sessionProgressCard.runtime.children", { activity: parts.join(" · ") }),
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      if (props.terminalOutcome) {
+        parts.unshift(t(`sessionProgressCard.outcome.${props.terminalOutcome}`));
+      }
+      return parts.join(" · ");
     }
     if (runtime.hasActiveSubagentRun) {
       return t("sessionProgressCard.runtime.delegated");
