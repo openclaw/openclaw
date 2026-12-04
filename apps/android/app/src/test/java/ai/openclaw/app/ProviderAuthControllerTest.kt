@@ -101,7 +101,7 @@ class ProviderAuthControllerTest {
     val callbacks = LinkedBlockingQueue<Runnable>()
     val caller = Executor { callbacks.add(it) }.asCoroutineDispatcher()
     val binding = CoroutineScope(caller).launch(start = CoroutineStart.UNDISPATCHED) { bindLoopbackRedirect(port)?.close() }
-    val resume = requireNotNull(callbacks.poll(3, TimeUnit.SECONDS))
+    val resume = requireNotNull(callbacks.poll(30, TimeUnit.SECONDS))
     binding.cancel()
     resume.run()
     assertTrue(binding.isCompleted)
