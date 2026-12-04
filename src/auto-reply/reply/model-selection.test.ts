@@ -8,6 +8,7 @@ import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.j
 import { makeConfiguredModel } from "../../agents/test-helpers/provider-model-fixture.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import * as activeThinkingPolicy from "../../plugins/provider-thinking-active.js";
 import {
@@ -492,6 +493,19 @@ it.each(["pin", "source", "provider", "session"] as const)(
     expect(entry.updatedAt).toBe(1);
   },
 );
+
+it("refuses the turn once when the role leaves the agent no model", async () => {
+  const cfg = selectionConfig({ model: "openai/gpt-4o", models: { "openai/gpt-4o": {} } });
+  const operatorAuthority = createTestOperatorAuthority({
+    profileId: "operator",
+    scopes: ["operator.write"],
+    modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/unlisted"] } }),
+  });
+  // A refusal settles the channel input; a plain error would leave it for redelivery.
+  await expect(
+    selectSession(cfg, "openai", "gpt-4o", makeEntry({ updatedAt: 1 }), { operatorAuthority }),
+  ).rejects.toThrow(new OperatorRefusalError("role-denies"));
+});
 
 it("keeps a locked pin active without a degraded-catalog fallback notice", async () => {
   catalogMocks.loadModelCatalogSnapshot.mockResolvedValueOnce({

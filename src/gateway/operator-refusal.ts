@@ -5,6 +5,10 @@ export const automationAccountUnrecordedRefusalText =
   "For eligible host-managed accounts, `openclaw doctor --fix` can record the account.";
 
 const refusalCauses = {
+  "role-denies": {
+    why: "Your role on this Gateway does not allow it.",
+    nextStep: "Ask a Gateway admin to do it, or to add the permission to your role.",
+  },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
     nextStep:
@@ -27,4 +31,15 @@ export type OperatorRefusalCause = keyof typeof refusalCauses;
 export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
   const { why, nextStep } = refusalCauses[cause];
   return `I did not ${action}. ${why} ${nextStep}`;
+}
+
+/** A definite refusal of operator work. Its message is the sentence the person sees. */
+export class OperatorRefusalError extends Error {
+  constructor(
+    readonly refusal: OperatorRefusalCause,
+    options?: ErrorOptions & { action?: string },
+  ) {
+    super(operatorRefusalText(refusal, options?.action), options);
+    this.name = "OperatorRefusalError";
+  }
 }

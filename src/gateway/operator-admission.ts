@@ -60,6 +60,7 @@ import {
   GatewayOperatorAccessDeniedError,
   resolvePreparedGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 import { operatorRoleSubject } from "./operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.js";
 import { intersectOperatorRunModelPolicy } from "./operator-run-authority.js";
@@ -80,6 +81,24 @@ export type OperatorAdmissionContext = Pick<
   | "resolveGatewayContext"
   | "sharedGatewaySessionGenerationState"
 >;
+
+/**
+ * The turn's model must be one its role allows: no permitted model, or a locked model the role
+ * denies, is a decision about the person, not a transient failure. Refuse the turn once so the
+ * channel settles it.
+ */
+export function admitOperatorTurnModel<Model extends { provider: string; model: string }>(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  selection: Model | undefined,
+): asserts selection is Model {
+  if (authority) {
+    assertAdmittedRunOperatorAuthority(authority);
+  }
+  const policy = authority?.modelPolicy;
+  if (!selection || (policy && !policy.allows(selection))) {
+    throw new OperatorRefusalError("role-denies");
+  }
+}
 
 type Facts = (
   | (Extract<QueuedOperatorRecoverySource, { kind: "gateway" }> & {
