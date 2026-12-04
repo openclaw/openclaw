@@ -514,8 +514,7 @@ export async function handleChatHistoryRequest({
       if (deltaCursor !== undefined) {
         return async () => {
           if (!supportsDelta) {
-            respond(true, { kind: "reset" });
-            return undefined;
+            return respond(true, { kind: "reset" });
           }
           const sessionSnapshot = buildGatewaySessionSnapshot({
             sessionRow: sessionInfo,
@@ -548,8 +547,7 @@ export async function handleChatHistoryRequest({
               projectMentions,
             );
           } catch (error) {
-            respondChatHistoryReadError(method, respond, error);
-            return undefined;
+            return respondChatHistoryReadError(method, respond, error);
           }
           return withReadySessionRows(rowProjection, queries, (publicationRead) => {
             const publicationSharing = readCurrentSharing(publicationRead);
@@ -569,8 +567,7 @@ export async function handleChatHistoryRequest({
               return undefined;
             }
             if (delta.kind === "reset") {
-              respond(true, delta);
-              return undefined;
+              return respond(true, delta);
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
             const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
@@ -590,8 +587,7 @@ export async function handleChatHistoryRequest({
               ...(boundedInFlightRun ? { inFlightRun: boundedInFlightRun } : {}),
               ...(startupMetadata ? { metadata: startupMetadata } : {}),
             };
-            respond(true, presentHistory(payload));
-            return undefined;
+            return respond(true, presentHistory(payload));
           });
         };
       }
