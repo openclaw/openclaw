@@ -4,7 +4,7 @@ import type { CronCompactJob } from "../api/types.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
 import { registerCronEnglish } from "../i18n/locales/en-cron.ts";
-import { automationGroups, type AutomationGroup } from "../lib/cron/automation-groups.ts";
+import { automationGroups } from "../lib/cron/automation-groups.ts";
 import { automationsFilter } from "../lib/cron/automations-filter.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
@@ -31,9 +31,13 @@ const formatLastRun = createCompactMsFormatter();
 const formatTimeToday = createMsFormatter({ hour: "numeric", minute: "2-digit" });
 const formatLaterDay = createMsFormatter({ month: "short", day: "numeric" });
 
+// Failed and automatically stopped automations leave Active and Paused for their own group on top.
+const sidebarGroups = ["attention", ...automationGroups] as const;
+type SidebarGroup = (typeof sidebarGroups)[number];
+
 /** When it runs next, then how often: "Today 5:05 PM · Every 20 minutes", "Nov 21 · Weekly",
     or the last run for an ended one-shot. */
-function automationByline(job: CronCompactJob, group: AutomationGroup): string {
+function automationByline(job: CronCompactJob, group: SidebarGroup): string {
   if (group === "history") {
     return job.lastRunAtMs == null
       ? t("cron.form.noNextRun")
@@ -169,12 +173,17 @@ export function SidebarAutomations(props: {
   });
   const failing = (job: CronCompactJob) => job.autoDisabled || job.lastRunStatus === "error";
   const groups = createMemo(() => {
-    const rows: Record<AutomationGroup, CronCompactJob[]> = { active: [], paused: [], history: [] };
+    const rows: Record<SidebarGroup, CronCompactJob[]> = {
+      attention: [],
+      active: [],
+      paused: [],
+      history: [],
+    };
     const status = automationsFilter().status;
     for (const job of shown()) {
       const group = job.enabled ? "active" : job.oneShotEnded ? "history" : "paused";
       if (status === "all" || status === group) {
-        rows[group].push(job);
+        rows[group !== "history" && failing(job) ? "attention" : group].push(job);
       }
     }
     return rows;
@@ -212,7 +221,7 @@ export function SidebarAutomations(props: {
       </a>
     ) : undefined;
   };
-  const Row = (row: { job: CronCompactJob; group: AutomationGroup }) => {
+  const Row = (row: { job: CronCompactJob; group: SidebarGroup }) => {
     const current = () => props.host.activeRouteId === "cron" && openedJob() === row.job.id;
     return (
       <a
@@ -281,18 +290,26 @@ export function SidebarAutomations(props: {
         </span>
         <span class="nav-item__text">{t("cron.list.runHistory")}</span>
       </a>
-      <For each={automationGroups}>
+      <For each={sidebarGroups}>
         {(group) => {
-          const [open, setOpen] = createSignal(group === "active");
+          const [open, setOpen] = createSignal(group === "attention" || group === "active");
           const filtered = () => automationsFilter().status === group;
           const [shownOpen, setShownOpen] = createSignal(() => filtered() || open());
           return (
             <Show when={groups()[group].length > 0}>
               <SidebarListGroup
-                label={t(`cron.tabs.${group}`)}
-                indicator={groupFailureIndicator(groups()[group], () =>
-                  (filtered() ? setShownOpen : setOpen)(true),
-                )}
+                label={
+                  group === "attention"
+                    ? t("chat.sessionDetails.automationAttention")
+                    : t(`cron.tabs.${group}`)
+                }
+                indicator={
+                  group === "attention"
+                    ? undefined
+                    : groupFailureIndicator(groups()[group], () =>
+                        (filtered() ? setShownOpen : setOpen)(true),
+                      )
+                }
                 open={shownOpen()}
                 onToggle={() => (filtered() ? setShownOpen : setOpen)(!shownOpen())}
               >
