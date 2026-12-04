@@ -109,7 +109,7 @@ openclaw-chat-details[hidden],
 }
 
 .chat-details[data-desktop][data-open] {
-  anchor-name: --openclaw-chat-details;
+  anchor-name: --chat-pr-details, --openclaw-chat-details;
   transform: translateX(0);
 }
 

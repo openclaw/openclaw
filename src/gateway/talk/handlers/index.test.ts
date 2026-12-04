@@ -976,6 +976,57 @@ describe("talk.session unified handlers", () => {
     },
   );
 
+  it("talk.session.create refuses a transcription model the caller's role model policy denies", async () => {
+    const provider = {
+      id: "acme",
+      label: "Acme",
+      defaultModel: "stt-restricted",
+      resolveConfig: ({ rawConfig }: { rawConfig: Record<string, unknown> }) => rawConfig,
+      isConfigured: () => true,
+      createSession: vi.fn(),
+    };
+    providerMocks.listRealtimeTranscriptionProviders.mockReturnValue([provider] as never);
+    providerMocks.getRealtimeTranscriptionProvider.mockReturnValue(provider as never);
+    mocks.createTalkTranscriptionRelaySession.mockReturnValue({
+      transcriptionSessionId: "role-stt",
+    });
+    const config = voiceCallConfig({
+      streaming: { provider: "acme", providers: { acme: {} } },
+    });
+    const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+      canonicalIdentity: null,
+      profileId: "guest",
+      scopes: ["operator.talk"],
+      grant: decideTurnGrant(["operator.talk"]),
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: config,
+        policy: { sourceAgent: "main", allow: ["acme/stt-small"] },
+        manifestPlugins: [],
+      }),
+    });
+    const create = (model?: string) =>
+      invokeTalkHandler("talk.session.create", {
+        params: { mode: "transcription", ...(model ? { model } : {}) },
+        config,
+        client: {
+          connId: "conn-1",
+          connect: { scopes: ["operator.talk"] },
+          internal: { operatorRunAuthority },
+        },
+      });
+
+    // A requested model and the provider default are both outside the role's allowed set.
+    for (const model of ["stt-restricted", undefined]) {
+      expectRespondError(await create(model), {
+        code: ErrorCodes.FORBIDDEN,
+        message: expect.stringContaining("Your role on this Gateway does not allow it."),
+      });
+    }
+    expect(mocks.createTalkTranscriptionRelaySession).not.toHaveBeenCalled();
+
+    expectRespondOk(await create("stt-small"));
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     providerMocks.resolveSessionKeyFromResolveParams.mockImplementation(({ p }) => {

@@ -917,3 +917,31 @@ it.each(["read-only", "guarded", "workspace", "full"] as const)(
     });
   },
 );
+
+it.each([
+  { runtime: "codex", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "claude-cli", hasActiveRun: true, appliesNextTurn: true },
+  { runtime: "codex", hasActiveRun: false, appliesNextTurn: false },
+  { runtime: "openclaw", hasActiveRun: true, appliesNextTurn: false },
+])(
+  "notes the next turn only while a $runtime run that keeps its mode is active ($hasActiveRun)",
+  ({ runtime, hasActiveRun, appliesNextTurn }) => {
+    const key = "agent:main:next-turn-permission";
+    const state = makeChatHost({
+      sessionKey: key,
+      chatModelSwitchPromises: {},
+      sessionsResult: {
+        ...createSessionsListResult(),
+        sessions: [
+          {
+            key,
+            kind: "direct",
+            hasActiveRun,
+            agentRuntime: { id: runtime, source: "model" },
+          },
+        ],
+      },
+    }) as unknown as ChatPageHost;
+    expect(renderControls(state).permissionPicker.appliesNextTurn).toBe(appliesNextTurn);
+  },
+);
