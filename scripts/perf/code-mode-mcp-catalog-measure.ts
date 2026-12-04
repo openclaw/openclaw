@@ -187,16 +187,14 @@ function view(index: number, catalogs = original) {
     modelContextWindowTokens: 1_048_576,
   } satisfies ToolSearchToolContext;
   const controls = createCodeModeTools(ctx);
-  applyCodeModeCatalog({
-    ...ctx,
-    tools: [
-      ...controls,
-      ...core.map((tool) => ({ ...tool, execute: execTool })),
-      ...catalogs.flatMap((catalog) =>
-        buildBundleMcpToolsFromCatalog({ catalog, createExecute: () => execTool }),
-      ),
-    ],
-  });
+  const tools = [...controls];
+  for (const tool of core) {
+    tools.push({ ...tool, execute: execTool });
+  }
+  for (const catalog of catalogs) {
+    tools.push(...buildBundleMcpToolsFromCatalog({ catalog, createExecute: () => execTool }));
+  }
+  applyCodeModeCatalog({ ...ctx, tools });
   assert.equal(catalogRef.current?.entries.length, 222);
   return { execute: controls[0]!.execute, catalogRef };
 }
