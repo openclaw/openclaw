@@ -58,15 +58,15 @@ function hostedWebSearchRequested(payload: Record<string, unknown> | undefined):
   );
 }
 
-describe("worker inference web search", () => {
+describe("worker inference hosted web search follows the turn's allowance", () => {
   beforeEach(setupWorkerTurnLauncherTest);
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
   it.each([
-    { scenario: "callable", expected: true },
-    { scenario: "completion turn outside its requester's tools", expected: false },
+    { scenario: "turn that may call web_search", expected: true },
+    { scenario: "completion turn that may not call web_search", expected: false },
   ] as const)(
-    "requests hosted search only when the turn may call web_search ($scenario)",
+    "requests hosted search only for a turn that may call web_search ($scenario)",
     async ({ expected }) => {
       await seedActivePlacement();
       const environment = attachedEnvironment();
