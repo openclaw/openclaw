@@ -35,6 +35,21 @@ const validationError = {
 };
 
 describe("failover classification", () => {
+  it("retries a refused provider route without classifying unrelated sockets as that route", () => {
+    const signal = { code: "ECONNREFUSED" };
+    const classification = classifyFailoverSignal(signal, {
+      providerPlugin: { id: "prepared-owner", classifyFailoverReason: () => "route_unavailable" },
+    });
+    expect(classification).toEqual({ kind: "reason", reason: "route_unavailable" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+    expect(shouldRetryFailoverSignal({ signal: { ...signal, status: 503 }, classification })).toBe(
+      false,
+    );
+    const wrapped = { ...signal, message: "Error: 503 upstream unavailable" };
+    expect(shouldRetryFailoverSignal({ signal: wrapped, classification })).toBe(false);
+    expect(classifyFailoverSignal(signal, noPlugin)).toEqual({ kind: "reason", reason: "timeout" });
+  });
+
   it.each([400, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
     const signal = { status, message: "Upstream service unavailable; try again later" };
     const classification = classifyFailoverSignal(signal, {

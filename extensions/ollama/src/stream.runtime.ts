@@ -41,7 +41,7 @@ import {
   OLLAMA_CLOUD_PROVIDER_ID,
   OLLAMA_DEFAULT_BASE_URL,
 } from "./defaults.js";
-import { isLocalOllamaBaseUrl } from "./discovery-shared.js";
+import { isLocalOllamaBaseUrl, OLLAMA_PROVIDER_ID } from "./discovery-shared.js";
 import { normalizeOllamaWireModelId } from "./model-id.js";
 import { applyOllamaThinkingFloor } from "./model-reasoning.js";
 import { resolveOllamaBaseUrlForRun, resolveOllamaChatUrl } from "./provider-base-url.js";
@@ -517,6 +517,11 @@ function createRawOllamaStreamFn(
             auditContext: "ollama-stream.chat",
           },
           body: serializedBody,
+          localDaemon:
+            model.provider === OLLAMA_PROVIDER_ID &&
+            localModel &&
+            !model.remote &&
+            !localServiceLease,
           exactModel,
           shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
           onResponse: (received) =>

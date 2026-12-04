@@ -52,6 +52,7 @@ import {
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
+import { isRefusedProviderRoute } from "./retry-evidence.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
 type ProviderErrorClassifier = (
   context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
@@ -298,6 +299,9 @@ export function classifyFailoverSignalCore(
         }
       }
     }
+  }
+  if (isRefusedProviderRoute(providerPluginReason, signal)) {
+    return toReasonClassification("route_unavailable");
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {

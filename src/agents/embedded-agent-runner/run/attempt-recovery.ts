@@ -10,6 +10,7 @@ import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import {
   findCliTerminalStopError,
   resolveFailoverClassificationFromError,
@@ -17,7 +18,7 @@ import {
 import { failoverReasonFromClassification } from "../../failover/classification-rules.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
-import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
+import { isRefusedProviderRoute, resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
@@ -431,6 +432,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
     usageAccumulator: input.usageAccumulator,
   };
+  const refusedRoute = !promptError && isRefusedProviderRoute(failureReason, assistantSignal);
   const emitRetryStatus = async ({
     attempt: retryAttempt,
     maxRetries,
@@ -442,12 +444,19 @@ export async function recoverEmbeddedRunAttempt(input: {
     delayMs: number;
     reason: FailoverReason | "output_limit" | typeof DEGENERATE_OUTPUT_ERROR_CODE;
   }) => {
+    const routeNotice =
+      reason === "route_unavailable" && attemptAssistant
+        ? formatUserFacingAssistantErrorText(attemptAssistant, {
+            providerOwner: runtime.providerRuntimeHandle?.plugin,
+          })
+        : undefined;
     const event = {
       stream: "run_status",
       data: {
         phase: "retrying",
-        message:
-          reason === "rate_limit"
+        message: routeNotice
+          ? `${routeNotice} Retrying…`
+          : reason === "rate_limit"
             ? `Waiting for rate limit… ${Math.ceil(delayMs / 1_000)}s (attempt ${retryAttempt + 1}/${maxRetries + 1}).`
             : reason === "output_limit" || reason === DEGENERATE_OUTPUT_ERROR_CODE
               ? `Retrying… ${retryAttempt + 1}/${maxRetries + 1}`
@@ -553,7 +562,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     recoveryReason &&
     (await failoverRetryController.maybeRetryTransient({
       reason: recoveryReason,
-      sameModelRetry: retryFailure?.kind === "reason" ? retryFailure.sameModelRetry : undefined,
+      sameModelRetry:
+        refusedRoute || (retryFailure?.kind === "reason" ? retryFailure.sameModelRetry : undefined),
       code: retryCode,
       message: retryMessage,
       retryAfterMs: promptError

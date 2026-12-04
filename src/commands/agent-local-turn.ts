@@ -67,7 +67,22 @@ export async function runLocalAgentCliTurn(
 ) {
   const runTurn = async () => await runEmbeddedAgentCommand(opts, runtime);
   if (!opts.json) {
-    const result = await runTurn();
+    const { onAgentEventForRun } = await import("../infra/agent-events.js");
+    const runId = opts.runId?.trim();
+    const stopEvents = runId
+      ? onAgentEventForRun(runId, (event) => {
+          if (
+            event.stream === "run_status" &&
+            event.data.phase === "retrying" &&
+            event.data.reason === "route_unavailable" &&
+            typeof event.data.message === "string"
+          ) {
+            runtime.error(event.data.message);
+            stopEvents?.();
+          }
+        })
+      : undefined;
+    const result = await runTurn().finally(stopEvents);
     markAgentRunExitCode(readAgentRunTerminalOutcome(result));
     return result;
   }
