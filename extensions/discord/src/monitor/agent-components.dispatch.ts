@@ -225,6 +225,8 @@ export async function dispatchDiscordComponentEvent(params: {
       body: eventText,
     }),
     extra: {
+      // The interaction identifies the click, not a message Discord can reply to.
+      ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
