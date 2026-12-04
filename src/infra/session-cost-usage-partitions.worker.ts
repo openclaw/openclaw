@@ -13,6 +13,7 @@ import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
+  sqliteStringSet,
 } from "./kysely-sync.js";
 import { boundedUsageCacheColumn, usageCacheJsonText } from "./session-cost-usage-expressions.js";
 import {
@@ -21,9 +22,14 @@ import {
   usageCostPartitionKey,
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
-import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
+import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
-import { UNTIMESTAMPED_USAGE_QUARTER, type SessionUsageRows } from "./session-cost-usage-rows.js";
+import {
+  TOTAL_COLUMNS,
+  UNTIMESTAMPED_USAGE_QUARTER,
+  type SessionUsageRows,
+  type UsageTotalsColumns,
+} from "./session-cost-usage-rows.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -175,6 +181,75 @@ export function readSessionUsageSourceUpdatesInDatabase(
     }
   }
   return updates;
+}
+
+type UsageQuarterTotals = UsageTotalsColumns & { quarter_time: number };
+
+const quarterTotalColumns = TOTAL_COLUMNS.map((column) => `q.${column}` as const);
+
+/** Report totals of the given rollups, summed per timed quarter that overlaps the range. */
+export function readSessionUsageQuarterTotalsInDatabase(
+  db: EngineConnection,
+  params: { rollupIds: readonly string[]; startMs: number; endMs: number },
+): UsageQuarterTotals[] {
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const query = kysely
+    .selectFrom("session_usage_quarters as q")
+    .innerJoin("session_usage_sources as s", "s.source_id", "q.source_id")
+    .select("q.quarter_time")
+    .select((eb) => TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(`q.${column}`).as(column)))
+    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
+    .where("q.quarter_time", ">=", 0)
+    .$if(Number.isFinite(params.startMs), (current) =>
+      current.where("q.quarter_time", ">", params.startMs - QUARTER_MS),
+    )
+    .$if(Number.isFinite(params.endMs), (current) =>
+      current.where("q.quarter_time", "<=", params.endMs),
+    )
+    .groupBy("q.quarter_time");
+  return executeSqliteQuerySync(db, query).rows;
+}
+
+/** Each rollup's own row for the given quarters, with its activity offsets. */
+export function readSessionUsageSourceQuartersInDatabase(
+  db: EngineConnection,
+  params: { rollupIds: readonly string[]; quarterTimes: readonly number[] },
+): Array<
+  UsageQuarterTotals & { rollup_key: string; first_offset_ms: number; last_offset_ms: number }
+> {
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const query = kysely
+    .selectFrom("session_usage_quarters as q")
+    .innerJoin("session_usage_sources as s", "s.source_id", "q.source_id")
+    .select(["s.rollup_key", "q.quarter_time", "q.first_offset_ms", "q.last_offset_ms"])
+    .select(quarterTotalColumns)
+    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
+    .where("q.quarter_time", "in", params.quarterTimes);
+  return executeSqliteQuerySync(db, query).rows;
+}
+
+/** Missing-cost entries of the given rollups per timed quarter and model, inside the range. */
+export function readSessionUsageMissingCostInDatabase(
+  db: EngineConnection,
+  params: { rollupIds: readonly string[]; startMs: number; endMs: number },
+): Array<{ quarter_time: number; provider: string; model: string; missing: number }> {
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  const query = kysely
+    .selectFrom("session_usage_models as m")
+    .innerJoin("session_usage_sources as s", "s.source_id", "m.source_id")
+    .select(["m.quarter_time", "m.provider", "m.model"])
+    .select((eb) => eb.fn.sum<number>("m.missing_cost_entries").as("missing"))
+    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
+    .where("m.missing_cost_entries", ">", 0)
+    .where("m.quarter_time", ">=", 0)
+    .$if(Number.isFinite(params.startMs), (current) =>
+      current.where("m.quarter_time", ">", params.startMs - QUARTER_MS),
+    )
+    .$if(Number.isFinite(params.endMs), (current) =>
+      current.where("m.quarter_time", "<=", params.endMs),
+    )
+    .groupBy(["m.quarter_time", "m.provider", "m.model"]);
+  return executeSqliteQuerySync(db, query).rows;
 }
 
 /** Remove the report rows of rollups whose rows the caller deletes. */
