@@ -8,6 +8,27 @@ import { preserveGenerationPrivateFields } from "./session-entry-public-patch.js
 import { applySessionEntryWritePolicy } from "./session-entry-write-policy.js";
 
 describe("persisted delegated operator sources", () => {
+  it("retires an accepted-input restart source when admission selects another input", () => {
+    const marker = { sourceInputId: "accepted", operatorSource: { kind: "unavailable" } as const };
+    const previous = {
+      sessionId: "session",
+      updatedAt: 1,
+      lifecycleRunId: "accepted",
+      resumeAfterRestart: marker,
+    };
+    for (const runId of ["accepted", "successor"]) {
+      const next = { ...previous, lifecycleRunId: runId };
+      const written = applySessionEntryWritePolicy(
+        "main",
+        "agent:main:session",
+        next,
+        { ...next },
+        previous,
+        {},
+      ).entry;
+      expect(written.resumeAfterRestart).toEqual(runId === "accepted" ? marker : undefined);
+    }
+  });
   const read = (delegatedOperatorSource: unknown) =>
     parseCanonicalSqliteSessionEntry({
       entry_json: JSON.stringify({ sessionId: "child", updatedAt: 1, delegatedOperatorSource }),

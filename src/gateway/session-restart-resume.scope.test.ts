@@ -10,7 +10,11 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
-import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import {
+  createLiveRestartResumeMarker,
+  restartResumeMarkerMatchesRun,
+  selectPendingRestartShellCalls,
+} from "../config/sessions/session-restart-resume-scope.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -47,6 +51,29 @@ it("retains the interrupted source across shutdown only within the same pending 
     expect(createLiveRestartResumeMarker(active, { sourceRunId: "replacement" }).sourceRunId).toBe(
       "replacement",
     );
+    expect(
+      createLiveRestartResumeMarker(active, {
+        sourceInputId: "replacement",
+        operatorSource,
+      }),
+    ).toEqual({ scope: "first", sourceInputId: "replacement", operatorSource });
+    expect(
+      createLiveRestartResumeMarker(active, { sourceInputId: "original", operatorSource })
+        .sourceInputId,
+    ).toBeUndefined();
+    const accepted = { sourceInputId: "replacement", operatorSource };
+    expect(restartResumeMarkerMatchesRun(accepted, "replacement")).toBe(true);
+    expect(restartResumeMarkerMatchesRun(accepted, "original")).toBe(false);
+    expect(
+      selectPendingRestartShellCalls(
+        {
+          sessionId: "session",
+          updatedAt: 1,
+          pendingShellCalls: { runId: "replacement", calls: [] },
+        },
+        accepted,
+      ),
+    ).toBeUndefined();
     setScope("second");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
     expect(createLiveRestartResumeMarker(entry, {}).operatorSource).toEqual(missingSource);

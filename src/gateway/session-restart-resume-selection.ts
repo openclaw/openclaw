@@ -65,6 +65,7 @@ export type SessionIdentity = {
   storePath: string;
   sessionId?: string;
   needsResume: boolean;
+  sourceInputId?: string;
   sourceRunId?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
@@ -90,7 +91,7 @@ export async function selectLiveRestartResumeSessions(
   const operationInputs = new Map<ReplyOperation, Input>();
   const sources = new Map<
     string,
-    { independent: boolean; source: QueuedOperatorRecoverySource | undefined }
+    { independent: boolean; source: QueuedOperatorRecoverySource | undefined; inputId?: string }
   >();
   const add = (input: Input) => inputs.push(input);
   const select = async (input: (typeof inputs)[number]) => {
@@ -128,13 +129,18 @@ export async function selectLiveRestartResumeSessions(
       const independent = root === start;
       const previous = sources.get(key);
       if (!previous || (independent && !previous.independent)) {
-        sources.set(key, { independent, source });
+        sources.set(key, {
+          independent,
+          source,
+          inputId: independent ? input.sourceInputId : undefined,
+        });
       } else if (
         independent === previous.independent &&
         !isDeepStrictEqual(previous.source, source)
       ) {
         // One recovery input cannot choose between differently owned unfinished work.
         previous.source = { kind: "unavailable" };
+        previous.inputId = undefined;
       }
     }
     const existing = sessions.get(key);
@@ -205,6 +211,10 @@ export async function selectLiveRestartResumeSessions(
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
       operatorSource: captureSessionRestartOperatorSource(operation),
+      sourceInputId:
+        claim && !claim.released && !claim.releaseRequested && claim.inputs.length === 1
+          ? input?.protocolRunId
+          : undefined,
       directChat: Boolean(directChat),
       scheduledAutomation,
       // Completed replies can retain execution custody only to settle workspace uploads.
@@ -263,6 +273,7 @@ export async function selectLiveRestartResumeSessions(
   for (const session of sessions.values()) {
     const selectedSource = sources.get(restartSessionOwnerKey(session));
     session.operatorSource = selectedSource?.source;
+    session.sourceInputId = selectedSource?.inputId;
     session.independentOperatorSource = selectedSource?.independent;
     // A promoted child has no requester incarnation of its own and cannot donate its tool receipts.
     if (session.sessionId) {

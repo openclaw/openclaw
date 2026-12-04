@@ -663,6 +663,10 @@ authentication source and current session access, bounded by that source's origi
 scopes, model limits, and current policy. Its accepted access-grant custody is
 resumed rather than requested anew. A revoked or unavailable captured source
 prevents resume; the session owner or a later participant cannot replace it.
+If shutdown interrupts an accepted turn before its backend starts, its saved
+requester remains bound to that input. An interrupted backend can also recover
+the requester saved with its exact shell receipt; an earlier run's receipt
+cannot supply authority for a later turn.
 
 For older markers without a captured source, a session with a human owner uses
 that recorded principal's current role, scopes, and session access, narrowed by the

@@ -20,7 +20,7 @@ import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-suppo
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
 
-it.for(["fresh", "failed-clear"] as const)(
+it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
   "retains accepted restart intent after pre-runtime dispatch settles (%s)",
   async (prior) => {
     await using fixture = await createFixture({ active: false });
@@ -58,6 +58,7 @@ it.for(["fresh", "failed-clear"] as const)(
       expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual(predecessor);
     }
     let admittedEntry: ReturnType<typeof loadSessionEntry>;
+    let savedMarker: NonNullable<ReturnType<typeof loadSessionEntry>>["resumeAfterRestart"];
     const { dispatchInboundMessage } = await vi.importActual<
       typeof import("../../auto-reply/dispatch.js")
     >("../../auto-reply/dispatch.js");
@@ -70,6 +71,13 @@ it.for(["fresh", "failed-clear"] as const)(
             assert(operation);
             admittedEntry = loadSessionEntry(fixture.scope);
             markGatewayRestartDraining();
+            if (prior === "saved-before-terminal") {
+              await persistRunningSessionsForRestart({ cfg: {} });
+              savedMarker = loadSessionEntry(fixture.scope)?.resumeAfterRestart;
+              expect(savedMarker?.sourceInputId).toBe(fixture.params.idempotencyKey);
+              expect(savedMarker?.sourceRunId).toBeUndefined();
+              expect(savedMarker?.operatorSource).toBeDefined();
+            }
             operation.abortForRestart();
             return {};
           },
@@ -87,7 +95,11 @@ it.for(["fresh", "failed-clear"] as const)(
         ),
       ).toBe(false);
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual({});
+      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual(
+        prior === "saved-before-terminal"
+          ? savedMarker
+          : { operatorSource: { kind: "unavailable", reason: "no-source" } },
+      );
     } finally {
       resetGatewayWorkAdmission();
     }

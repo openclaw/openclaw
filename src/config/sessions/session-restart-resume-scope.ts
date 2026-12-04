@@ -6,7 +6,8 @@ export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,
 ): boolean {
-  return marker.sourceRunId === undefined || marker.sourceRunId === runId;
+  const sourceId = marker.sourceRunId ?? marker.sourceInputId;
+  return sourceId === undefined || sourceId === runId;
 }
 
 export type PendingSessionShellCalls = {
@@ -53,20 +54,30 @@ export function createLiveRestartResumeMarker(
     InternalSessionEntry,
     "lifecycleRunId" | "lifecycleRestartScope" | "resumeAfterRestart"
   >,
-  { sourceRunId: liveRunId, ...marker }: Omit<RestartResumeMarker, "scope">,
+  {
+    sourceInputId: liveInputId,
+    sourceRunId: liveRunId,
+    ...marker
+  }: Omit<RestartResumeMarker, "scope">,
 ): RestartResumeMarker {
   const scope = resolveRestartResumeScope();
   const pendingContinuation =
     !entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope);
   let sourceRunId = liveRunId;
+  let sourceInputId = liveInputId;
   if (pendingContinuation) {
     sourceRunId = entry.resumeAfterRestart?.sourceRunId;
+    sourceInputId = entry.resumeAfterRestart?.sourceInputId;
   } else if (sourceRunId !== entry.lifecycleRunId) {
     sourceRunId = undefined;
+  }
+  if (!pendingContinuation && (sourceRunId || sourceInputId !== entry.lifecycleRunId)) {
+    sourceInputId = undefined;
   }
   return createRestartResumeMarker(
     {
       ...marker,
+      ...(sourceInputId ? { sourceInputId } : {}),
       ...(sourceRunId ? { sourceRunId } : {}),
       // Missing current custody must not become a legacy session-principal marker.
       operatorSource: marker.operatorSource ??

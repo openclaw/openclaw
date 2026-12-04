@@ -161,6 +161,7 @@ async function persistRunningSessions(
               continue;
             }
             const marker = createLiveRestartResumeMarker(entry, {
+              sourceInputId: session.sourceInputId,
               sourceRunId: session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
               operatorSource:

@@ -17,6 +17,7 @@ import {
   createLiveRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
   resolveRestartResumeScope,
+  selectPendingRestartShellCalls,
 } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -466,13 +467,18 @@ export function projectSessionLifecyclePatch(
     const retained =
       eventRunId &&
       entry.lifecycleRunId === eventRunId &&
-      entry.resumeAfterRestart?.sourceRunId === eventRunId &&
+      (entry.resumeAfterRestart?.sourceRunId === eventRunId ||
+        entry.resumeAfterRestart?.sourceInputId === eventRunId ||
+        (eventClientRunId && entry.resumeAfterRestart?.sourceInputId === eventClientRunId)) &&
       !isRestartResumeEntryOutOfScope(entry)
         ? entry.resumeAfterRestart
         : undefined;
     patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
       ...retained,
       sourceRunId,
+      operatorSource:
+        retained?.operatorSource ??
+        selectPendingRestartShellCalls(entry, { sourceRunId })?.notice?.operatorSource,
     });
   }
   const stopped =

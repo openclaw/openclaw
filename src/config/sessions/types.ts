@@ -729,6 +729,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   sessionDiffBaselineCapture?: import("./session-diff-baseline-capture.js").SessionDiffBaselineCapture;
   /** Running root-session resume only; accepted queued input owns its own durable row. */
   resumeAfterRestart?: {
+    /** Accepted input whose requester was captured before its backend started. */
+    sourceInputId?: string;
     /** Backend execution whose tool results belong to the interrupted turn. */
     sourceRunId?: string;
     /** A direct chat turn in a visible spawned session, not its original delegated run. */

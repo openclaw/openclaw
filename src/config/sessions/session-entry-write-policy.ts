@@ -58,13 +58,15 @@ export function applySessionEntryWritePolicy(
         delete normalizedEntry.pendingShellCalls;
       }
     }
-    const sourceRunId = normalizedEntry.resumeAfterRestart?.sourceRunId;
+    const sourceId =
+      normalizedEntry.resumeAfterRestart?.sourceRunId ??
+      normalizedEntry.resumeAfterRestart?.sourceInputId;
     const nextRunId = normalizedEntry.lifecycleRunId;
     if (
-      sourceRunId &&
+      sourceId &&
       nextRunId &&
       nextRunId !== canonicalPreviousEntry.lifecycleRunId &&
-      nextRunId !== sourceRunId
+      nextRunId !== sourceId
     ) {
       // Admission has transferred this row to another run. Its shutdown must not recover
       // receipts or requester authority from a predecessor whose marker clear failed.

@@ -5,6 +5,7 @@ import { buildCreatedSessionGoal } from "../config/sessions/goals-transitions.js
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { createSessionCompoundWorkerFixture } from "../config/sessions/session-compound-worker.test-support.js";
+import { admitSessionShellCall } from "../config/sessions/session-shell-call.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import {
@@ -86,6 +87,10 @@ it("retains missed shutdown markers in terminal writes without marking resets or
     setRuntimeConfigSnapshot({});
     const f = createSessionCompoundWorkerFixture();
     const operatorSource = { kind: "unavailable" } as const;
+    const shellSource = {
+      kind: "channel-owner",
+      sender: { channelId: "discord", accountId: "default", senderId: "111" },
+    } as const;
     const missingSource = { kind: "unavailable", reason: "no-source" } as const;
     const retained = { sourceRunId: "previous", operatorSource };
     const cases: Array<{
@@ -96,6 +101,7 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       stale?: boolean;
       unstarted?: boolean;
       unstartedRunId?: string;
+      shellRunId?: string;
       entry?: Partial<SessionEntry>;
       marker?: SessionEntry["resumeAfterRestart"];
     }> = [
@@ -113,6 +119,41 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       {
         name: "matching-execution",
         shutdown: true,
+        entry: { resumeAfterRestart: { sourceRunId: "running", operatorSource } },
+        marker: { sourceRunId: "running", operatorSource },
+      },
+      {
+        name: "matching-accepted-input",
+        shutdown: true,
+        unstarted: true,
+        unstartedRunId: "running",
+        entry: { resumeAfterRestart: { sourceInputId: "running", operatorSource: shellSource } },
+        marker: { sourceInputId: "running", operatorSource: shellSource },
+      },
+      {
+        name: "replaced-accepted-input",
+        shutdown: true,
+        unstarted: true,
+        unstartedRunId: "running",
+        entry: { resumeAfterRestart: { sourceInputId: "previous", operatorSource: shellSource } },
+        marker: { operatorSource: missingSource },
+      },
+      {
+        name: "matching-shell-receipt",
+        shutdown: true,
+        shellRunId: "running",
+        marker: { sourceRunId: "running", operatorSource: shellSource },
+      },
+      {
+        name: "predecessor-shell-receipt",
+        shutdown: true,
+        shellRunId: "previous",
+        marker: { sourceRunId: "running", operatorSource: missingSource },
+      },
+      {
+        name: "current-refusal-before-shell-receipt",
+        shutdown: true,
+        shellRunId: "running",
         entry: { resumeAfterRestart: { sourceRunId: "running", operatorSource } },
         marker: { sourceRunId: "running", operatorSource },
       },
@@ -164,7 +205,24 @@ it("retains missed shutdown markers in terminal writes without marking resets or
           updatedAt: 1_000,
           ...test.entry,
         };
+        if (test.shellRunId) {
+          initial.activeWriterRunId = test.shellRunId;
+        }
         replaceSessionEntrySync(scope, initial);
+        if (test.shellRunId) {
+          await admitSessionShellCall({
+            target: scope,
+            fallbackFence: { ...scope, expectedWriterRunId: test.shellRunId },
+            runId: test.shellRunId,
+            callId: "call",
+            captureNotice: async () => ({
+              channel: "discord",
+              to: "111",
+              operatorSource: shellSource,
+            }),
+          });
+          replaceSessionEntrySync(scope, { ...initial, activeWriterRunId: "running" });
+        }
         if (test.entry?.resumeAfterRestart) {
           replaceSessionEntrySync(scope, initial);
           expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(
@@ -194,9 +252,9 @@ it("retains missed shutdown markers in terminal writes without marking resets or
             },
           },
         });
-        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart, test.name).toEqual(
-          test.marker,
-        );
+        expect
+          .soft(loadExactSessionEntry(scope)?.entry.resumeAfterRestart, test.name)
+          .toEqual(test.marker);
       }
     } finally {
       resetGatewayWorkAdmission();
