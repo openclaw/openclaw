@@ -235,6 +235,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     ]);
     assert(opening.resumeContext);
     context.reusableCliSession = { mode: "none" };
+    context.params.cliSessionResumeAt = undefined;
     context.resumeContext = opening.resumeContext;
     // The task can quote the complete handoff. Only the screened, private copy counts.
     context.params.prompt = opening.resumeContext;
