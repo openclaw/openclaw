@@ -4,14 +4,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { shouldIncludeChannelSetupFeatureForConfig } from "../channels/plugins/bundled-setup-policy.js";
-import {
-  planLegacyConfigWithPluginContracts,
-  type LegacyConfigUpdatePlan,
-} from "../commands/doctor/legacy-config-repair.js";
-import {
-  restoreDoctorConfigReferences,
-  type DoctorConfigReferenceSource,
-} from "../commands/doctor/shared/config-flow-steps.js";
+import { resolveChannelAccountBindingRepairInput } from "../commands/doctor/shared/legacy-config-binding-repair-input.js";
 import { HISTORICAL_WEBHOOK_CHANNELS } from "../commands/doctor/shared/legacy-webhook-pins.js";
 import type { ProviderRename } from "../commands/doctor/shared/provider-rename.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
@@ -19,7 +12,6 @@ import { getDeferredPluginMigrationConfigFacts } from "../config/deferred-plugin
 import { discoverConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import type { LegacyConfigRule } from "../config/legacy.shared.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
-import type { ValidateConfigWithPluginsParams } from "../config/validation-plugin-rules.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -228,18 +220,20 @@ export async function readPluginDoctorContracts(
       );
       assertCurrent();
       if (surface === "configRepair") {
-        // Runtime-selected channel setup artifacts share this config-repair preparation.
-        const { resolveReadOnlyChannelPluginsForConfigAsync } =
-          await import("../channels/plugins/read-only.js");
-        assertCurrent();
-        await resolveReadOnlyChannelPluginsForConfigAsync(params.config ?? {}, {
-          env: params.env,
-          workspaceDir: params.workspaceDir,
-          manifestRecords: records,
-          includePersistedAuthState: false,
-          includeSetupFallbackPlugins: true,
-        });
-        assertCurrent();
+        // Only ownership repairs need setup code; diagnostics can have invalid workspace fields.
+        if (resolveChannelAccountBindingRepairInput(params.config ?? {})) {
+          const { resolveReadOnlyChannelPluginsForConfigAsync } =
+            await import("../channels/plugins/read-only.js");
+          assertCurrent();
+          await resolveReadOnlyChannelPluginsForConfigAsync(params.config ?? {}, {
+            env: params.env,
+            workspaceDir: params.workspaceDir,
+            manifestRecords: records,
+            includePersistedAuthState: false,
+            includeSetupFallbackPlugins: true,
+          });
+          assertCurrent();
+        }
         await prepareProviderModelPolicySurfaces();
         assertCurrent();
       }
@@ -398,14 +392,21 @@ async function prepareDoctorContractRecords(
   }
 }
 
-export function restoreDoctorConfigEnvRefs(
+export function restoreDoctorConfigEnvRefs<Source extends { resolved: OpenClawConfig }>(
+  restore: (
+    contracts: PluginDoctorConfigContracts,
+    candidate: OpenClawConfig,
+    source: Source | undefined,
+    explicitSetPaths?: readonly (readonly string[])[],
+    migrationOptions?: { appliedPluginIdMigrations?: Readonly<Record<string, string>> },
+  ) => OpenClawConfig,
   candidate: OpenClawConfig,
-  source: DoctorConfigReferenceSource | undefined,
+  source: Source | undefined,
   explicitSetPaths?: readonly (readonly string[])[],
   migrationOptions: { appliedPluginIdMigrations?: Readonly<Record<string, string>> } = {},
 ) {
   return source
-    ? restoreDoctorConfigReferences(
+    ? restore(
         readSelectedDoctorContracts({ config: source.resolved, surface: "configRepair" }),
         candidate,
         source,
@@ -415,12 +416,22 @@ export function restoreDoctorConfigEnvRefs(
     : candidate;
 }
 
-export function planLegacyConfigForUpdateChannel(
+export function planLegacyConfigForUpdateChannel<
+  Identity,
+  Validation,
+  Result extends { config: OpenClawConfig; changes: readonly string[] } | undefined,
+>(
+  plan: (
+    contracts: PluginDoctorConfigContracts,
+    snapshot: ConfigFileSnapshot,
+    includeIdentity?: Identity,
+    semanticValidation?: Validation,
+  ) => Result,
   snapshot: ConfigFileSnapshot,
-  includeIdentity: LegacyConfigUpdatePlan["includeIdentity"] = {},
-  semanticValidation?: ValidateConfigWithPluginsParams["semanticValidation"],
+  includeIdentity?: Identity,
+  semanticValidation?: Validation,
 ) {
-  return planLegacyConfigWithPluginContracts(
+  return plan(
     readSelectedDoctorContracts({ config: snapshot.sourceConfig, surface: "configRepair" }),
     snapshot,
     includeIdentity,

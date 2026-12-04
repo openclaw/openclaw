@@ -141,7 +141,13 @@ it.each(["automatic", "post-session"] as const)(
     expect(readDeferredPluginMigrations({ env })).toEqual([
       expect.objectContaining({ pluginId: "external-owner", requiresStateMigration: true }),
     ]);
-    const contracts = await readPluginDoctorContracts({ config, env, surface: "configRepair" });
+    // Inspect config code explicitly; the state-path deferral above must not withhold it.
+    const contracts = await readPluginDoctorContracts({
+      config,
+      env,
+      surface: "configRepair",
+      deferredPluginMigrations: [],
+    });
     expect(contracts.applyCompatibilityMigrations(config).changes).toContain(
       "external-owner config repaired",
     );

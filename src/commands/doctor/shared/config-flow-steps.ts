@@ -12,7 +12,10 @@ import { formatConfigIssueLines } from "../../../config/issue-format.js";
 import { createMergePatch } from "../../../config/merge-patch.js";
 import { cloneConfigWithResolutionFacts } from "../../../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { PluginDoctorConfigContracts } from "../../../plugins/doctor-contract-registry.js";
+import {
+  restoreDoctorConfigEnvRefs as restoreConfigEnvRefsWithContracts,
+  type PluginDoctorConfigContracts,
+} from "../../../plugins/doctor-contract-registry.js";
 import { migratePluginConfigId } from "../../../plugins/update-config.js";
 import { protectActiveAuthProfileConfig } from "../../doctor-auth-profile-config.js";
 import { stripUnknownConfigKeys } from "../../doctor-config-analysis.js";
@@ -29,8 +32,12 @@ import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 import { applyProviderRenames, planProviderRenames } from "./provider-rename.js";
 
-// Frozen first-hop update callers keep their existing synchronous facade.
-export { restoreDoctorConfigEnvRefs } from "../../../plugins/doctor-contract-registry.js";
+// Bind the pure transform here so ordinary config reads do not import Doctor implementations.
+export const restoreDoctorConfigEnvRefs =
+  (restoreConfigEnvRefsWithContracts<DoctorConfigReferenceSource>).bind(
+    undefined,
+    restoreDoctorConfigReferences,
+  );
 
 export async function collectAdditionalPluginIssueLines(
   snapshot: ConfigFileSnapshot,

@@ -8,6 +8,7 @@ import type { ValidateConfigWithPluginsParams } from "../../config/validation-pl
 import { validateConfigObjectRawWithPlugins } from "../../config/validation.js";
 import {
   readPluginDoctorContracts,
+  planLegacyConfigForUpdateChannel as planWithSynchronousDoctorContracts,
   type PluginDoctorConfigContracts,
 } from "../../plugins/doctor-contract-registry.js";
 import {
@@ -19,8 +20,12 @@ import { migrateLegacyConfig } from "./shared/legacy-config-migrate.js";
 
 type ConfigSnapshot = Awaited<ReturnType<typeof readConfigFileSnapshot>>;
 
-// Shipped first-hop planners keep their synchronous contract until the bridge retires.
-export { planLegacyConfigForUpdateChannel } from "../../plugins/doctor-contract-registry.js";
+// Bind the pure transform here so ordinary config reads do not import Doctor implementations.
+export const planLegacyConfigForUpdateChannel = (planWithSynchronousDoctorContracts<
+  LegacyConfigUpdatePlan["includeIdentity"],
+  ValidateConfigWithPluginsParams["semanticValidation"],
+  LegacyConfigUpdatePlan | undefined
+>).bind(undefined, planLegacyConfigWithPluginContracts);
 
 export type LegacyConfigUpdatePlan = {
   snapshot: ConfigSnapshot;
