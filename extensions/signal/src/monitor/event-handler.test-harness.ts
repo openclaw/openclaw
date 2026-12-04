@@ -1,4 +1,3 @@
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 // Signal plugin module implements event handler harness behavior.
 import type {
   ChannelInboundEventRunnerParams,
@@ -36,7 +35,6 @@ export function createBaseSignalEventHandlerDeps(
   setSignalRuntime(createPluginRuntimeMock());
   return {
     runtime: { log: () => {}, error: () => {} } as SignalEventHandlerDeps["runtime"],
-    channelRuntime: { inbound: { buildContext: buildChannelInboundEventContext } },
     cfg: {},
     baseUrl: "http://localhost",
     accountId: "default",

@@ -71,8 +71,7 @@ export type MonitorSignalOpts = {
   accountId?: string;
   config?: OpenClawConfig;
   baseUrl?: string;
-  channelRuntime: SignalEventHandlerDeps["channelRuntime"] &
-    Pick<PluginRuntime["channel"], "runtimeContexts">;
+  channelRuntime?: PluginRuntime["channel"];
   autoStart?: boolean;
   startupTimeoutMs?: number;
   cliPath?: string;
@@ -226,7 +225,7 @@ export async function deliverReplies(
   }
 }
 
-export async function monitorSignalProvider(opts: MonitorSignalOpts): Promise<void> {
+export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promise<void> {
   const runtime = opts.runtime ?? createNonExitingRuntime();
   const cfg = opts.config ?? (await captureRuntimeConfigAsyncReader()());
   const accountInfo = resolveSignalAccount({

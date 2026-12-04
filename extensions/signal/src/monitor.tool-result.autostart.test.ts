@@ -9,7 +9,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignalDaemonHandle } from "./daemon.js";
 import {
   configureSignalToolResultTest as configure,
-  createSignalToolResultChannelRuntime,
   receiveSignalPayloads,
   createMockSignalDaemonHandle,
   signalToolResultMocks,
@@ -36,7 +35,7 @@ const {
 } = signalToolResultMocks;
 
 const SIGNAL_BASE_URL = "http://127.0.0.1:8080";
-type MonitorOptions = Partial<NonNullable<Parameters<typeof monitor>[0]>>;
+type MonitorOptions = NonNullable<Parameters<typeof monitor>[0]>;
 
 async function rejectOnAbort(abortSignal?: AbortSignal | null) {
   await waitForAbortSignal(abortSignal ?? undefined);
@@ -51,7 +50,6 @@ function createAutoAbortController() {
 
 async function runMonitor(opts: MonitorOptions) {
   return monitor({
-    channelRuntime: createSignalToolResultChannelRuntime(),
     runtime: { log: vi.fn(), error: vi.fn(), exit: createNonExitingRuntime().exit },
     ...opts,
   });
@@ -65,13 +63,7 @@ function expectOptions(mock: typeof probeEndpoint, options: Record<string, unkno
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(options));
 }
 function runExternal(abortSignal: AbortSignal, opts: MonitorOptions = {}) {
-  return monitor({
-    channelRuntime: createSignalToolResultChannelRuntime(),
-    autoStart: false,
-    baseUrl: SIGNAL_BASE_URL,
-    abortSignal,
-    ...opts,
-  });
+  return monitor({ autoStart: false, baseUrl: SIGNAL_BASE_URL, abortSignal, ...opts });
 }
 
 describe("monitorSignalProvider autostart", () => {
