@@ -276,6 +276,9 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
   const full = await s.tool("knowledge_history", { id: s.person.id });
   const snapshot = await s.tool("knowledge_history", { sequence: full.entries[0].sequence });
   expect(snapshot.raw).toContain("Authored text about option B");
+  await expect(
+    s.tool("knowledge_history", { id: s.person.id, sequence: full.entries[0].sequence }),
+  ).rejects.toThrow(/sequence/);
   const { issues, total, mergeCandidates } = await s.ui("diagnostics", {});
   expect(await s.tool("knowledge_status", { view: "diagnostics" })).toMatchObject({
     issues,
@@ -481,6 +484,7 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
     last: null,
     message: expect.stringMatching(/no match|absence|no eligible/i),
   });
+  await expect(dates({ mode: "last_seen", limit: 2 })).rejects.toThrow(/fields for this mode/);
   expect(await dates({ mode: "last_seen" })).toEqual({
     entity: s.project.id,
     last: timeline.items[0],
@@ -666,13 +670,20 @@ it("undoing an identity merge restores separate pages and preserves later edits"
     reason: "Reviewed identities",
   });
   await s.write("knowledge_merge", await pair());
+  const stale = await pair();
   await s.write("knowledge_save_page", {
     ...fence(await page(a.id)),
     title: "Alex Rivera",
     type: "person",
     body: "Edited after the merge",
   });
-  await s.write("knowledge_merge", { ...(await pair()), undo: true });
+  await expect(s.write("knowledge_merge", { ...stale, undo: true })).rejects.toThrow(/changed/);
+  const undo = { ...(await pair()), undo: true, requestId: randomUUID() };
+  await expect(s.tool("knowledge_merge", { ...undo, title: "Changed" })).rejects.toThrow(
+    /not a new title/,
+  );
+  const receipt = await s.tool("knowledge_merge", undo);
+  expect(await s.tool("knowledge_merge", undo)).toEqual(receipt);
   expect(await page(a.id)).toMatchObject({ body: "Edited after the merge" });
   expect(
     (await s.tool("knowledge_lookup", { query: "Alex R." })).hits.map(

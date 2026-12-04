@@ -1,14 +1,8 @@
 import type { FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
-import {
-  DayInput,
-  LastSeenInput,
-  TimelineInput,
-  type ChronicleOutput,
-  type LastSeenOutput,
-} from "./chronicle-contract.js";
-import { serviceContract, type contract, type FullOutputContract } from "./contract.js";
+import type { ChronicleOutput, LastSeenOutput } from "./chronicle-contract.js";
+import { contract, type FullOutputContract } from "./contract.js";
 import type { EvidenceReadOutput } from "./evidence-read-contract.js";
 import type { ReconcileEvidenceOutput } from "./evidence-reconciliation-contract.js";
 import { hashPrefix } from "./hash-fence.js";
@@ -17,7 +11,6 @@ import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
-import type { StoreState } from "./stores-contract.js";
 import { splitsPair } from "./text-window.js";
 import {
   COMPACT_SNIPPET_CHARS,
@@ -424,17 +417,7 @@ function leanOntology(o: OntologyOutput): Static<typeof LeanOntologyOutput> {
 }
 
 // knowledge_status
-type StatusFull = {
-  vault: string;
-  agent: string;
-  store: Static<typeof StoreState>;
-  scope: string;
-  writesEnabled: boolean;
-  records: number;
-  ontologyFingerprint: string;
-  issues: number;
-  message?: string;
-};
+type StatusFull = Static<typeof contract.operations.status.direct.output>;
 const leanStatus = (o: StatusFull): Static<typeof LeanStatusOutput> => ({
   vault: o.vault,
   agent: o.agent,
@@ -571,6 +554,11 @@ export function leanToolResults(
 ): FeatureHandlers<typeof contract> {
   const receipt = <I>(handler: Handler<I, Receipt>) =>
     project(handler, (o: Receipt) => leanReceipt(o));
+  const ops = contract.operations;
+  const timeline = project(h.timeline, leanChronicle);
+  const day = project(h.chronicle_day, leanChronicle);
+  const lastSeen = project(h.chronicle_last_seen, leanLastSeen);
+  const status = project(h.status, leanStatus);
   return {
     ...h,
     record: async (input, context) =>
@@ -591,28 +579,25 @@ export function leanToolResults(
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
     grep: agentLimit(project(h.grep, leanSearch)),
     lookup: agentLimit(project(h.lookup, leanLookup)),
-    timeline: async ({ mode, ...input }, context) => {
-      if (mode === "day" && Check(DayInput, input)) {
-        const result = await h.chronicle_day(input, context);
-        return context.source === "tool" ? leanChronicle(result) : result;
+    timeline: ({ mode, ...input }, context) => {
+      if (mode === "day" && Check(ops.chronicle_day.input, input)) {
+        return day(input, context);
       }
-      if (mode === "last_seen" && Check(LastSeenInput, input)) {
-        const result = await h.chronicle_last_seen(input, context);
-        return context.source === "tool" ? leanLastSeen(result) : result;
+      if (mode === "last_seen" && Check(ops.chronicle_last_seen.input, input)) {
+        return lastSeen(input, context);
       }
-      if (mode === undefined && Check(TimelineInput, input)) {
-        const result = await h.timeline(input, context);
-        return context.source === "tool" ? leanChronicle(result) : result;
+      if (mode === undefined && Check(ops.timeline.direct.input, input)) {
+        return timeline(input, context);
       }
       throw new Error(
         "Invalid timeline fields for this mode. Use date for day, entity for last_seen, or since/until for a range.",
       );
     },
     history: (input, context) => {
-      if (input.sequence !== undefined && Check(serviceContract.operations.revision.input, input)) {
+      if (Check(ops.revision.input, input)) {
         return h.revision(input, context);
       }
-      if (Check(serviceContract.operations.history.input, input)) {
+      if (Check(ops.history.direct.input, input)) {
         return h.history(input, context);
       }
       throw new Error(
@@ -620,13 +605,7 @@ export function leanToolResults(
       );
     },
     ontology: project(h.ontology, leanOntology),
-    status: async ({ view }, context) => {
-      if (view === "diagnostics") {
-        return h.diagnostics({}, context);
-      }
-      const result = await h.status({}, context);
-      return context.source === "tool" ? leanStatus(result) : result;
-    },
+    status: ({ view }, context) => (view === "diagnostics" ? h.diagnostics : status)({}, context),
     verify: project(h.verify, leanVerify),
     evidence_read: project(h.evidence_read, leanEvidenceRead),
     source_check: project(h.source_check, leanSourceCheck),
@@ -648,7 +627,7 @@ export function leanToolResults(
       }
       const { absorbed: merged, ...rest } = input;
       const inverse = { ...rest, merged };
-      if (!Check(serviceContract.operations.unmerge.input, inverse)) {
+      if (!Check(ops.unmerge.input, inverse)) {
         throw new Error(
           "Undo takes the two current page fences and a reason, not a new title, body or evidence.",
         );
