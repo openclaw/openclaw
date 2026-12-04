@@ -87,7 +87,11 @@ it.each(["rejected", "declined"] as const)(
     } else {
       pending.resolve(false);
     }
-    await waitForSolid(() => expect(page.query(".oc-dialog .callout.danger")).not.toBeNull());
+    await waitForSolid(() =>
+      expect(page.text(".oc-dialog .callout.danger")).toBe(
+        "OpenClaw couldn’t confirm the change to dreaming. Select Cancel, then Refresh to check the current setting.",
+      ),
+    );
     expect(page.toggle.open).toBe(true);
     expect(page.query<HTMLButtonElement>(CONFIRM_BUTTON)?.disabled).toBe(false);
     const retry = deferred<boolean>();
@@ -437,7 +441,7 @@ it.each([false, true])(
     flush();
     const message = confirmed
       ? "Dream cache repair complete"
-      : "Connection lost before the memory action was confirmed. It may have completed.";
+      : "The connection dropped before OpenClaw could confirm whether the memory action completed. After you reconnect, select Refresh and check the results before trying again.";
     expect(page.text("[role='status']")).toContain(message);
     expect(page.dreaming).toMatchObject({
       access: { canRepairDreamingArtifacts: false },
