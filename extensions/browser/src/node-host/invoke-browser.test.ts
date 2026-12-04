@@ -84,10 +84,6 @@ vi.mock("openclaw/plugin-sdk/media-mime", async (importOriginal) => ({
 // mock-isolation: keep native tab closure and CDP I/O inside the owned fixture.
 vi.mock("../browser/cdp.helpers.js", () => cdp);
 
-vi.mock("../browser/cdp-reachability-policy.js", () => ({
-  resolveCdpControlPolicy: vi.fn(() => ({ allowPrivateNetwork: true })),
-}));
-
 // mock-isolation: stage synthetic uploads without touching the host upload store.
 vi.mock("../browser-proxy-upload.js", () => uploads);
 
