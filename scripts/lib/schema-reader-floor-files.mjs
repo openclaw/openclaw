@@ -77,7 +77,7 @@ export const SCHEMA_READER_FLOOR_STEP_FILES = {
  * keep every earlier version byte for byte, and the port descriptor must use the guarded floor
  * functions in `agent-port-floor.ts`.
  */
-export const SCHEMA_READER_FLOOR_CONTENT_FILES = [
+const SCHEMA_READER_FLOOR_CONTENT_FILES = [
   "src/state/openclaw-agent-schema-history.ts",
   "src/infra/database-engine/agent-port-descriptor.ts",
 ];
