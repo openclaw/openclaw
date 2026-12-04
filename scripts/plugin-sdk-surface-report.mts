@@ -351,7 +351,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: listSessionEntriesByKeyAsync bounds session metadata reads before worker transfer.
       // +2: approved account-qualified command owner resolution and Doctor warnings.
       // +2: approved provider model-profile class and extra-parameter context types.
-      3957,
+      // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
+      3958,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -423,7 +424,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +15: shared native embedding codec functions for provider adapters and ClawRouter (#191874).
       // +1: listSessionEntriesByKeyAsync for Discord, Codex, and Zalo Personal.
       // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
-      2278,
+      // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
+      2279,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

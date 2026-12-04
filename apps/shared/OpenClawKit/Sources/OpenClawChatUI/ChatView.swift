@@ -161,7 +161,8 @@ public struct OpenClawChatView: View {
                     .ignoresSafeArea()
             }
 
-            self.content
+            // PR links in the transcript and composer follow Settings › Coding; the chat's other sheets don't.
+            self.content.chatPullRequestLinks(self.viewModel)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear {

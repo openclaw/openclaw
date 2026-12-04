@@ -80,7 +80,11 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   if (!type) {
     return undefined;
   }
-  let status = described.status ?? resolveFailoverStatus(reason) ?? 500;
+  // An unavailable route has no provider status of its own; API clients get 503 for it.
+  let status =
+    described.status ??
+    (reason === "route_unavailable" ? 503 : resolveFailoverStatus(reason)) ??
+    500;
   let message: string;
   if (reason === "tls_certificate") {
     message = TLS_CERTIFICATE_ERROR_USER_TEXT;

@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 
 function migrate(maintenance: Record<string, unknown>) {
   const raw = { session: { maintenance } };
-  return applyLegacyDoctorMigrations(raw, { sourceConfigBeforeMigrations: raw });
+  return applyLegacyDoctorMigrations(raw, {
+    sourceConfigBeforeMigrations: raw,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
 }
 
 describe("session maintenance zero-duration migration", () => {
@@ -19,6 +23,7 @@ describe("session maintenance zero-duration migration", () => {
     expect(
       applyLegacyDoctorMigrations(result.next, {
         sourceConfigBeforeMigrations: result.next,
+        pluginCompatibility: createPluginDoctorConfigContractsFixture(),
       }),
     ).toEqual({ next: null, changes: [] });
   });

@@ -24,6 +24,10 @@ const refusalCauses = {
     why: "Your access to this Gateway has ended.",
     nextStep: "Ask a Gateway admin to restore it.",
   },
+  "access-check-unavailable": {
+    why: "Your access to this Gateway cannot be checked right now.",
+    nextStep: "Try again in a moment.",
+  },
   "sign-in-ended": {
     why: "The sign-in it was started with is no longer valid.",
     nextStep: "Reconnect to the Gateway, then send your message again.",
@@ -65,6 +69,10 @@ const refusalCauses = {
   "requester-access-ended": {
     why: "The access of the person who started it has ended.",
     nextStep: "Ask them or a Gateway admin to restore that access, then start the task again.",
+  },
+  "requester-source-unavailable": {
+    why: "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+    nextStep: "Send a new message to start the task with your current permissions.",
   },
   "invitation-ended": {
     why: "The invitation you joined this session with has ended.",

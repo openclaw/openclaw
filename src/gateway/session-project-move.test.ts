@@ -50,10 +50,10 @@ it.each([
       () =>
         withGatewayToolCallerIdentity(caller, () =>
           expect(
-            createSessionProjectTool({ senderIsOwner: true, sessionId: "fixture" }).execute(
-              "retained-move",
-              { action: "move", projectId: "fixture" },
-            ),
+            createSessionProjectTool({ sessionId: "fixture" }).execute("retained-move", {
+              action: "move",
+              projectId: "fixture",
+            }),
           ).rejects.toThrow("Home"),
         ),
     );
@@ -95,7 +95,7 @@ it("refuses an SSH sandbox move before changing the stored conversation", async 
         session: target,
         carrySource: { kind: "host", workspaceDir: state.workspaceDir },
         projectId: project.id,
-        requester: undefined,
+        requester: { kind: "internal" },
         assertCurrent() {},
       }),
     ).rejects.toThrow("Docker or Podman");
@@ -249,7 +249,7 @@ it.each([
           carrySource: source,
           projectId,
           checkout: "work",
-          requester: { profileId: undefined, scopes: [requesterScope] },
+          requester: { kind: "operator", scopes: [requesterScope] },
           assertCurrent() {},
         });
 
@@ -302,21 +302,26 @@ it.each([
                 withOperatorToolGatewayAuthority(
                   { scopes: ["operator.admin"], operatorRoleActor: { kind: "system" } },
                   () =>
-                    withGatewayToolCallerIdentity(target, () =>
-                      withSessionControllerOwner(operation, async () => {
-                        const result = await createSessionProjectTool({
-                          sandbox,
-                          sessionId: "carry",
-                          runId,
-                          senderIsOwner: true,
-                          onYield: () => operation.completeWithAfterClearBarrier(settled.promise),
-                        }).execute("move-project", {
-                          action: "move",
-                          projectId: unavailableProject ? "unregistered" : project.id,
-                          checkout: "work",
-                        });
-                        expect(result.details).toMatchObject({ status: "started" });
-                      }),
+                    withGatewayToolCallerIdentity(
+                      {
+                        ...target,
+                        sessionEventToolsAllow: ["read", "session_project"],
+                        sessionEventDelivery: false,
+                      },
+                      () =>
+                        withSessionControllerOwner(operation, async () => {
+                          const result = await createSessionProjectTool({
+                            sandbox,
+                            sessionId: "carry",
+                            runId,
+                            onYield: () => operation.completeWithAfterClearBarrier(settled.promise),
+                          }).execute("move-project", {
+                            action: "move",
+                            projectId: unavailableProject ? "unregistered" : project.id,
+                            checkout: "work",
+                          });
+                          expect(result.details).toMatchObject({ status: "started" });
+                        }),
                     ),
                 ),
             );
@@ -324,6 +329,11 @@ it.each([
             settled.resolve();
             const message = await resumed.promise;
             const completed = enqueue.mock.calls[0]?.[1].completedToolCall;
+            // The resume follows the move but keeps the initiating turn's ceilings.
+            expect(enqueue.mock.calls[0]?.[1].expectedTarget).toMatchObject({
+              toolsAllow: ["read", "session_project"],
+              deliver: false,
+            });
             if (unavailableProject) {
               expect(message).toContain("Project unregistered is not available to you");
               expect(message).not.toContain("Moved this conversation");

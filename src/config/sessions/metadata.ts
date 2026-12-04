@@ -6,6 +6,8 @@ import type { MsgContext } from "../../auto-reply/templating.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveConversationLabel } from "../../channels/conversation-label.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
+import { deriveGoalSessionTitle } from "../../gateway/derive-goal-session-title.js";
+import { sanitizeChatDisplayText } from "../../shared/text/chat-display.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
   isInternalNonDeliveryChannel,
@@ -46,6 +48,23 @@ export function deriveSessionOrigin(
   });
 }
 
+function xOpeningTitle(ctx: MsgContext): string | undefined {
+  if (ctx.InboundEventKind !== "user_request" || !ctx.RawBody) {
+    return undefined;
+  }
+  const body = ctx.RawBody.trim();
+  const prefix = /^(?:@[A-Za-z0-9_]{1,15}(?:[,:]\s*|\s+|$))+/u.exec(body)?.[0];
+  if (prefix === body) {
+    return undefined; // A recipient list on its own is not a task.
+  }
+  const recipient = normalizeOptionalLowercaseString(ctx.ChannelContext?.chat?.botUsername);
+  const handles = prefix?.toLowerCase().match(/@[a-z0-9_]+/gu);
+  // Keep a leading third-party reference when the bot is addressed later in the sentence.
+  return deriveGoalSessionTitle(
+    prefix && recipient && handles?.includes(`@${recipient}`) ? body.slice(prefix.length) : body,
+  );
+}
+
 function prepareGroupSessionPatch(params: {
   ctx: MsgContext;
   groupResolution?: GroupKeyResolution | null;
@@ -75,8 +94,16 @@ function prepareGroupSessionPatch(params: {
       ? subject
       : undefined);
   const nextSubject = nextGroupChannel ? undefined : subject;
+  const title = channel === "x" ? xOpeningTitle(params.ctx) : undefined;
 
-  return { resolution, nextSubject, nextGroupChannel, topicName, space };
+  return {
+    resolution,
+    nextSubject,
+    nextGroupChannel,
+    topicName,
+    space,
+    ...(title && { openingTitle: sanitizeChatDisplayText(title) }),
+  };
 }
 
 export function deriveSessionMetaPatch(params: {

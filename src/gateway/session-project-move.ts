@@ -13,18 +13,13 @@ import {
   runSessionMutation,
 } from "../sessions/session-controller.lifecycle.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import { resolveRequesterProject } from "./project-access.js";
+import { resolveRequesterProject, type ProjectRequester } from "./project-access.js";
 import { emitSessionsChanged } from "./server-methods/session-change-event.js";
 import { assertRequiredWorkerSessionCreateCurrent } from "./server-methods/session-create-required-worker.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { prepareSessionFileWorkspace } from "./session-file-workspace.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
-import {
-  canChooseSessionProject,
-  describeSessionProjectSandboxBlocker,
-  projectRequester,
-  type SessionProjectRequester,
-} from "./session-project-move-policy.js";
+import { describeSessionProjectSandboxBlocker } from "./session-project-move-policy.js";
 import { resolveSessionProjectRootForRecord } from "./session-project-source.js";
 import { resolveExplicitSessionName } from "./session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -56,7 +51,8 @@ export async function moveSessionIntoProject(params: {
   projectId: string;
   /** Folder in the conversation's workspace whose commit and unsaved files come along. */
   checkout?: string;
-  requester: SessionProjectRequester;
+  /** Whoever asked; their role's project access decides which projects they can choose. */
+  requester: ProjectRequester;
   assertCurrent: () => void;
   signal?: AbortSignal;
 }) {
@@ -86,19 +82,16 @@ export async function moveSessionIntoProject(params: {
     }
   };
   assertUnbound(entry);
-  const access = projectRequester(requester);
-  if (!canChooseSessionProject(cfg, loaded.canonicalKey, entry, requester)) {
-    throw new Error(
-      "Only the person who started this conversation, or someone with full operator write permission, can move it into a project.",
-    );
-  }
   const sandboxBlocker = describeSessionProjectSandboxBlocker(cfg, target, entry);
   if (sandboxBlocker) {
     throw new Error(sandboxBlocker);
   }
   const requiredProfile = cfg.cloudWorkers?.requiredProfile;
   const projectSelection = { projectId: params.projectId, worktree: true };
-  const runSetupScript = canRunSessionWorktreeSetup(requiredProfile, requester?.scopes);
+  const runSetupScript = canRunSessionWorktreeSetup(
+    requiredProfile,
+    requester.kind === "operator" ? requester.scopes : undefined,
+  );
   const assertCurrent = () => {
     signal?.throwIfAborted();
     params.assertCurrent();
@@ -141,7 +134,9 @@ export async function moveSessionIntoProject(params: {
       resources.defer(selected.release);
       assertCurrent();
       assertUnbound(selected.entry);
-      const project = await resolveRequesterProject(cfg, params.projectId, access, { fresh: true });
+      const project = await resolveRequesterProject(cfg, params.projectId, requester, {
+        fresh: true,
+      });
       if (!project || project.source === "workspace") {
         throw new Error(`Project ${params.projectId} is not available to you; nothing was moved.`);
       }

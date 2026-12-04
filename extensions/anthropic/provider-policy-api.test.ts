@@ -6,9 +6,21 @@ import {
   applyConfigDefaults,
   deprecatedProfileIds,
   normalizeConfig,
+  isResponseModelEquivalent,
   resolveThinkingProfile,
   resolveProactiveCadenceMs,
 } from "./provider-policy-api.js";
+
+it("recognizes a dated release of the requested model, not a different model", () => {
+  const check = (responseModelId: string) =>
+    isResponseModelEquivalent({
+      provider: "anthropic",
+      requestedModelId: "claude-haiku-4-5",
+      responseModelId,
+    });
+  expect(check("claude-haiku-4-5-20251001")).toBe(true);
+  expect(check("claude-sonnet-4-5-20250929")).toBe(false);
+});
 
 function createModel(id: string, name: string): ModelDefinitionConfig {
   return {
@@ -124,12 +136,39 @@ describe("anthropic provider policy public artifact", () => {
     },
   );
 
+  it("accepts the prepared Sonnet 5.5 default without changing its existing ladder", () => {
+    const input = {
+      provider: "anthropic",
+      modelId: "deployment",
+      params: { canonicalModelId: "anthropic/CLAUDE.SONNET.5.5" },
+      agentRuntime: "openclaw",
+    };
+    const legacy = resolveThinkingProfile(input);
+    expect(legacy).toEqual({
+      levels: ["off", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+      defaultLevel: "high",
+    });
+    expect(
+      resolveThinkingProfile({ ...input, modelProfileDefaultThinkingLevel: "medium" }),
+    ).toEqual({
+      ...legacy,
+      requestedDefaultLevel: "medium",
+    });
+  });
+
   it.each([
     ["anthropic", "openclaw", "claude-opus-5", "high"],
     ["anthropic", "claude-cli", "claude-opus-5-5", "medium"],
     ["anthropic", undefined, "claude-opus-5-5", "medium"],
     ["claude-cli", "claude-cli", "claude-opus-5-5", "medium"],
     ["amazon-bedrock", "openclaw", "us.anthropic.claude-opus-5-5-v1:0", undefined],
+    ["anthropic", "claude-cli", "claude-sonnet-5-5", "high"],
+    ["anthropic", undefined, "claude-sonnet-5-5", "high"],
+    ["claude-cli", "claude-cli", "claude-sonnet-5-5", "high"],
+    ["anthropic", "claude-cli", "claude-haiku-5-5", "medium"],
+    ["anthropic", undefined, "claude-haiku-5-5", "medium"],
+    ["claude-cli", "claude-cli", "claude-haiku-5-5", "medium"],
+    ["amazon-bedrock", "openclaw", "us.anthropic.claude-haiku-5-5-v1:0", undefined],
   ] as const)(
     "keeps %s/%s/%s on its existing default",
     (provider, agentRuntime, modelId, expected) => {
@@ -143,6 +182,24 @@ describe("anthropic provider policy public artifact", () => {
       expect(profile ?? {}).not.toHaveProperty("requestedDefaultLevel");
     },
   );
+
+  it("accepts the prepared Haiku 5.5 default without changing its existing ladder", () => {
+    const input = {
+      provider: "anthropic",
+      modelId: "deployment",
+      params: { canonicalModelId: "anthropic/CLAUDE.HAIKU.5.5" },
+      agentRuntime: "openclaw",
+    };
+    const legacy = resolveThinkingProfile(input);
+    expect(legacy).toEqual({
+      levels: ["off", "low", "medium", "high", "xhigh", "max"].map((id) => ({ id })),
+      defaultLevel: "medium",
+    });
+    expect(resolveThinkingProfile({ ...input, modelProfileDefaultThinkingLevel: "high" })).toEqual({
+      ...legacy,
+      requestedDefaultLevel: "high",
+    });
+  });
 
   it("keeps the claude-sonnet-5-5 thinking profile identical across API and CLI routes", () => {
     const modelId = "claude-sonnet-5-5";

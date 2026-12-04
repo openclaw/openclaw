@@ -13,7 +13,6 @@ enum ShareAttachmentPreview {
 final class ShareComposeView: UIView, UITextViewDelegate {
     private enum Metric {
         static let pagePadding: CGFloat = 16
-        static let headerHeight: CGFloat = 64
         static let closeSize: CGFloat = 44
         static let avatarSize: CGFloat = 28
         static let cardRadius: CGFloat = 26
@@ -24,7 +23,6 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         static let photoSize: CGFloat = 84
         static let linkThumbSize: CGFloat = 44
         static let controlSize: CGFloat = 44
-        static let discSize: CGFloat = 32
         static let footerInset: CGFloat = 4
     }
 

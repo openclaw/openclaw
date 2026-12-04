@@ -301,6 +301,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     phase === "execution" ? boundClientGrant.mintCronRequesterGrant : undefined,
                   agentId,
                   sessionKey: requestContext.sessionKey,
+                  // Same run model the coding tools carry; spawn completions wake on it.
+                  sessionEventModel: requestContext.requesterModel,
                   requesterOrigin: requestContext.requesterOrigin,
                   turnSourceChannel: requestContext.messageProvider,
                   turnSourceLocal:

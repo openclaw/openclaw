@@ -54,7 +54,6 @@ import {
 import {
   renderToolSearchControlText,
   serializeToolSearchControlResult,
-  toolSearchDispatchDelivery,
 } from "./tool-search-control-result.js";
 import { getToolSearchLexicalIndex } from "./tool-search-index.js";
 import type {
@@ -65,7 +64,7 @@ import type {
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
 import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
 import {
-  formatCatalogInputError,
+  createCatalogInputError,
   formatCatalogOutputError,
   formatUnknownToolIdError,
   type ToolLookupErrorOptions,
@@ -82,7 +81,7 @@ import type {
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
-import { textResult, ToolInputError } from "./tools/common.js";
+import { ToolInputError } from "./tools/common.js";
 
 function findEntry(
   catalog: ToolSearchCatalogSession,
@@ -172,10 +171,7 @@ async function assertCatalogInputMatchesSchema(
 ): Promise<void> {
   const validation = await validateCatalogSchemaValue(entry, "inputSchema", value);
   if (validation && !validation.ok) {
-    throw markToolContractFailure(
-      new ToolInputError(formatCatalogInputError(entry, validation.errors, value, recoverySurface)),
-      "input_contract",
-    );
+    throw createCatalogInputError(entry, validation.errors, value, recoverySurface);
   }
 }
 
@@ -552,13 +548,8 @@ export class ToolSearchRuntime {
     const runExecution = async () => {
       this.pluginRuntimeRefresh.assertCurrent();
       const execute = () =>
-        runWithToolResultDelivery(
-          delivery === "dispatch"
-            ? toolSearchDispatchDelivery(entry, this.resultBudget, () =>
-                this.hasNetworkContent(parentToolCallId),
-              )
-            : delivery,
-          () => executeTool(invocation),
+        runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
+          executeTool(invocation),
         );
       if (entry.tool.resultContentSource !== "network") {
         return await execute();
@@ -651,23 +642,32 @@ export function formatToolSearchControlResult<T>(
     terminalBatchStatus?: "waiting" | "completed" | "failed";
     /** Model-facing projection of payload; details keep the full payload. */
     modelPayload?: unknown;
-    images?: Extract<AgentToolResult<unknown>["content"][number], { type: "image" }>[];
+    /** A target's own blocks, shown in place of the serialized payload. */
+    modelContent?: AgentToolResult<unknown>["content"];
   } = {},
 ): AgentToolResult<T> {
-  const serialized = serializeToolSearchControlResult(
-    "modelPayload" in options ? options.modelPayload : payload,
-  );
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const { text } = renderToolSearchControlText(serialized, networkContent);
-  const result = textResult(text, payload);
+  const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
+  const result: AgentToolResult<T> = {
+    content: options.modelContent?.map((block) =>
+      block.type === "text" ? { ...block, text: render(block.text) } : block,
+    ) ?? [
+      {
+        type: "text",
+        text: render(
+          serializeToolSearchControlResult(
+            "modelPayload" in options ? options.modelPayload : payload,
+          ),
+        ),
+      },
+    ],
+    details: payload,
+  };
   if (networkContent) {
     // The control tool has no static source; finalization reads this per-call fact.
     attachInternalToolResultContentSource(result, "network");
   } else if (runtime?.hasRecalledMemory(options.parentToolCallId)) {
     attachInternalToolResultContentSource(result, "untrusted-memory");
-  }
-  if (options.images?.length) {
-    result.content.push(...options.images);
   }
   const terminal =
     options.terminalBatchStatus !== "waiting" &&
