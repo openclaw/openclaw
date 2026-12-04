@@ -144,25 +144,30 @@ RUN sh scripts/docker/verify-native-addons.sh
 # Public source provenance supplied by release automation or local setup. Keep
 # these after the dependency layer so a new timestamp does not invalidate install.
 ARG GIT_COMMIT=""
-ARG OPENCLAW_BUILD_TIMESTAMP=""
 ARG OPENCLAW_DOCKER_BUILD_VERSION=""
-ENV GIT_COMMIT=${GIT_COMMIT} \
-    OPENCLAW_BUILD_TIMESTAMP=${OPENCLAW_BUILD_TIMESTAMP}
+ENV GIT_COMMIT=${GIT_COMMIT}
 
 COPY . .
 
 # The build stage also backs non-root live-test containers. Build contexts preserve
 # host modes, so normalize copied source readability without re-walking installed deps.
-RUN find /app -path /app/node_modules -prune -o -exec chmod a+rX {} +
+# Filter with ! -perm so OverlayFS avoids copying up 20k+ already-normalized files.
+RUN find /app -path /app/node_modules -prune -o \
+      \( -type d ! -perm -0555 -exec chmod a+rX {} + \) -o \
+      \( -type f ! -perm -0444 -exec chmod a+r {} + \) -o \
+      \( -type f -perm /0111 ! -perm -0111 -exec chmod a+x {} + \)
 
 # Normalize extension paths now so runtime COPY preserves safe modes
 # without adding a second full extensions layer.
 RUN for dir in /app/${OPENCLAW_BUNDLED_PLUGIN_DIR} /app/.agent /app/.agents; do \
       if [ -d "$dir" ]; then \
-        find "$dir" -type d -exec chmod 755 {} +; \
-        find "$dir" -type f -exec chmod 644 {} +; \
+        find "$dir" -type d ! -perm 0755 -exec chmod 755 {} +; \
+        find "$dir" -type f ! -perm 0644 -exec chmod 644 {} +; \
       fi; \
     done
+
+ARG OPENCLAW_BUILD_TIMESTAMP=""
+ENV OPENCLAW_BUILD_TIMESTAMP=${OPENCLAW_BUILD_TIMESTAMP}
 
 # Force pnpm for UI build (Bun may fail on ARM/Synology architectures)
 ENV OPENCLAW_PREFER_PNPM=1
