@@ -3,6 +3,8 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import {
@@ -339,8 +341,25 @@ export function resolveSessionMutationTargets(params: {
     return directTargets;
   }
   if (params.method === "wake") {
-    // A keyless wake runs in the agent's main session; admit that session like a named one.
-    return [{ sessionKey: "main", ...(requestedAgentId ? { agentId: requestedAgentId } : {}) }];
+    // A keyless wake runs in its agent's main session, the cron wake target; admit that exact
+    // session like a named one. An unresolvable owner is refused by the wake handler.
+    const cfg = params.context.getRuntimeConfig();
+    const agentId = tryResolveAmbientOwnerAgentId(
+      cfg,
+      requestedAgentId ?? params.client?.internal?.agentRuntimeIdentity?.agentId,
+    );
+    return agentId
+      ? [
+          {
+            agentId,
+            sessionKey: resolveCanonicalMainSessionKey({
+              agentId,
+              mainKey: cfg.session?.mainKey,
+              sessionScope: cfg.session?.scope,
+            }),
+          },
+        ]
+      : undefined;
   }
   if (
     params.method === "board.event" ||
