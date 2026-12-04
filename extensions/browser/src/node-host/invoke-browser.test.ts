@@ -85,7 +85,7 @@ vi.mock("openclaw/plugin-sdk/media-mime", async (importOriginal) => ({
 vi.mock("../browser/cdp.helpers.js", () => cdp);
 
 vi.mock("../browser/cdp-reachability-policy.js", () => ({
-  resolveCdpControlPolicy: vi.fn(() => undefined),
+  resolveCdpControlPolicy: vi.fn(() => ({ allowPrivateNetwork: true })),
 }));
 
 // mock-isolation: stage synthetic uploads without touching the host upload store.
