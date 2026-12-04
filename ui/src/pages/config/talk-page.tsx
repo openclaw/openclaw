@@ -357,6 +357,8 @@ export type TalkSettingsPageProps = {
   presentationRetired: () => Promise<void>;
   configObject?: Record<string, unknown>;
   mutationDisabled?: boolean;
+  /** False for read-scope callers, whose config.get omits Talk config. */
+  settingsDisclosed?: boolean;
   buildEditor?: () => JSX.Element;
 };
 
@@ -754,6 +756,7 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
         catalogScope={settings.catalogScope()}
         modelDefaultPending={settings.modelDefaultResetIntent() !== null}
         configBusy={configBusy()}
+        settingsDisclosed={props.settingsDisclosed}
         onProviderChange={(providerId) => settings.changeProvider(providerId)}
         onModelChange={(model) => settings.changeModel(model)}
         onVoiceChange={(voice) => settings.changeVoice(voice)}

@@ -697,7 +697,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
         editor={activeTab() === "settings" ? props.buildEditor() : null}
         dreamingSettings={
-          activeTab() === "settings" ? (
+          // Read-only callers do not receive plugin config; the editor above says so once.
+          activeTab() === "settings" &&
+          readGatewayOperatorAccess(gateway.read().snapshot).canAdmin ? (
             <CuratedSettingsPanel
               presentation={DREAMING_SETTINGS}
               parameters={{ configOwner: dreamingConfigOwner() }}
