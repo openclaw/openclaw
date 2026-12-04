@@ -2713,6 +2713,35 @@ if [ "$SCENARIO" = "git-release" ]; then
 fi
 phase install-baseline install_baseline
 phase initialize-state initialize_state
+if [ "$SCENARIO" = "transcript-search" ]; then
+  require_isolated_manual_baseline "$baseline_spec"
+  search_helper=scripts/e2e/lib/upgrade-survivor/transcript-search.mjs
+  phase search-config node "$search_helper" configure
+  phase search-baseline-start start_gateway
+  phase search-seed node "$search_helper" seed "$(package_root)"
+  phase search-baseline-stop stop_gateway
+  phase search-target resolve_candidate_version
+  if [ "$baseline_spec" = openclaw@2026.12.2 ]; then
+    # This release can retain the upgraded agent DB, not the higher-floor shared DB.
+    # Let its resident own the rollback; never put back an agent DB from backup.
+    phase prepare-search-trial openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update \
+      --no-restart --yes --json --tag "$(candidate_update_spec)" >"$ARTIFACT_ROOT/search-prepare.json"
+    resident_install=1
+    NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$PWD/scripts/e2e/lib/upgrade-survivor/transcript-search-trial.mjs" \
+      phase search-trial-start start_gateway
+    phase search-trial-read node "$search_helper" trial "$(package_root)" "$CANDIDATE_SPEC"
+    phase search-rollback-ready probe_gateway_endpoint /readyz ready "$ARTIFACT_ROOT/search-rollback-ready.json"
+    phase search-older-writes node "$search_helper" mutate "$(package_root)"
+    phase search-rollback-stop stop_gateway
+  fi
+  phase search-update update_candidate
+  [ "$update_outcome" = success ] && [ "$update_repair_required" = 0 ] || exit 1
+  phase search-candidate-start start_gateway
+  phase search-results node "$search_helper" verify "$(package_root)" "$CANDIDATE_SPEC"
+  run_completed=1
+  echo "Transcript search survivor passed: published $baseline_version to the selected candidate."
+  exit 0
+fi
 if [ "$SCENARIO" = "boot-plugin-convergence" ]; then
   require_isolated_manual_baseline "$baseline_spec"
   boot_plugin_helper=scripts/e2e/lib/upgrade-survivor/boot-plugin-convergence.mjs

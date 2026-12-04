@@ -59,7 +59,7 @@ export async function runReaderCommand(fixture, codeRoot, args, timeout = 30_000
   }
 }
 
-function gatewayCall(fixture, codeRoot, method, params) {
+export function gatewayCall(fixture, codeRoot, method, params) {
   return runReaderCommand(
     fixture,
     codeRoot,
