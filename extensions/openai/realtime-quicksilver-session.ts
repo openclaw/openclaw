@@ -283,7 +283,11 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
     },
   };
 
-  const handleOffer = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+  const handleOffer = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    hostContext: OpenAIRealtimeHost = context,
+  ): Promise<boolean> => {
     const corsAllowed = applyRealtimeOfferCorsHeaders(req, res, params.getConfig());
     if (!corsAllowed) {
       respondRealtimeOffer(res, 403, "Origin not allowed");
@@ -426,7 +430,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
                 signal: AbortSignal.timeout(OPENAI_QUICKSILVER_UPSTREAM_TIMEOUT_MS),
                 fetchImpl: params.fetchImpl,
               },
-              context,
+              hostContext,
             ),
         });
         activeSessionLease.expireIn(session, OPENAI_QUICKSILVER_SESSION_TTL_MS);
@@ -447,7 +451,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           signal: upstreamSignal,
           fetchImpl: params.fetchImpl,
         },
-        context,
+        hostContext,
       );
       if (gaSideband) {
         const active = activeSessions.get(token);
@@ -505,7 +509,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           signal: lifecycleSignal,
           url: call.sidebandUrl,
         },
-        context,
+        hostContext,
       );
       if (lifecycleSignal.aborted) {
         connected.socket.close(1000, "session stopped");
@@ -559,7 +563,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           runAgentConsult,
           signal: abortController.signal,
         },
-        context.formatErrorMessage,
+        hostContext.formatErrorMessage,
       );
       const sessionWire = {
         detach: () =>
@@ -692,6 +696,11 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
   return {
     broker,
     handler: handleOffer,
+    // Full plugin registration re-registers the offer route, and each registration
+    // binds its own plugin generation's host context so new offers keep using the
+    // serving generation after a reload (a discarded reload never publishes its route).
+    bindHandler: (hostContext: OpenAIRealtimeHost) => (req: IncomingMessage, res: ServerResponse) =>
+      handleOffer(req, res, hostContext),
     cleanup,
     getSessionCounts: () => ({
       pending: pendingOffers.size,
