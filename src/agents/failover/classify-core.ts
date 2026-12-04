@@ -1,4 +1,5 @@
 /** Classifies prepared error facts without resolving provider runtime. */
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -10,6 +11,7 @@ import {
   extractLeadingHttpStatus,
   isGenericProviderInternalError,
   parseApiErrorInfo,
+  readPrimaryApiErrorCode,
 } from "../../shared/assistant-error-format.js";
 import { classifyOAuthRefreshFailure } from "../auth-profiles/oauth-refresh-failure.js";
 import {
@@ -24,6 +26,7 @@ import {
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
+  isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
   isGenericUnknownStreamErrorMessage,
@@ -226,6 +229,10 @@ export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
+  if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
+    // The local provider needs setup/recovery; another configured route may work.
+    return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
+  }
   if (resolveExecutionApprovalFailureMessage(signal.message)) {
     return null;
   }
@@ -241,6 +248,14 @@ export function classifyFailoverSignalCore(
   );
   const errorTypeReason = classifyCoreFailoverReasonFromErrorType(signal.errorType);
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
+  // A scoped owner may inspect the primary envelope when its transport has
+  // no vendor code. Keep this distinct from code and untrusted body details.
+  const responseErrorCode =
+    signal.provider &&
+    (inferredStatus === 400 || inferredStatus === undefined) &&
+    (signal.code === "400" || signal.code === undefined)
+      ? readPrimaryApiErrorCode(signal.message)
+      : undefined;
   // Provider-attributed 401/403/429 text is ambiguous enough to consult only the
   // scoped owner hook. Passing the inferred status also fences unresolved ids
   // from the descriptor-free broad scan in provider-runtime.
@@ -263,15 +278,20 @@ export function classifyFailoverSignalCore(
   const shouldConsultProviderPlugin =
     hasProviderHookSignal &&
     (hasStructuredDescriptor || hasContextCandidate || !messageClassification);
-  let providerPluginReason: FailoverReason | null = null;
-  if (shouldConsultProviderPlugin) {
-    const context = {
-      errorMessage: signal.message ?? "",
-      provider: signal.provider,
-      status: providerHookStatus,
-      code: signal.code,
-      errorType: signal.errorType,
-    };
+  const context = {
+    errorMessage: signal.message ?? "",
+    provider: signal.provider,
+    status: providerHookStatus,
+    code: signal.code,
+    errorType: signal.errorType,
+  };
+  // Only the opt-in matcher sees the primary envelope. Do not widen the
+  // admission gate or change arguments for other failover hooks.
+  let providerPluginReason =
+    responseErrorCode === undefined
+      ? null
+      : (classifyProviderError?.({ ...context, responseErrorCode }) ?? null);
+  if (!providerPluginReason && shouldConsultProviderPlugin) {
     providerPluginReason = classifyProviderError?.(context) ?? null;
     // Native transports can keep provider prose only in the bounded body
     // details. Let the same owner interpret it before generic HTTP policy.
@@ -284,6 +304,9 @@ export function classifyFailoverSignalCore(
         }
       }
     }
+  }
+  if (isRefusedProviderRoute(providerPluginReason, signal)) {
+    return toReasonClassification("route_unavailable");
   }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {

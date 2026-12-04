@@ -157,7 +157,6 @@ struct GatewayConnection: Equatable {
 
 @MainActor
 @Observable
-// swiftlint:disable type_body_length file_length
 final class NodeAppModel {
     struct AgentDeepLinkPrompt: Identifiable, Equatable {
         let id: String
@@ -510,6 +509,11 @@ final class NodeAppModel {
     static let execApprovalUnreachableMessage = "OpenClaw couldn't connect to the gateway operator session."
 
     private var mainSessionBaseKey: String = "main"
+    /// The sidebar roster the share sheet's destinations come from, and the pending coalesced write.
+    var shareDestinationRows: [OpenClawChatSessionEntry] = []
+    var shareDestinationsPublishTask: Task<Void, Never>?
+    var lastPublishedShareDestinations: ShareRecentDestinations?
+    var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
@@ -850,7 +854,9 @@ final class NodeAppModel {
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             sourceResourceLoader: IOSSourceResourceLoader(
-                gateway: self.operatorSession, connectionProvider: connectionProvider))
+                gateway: self.operatorSession, connectionProvider: connectionProvider),
+            subscriptions: self.chatMessageSubscriptions,
+            viewers: self.chatSessionViewers)
     }
 
     /// Gateway identity the transcript cache is scoped to: the active
@@ -877,6 +883,8 @@ final class NodeAppModel {
 
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
+    private let chatMessageSubscriptions = IOSChatMessageSubscriptions()
+    private let chatSessionViewers = IOSChatSessionViewers()
     var liveSettingsAccount: SettingsAccount?
     @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
@@ -1010,6 +1018,7 @@ final class NodeAppModel {
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
         let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
+        self.clearShareDestinations()
         self.settingsAccountDiskMemo = nil
         self.liveSettingsAccount = nil
         return usage
@@ -1193,6 +1202,7 @@ final class NodeAppModel {
     var activeGatewayConnectConfig: GatewayConnectConfig? {
         didSet {
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
+                self.chatPresentation.viewModel?.resetSessionPullRequests()
                 self.sidebarProfileID = nil
                 // The restored route can arrive after the disk read on cold launch.
                 if self.cachedSidebarOwner != nil,
@@ -2022,19 +2032,18 @@ final class NodeAppModel {
     {
         guard shouldContinue(), let payload = evt.payload else { return }
         switch evt.event {
-        case "config.changed", "users.prefs.changed":
-            if evt.event == "users.prefs.changed" {
-                struct Changed: Decodable { let keys: [String] }
-                if (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
-                    .contains(IOSSidebarPins.preferenceKey) == true
-                {
-                    await self.refreshPersonalSidebarPins()
-                }
-            }
-            // Persisted config writes (accent, session routing) must reach an
-            // already-connected app; the protocol directs clients to re-read via
-            // config.get, which the guarded branding refresh already does.
+        case "config.changed":
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+        case "users.prefs.changed":
+            struct Changed: Decodable { let keys: [String] }
+            let keys = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
+            if keys?.contains(IOSSidebarPins.preferenceKey) == true {
+                await self.refreshPersonalSidebarPins()
+            }
+            // An event without readable keys does not tell us which preference changed.
+            if keys?.contains("ui.accent") != false {
+                await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            }
         case "voicewake.changed":
             struct Payload: Decodable { var triggers: [String] }
             guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: Payload.self) else { return }
@@ -3379,6 +3388,12 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         self.focusChatSession(sessionKey)
+        // Start loading the selected chat before the drawer redraws. Cold routing still restores first.
+        if let current = self.chatPresentation.viewModel, current.sessionKey != self.chatSessionKey,
+           self.chatSessionRoutingContract != nil
+        {
+            self.chatPresentation.sync(appModel: self)
+        }
         self.openChatRequestID &+= 1
     }
 
@@ -3597,12 +3612,13 @@ extension NodeAppModel {
             invalidateExecApprovalSurfacesForGatewayChange()
         }
         let operatorLoopRequired = shouldStartOperatorGatewayLoop(
-            token: nextConfig.token,
+            token: nextConfig.operatorCredentials.token,
             bootstrapToken: nextConfig.bootstrapToken,
-            password: nextConfig.password,
+            password: nextConfig.operatorCredentials.password,
             deviceAuthGatewayID: nextConfig.nodeOptions.deviceAuthGatewayID ?? effectiveStableID,
             allowStoredDeviceAuth: nextConfig.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: nextConfig.ingressAuthorization?.principal,
+            personalTailscaleAuthentication: nextConfig.personalTailscaleAuthentication,
             deviceIdentityProfile: nextConfig.nodeOptions.deviceIdentityProfile)
         if let activeConfig = activeGatewayConnectConfig,
            activeConfig.hasSameConnectionInputs(as: nextConfig),
@@ -3936,7 +3952,6 @@ extension NodeAppModel {
                problem != self.gatewayPreconnectProblem?.problem
             {
                 self.lastGatewayProblem = nil
-                LiveActivityManager.shared.handleReconnect()
             }
         }
         if self.connection.isPaused {
@@ -4002,7 +4017,6 @@ extension NodeAppModel {
         // The failure belongs to a target that has not committed, so no session phase changes.
         self.lastGatewayProblem = problem
         self.setGatewayConnectionProgress(nil)
-        self.showGatewayConnectionProblemAttention(problem)
     }
 
     func cancelGatewayPreconnectVerification() {
@@ -4031,7 +4045,6 @@ extension NodeAppModel {
     {
         guard self.apply(.failed(problem), to: .node, route: route) else { return }
         self.lastGatewayProblem = problem
-        self.showGatewayConnectionProblemAttention(problem)
     }
 
     func applyOperatorGatewayConnectionProblem(
@@ -4043,18 +4056,6 @@ extension NodeAppModel {
             host: self.activeGatewayConnectConfig?.url.host)
         guard self.apply(.failed(problem), to: .operator, route: route) else { return }
         self.lastGatewayProblem = problem
-        self.showGatewayConnectionProblemAttention(problem)
-    }
-
-    private func showGatewayConnectionProblemAttention(_ problem: GatewayConnectionProblem) {
-        if problem.needsPairingApproval || problem.pauseReconnect {
-            LiveActivityManager.shared.showAttention(
-                statusText: problem.needsPairingApproval
-                    ? String(localized: "Approval needed")
-                    : String(localized: "Action required"),
-                agentName: self.activeAgentName,
-                sessionKey: self.mainSessionKey)
-        }
     }
 
     private func shouldStartOperatorGatewayLoop(
@@ -4064,6 +4065,7 @@ extension NodeAppModel {
         deviceAuthGatewayID: String,
         allowStoredDeviceAuth: Bool = true,
         ingressPrincipal: CloudflareAccessPrincipal? = nil,
+        personalTailscaleAuthentication: Bool,
         deviceIdentityProfile: GatewayDeviceIdentityProfile = .primary) -> Bool
     {
         let bindingStore = GatewayAccessDeviceAuthBindingStore.shared
@@ -4083,7 +4085,8 @@ extension NodeAppModel {
             bootstrapToken: bootstrapToken,
             password: password,
             hasStoredOperatorToken: canUseStoredOperatorAuth && storedOperatorAuth != nil,
-            hasVerifiedIngressPrincipal: ingressPrincipal != nil)
+            // Tailscale sign-in connects without a shared secret: the Gateway admits the person or refuses.
+            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication)
     }
 
     nonisolated static func shouldStartOperatorGatewayLoop(
@@ -4198,17 +4201,19 @@ extension NodeAppModel {
                 bootstrapToken: nil,
                 password: config.password,
                 nodeOptions: reconnectOptions,
-                ingressAuthorization: config.ingressAuthorization)
+                ingressAuthorization: config.ingressAuthorization,
+                personalTailscaleAuthentication: config.personalTailscaleAuthentication)
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,
                self.shouldStartOperatorGatewayLoop(
-                   token: config.token,
+                   token: config.operatorCredentials.token,
                    bootstrapToken: nil,
-                   password: config.password,
+                   password: config.operatorCredentials.password,
                    deviceAuthGatewayID: deviceAuthGatewayID,
                    allowStoredDeviceAuth: true,
                    ingressPrincipal: config.ingressAuthorization?.principal,
+                   personalTailscaleAuthentication: config.personalTailscaleAuthentication,
                    deviceIdentityProfile: reconnectOptions.deviceIdentityProfile)
             {
                 let sessionBox = config.webSocketSessionBox()
@@ -4327,15 +4332,40 @@ extension NodeAppModel {
         return self.isBackgrounded && self.backgroundReconnectSuppressed
     }
 
-    private func gatewayReconnectLoopDelay(owner: GatewaySessionRole) -> UInt64? {
-        if !self.canAutoReconnect {
-            return 1_000_000_000
+    private enum GatewayReconnectWait {
+        case backgroundSuppression
+        case foregroundConnection
+        case retry
+    }
+
+    private func gatewayReconnectWait(owner: GatewaySessionRole) -> GatewayReconnectWait? {
+        if self.canAutoReconnect {
+            let source = owner == .node ? "node_loop" : "operator_loop"
+            if self.shouldPauseReconnectLoopInBackground(source: source) {
+                return .backgroundSuppression
+            }
+            guard self.isGatewayConnected(owner) else { return nil }
         }
-        let source = owner == .node ? "node_loop" : "operator_loop"
-        if self.shouldPauseReconnectLoopInBackground(source: source) {
-            return 2_000_000_000
+        return !self.isBackgrounded && self.isGatewayConnected(owner) ? .foregroundConnection : .retry
+    }
+
+    private func waitForGatewayReconnectRecheck(owner: GatewaySessionRole, wait: GatewayReconnectWait) async {
+        if wait == .retry {
+            // Recheck grace and lease expiry while background connections are allowed.
+            try? await Task.sleep(for: .seconds(1))
+            return
         }
-        return self.isGatewayConnected(owner) ? 1_000_000_000 : nil
+        let waiting = Observations {
+            if wait == .backgroundSuppression {
+                // A new lease clears suppression even if the app stays in the background.
+                self.isBackgrounded && self.backgroundReconnectSuppressed
+            } else {
+                !self.isBackgrounded && self.isGatewayConnected(owner)
+            }
+        }
+        for await stillWaiting in waiting where !stillWaiting {
+            return
+        }
     }
 
     private func isCurrentGatewayRoute(generation: UInt64, stableID: String) -> Bool {
@@ -4528,7 +4558,6 @@ extension NodeAppModel {
             self.autoConnectEnabledGeneration = self.gatewayConnectGeneration
             UserDefaults.standard.set(true, forKey: "gateway.autoconnect")
         }
-        LiveActivityManager.shared.handleReconnect()
         guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID) else { return }
         let requiresForegroundSignIn = self.activeGatewayConnectConfig?.ingressAuthorization != nil
         ShareGatewayRelaySettings.saveConfig(ShareGatewayRelayConfig(
@@ -4537,6 +4566,7 @@ extension NodeAppModel {
             token: requiresForegroundSignIn ? nil : auth.token,
             password: requiresForegroundSignIn ? nil : auth.password,
             sessionKey: self.mainSessionKey,
+            contact: self.defaultShareContact,
             deliveryChannel: self.shareDeliveryChannel,
             deliveryTo: self.shareDeliveryTo,
             requiresForegroundSignIn: requiresForegroundSignIn,
@@ -4585,13 +4615,13 @@ extension NodeAppModel {
             while !Task.isCancelled,
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
-                if let delay = self.gatewayReconnectLoopDelay(owner: .operator) {
-                    try? await Task.sleep(nanoseconds: delay)
+                if let wait = self.gatewayReconnectWait(owner: .operator) {
+                    await self.waitForGatewayReconnectRecheck(owner: .operator, wait: wait)
                     continue
                 }
 
                 self.apply(.attemptStarted, to: .operator, route: (routeGeneration, stableID))
-                let reconnectAuth = self.currentGatewayReconnectAuth(fallback: config)
+                let reconnectAuth = (self.activeGatewayConnectConfig ?? config).operatorCredentials
                 // Bootstrap handoff enables stored auth in the active config. Reconnects must
                 // consume that current ownership state instead of the loop's one-shot bootstrap options.
                 let reconnectOptions = self.currentGatewayReconnectOptions(
@@ -4642,7 +4672,7 @@ extension NodeAppModel {
                                 guard self.apply(.dropped, to: .operator, route: (routeGeneration, stableID))
                                 else { return }
                                 self.talkMode.updateGatewayConnected(false)
-                                LiveActivityManager.shared.endActivity(reason: "operator_disconnected")
+                                // The Live Activity turns to "No updates since …" until the Gateway is back.
                             }
                             GatewayDiagnostics.log("operator gateway disconnected reason=\(reason)")
                             await MainActor.run {
@@ -4905,16 +4935,12 @@ extension NodeAppModel {
             while !Task.isCancelled,
                   self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
             {
-                if let delay = self.gatewayReconnectLoopDelay(owner: .node) {
-                    try? await Task.sleep(nanoseconds: delay)
+                if let wait = self.gatewayReconnectWait(owner: .node) {
+                    await self.waitForGatewayReconnectRecheck(owner: .node, wait: wait)
                     continue
                 }
                 if !self.isLocalGatewayFixtureEnabled {
                     self.apply(.attemptStarted, to: .node, route: (routeGeneration, stableID))
-                    LiveActivityManager.shared.showConnecting(
-                        reconnect: self.connection.node == .connecting(reconnect: true),
-                        agentName: self.activeAgentName,
-                        sessionKey: self.mainSessionKey)
                 }
                 let epochMs = Int(Date().timeIntervalSince1970 * 1000)
                 let reconnectAuth = self.currentGatewayReconnectAuth(fallback: config)
@@ -5149,8 +5175,10 @@ extension NodeAppModel {
             scopesAreExplicit: forceExplicitScopes,
             caps: [
                 OpenClawGatewayClientCapability.agentKind,
+                OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
+                GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
                 OpenClawGatewayClientCapability.ultrafast,
             ],
             commands: [],
@@ -5169,6 +5197,9 @@ extension NodeAppModel {
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         if let current {
+            if let previousProfile = self.sidebarProfileID, previousProfile != current.profileID {
+                self.chatPresentation.viewModel?.resetSessionPullRequests(resubscribe: true)
+            }
             self.sidebarProfileID = current.profileID
             if self.cachedSidebarOwner?.profileID != current.profileID { self.cachedSidebarOwner = nil }
             if self.sidebarOwner == nil || self.personalPinsOwner != self.sidebarOwner {
@@ -5350,14 +5381,151 @@ extension NodeAppModel {
         }
     }
 
-    private func updateShareRelayRouteIfConfigured() {
-        guard let relay = ShareGatewayRelaySettings.loadConfig() else { return }
+    /// The sidebar roster changed: publish the share sheet's destinations once it settles, so a burst
+    /// of roster updates (a reply streaming in, a reload) costs one small write.
+    func scheduleShareDestinationsPublish(_ rows: [OpenClawChatSessionEntry]? = nil) {
+        if let rows { self.shareDestinationRows = rows }
+        self.shareDestinationsPublishTask?.cancel()
+        self.shareDestinationsPublishTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled else { return }
+            self?.publishShareDestinations()
+        }
+    }
+
+    /// The share sheet cannot list sessions itself; it offers what the app's roster shows for this agent.
+    func publishShareDestinations() {
+        guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              let gatewayID = self.chatTranscriptCacheGatewayID,
+              GatewayStableIdentifier.matches(relay.gatewayStableID, gatewayID)
+        else { return }
+        let agentID = Self.trimmedOrNil(self.chatDeliveryAgentId)
+        let mainSessionKey = self.mainSessionKey
+        let look = agentID.map { self.shareAgentLook(for: $0) }
+        let destinations = ShareRecentDestinations(
+            gatewayStableID: relay.gatewayStableID,
+            homeSessionKey: mainSessionKey,
+            agentID: agentID,
+            agentName: agentID.map { self.chatAgentDisplayName(for: $0) },
+            agentAvatar: look?.avatar,
+            agentBadge: look?.badge,
+            sessions: Self.shareRecentSessions(
+                from: self.shareDestinationRows,
+                mainSessionKey: mainSessionKey,
+                agentID: agentID))
+        // Ordering by activity reshuffles timestamps on every reply; only a change the sheet shows is written.
+        guard !Self.shareDestinationsLookAlike(destinations, self.lastPublishedShareDestinations) else { return }
+        self.lastPublishedShareDestinations = destinations
+        ShareGatewayRelaySettings.saveRecentDestinations(destinations, store: self.shareDestinationStore)
+    }
+
+    static func shareDestinationsLookAlike(_ lhs: ShareRecentDestinations?, _ rhs: ShareRecentDestinations?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.gatewayStableID == rhs.gatewayStableID && lhs.homeSessionKey == rhs.homeSessionKey &&
+            lhs.agentID == rhs.agentID && lhs.agentName == rhs.agentName && lhs.agentAvatar == rhs.agentAvatar &&
+            lhs.agentBadge == rhs.agentBadge &&
+            lhs.sessions.map(\.sessionKey) == rhs.sessions.map(\.sessionKey) &&
+            lhs.sessions.map(\.title) == rhs.sessions.map(\.title)
+    }
+
+    /// The share sheet draws the agent as the app does: its avatar image, or the emoji or initials
+    /// once the app knows there is no image. Before that, neither, and the sheet shows the app.
+    private func shareAgentLook(for agentID: String) -> (avatar: Data?, badge: String?) {
+        if let image = self.agentAvatarImage(for: agentID) {
+            return (Self.shareAvatarData(image), nil)
+        }
+        guard self.knowsAgentAvatar(for: agentID) else { return (nil, nil) }
+        let agent = self.displayAgents.first { $0.id == agentID }
+        let badge = AgentIdentityPresentation.badge(
+            avatarText: agent?.identity?["emoji"]?.value as? String,
+            displayName: self.chatAgentDisplayName(for: agentID))
+        return (nil, badge)
+    }
+
+    /// Avatars resolve after the roster; publish again so the sheet's title picks them up.
+    func refreshShareRecentAgentLook() {
+        self.scheduleShareDestinationsPublish()
+    }
+
+    /// Clearing the local chat cache also clears what the share sheet can read from it.
+    func clearShareDestinations() {
+        self.shareDestinationsPublishTask?.cancel()
+        self.lastPublishedShareDestinations = nil
+        ShareGatewayRelaySettings.saveRecentDestinations(nil, store: self.shareDestinationStore)
+    }
+
+    static func shareRecentSessions(
+        from entries: [OpenClawChatSessionEntry],
+        mainSessionKey: String,
+        agentID: String?,
+        limit: Int = 5) -> [ShareRecentSession]
+    {
+        // The list names the main chat "agent:<id>:main" while the relay may hold the bare "main".
+        var homeKeys: Set<String> = [mainSessionKey]
+        if let agentID { homeKeys.insert("agent:\(agentID):\(mainSessionKey)") }
+        // Only the agent's top-level conversations: child sessions (with a parent or a spawner),
+        // subagents and scheduled (cron) sessions are not share destinations.
+        let candidates = entries
+            .filter { !$0.isArchived }
+            .filter { entry in
+                // The roster belongs to one agent; a row naming another agent is not reachable from its main chat.
+                guard let agentID, let rowAgent = OpenClawChatSessionKey.agentID(from: entry.key) else { return true }
+                return rowAgent.lowercased() == agentID.lowercased()
+            }
+            .filter { $0.parentSessionKey?.trimmedNonEmpty == nil && $0.spawnedBy?.trimmedNonEmpty == nil }
+            .filter { !$0.key.contains(":subagent:") && !$0.key.contains(":cron:") }
+            .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+        let sessions = candidates.compactMap { entry -> ShareRecentSession? in
+            // Untitled sessions would all read the same; only the main chat keeps its fallback name.
+            let isHome = homeKeys.contains(entry.key)
+            let title = isHome
+                ? SessionPresentation.title(entry)
+                : SessionPresentation.title(entry, includesRoutingFallback: false)
+            guard let title else { return nil }
+            return ShareRecentSession(
+                sessionKey: isHome ? mainSessionKey : entry.key,
+                title: title,
+                updatedAtMs: entry.updatedAt)
+        }
+        return Array(sessions.prefix(limit))
+    }
+
+    private static func shareAvatarData(_ image: UIImage) -> Data? {
+        let side: CGFloat = 96
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let scale = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
+        let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { _ in
+            image.draw(in: CGRect(
+                x: (side - drawn.width) / 2,
+                y: (side - drawn.height) / 2,
+                width: drawn.width,
+                height: drawn.height))
+        }
+    }
+
+    /// Start with the default agent's Home; global sessions have no unique agent destination.
+    private var defaultShareContact: ShareAgentContact? {
+        guard self.gatewaySessionScope == "per-sender", let id = self.gatewayDefaultAgentId,
+              self.gatewayAgents.contains(where: { $0.id == id && $0.isSelectableAgent }) else { return nil }
+        return ShareAgentContact(
+            sessionKey: SessionKey.makeAgentSessionKey(agentId: id, baseKey: self.mainSessionBaseKey),
+            name: self.chatAgentDisplayName(for: id),
+            avatar: self.agentAvatarImage(for: id)?.pngData())
+    }
+
+    func updateShareRelayRouteIfConfigured() {
+        guard let relay = ShareGatewayRelaySettings.loadConfig(),
+              GatewayStableIdentifier.matches(relay.gatewayStableID, self.chatTranscriptCacheGatewayID)
+        else { return }
         ShareGatewayRelaySettings.saveConfig(ShareGatewayRelayConfig(
             gatewayURLString: relay.gatewayURLString,
             gatewayStableID: relay.gatewayStableID,
             token: relay.token,
             password: relay.password,
             sessionKey: self.mainSessionKey,
+            contact: self.defaultShareContact,
             deliveryChannel: self.shareDeliveryChannel,
             deliveryTo: self.shareDeliveryTo,
             requiresForegroundSignIn: relay.requiresForegroundSignIn,
@@ -5693,6 +5861,13 @@ extension NodeAppModel {
         #else
         guard self.operatorConnected, route != nil else { return }
         #endif
+        // Same rule as Control UI canReviewApprovals: a Gateway that omits granted scopes keeps review.
+        if let route,
+           let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route),
+           scopes.isDisjoint(with: ["operator.approvals", "operator.admin"])
+        {
+            return
+        }
         self.approvalInboxRefreshGeneration &+= 1
         let generation = self.approvalInboxRefreshGeneration
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
@@ -6713,6 +6888,9 @@ extension NodeAppModel {
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
+        let status = await self.watchMessagingService.status()
+        // An installed companion can receive the snapshot later even when it is not reachable.
+        guard shouldContinue(), status.supported, status.paired, status.appInstalled else { return }
         let deliveryGeneration = self.gatewayConnectGeneration
         let sessionKey = self.chatSessionKey
         let agentID = self.chatDeliveryAgentId
@@ -7648,7 +7826,7 @@ extension NodeAppModel {
             wakeId: wakeId,
             trigger: .silentPush)
         let chat = await self.drainChatOutboxForBackgroundWake(wakeId: wakeId, startedAt: wakeStartedAt)
-        // A throttled beacon mutates nothing and reports no data (#129026); delivered chat
+        // A throttled beacon mutates nothing and reports no data; delivered chat
         // sends and their history refresh are new data for that same wake.
         let disposition: SilentPushWakeResult = result.disposition == .noData && chat == .delivered
             ? .newData
@@ -8188,10 +8366,9 @@ extension NodeAppModel {
         else {
             return nil
         }
-        var prompt: ExecApprovalPrompt
-        switch snapshot.presentation {
+        var prompt = switch snapshot.presentation {
         case let .exec(presentation):
-            prompt = ExecApprovalPrompt(
+            ExecApprovalPrompt(
                 id: snapshot.id,
                 kind: presentation.kind,
                 gatewayStableID: gatewayStableID,
@@ -8204,7 +8381,7 @@ extension NodeAppModel {
                 agentId: self.approvalPresentationString(presentation.agentid),
                 expiresAtMs: Int64(snapshot.expiresatms))
         case let .plugin(presentation):
-            prompt = ExecApprovalPrompt(
+            ExecApprovalPrompt(
                 id: snapshot.id,
                 kind: presentation.kind,
                 gatewayStableID: gatewayStableID,
@@ -8217,14 +8394,12 @@ extension NodeAppModel {
                 toolName: self.approvalPresentationString(presentation.toolname),
                 pluginSeverity: presentation.severity.rawValue)
         case let .systemAgent(presentation):
-            guard self.isValidOptionalApprovalPresentationString(presentation.agentid)
-            else { return nil }
-            prompt = ExecApprovalPrompt(
+            ExecApprovalPrompt(
                 id: snapshot.id,
                 kind: presentation.kind,
                 gatewayStableID: gatewayStableID,
                 commandText: presentation.title,
-                allowedDecisions: [],
+                allowedDecisions: presentation.alloweddecisions.compactMap { $0.value as? String },
                 agentId: self.approvalPresentationString(presentation.agentid),
                 expiresAtMs: Int64(snapshot.expiresatms),
                 descriptionText: presentation.description)
@@ -8266,7 +8441,8 @@ extension NodeAppModel {
         let decisions = input.allowedDecisions
         guard decisions.count == Set(decisions).count,
               decisions.allSatisfy({ ApprovalDecision(rawValue: $0) != nil }),
-              kind == .systemAgent ? decisions.isEmpty : decisions.contains(ApprovalDecision.deny.rawValue)
+              kind == .systemAgent ? decisions == ["allow-once", "deny"] : decisions
+                  .contains(ApprovalDecision.deny.rawValue)
         else {
             return nil
         }
@@ -8322,9 +8498,14 @@ extension NodeAppModel {
             decisions = value.alloweddecisions
             nonEmptyFields = [value.pluginid, value.toolname, value.agentid]
         case let .systemAgent(value):
-            return value.kind == ApprovalKind.systemAgent.rawValue &&
-                self.trimmedOrNil(value.title) != nil &&
-                self.trimmedOrNil(value.description) != nil ? .systemAgent : nil
+            // The generated Swift tuple is [AnyCodable]; the wire contract is exactly allow-once, deny.
+            guard value.kind == ApprovalKind.systemAgent.rawValue,
+                  value.alloweddecisions.map({ $0.value as? String }) == ["allow-once", "deny"],
+                  self.trimmedOrNil(value.title) != nil, self.trimmedOrNil(value.description) != nil,
+                  self.isValidOptionalApprovalPresentationString(value.agentid),
+                  terminalDecision.map({ ["allow-once", "deny"].contains($0) }) != false
+            else { return nil }
+            return .systemAgent
         }
         let rawDecisions = decisions.map(\.rawValue)
         guard rawDecisions.count == Set(rawDecisions).count,
@@ -8419,7 +8600,8 @@ extension NodeAppModel {
 
     private static func execApprovalTerminalText(
         _ terminal: ExecApprovalTerminalResult,
-        alreadyResolved: Bool) -> String
+        alreadyResolved: Bool,
+        decisionInProgress: Bool = true) -> String
     {
         let prefix = alreadyResolved ? "This approval was already" : "Approval"
         switch terminal.verdict {
@@ -8432,7 +8614,8 @@ extension NodeAppModel {
         case .decided(.deny):
             return "\(prefix) denied."
         case .expired:
-            return "Approval expired before this decision was applied."
+            return terminal.kind == .systemAgent && !decisionInProgress
+                ? "This approval has expired." : "Approval expired before this decision was applied."
         case .cancelled:
             return "Approval was cancelled before this decision was applied."
         case .resolvedUnknown:
@@ -8700,6 +8883,12 @@ extension NodeAppModel {
         self.clearPendingExecApprovalPromptIfMatches(approvalId)
     }
 
+    func systemApprovalReviewItem(for prompt: ExecApprovalPrompt) -> ExecApprovalInboxItem? {
+        guard prompt.kind == ApprovalKind.systemAgent.rawValue, self.hasOperatorAdminScope,
+              self.currentApprovalSource(for: prompt) != nil else { return nil }
+        return self.pendingExecApprovalInboxItems.first { $0.prompt == prompt }
+    }
+
     func resolveSessionApproval(_ item: ExecApprovalInboxItem, decision: ApprovalDecision) async {
         // The global review selection may change before the tap's task starts.
         guard self.currentApprovalSource(for: item.prompt) != nil,
@@ -8709,15 +8898,20 @@ extension NodeAppModel {
             self.presentPendingExecApprovalFromInbox(item.id)
         }
         guard Self.execApprovalInboxKey(self.pendingExecApprovalPrompt) == item.id else { return }
-        await self.resolvePendingExecApprovalPrompt(decision: decision.rawValue)
+        await self.resolvePendingExecApprovalPrompt(decision: decision.rawValue, reviewedPrompt: item.prompt)
     }
 
-    func resolvePendingExecApprovalPrompt(decision: String) async {
+    func resolvePendingExecApprovalPrompt(decision: String, reviewedPrompt: ExecApprovalPrompt? = nil) async {
         guard let prompt = pendingExecApprovalPrompt else { return }
         guard self.pendingExecApprovalPromptResolvedText == nil else { return }
         guard self.isExecApprovalPromptCurrent(prompt) else {
             self.dismissPendingExecApprovalPrompt()
             return
+        }
+        let systemReview = prompt.kind == ApprovalKind.systemAgent.rawValue
+        if systemReview {
+            guard let reviewedPrompt,
+                  self.systemApprovalReviewItem(for: reviewedPrompt)?.prompt == prompt else { return }
         }
         guard prompt.allowedDecisions.contains(decision) else { return }
         guard let resolutionAttempt = self.beginExecApprovalResolutionAttempt(
@@ -8733,6 +8927,7 @@ extension NodeAppModel {
             approvalKind: prompt.kind,
             decision: decision,
             expectedGatewayStableID: prompt.gatewayStableID,
+            systemReviewGeneration: systemReview ? reviewedPrompt?.attentionSource?.authorityGeneration : nil,
             resolutionAttempt: resolutionAttempt)
         if case let .uncertain(message) = outcome {
             // A gateway switch invalidates this attempt mid-flight, but a lost write
@@ -8765,6 +8960,7 @@ extension NodeAppModel {
         decision: String,
         expectedGatewayStableID: String,
         sourceReason: String? = nil,
+        systemReviewGeneration: UInt64? = nil,
         resolutionAttempt: ExecApprovalResolutionAttempt) async -> ExecApprovalResolutionOutcome
     {
         guard let approvalID = ExecApprovalIdentifier.exact(approvalId) else {
@@ -8773,7 +8969,7 @@ extension NodeAppModel {
         let rawApprovalKind = approvalKind ?? ""
         let resolutionReason = Self.trimmedOrNil(sourceReason) ?? "direct"
         guard let approvalKind = ApprovalKind(rawValue: rawApprovalKind),
-              approvalKind == .exec || approvalKind == .plugin,
+              approvalKind != .systemAgent || systemReviewGeneration == self.operatorAuthorityGeneration,
               let approvalDecision = ApprovalDecision(rawValue: decision)
         else {
             return .failed(message: "Invalid approval request.")
@@ -8797,8 +8993,12 @@ extension NodeAppModel {
         }
         #endif
 
-        guard let context = await self.operatorRouteForExecApproval(sourceReason: resolutionReason),
-              GatewayStableIdentifier.matches(context.gatewayStableID, expectedGatewayStableID)
+        let sameReviewConnection: @MainActor @Sendable () -> Bool = {
+            systemReviewGeneration == nil || systemReviewGeneration == self.operatorAuthorityGeneration
+        }
+        guard let context = await self.operatorRouteForExecApproval(
+            sourceReason: resolutionReason, shouldContinue: sameReviewConnection),
+            GatewayStableIdentifier.matches(context.gatewayStableID, expectedGatewayStableID)
         else {
             self.execApprovalNotificationLogger.error(
                 "Exec approval action failed id=\(approvalID, privacy: .public): operator not connected")
@@ -8808,7 +9008,7 @@ extension NodeAppModel {
         let rpcFamily = await self.execApprovalRPCFamily(route: context.route)
         guard await self.isCurrentGatewaySessionRoute(
             context,
-            shouldContinue: { true })
+            shouldContinue: sameReviewConnection)
         else {
             return .failed(message: "The gateway operator route changed before the approval response was applied.")
         }
@@ -9092,7 +9292,10 @@ extension NodeAppModel {
         self.markPendingExecApprovalTerminal(
             approvalId: terminal.id,
             outcome: ExecApprovalOutcome(
-                text: Self.execApprovalTerminalText(terminal, alreadyResolved: source == .anotherReviewer),
+                text: Self.execApprovalTerminalText(
+                    terminal,
+                    alreadyResolved: source == .anotherReviewer,
+                    decisionInProgress: self.pendingExecApprovalPromptResolving),
                 tone: tone))
     }
 
@@ -9273,12 +9476,13 @@ extension NodeAppModel {
 
         let hadReconnectLoop = self.operatorGatewayTask != nil
         let canStartReconnectLoop = hadReconnectLoop || self.shouldStartOperatorGatewayLoop(
-            token: cfg.token,
+            token: cfg.operatorCredentials.token,
             bootstrapToken: cfg.bootstrapToken,
-            password: cfg.password,
+            password: cfg.operatorCredentials.password,
             deviceAuthGatewayID: cfg.nodeOptions.deviceAuthGatewayID ?? cfg.effectiveStableID,
             allowStoredDeviceAuth: cfg.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: cfg.ingressAuthorization?.principal,
+            personalTailscaleAuthentication: cfg.personalTailscaleAuthentication,
             deviceIdentityProfile: cfg.nodeOptions.deviceIdentityProfile)
         guard canStartReconnectLoop else {
             GatewayDiagnostics.log(
@@ -9822,6 +10026,15 @@ extension NodeAppModel {
             message: message)
     }
 
+    /// The rejection a Gateway sends when its operator role policy needs a verified user, as the app maps it.
+    func _debug_presentGatewayProblemForScreenshot() {
+        self.lastGatewayProblem = GatewayConnectionProblemMapper.map(error: GatewayConnectAuthError(
+            message: "operator role policies require a verified user identity for this authentication method; "
+                + "reconnect through the trusted proxy or Tailscale, or use the shared gateway token/password",
+            detailCode: GatewayConnectAuthDetailCode.authVerifiedUserRequired.rawValue,
+            canRetryWithDeviceToken: false))
+    }
+
     func _debug_presentNotificationPermissionGuidancePromptForScreenshot() {
         self.resetExecApprovalNotificationGuidanceSuppression()
         self.pendingNotificationPermissionGuidancePrompt =
@@ -10202,5 +10415,3 @@ extension NodeAppModel {
     }
 }
 #endif
-
-// swiftlint:enable type_body_length file_length

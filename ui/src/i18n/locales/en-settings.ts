@@ -319,6 +319,15 @@ const enSettings = {
       commandOwnerHelp:
         "Command owners can run privileged commands and approve dangerous actions. This option is only available while no owner is configured.",
       commandOwnerNeedsAdmin: "No command owner is set. Ask an admin to set one.",
+      linkPerson: "Link to person",
+      linkNone: "Don’t link",
+      linkSelf: "This is me ({name})",
+      linkHelp:
+        "Linking records that this chat account belongs to that person, so messages from it act with their current role. Only link someone you know: the sender proved control of the account by messaging the bot, not who they are.",
+      linkedNotice: "Linked to {name}.",
+      linkedElsewhereNotice:
+        "This sender is already linked to another person. Unlink it from that person first.",
+      linkFailedNotice: "Couldn’t link the sender to a person.",
       approvedNotice: "DM access approved.",
       approvedOwnerNotice: "DM access approved. Command owner set.",
       approvedNotificationFailedNotice: "DM access approved. Couldn’t notify the requester.",
@@ -706,7 +715,9 @@ const enSettings = {
     catalogFallback: "Couldn’t load the tool catalog. Showing built-in tools instead.",
     previewTitle: "Tool preview",
     previewSubtitle:
-      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included. Session:",
+      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included.",
+    previewSession: "Session:",
+    previewSessionKey: "Session key:",
     noSession: "No session",
     switchAgent: "Switch to this agent’s session to view its tool preview.",
     previewLoading: "Loading preview…",
@@ -1226,6 +1237,11 @@ const enSettings = {
       partialStoredOrder: "Clear the custom order before changing priority.",
       resetOrder: "Clear custom order",
       resetOrderHint: "Use the default account order for this agent. Accounts stay connected.",
+      clearConfigOrder: "Clear auth.order for all agents",
+      clearConfigOrderHint:
+        "Remove auth.order.{provider} from the Gateway configuration for all agents. An agent with its own custom order keeps it. Accounts stay connected.",
+      clearConfigOrderNote: "Removed auth.order.{provider}.",
+      clearConfigOrderChanged: "auth.order.{provider} is no longer in the Gateway configuration.",
       addAccount: "Add account",
       signInAgain: "Sign in again",
       signInAgainFor: "Sign in again as {account}",
@@ -1403,9 +1419,14 @@ const enSettings = {
       disabledHint: "Enable this app to include its models in the picker.",
       signInHint:
         "Open {name} on the computer running OpenClaw and check its sign-in, then check again.",
+      signInCommandHint:
+        "Run {command} in a terminal on the computer running OpenClaw to sign in, then check again.",
+      updateCommandHint:
+        "{name} could not list models. Update it with {command} in a terminal on the computer running OpenClaw, then check again.",
       discoveryHint:
         "Open {name} on the computer running OpenClaw and check its access and sign-in, then check again.",
       toggle: "Use {name}",
+      signIn: "Sign in to {name}",
       check: "Check again",
       checking: "Checking…",
       empty: "No supported coding apps yet.",
@@ -1963,8 +1984,15 @@ const enSettings = {
       agentQuestion: "Agent question",
       humanMentioned: "Someone mentions me",
       scheduledTaskFailed: "Scheduled task failed",
+      accountSecurity: "Account security",
       lockScreenDetail: "Lock-screen detail",
       lockScreenDetailHint: "Private hides names; detailed content is sanitized.",
+      sessionScope: "Sessions",
+      sessionScopeHint:
+        "Which sessions' agent replies and questions notify you. Mentions and approvals for you always do.",
+      sessionScopeInvolvingMe: "Sessions involving me",
+      sessionScopeAll: "All sessions",
+      inheritSessionScope: "Use account sessions setting",
       private: "Private",
       namesOnly: "Names only",
       detailed: "Detailed",
@@ -1989,6 +2017,19 @@ const enSettings = {
       agentsSelected: "{count} selected",
       selectAgentRequired: "Choose at least one agent, or switch to All agents.",
       inherit: "Use account default",
+      chatApps: "Chat apps",
+      chatAppsHint:
+        "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
+      chatAppsAccountHint: "Direct messages from the {account} account",
+      chatAppsUnreachable: "Not delivered: {reason}",
+      chatAppsDetail: "Message detail",
+      chatAppsNone: "No linked chat accounts",
+      chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",
+      chatAppsLinkPrompt: "Link {entry} on {channel} to you?",
+      chatAppsLinkPromptHint:
+        "This account is on the channel's direct-message allowlist. Linking lets OpenClaw recognize it as you.",
+      chatAppsLink: "Link",
+      chatAppsDismiss: "Dismiss",
       inheritDetail: "Use account detail level",
       inheritQuietHours: "Use account quiet hours",
     },

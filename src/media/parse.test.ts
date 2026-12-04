@@ -933,3 +933,50 @@ describe("splitMediaFromOutput", () => {
     },
   );
 });
+
+describe("explicit Markdown file attachments", () => {
+  it("lifts a linked ZIP into the same attachment path as MEDIA", () => {
+    expect(
+      splitMediaFromOutput("Download:\n\n[**Download ZIP**](file:///workspace/output/final.zip)"),
+    ).toMatchObject({
+      text: "Download:",
+      mediaUrls: ["file:///workspace/output/final.zip"],
+    });
+  });
+
+  it.each([
+    "`[ZIP](file:///workspace/output/final.zip)`",
+    "```md\n[ZIP](file:///workspace/output/final.zip)\n```",
+    "    [ZIP](file:///workspace/output/final.zip)",
+    "\\[ZIP](file:///workspace/output/final.zip)",
+    "![image](file:///workspace/output/final.png)",
+    "[ZIP](https://example.com/final.zip)",
+  ])("preserves non-attachment text: %s", (text) => {
+    expect(splitMediaFromOutput(text)).toMatchObject({ text });
+    expect(splitMediaFromOutput(text).mediaUrls).toBeUndefined();
+  });
+
+  it("removes emphasis belonging only to a linked attachment", () => {
+    const url = "file:///workspace/report.zip";
+    const parsed = splitMediaFromOutput(`See **[Download ZIP](${url})** for the **full report**.`);
+    expect(parsed.segments).toEqual([
+      { type: "text", text: "See" },
+      { type: "media", url },
+      { type: "text", text: "for the **full report**." },
+    ]);
+  });
+
+  it("does not extract links while selecting tool-owned images", () => {
+    const text = "[ZIP](file:///workspace/output/final.zip)";
+    expect(splitMediaFromOutput(text, { extractMediaDirectives: false })).toEqual({ text });
+  });
+});
+
+it("lets a Markdown file link own its nested image without overlapping extraction", () => {
+  const parsed = splitMediaFromOutput(
+    "[![preview](https://example.com/preview.png)](file:///workspace/report.zip)",
+    { extractMarkdownImages: true },
+  );
+  expect(parsed.mediaUrls).toEqual(["file:///workspace/report.zip"]);
+  expect(parsed.text).toBe("");
+});

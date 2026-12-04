@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runFinalConfigValidationHealth } from "./doctor-config-validation-findings.js";
 import { hasActiveGatewayExecCredential } from "./doctor-gateway-exec-credential.js";
 import {
+  prepareCoreHealthFindingNote,
   runBundledHealthFindingNote,
   runCoreHealthFindingNote,
 } from "./doctor-health-contribution-core.js";
@@ -39,6 +40,7 @@ import {
   recordDoctorHealthWarnings,
   renderStructuredHealthFindings,
   createDoctorHealthContribution,
+  createDoctorReportContribution,
 } from "./doctor-health-contribution.js";
 import {
   checkSystemdLingerRepairPending,
@@ -301,18 +303,26 @@ export function resolveFinalDoctorHealthContributions(params: {
       [
         ["model-references", "Model references", "agent"],
         ["acp-agent-model", "ACP agent model", "agent"],
-        ["provider-catalog-projection", "Provider catalog projection", "run"],
+        [
+          "provider-catalog-projection",
+          "Provider catalog projection",
+          "run",
+          "doctor:database-engine",
+        ],
         ["local-audio-acceleration", "Local audio acceleration", "run"],
-        ["runtime-tool-schemas", "Runtime tool schemas", "agent"],
+        ["runtime-tool-schemas", "Runtime tool schemas", "agent", "doctor:database-engine"],
       ] as const
-    ).map(([name, label, scope]) =>
-      createDoctorHealthContribution(`doctor:${name}`, label, {
-        pending: "diagnostic-only",
-        placement: "after-restart",
-        updateWork: { kind: "inspection", scope },
-        healthCheckIds: [`core/doctor/${name}`],
-        run: (ctx) => runCoreHealthFindingNote(ctx, `core/doctor/${name}`),
-      }),
+    ).map(([name, label, scope, during]) =>
+      createDoctorReportContribution(
+        `doctor:${name}`,
+        label,
+        {
+          updateWork: { kind: "inspection", scope },
+          healthCheckIds: [`core/doctor/${name}`],
+        },
+        during,
+        (ctx) => prepareCoreHealthFindingNote(ctx, `core/doctor/${name}`),
+      ),
     ),
     createDoctorHealthContribution(
       "doctor:skill-workshop-tool-policy",
@@ -333,29 +343,32 @@ export function resolveFinalDoctorHealthContributions(params: {
       pending: checkSystemdLingerRepairPending,
       run: runSystemdLingerHealth,
     }),
-    createDoctorHealthContribution("doctor:workspace-status", "Workspace status", {
-      pending: "diagnostic-only",
-      placement: "after-restart",
-      updateWork: { kind: "inspection", scope: "agent" },
-      healthChecks: {
-        description: "Workspace plugin/status diagnostics are exposed as findings.",
-        defaultEnabled: false,
-        async detect(ctx) {
-          const { collectWorkspaceStatusHealthFindings } =
-            await import("../commands/doctor-workspace-status.js");
-          const pluginVersionReadiness = await collectWorkspaceStatusPluginVersionReadiness({
-            cfg: ctx.cfg,
-            options: { nonInteractive: true, allowExec: ctx.allowExecSecretRefs === true },
-          });
-          const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
-            .runWithPluginMetadataSnapshot;
-          return collectWorkspaceStatusHealthFindings(ctx.cfg, {
-            pluginVersionReadiness,
-            ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
-          });
+    createDoctorReportContribution(
+      "doctor:workspace-status",
+      "Workspace status",
+      {
+        updateWork: { kind: "inspection", scope: "agent" },
+        healthChecks: {
+          description: "Workspace plugin/status diagnostics are exposed as findings.",
+          defaultEnabled: false,
+          async detect(ctx) {
+            const { collectWorkspaceStatusHealthFindings } =
+              await import("../commands/doctor-workspace-status.js");
+            const pluginVersionReadiness = await collectWorkspaceStatusPluginVersionReadiness({
+              cfg: ctx.cfg,
+              options: { nonInteractive: true, allowExec: ctx.allowExecSecretRefs === true },
+            });
+            const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
+              .runWithPluginMetadataSnapshot;
+            return collectWorkspaceStatusHealthFindings(ctx.cfg, {
+              pluginVersionReadiness,
+              ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
+            });
+          },
         },
       },
-      async run(ctx) {
+      "doctor:db-bloat",
+      async (ctx) => {
         const pluginVersionReadiness = await collectWorkspaceStatusPluginVersionReadiness({
           cfg: ctx.cfg,
           options: ctx.options,
@@ -368,10 +381,12 @@ export function resolveFinalDoctorHealthContributions(params: {
             ? { runWithPluginMetadataSnapshot: ctx.runWithPluginMetadataSnapshot }
             : {}),
         });
-        recordDoctorHealthWarnings(ctx, findings);
-        renderStructuredHealthFindings(ctx, findings);
+        return () => {
+          recordDoctorHealthWarnings(ctx, findings);
+          renderStructuredHealthFindings(ctx, findings);
+        };
       },
-    }),
+    ),
     createDoctorHealthContribution("doctor:workspace-alias", "Workspace alias", {
       pending: "diagnostic-only",
       placement: "after-restart",

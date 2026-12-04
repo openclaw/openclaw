@@ -92,6 +92,8 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
   }
   const stop = abortSessionRunTargetWithOutcome({
     capture,
+    commandTarget: capture,
+    onTargetStopped: params.opts?.isCommandTargetCurrent?.onTargetStopped,
     retirements,
     assertCurrent,
     hookContext: {
@@ -138,7 +140,11 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       }),
   });
   return await completeAbortRetirements(async () => {
-    return commandReply(formatAbortReplyText(resolveAbortReplyOutcome(await stop.completed)));
+    return commandReply(
+      formatAbortReplyText(
+        resolveAbortReplyOutcome(await stop.completed, params.ctx.CommandCancelledQueuedCount),
+      ),
+    );
   }, retirements);
 }
 

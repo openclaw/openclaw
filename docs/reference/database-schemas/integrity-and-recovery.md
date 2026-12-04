@@ -175,8 +175,14 @@ At startup, admission accepts the seal only when its JSON parses, its short
 checksum matches, and all of the following match the current database: device,
 inode, stable birthtime, byte size, nanosecond modification time, and schema
 identity. Metadata comes from the owner's retained file descriptor through
-`fstat`, not a database query. WAL and rollback-journal files must be absent or
-empty. The accepted verification must be no more than seven days old; clean
+`fstat`, not a database query. Before publishing or reusing a seal, the owner compares
+the catalog’s schema cookie with the checkpointed file header on that descriptor.
+A peer can create a first-use table after the catalog was captured. A mismatch leaves
+the next reader to admit the current catalog. SQLite can also create its own
+`sqlite_stat1` table during planner maintenance. Admission tracks `ANALYZE` and
+write-capable `PRAGMA optimize` calls so a clean close can seal that catalog.
+WAL and rollback-journal files must be absent or empty. The accepted verification
+must be no more than seven days old; clean
 close and seal reuse do not advance that timestamp. On Linux, where Node can
 substitute change time for unavailable birthtime, the existing physical-file
 identity policy uses a stable unknown birthtime value.
@@ -1521,6 +1527,13 @@ Keep these files private: they can contain delivery destinations and other user
 data. Retain them until the updated Gateway is verified and any needed payload
 has been recovered. Do not overwrite newer runtime state with this original
 copy. This recovery does not establish which writer created the orphan rows.
+
+### Workboard orphaned card rows
+
+With the Gateway stopped and Workboard enabled, `openclaw doctor --fix` backs up
+the Workboard SQLite database (including committed WAL data), then removes only
+supported child rows whose card is missing. Doctor prints the private backup path
+and refuses repair if the database also has unrelated foreign-key violations.
 
 ### Why you cannot go back after updating to 2026.7.2
 

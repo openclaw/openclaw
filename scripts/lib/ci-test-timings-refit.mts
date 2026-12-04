@@ -1516,10 +1516,7 @@ export function refitTestTimings(
               }
             }
           }
-          if (
-            runtimeLog.prefix !== "dual-all:" &&
-            (log.kind === "tooling" || log.kind === "direct" || run.pullRequestMergeRef)
-          ) {
+          if (runtimeLog.prefix !== "dual-all:") {
             const tooling = new Map<string, number[]>();
             const toolingWorkers: WorkerCeilings = new Map();
             if (log.kind === "direct") {

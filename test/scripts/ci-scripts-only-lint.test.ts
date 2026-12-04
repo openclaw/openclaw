@@ -181,6 +181,33 @@ it.each(profiles)("selects script importers and real type consumers: %s", async 
   );
 });
 
+it("keeps root JavaScript and its consumers on selected lint without widening types", async () => {
+  const { write } = fixture();
+  const helper = "test/vitest/vitest.unit-fast-paths.mjs";
+  const consumer = "test/scripts/ci-scripts-only-lint.test.ts";
+  write(helper, "export const value = 1;\n");
+  write(
+    "src/utils.ts",
+    'import { value } from "../test/vitest/vitest.unit-fast-paths.mjs"; void value;\n',
+  );
+  write(consumer, 'import { value } from "../vitest/vitest.unit-fast-paths.mjs"; void value;\n');
+  const changed = detectChangedLanes([helper, "src/utils.ts"]);
+  expect(detectChangedLanes([helper]).lanes.testRoot).toBe(false);
+  const plan = await createChangedCiLintPlan(changed, { runnerProfile: "github" });
+  expect(plan).not.toBeNull();
+  if (!plan) {
+    throw new Error("Expected selected root JavaScript lint");
+  }
+  expect(plan.core).toHaveLength(1);
+  expect(plan.central.rootTestFiles).toEqual([consumer, helper]);
+  const commands = createChangedCheckPlan(changed, {
+    lintOnly: true,
+    lintSelection: plan.central,
+  }).commands;
+  const rootLint = commands.find(({ args }) => args[0] === "scripts/run-oxlint.mjs");
+  expect(rootLint?.args).toEqual(expect.arrayContaining([helper, consumer]));
+});
+
 it.each(["test/fixtures/options.json", "test/fixtures/options.yaml"])(
   "retains full scripts for non-source input %s",
   async (file) => {
@@ -208,6 +235,7 @@ it.each([
   "src/deleted.ts",
   "extensions/example/deleted.ts",
   "test/deleted.ts",
+  "test/deleted.mjs",
   "test/contracts.d.ts",
 ])("retains full rejection for scripts mixed with %s", async (file) => {
   fixture();

@@ -153,15 +153,28 @@ timing weights, process boundaries, runner requirements, and admission limits
 remain authoritative. If compaction cannot fit the complete inventory, preflight
 fails instead of dropping work or increasing either cap.
 
-GitHub-hosted compact plans retain their usual short time targets when they fit.
+GitHub-hosted and hybrid compact plans retain their usual short split targets when they fit.
 If newly measured work still exceeds the row cap after normal packing retries,
 the planner rebuilds from the same owners with a larger non-tooling time target.
-It tries a scale based on the excess row count, then at most an eightfold scale;
-the largest composite target is 1,680 seconds, below half the ordinary 60-minute
+It tries a scale based on the excess row count, then at most an eightfold scale.
+GitHub-hosted plans cap the composite target at 1,680 seconds, below half the ordinary 60-minute
 deadline. These are planning targets, not wall-time guarantees. Tooling file
 partitions, incident-backed file ceilings, distinct-family rules, worker limits,
 prerequisite ownership, row caps, and execution deadlines remain in force.
 Every resulting job must fit its existing deadline, or admission still fails.
+Hybrid recovery changes only the split targets: native bin budgets stay fixed.
+The same split owner retains a separate hosted retry estimate, including complete
+timing generations and worker-specific observations. Each recovered hybrid job
+must also fit its existing deadline after adding hosted preparation once.
+Packing checks that combined retry cost before joining groups, including runtime
+placement, measured rebalancing, and final row-cap compaction. Native overlap
+does not discount the serial hosted retry. Whole-config jobs retain their existing
+120-minute allowance; a merge retains the shorter contributing job deadline.
+
+Hosted tooling packing searches exchanges only for incoming tooling units.
+Other owner groups remain separate anchors that can receive tooling; moving an
+anchor into another bin is never admitted. Skipping those impossible exchanges
+preserves the same placement order, inventory, and capacity checks.
 
 Pure Blacksmith partitioning uses its native timing history, file costs, and
 preparation budget. GitHub-only measurements cannot add native partitions.
@@ -590,7 +603,8 @@ Oversized CLI and Blacksmith agent-support families use the existing file
 splitter, preserving complete inventories and their serial resource policy.
 Precisely selected, source-only CLI, Gateway client/server, and embedded-agent
 jobs use the 16-class when every serial group has one qualified config, one or
-two explicit files, and a two-worker pin or fallback. An explicit wider worker
+two explicit files, and a two-worker pin or fallback. A job-level two-worker cap
+also qualifies when the group has no explicit pin. An explicit wider worker
 pin keeps the planned capacity. Apply this choice after packing; keep complete
 families, unqualified configs, builds, memory floors, and explicit large-runner
 anchors at their planned capacity. Resource-gated tooling tests remain outside
@@ -636,8 +650,8 @@ partitioned changed-Node planner proof use 150 seconds in both initial packing
 and measured rebalancing; both reserve 60 seconds for job setup.
 
 Hourly hybrid main validation carries the complete tooling family, so its ordinary
-tooling rows use 420 test seconds plus 60 seconds of setup in both initial packing
-and measured rebalancing. Planner-proof rows keep 150 seconds; PR, push, release,
+tooling rows use 420 test seconds plus 60 seconds of setup in initial packing,
+measured rebalancing, and final capacity packing. Planner-proof rows keep 150 seconds; PR, push, release,
 and hosted plans keep their budgets and emit identical matrices. A 480-second row
 stays within the eight-minute objective and below main's existing 500-second
 parallel rows. On the October 14, 2026 inventory, main's first packing pass planned
@@ -740,7 +754,7 @@ costs. Native evidence with the same inventory must verify latency, actual
 resources and cleanup before claiming improvement.
 
 `config/ci-test-timings.json` records CI measurements for UI and Gateway E2E files,
-PR tooling files, and compact Node groups. UI and compact packers prefer active weights over their in-source cold-start
+tooling files, and compact Node groups. UI and compact packers prefer active weights over their in-source cold-start
 tables. UI E2E keys are repo-relative paths, including tests under `ui/src/pages/`,
 and every file estimate includes the measured fork, import, and setup overhead.
 Compact groups have separate Blacksmith, GitHub-hosted and Boat measurements,
@@ -790,6 +804,13 @@ for the entire file; stale keys cannot change the discovered test inventory.
 
 With an authenticated `gh` CLI, run `pnpm ci:timings:refit` to regenerate the file.
 Each invocation freezes one UTC upper bound and a lower bound seven days earlier.
+The scheduled refit first captures complete raw observations in the job's temporary
+directory. It then checks out current `main`, prepares that checkout's dependencies,
+and replays the capture without GitHub requests. Replay uses the fresh timing
+baseline and recomputes changed UI files before the existing planner admission and
+publication checks. The report records both collector and replay revisions. A
+source change after replay can still invalidate publication; capture does not
+relax that guard. The temporary capture is not a published timing artifact.
 Every run-list page uses both bounds. Returned run creation timestamps outside
 that window fail validation. Before downloading logs for a run, the collector
 validates all captured attempts' job metadata. Successful jobs with missing
@@ -853,8 +874,11 @@ survive repacking. Direct profile measurements are not scaled; hosted fallbacks
 use measured Blacksmith files with the existing hosted factor. Unmeasured files use
 the remaining cold hints or the positive two-second default.
 
-Only successful complete tooling invocations contribute. Native file summaries
-include suite hooks. Without native file time, a single-file group recording
+Successful complete tooling invocations in compact CI jobs, including scheduled
+main and PR jobs, contribute file measurements through the same parser. Tooling
+maps retain unobserved files even when a successful main run covers the full
+inventory; ordinary refits still require two independent runs per file and profile.
+Native file summaries include suite hooks. Without native file time, a single-file group recording
 exactly one successful tooling process uses its complete begin-to-end span,
 even if reporters duplicate their summaries. Multiple processes and older
 verbose-only logs retain the existing summary or summed-case fallback.
@@ -873,8 +897,10 @@ single run only for tooling, preserves all other timing maps, and records the
 seed run IDs and merge-ref provenance in `source`. The initial tooling seed uses
 run `35506602947`; subsequent daily samples replace it under the ordinary rules.
 
-It also samples up to five successful manual runs of each release-check workflow
-that owns Gateway E2E. Run searches remain bounded by 25 pages and GitHub's
+It also samples up to five successful manual runs with parsed Gateway E2E
+measurements from each release-check workflow. Successful preparation or targeted
+runs without those measurements do not fill the sample quota. Run searches
+remain bounded by 25 pages and GitHub's
 1,000-result filtered-query limit. Incomplete pagination fails without writing.
 Main pages contain up to 100 runs so cancelled tips do not exhaust that search
 before contributing runs; the requested contributor quota remains unchanged.
@@ -891,8 +917,9 @@ measured source.
 Use `--runs <n>` to change the run quota, not the seven-day window.
 Use `--repo <owner/repo>` to select a repository, `--out <path>` to write elsewhere,
 or `--dry-run` to report changes without writing. The report separates main and
-release observations, including run IDs, attempts, workflow SHAs, creation dates,
-workflow conclusions, parsed profiles and timing-job counts.
+release observations, with one row per run showing its attempt range, workflow
+SHA, creation date, conclusion, combined profiles and timing-job count. Reporting
+and sample selection share that run's reduction; retries remain one observation.
 
 For a scoped repair using already downloaded main-job logs, use the same
 `refitTestTimings` reducer with verified successful job metadata and the current

@@ -36,6 +36,7 @@ import {
 } from "../../plugin-sdk/session-store-runtime-internal.js";
 import {
   listSessionEntriesAsync,
+  listSessionEntriesByKeyAsync,
   withSessionEntriesAsync,
   patchSessionEntry,
   prepareSessionEntryPatch,
@@ -299,23 +300,25 @@ export function createRuntimeAgent(
           runtime: Parameters<PluginRuntime["agent"]["runCommandFromIngress"]>[1],
         ) => {
           const channelTurn = opts.messageChannel !== undefined;
+          const pluginId = getPluginRuntimeGatewayRequestScope()?.pluginId;
           if (channelTurn && opts.senderIsOwner === true) {
             warnPluginSdkDeprecation({
               family: "ingress-owner-claim",
               method: "runCommandFromIngress({ senderIsOwner })",
               replacement: "runContext.senderId",
-              pluginId: getPluginRuntimeGatewayRequestScope()?.pluginId,
+              pluginId,
               compatibility: "The host ignores the claim and decides owner from the sender.",
             });
           }
           // Like runEmbeddedAgent, a bridge consult may outlive the request that opened it.
           return await runWithGatewayDetachedWorkContinuation(
-            () =>
-              command.agentCommandFromGatewayIngress(
+            async () => {
+              const cfg = channelTurn ? config.current({ clone: true }) : undefined;
+              const result = await command.agentCommandFromGatewayIngress(
                 {
                   ...identity.sanitizePublicAgentCommandIngressOpts(opts),
-                  senderIsOwner: channelTurn
-                    ? readIngressSenderAdmission(config.current({ clone: true }), {
+                  senderIsOwner: cfg
+                    ? readIngressSenderAdmission(cfg, {
                         ...opts,
                         senderId: opts.runContext?.senderId,
                       }).grant.owner
@@ -325,8 +328,20 @@ export function createRuntimeAgent(
                 },
                 runtime,
                 undefined,
-              ),
-            `plugin:${getPluginRuntimeGatewayRequestScope()?.pluginId ?? "unknown"}:run-command-from-ingress`,
+              );
+              if (
+                cfg &&
+                pluginId === "discord" &&
+                opts.messageChannel === "discord" &&
+                opts.messageProvider === "discord-voice" &&
+                opts.deliver === false
+              ) {
+                const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
+                return resolveDiscordVoiceReply(result, cfg, opts.accountId);
+              }
+              return result;
+            },
+            `plugin:${pluginId ?? "unknown"}:run-command-from-ingress`,
             opts.abortSignal,
           );
         },
@@ -354,6 +369,7 @@ export function createRuntimeAgent(
     getSessionEntryByIdAsync,
     listSessionEntries,
     listSessionEntriesAsync,
+    listSessionEntriesByKeyAsync,
     withSessionEntriesAsync,
     createSessionEntryListReader: async (
       params: Parameters<RuntimeSession["createSessionEntryListReader"]>[0],

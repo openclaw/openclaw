@@ -256,8 +256,11 @@ export abstract class MemoryManagerSyncBase {
   protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
 
   protected shouldYieldSessionIndexing(): boolean {
+    // A busy turn can resume the shadow later. Close discards it, so an adopted sync must publish.
     const interrupted =
-      this.syncIsBackground && (this.sessionAgentBusy || this.closing || this.closed);
+      this.syncIsBackground &&
+      (this.closed ||
+        (this.closing ? this.backgroundEmbeddingController !== undefined : this.sessionAgentBusy));
     if (interrupted && this.database !== this.publishedDatabase) {
       if (!this.database.supportsReindexSuspension) {
         throw new MemoryBackgroundRebuildInterruptedError();

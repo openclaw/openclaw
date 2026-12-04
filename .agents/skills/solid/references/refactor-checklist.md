@@ -5,8 +5,7 @@ and host-update contracts have been removed from production Control UI code;
 the guard prevents their return. Audit remaining imperative integrations against
 their actual external resource and lifecycle. Each row below describes a smell,
 its replacement, and the exception that justifies keeping it. Measure the touched production files before
-and after, and report the counts in the PR. Prefer fewer production lines;
-explain growth needed for the idiom or correctness.
+and after, and report the counts in the PR.
 
 The installed `solid-js/CHEATSHEET.md` (rc.18) is the API contract. Its
 "What changed from 1.x" list is required reading before the first edit: Solid 2
@@ -148,7 +147,7 @@ can still have an in-flight write.
    then lifecycle, then events and refs, then markup cleanups like class arrays.
 3. Delete the old class, adapter wiring, and test-only exports in the same PR.
    Tests assert public behavior and cleanup, not internals.
-4. Measure again. Explain necessary LOC growth. Effects only survive for genuine
+4. Measure again. Effects only survive for genuine
    external synchronization that no shared primitive covers; a comment alone is
    not an exception. Use the shared measurement, observer, timer, media, storage,
    title, and focus/scroll primitives instead of adding effects at call sites.

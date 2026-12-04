@@ -55,7 +55,6 @@ import {
   prepareChatSendSteerDocumentContext,
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
-import { captureChatSendQuestionReplacement } from "./chat-send-question-replacement.js";
 import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
@@ -130,6 +129,7 @@ export async function handleChatSendWithStorage(
     interruptedActiveRun,
     lifecycleGeneration,
     messageInjectionTarget,
+    replaceQuestion,
   } = admission;
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
@@ -502,9 +502,12 @@ export async function handleChatSendWithStorage(
       authority: admission.operatorAuthority,
       log: context.logGateway,
     });
-    if (approvedInput) {
+    // Input the runtime commits later still resolves here, so its voice
+    // transcript reaches the prompt before dispatch builds it.
+    const agentInput = approvedInput ?? (await userTurnRecorder.resolveMessage());
+    if (agentInput) {
       preparedUserTurn.applyApprovedText(
-        extractTextFromChatContent(approvedInput.content, {
+        extractTextFromChatContent(agentInput.content, {
           joinWith: "\n",
           normalizeText: (value) => value,
         }) ?? "",
@@ -553,14 +556,7 @@ export async function handleChatSendWithStorage(
       imageOrder,
       documentContext: steerDocumentContext,
       userTurnTranscriptRecorder: userTurnRecorder,
-      replaceQuestion: captureChatSendQuestionReplacement(
-        handlerOptions,
-        request,
-        sessionKey,
-        messageInjectionTarget?.runId,
-        isInternalTextSlashCommandTurn,
-        admission.operatorAuthority?.grant,
-      ),
+      replaceQuestion,
       logGateway: context.logGateway,
       assertCurrent:
         req.expectedProfileId === undefined &&
@@ -648,6 +644,7 @@ export async function handleChatSendWithStorage(
       client,
       context,
       toolsAllow: options?.toolsAllow,
+      readCompletionError: options?.readCompletionError,
       deferWorkspaceBootstrap: options?.deferWorkspaceBootstrap,
       prepareAssistantTranscriptMessage: options?.prepareAssistantTranscriptMessage,
       skillLibrary: {

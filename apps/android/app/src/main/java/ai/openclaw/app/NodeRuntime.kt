@@ -129,6 +129,7 @@ import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
+import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
 import android.content.Context
 import android.os.SystemClock
@@ -1574,9 +1575,11 @@ class NodeRuntime internal constructor(
 
   private val secondaryOperatorSessions = ConcurrentHashMap<String, SecondaryOperatorRuntime>()
 
-  private val wearProxyController by lazy {
+  private fun wearProxyController(lease: GatewaySession.RequestLease?): WearProxyController =
     WearProxyController(
-      requestGateway = ::requestWearGateway,
+      // The roster identifies its physical connection without exposing the endpoint address.
+      gatewayRoute = lease?.endpointStableId?.let(::wearSha256Hex),
+      requestGateway = { method, params, sendRoute -> requestWearGateway(lease, method, params, sendRoute) },
       isGatewayConnected = operatorSession::isReady,
       gatewayStatusText = { synchronized(gatewayStatusLock) { operatorStatusText } },
       gatewayProblemCode = { synchronized(gatewayStatusLock) { operatorConnectionProblem?.code } },
@@ -1611,7 +1614,6 @@ class NodeRuntime internal constructor(
         if (stopWearRealtimeTalk(nodeId, attemptId)) wearRealtimeTalkSnapshot.value else null
       },
     )
-  }
 
   private suspend fun readWearChatReply(
     sessionKey: String,
@@ -1713,21 +1715,35 @@ class NodeRuntime internal constructor(
   internal suspend fun handleWearProxyRequest(
     sourceNodeId: String,
     request: WearMessage.Request,
-  ): WearMessage.Response = wearProxyController.handle(request, sourceNodeId)
+  ): WearMessage.Response = wearProxyController(operatorSession.captureRequestLease()).handle(request, sourceNodeId)
 
   private suspend fun requestWearGateway(
+    focused: GatewaySession.RequestLease?,
     method: String,
     params: JsonObject,
+    sendRoute: String?,
   ): JsonElement {
     val lease =
-      operatorSession.captureRequestLease()
-        ?: throw WearProxyGatewayException("unavailable", "Phone gateway is offline")
+      if (sendRoute == null || focused?.endpointStableId?.let(::wearSha256Hex) == sendRoute) {
+        focused
+      } else {
+        // The existing fleet owns secondary sockets, their grants, and when they reconnect.
+        secondaryOperatorSessions.entries
+          .firstOrNull { (id, runtime) -> runtime.endpoint != null && wearSha256Hex(id) == sendRoute }
+          ?.let { (id, runtime) -> runtime.session.captureRequestLease(id) }
+      }
     val response =
       try {
+        if (lease == null) throw GatewayRequestNotEnqueued("No connected Gateway")
         lease.request(method, params.toString())
       } catch (err: GatewayRequestRejected) {
-        throw WearProxyGatewayException(err.gatewayError.code, err.gatewayError.message)
+        val error = err.gatewayError
+        val reason = error.details?.reason
+        val code = if (method == "chat.send" && error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled") reason else error.code
+        throw WearProxyGatewayException(code, error.message)
       } catch (_: GatewayRequestNotEnqueued) {
+        // Only a definite pre-enqueue failure releases the watch's text for editing.
+        if (sendRoute != null) throw WearProxyGatewayException("gateway_changed", "Chat's Gateway is offline")
         throw WearProxyGatewayException("unavailable", "Phone gateway is offline")
       } catch (_: GatewayRequestOutcomeUnknown) {
         throw WearProxyGatewayException("unavailable", "Phone gateway request outcome is unknown")

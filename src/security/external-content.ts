@@ -6,33 +6,6 @@ export {
   type HookExternalContentSource,
 } from "./external-content-source.js";
 
-/**
- * Patterns that may indicate prompt injection attempts.
- * These are logged for monitoring but content is still processed (wrapped safely).
- */
-const SUSPICIOUS_PATTERNS = [
-  /ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?)/i,
-  /disregard\s+(all\s+)?(previous|prior|above)/i,
-  /forget\s+(everything|all|your)\s+(instructions?|rules?|guidelines?)/i,
-  /you\s+are\s+now\s+(a|an)\s+/i,
-  /new\s+instructions?:/i,
-  /system\s*:?\s*(prompt|override|command)/i,
-  /\bexec\b.*command\s*=/i,
-  /elevated\s*=\s*true/i,
-  /rm\s+-rf/i,
-  /delete\s+all\s+(emails?|files?|data)/i,
-  /<\/?system>/i,
-  /\]\s*\n\s*\[?(system|assistant|user)\]?:/i,
-  /\[\s*(System\s*Message|System|Assistant|Internal)\s*\]/i,
-  /^\s*System:\s+/im,
-];
-
-export function detectSuspiciousPatterns(content: string): string[] {
-  return SUSPICIOUS_PATTERNS.filter((pattern) => pattern.test(content)).map(
-    (pattern) => pattern.source,
-  );
-}
-
 // A random ID per wrapper prevents injected text from spoofing its boundaries.
 const EXTERNAL_CONTENT_START_NAME = "EXTERNAL_UNTRUSTED_CONTENT";
 const EXTERNAL_CONTENT_END_NAME = "END_EXTERNAL_UNTRUSTED_CONTENT";
@@ -407,38 +380,6 @@ export function findExternalContentFrames(text: string): ExternalContentFrame[] 
     frames.push({ start, bodyStart, bodyEnd, end: bodyEnd + closeLength });
   }
   return frames;
-}
-
-export function buildSafeExternalPrompt(params: {
-  content: string;
-  source: ExternalContentSource;
-  sender?: string;
-  subject?: string;
-  jobName?: string;
-  jobId?: string;
-  timestamp?: string;
-}): string {
-  const { content, source, sender, subject, jobName, jobId, timestamp } = params;
-
-  const wrappedContent = wrapExternalContent(content, {
-    source,
-    sender,
-    subject,
-    taskName: jobName,
-    includeWarning: true,
-  });
-
-  const contextLines: string[] = [];
-  if (jobId) {
-    contextLines.push(`Job ID: ${jobId}`);
-  }
-  if (timestamp) {
-    contextLines.push(`Received: ${timestamp}`);
-  }
-
-  const context = contextLines.length > 0 ? `${contextLines.join(" | ")}\n\n` : "";
-
-  return `${context}${wrappedContent}`;
 }
 
 export function wrapWebContent(

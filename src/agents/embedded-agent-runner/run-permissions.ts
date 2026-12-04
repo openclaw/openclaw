@@ -15,7 +15,8 @@ import type { SessionTarget } from "../../sessions/session-controller.target.js"
 import { getControllerEmbeddedAttachment } from "./run-state.js";
 import { withAuthorizedPermissionChange } from "./run/permission-change.js";
 
-/** Captures one exact live runtime; a later run must never inherit this update. */
+/** Captures one exact live runtime; a later run must never inherit this update. A runtime that
+ * cannot apply a mode keeps its own until its turn ends; the next turn starts on the saved mode. */
 export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
   const operation = getSessionControllerOperation(target.sessionKey, target);
   if (!operation || operation.result) {
@@ -27,7 +28,7 @@ export function prepareEmbeddedRunPermissionChange(target: SessionTarget) {
       : undefined;
   const handle = currentHandle();
   if (!handle?.applyPermissionMode) {
-    return { kind: "unsupported" as const };
+    return { kind: "idle" as const };
   }
   const applyPermissionMode = handle.applyPermissionMode;
   const generation = getAgentEventLifecycleGeneration();

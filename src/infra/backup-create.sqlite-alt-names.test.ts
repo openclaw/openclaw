@@ -18,9 +18,7 @@ import {
 } from "./backup-create.test-support.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 
-// Regression home for alternative SQLite filename discovery (#148796): these
-// cases live in a focused sibling module because backup-create.test.ts has
-// exceeded its line cap and must not grow further.
+// Regression coverage for alternative SQLite filename discovery.
 
 async function declarePluginSqliteResources(state: OpenClawTestState): Promise<void> {
   const rootDir = state.path("synthetic-backup-plugin");

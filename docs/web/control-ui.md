@@ -581,7 +581,9 @@ Open **Processes** from the chat header's **Layout** menu or the side-panel **+*
 menu to inspect the conversation's background exec commands. It is separate from
 **Subagents**. Running and retained finished processes show status and elapsed
 time. **Finished** starts collapsed; click its heading to expand or collapse the
-list. Selecting a process opens its recent output. **Stop** targets that exact
+list. A process shows its supplied title, or a short command name if it has no title.
+Selecting it shows recent output. The command itself is in the tool call's details
+in chat. Output redirected to a file does not appear in this pane. **Stop** targets that exact
 process, not the parent conversation or another command with the same name.
 Details and Processes panels viewing the same session share one observation and
 refresh when its background processes change. Changes are batched over five seconds;
@@ -813,10 +815,13 @@ read succeeds. Failed summary reads show **Failed** instead of an unexplained
 with **Refresh** available; previously loaded jobs remain visible while a
 refresh is pending or fails.
 
-Open **Customize → Templates** (find **Customize** in **Pages** if it is not pinned),
-or visit `/templates`, to discover official Templates.
+To discover official Templates, open the agent switcher from the avatar at the top
+of the left rail, choose **New agent**, then select **Browse templates**
+next to the dialog’s Close button. You can also open
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
-`gateway.controlUi.experimental.templates: false` hides the Templates entry and
+`gateway.controlUi.experimental.templates: false` hides the Templates entries and
 direct visits to discovery or details. The former `/agents` overview is removed.
 
 To browse sessions across agents, choose the **Show all** tile in the agent

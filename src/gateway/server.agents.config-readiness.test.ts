@@ -370,7 +370,7 @@ it("publishes overlapping mutations from two operators", async ({ signal }) => {
                 otherOperator.request("agents.delete", deletion),
               ]);
               // Keep-files deletion keeps the database registration, so the loser may delete the
-              // retired agent again (#207257) or outlast its five-second lease wait. Either way it
+              // retired agent again or outlast its five-second lease wait. Either way it
               // must not change what the winner did.
               expect(results).toContainEqual({
                 status: "fulfilled",

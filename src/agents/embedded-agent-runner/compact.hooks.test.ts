@@ -1150,7 +1150,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       });
     });
 
-    // #164246: automatic summary timeouts still commit deterministic reduction.
+    // Automatic summary timeouts still commit deterministic reduction.
     it("commits automatic reduction at the operation ceiling", async () => {
       const prepMs = 5_000;
       const run = await compactWhileStreaming(Number.POSITIVE_INFINITY, "done", {
@@ -1184,10 +1184,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       ...config.agents?.defaults,
       compaction: { model: "anthropic/reloaded-summary" },
     });
+    // A reloaded compaction model is a different route; the session's codex binding stays off it.
     expect(plannedCompactionPluginSelections(admittedConfig)).toContainEqual({
       ...fallback,
       modelId: "reloaded-summary",
-      runtime: "codex",
     });
   });
 
@@ -2473,4 +2473,3 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

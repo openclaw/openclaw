@@ -264,7 +264,7 @@ describe("frozen QA runtime-pair validation", () => {
     expect(() => validateReport(fixture, json, markdown)).toThrow("report summary does not match");
   });
 
-  // Since #129616 an approved scenario-level gap may remain a skipped report cell.
+  // An approved scenario-level gap may remain a skipped report cell.
   it.each(["skip", "fail"])("validates an approved gap reported as %s", (codexStatus) => {
     const fixture = summary([
       scenario("passing"),
