@@ -432,10 +432,10 @@ export async function handleEmbeddedAssistantFailure(input: {
     }
     try {
       await input.failover.maybeMarkAuthProfileFailure({
+        ...assistantSignal,
         profileId: failedProfileId,
         reason: assistantProfileFailureReason,
         modelId,
-        retryAfterMs: assistantSignal?.retryAfterMs,
       });
     } catch (err) {
       log.warn(`profile failure mark failed: ${String(err)}`);
