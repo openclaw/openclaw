@@ -2009,7 +2009,7 @@ upgrade succeeds, subsequent updates check the new version before activation.
 
 ### From chat
 
-In the Control UI, expand **Update available** in the Inbox to check the latest
+In the Control UI, expand **Update available** in **Notifications** to check the latest
 Dev Git target. The card checks again before opening update confirmation. While
 checking, it hides the previous SHA and disables the update action. A failed
 check shows an error; retry the action to check again. Opening the card does not

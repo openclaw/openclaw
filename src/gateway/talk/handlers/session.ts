@@ -364,7 +364,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             if (runAuthority.operatorAuthority?.modelPolicy) {
               admitOperatorTurnModel(
                 runAuthority.operatorAuthority,
-                model ? { provider: resolution.provider.id, model } : undefined,
+                model
+                  ? {
+                      provider: resolution.provider.id,
+                      model,
+                      configuredDefault: !requested.provider?.trim() && !requested.model?.trim(),
+                    }
+                  : undefined,
               );
             }
             assertEnsuredTargetCurrent();
@@ -487,7 +493,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
                 resolution.provider.defaultModel;
               admitOperatorTurnModel(
                 runAuthority.operatorAuthority,
-                model ? { provider: resolution.provider.id, model } : undefined,
+                model
+                  ? {
+                      provider: resolution.provider.id,
+                      model,
+                      configuredDefault: !params.provider?.trim() && !params.model?.trim(),
+                    }
+                  : undefined,
               );
             }
           } finally {

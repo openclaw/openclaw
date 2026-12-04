@@ -141,7 +141,7 @@ Standalone handlers keep their explicitly supplied configuration.
 - `presentation` - map the shared approval view model into
   pending/resolved/expired native payloads or final actions
 - `transport` - prepare targets plus send/update/delete native approval
-  messages
+  messages. If a send may have succeeded without a receipt, call `onDeliveryUncertain?.()` before rethrowing so the handler does not replay the prompt.
 - `interactions` - optional bind/unbind/clear-action hooks for native buttons
   or reactions, plus an optional `cancelDelivered` hook. Implement
   `cancelDelivered` when `deliverPending` registers in-process or persistent
