@@ -1020,7 +1020,9 @@ async function preflightFrozenTargetContracts(input, workflow = false, verifiedT
       );
     }
     if (consumer === "update-channel-switch") {
-      required(sources.selected, "src/cli/update-cli/update-command-admission-report.ts");
+      // Older cuts predate the resident-owner admission report; the shell resolver
+      // then keeps the legacy installer-kind switch.
+      sources.selected.readText("src/cli/update-cli/update-command-admission-report.ts");
       required(sources.selected, "src/cli/update-cli/update-command-git.ts");
       required(sources.selected, "src/cli/update-cli/update-command-target.ts");
       required(sources.selected, "src/infra/update-global.ts");
