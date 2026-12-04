@@ -1,5 +1,13 @@
 import { normalizeModelCostConfig } from "@openclaw/llm-core";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
+import { listProfilesForProvider } from "../agents/auth-profiles/profile-list.js";
+import { getPreparedRuntimeAuthProfileStoreSnapshotCore } from "../agents/auth-profiles/runtime-snapshots.js";
+import { resolveLegacyInheritedAuthDir } from "../agents/legacy-inherited-auth-dir.js";
+import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import {
   buildFamilyForwardCompatModel,
@@ -18,7 +26,7 @@ import {
   sanitizeGoogleGeminiReplayHistoryAsync,
 } from "../plugins/provider-replay-helpers.js";
 import type { ProviderRuntimeModel as ConstructedProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
-import type { ProviderPlugin } from "../plugins/types.js";
+import type { ProviderBuildUnknownModelHintContext, ProviderPlugin } from "../plugins/types.js";
 import { definePluginEntry } from "./plugin-entry.js";
 import type { ProviderReplayPolicyContext, ProviderRuntimeModel } from "./plugin-entry.js";
 
@@ -58,6 +66,34 @@ export {
   normalizeAntigravityPreviewModelId,
   normalizeGooglePreviewModelId,
 } from "@openclaw/model-catalog-core/provider-model-id-normalize";
+
+/** Only blame missing registration auth when the self-hosted provider has no auth/config evidence. */
+export function buildSelfHostedProviderAuthHint(
+  ctx: ProviderBuildUnknownModelHintContext,
+  missingAuthHint: string,
+): string | undefined {
+  if (
+    findNormalizedProviderValue(ctx.config?.models?.providers, ctx.provider) ||
+    resolveEnvApiKey(ctx.provider, ctx.env, {
+      config: ctx.config,
+      workspaceDir: ctx.workspaceDir,
+    }) ||
+    Object.values(ctx.config?.auth?.profiles ?? {}).some(
+      (profile) => normalizeProviderId(profile.provider) === normalizeProviderId(ctx.provider),
+    )
+  ) {
+    return undefined;
+  }
+  // Model resolution already prepares auth. Do not reopen storage or discover models on a miss.
+  const store = getPreparedRuntimeAuthProfileStoreSnapshotCore(
+    ctx.agentDir,
+    resolveLegacyInheritedAuthDir(ctx.config ?? {}, ctx.env),
+    ctx.env,
+  );
+  return store && listProfilesForProvider(store, ctx.provider).length > 0
+    ? undefined
+    : missingAuthHint;
+}
 
 type SelfHostedOpenAICompatibleProviderOverrides = Partial<
   Omit<ProviderPlugin, "id" | "label" | "docsPath" | "envVars" | "auth" | "catalog" | "wizard">

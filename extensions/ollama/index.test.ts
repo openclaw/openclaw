@@ -115,6 +115,23 @@ function registerOllamaCloudProvider() {
   return registerProviders({}).find((provider) => provider.id === "ollama-cloud");
 }
 
+describe("Ollama unknown-model hints", () => {
+  it.each([
+    ["ollama", "Ollama requires authentication to be registered as a provider."],
+    ["ollama-cloud", "Ollama Cloud requires an API key."],
+  ])("only blames missing auth for an unconfigured %s provider", (providerId, authHint) => {
+    const provider = registerProviders({}).find((entry) => entry.id === providerId);
+    const context = { config: {}, provider: providerId, modelId: "typo-model" };
+    expect(
+      provider?.buildUnknownModelHint({
+        ...context,
+        env: { OLLAMA_API_KEY: "ollama-local" },
+      }),
+    ).toBeUndefined();
+    expect(provider?.buildUnknownModelHint({ ...context, env: {} })).toContain(authHint);
+  });
+});
+
 describe("ollama compaction policy", () => {
   const localRoute = {
     provider: "ollama",

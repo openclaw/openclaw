@@ -47,6 +47,15 @@ never changes entitlement or model availability. Failed or skipped discovery
 produces no missing-ID warning, and reprojecting retained evidence makes no
 provider requests.
 
+## Unknown-model auth hints
+
+For self-hosted providers, use `buildSelfHostedProviderAuthHint` from
+`openclaw/plugin-sdk/provider-model-shared` in `buildUnknownModelHint`. It returns
+missing-auth advice only when the context has no environment credential,
+configured provider, or configured/prepared auth profile. Otherwise it returns
+`undefined`, preserving the generic catalog-refresh advice. The helper reads
+prepared auth facts; it does not refresh the catalog or reopen credential storage.
+
 ## Live model discovery
 
 For interactive setup of an OpenAI-compatible custom endpoint, reuse

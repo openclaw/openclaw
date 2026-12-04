@@ -23,7 +23,10 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildOpenAICompatibleReplayPolicy } from "openclaw/plugin-sdk/provider-model-shared";
+import {
+  buildOpenAICompatibleReplayPolicy,
+  buildSelfHostedProviderAuthHint,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { ollamaProviderDiscovery } from "./provider-discovery.js";
@@ -693,10 +696,13 @@ export default definePluginEntry({
           entries: ctx.entries,
           resolveProviderApiKey: ctx.resolveProviderApiKey,
         }),
-      buildUnknownModelHint: () =>
-        "Ollama Cloud requires an API key. " +
-        'Set OLLAMA_API_KEY or run "openclaw onboard --auth-choice ollama-cloud". ' +
-        "See: https://docs.openclaw.ai/providers/ollama",
+      buildUnknownModelHint: (ctx) =>
+        buildSelfHostedProviderAuthHint(
+          ctx,
+          "Ollama Cloud requires an API key. " +
+            'Set OLLAMA_API_KEY or run "openclaw onboard --auth-choice ollama-cloud". ' +
+            "See: https://docs.openclaw.ai/providers/ollama",
+        ),
     });
     api.registerProvider({
       id: OLLAMA_PROVIDER_ID,
@@ -907,10 +913,13 @@ export default definePluginEntry({
           capContextTokens: true,
         });
       },
-      buildUnknownModelHint: () =>
-        "Ollama requires authentication to be registered as a provider. " +
-        'Set OLLAMA_API_KEY="ollama-local" (any value works) or run "openclaw configure". ' +
-        "See: https://docs.openclaw.ai/providers/ollama",
+      buildUnknownModelHint: (ctx) =>
+        buildSelfHostedProviderAuthHint(
+          ctx,
+          "Ollama requires authentication to be registered as a provider. " +
+            'Set OLLAMA_API_KEY="ollama-local" (any value works) or run "openclaw configure". ' +
+            "See: https://docs.openclaw.ai/providers/ollama",
+        ),
     });
   },
 });
