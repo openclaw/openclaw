@@ -102,16 +102,25 @@ async function runAgentControlInteraction(params: {
   }
   const messageId = interaction.message?.id;
   const components = interaction.rawData.message?.components ?? [];
-  // Consume before any handler runs, so a plugin-handled tap is single use too.
-  let consumed = false;
-  if (!params.reusable) {
-    try {
-      await interaction.update({ components: withAgentControlsDisabled(components) });
-      consumed = true;
-    } catch (err) {
-      logError(`${label}: failed to consume the controls: ${String(err)}`);
+  // Answer once, after a plugin claims the tap or the conversation route resolves.
+  const answerTap = async () => {
+    if (interaction.acknowledged) {
+      return;
     }
-  }
+    if (!params.reusable) {
+      try {
+        await interaction.update({ components: withAgentControlsDisabled(components) });
+        return;
+      } catch (err) {
+        logError(`${label}: failed to consume the controls: ${String(err)}`);
+      }
+    }
+    try {
+      await interaction.acknowledge();
+    } catch (err) {
+      logError(`${label}: failed to answer the interaction: ${String(err)}`);
+    }
+  };
   const pluginDispatch = await dispatchPluginDiscordInteractiveEvent({
     ...authorized,
     interaction,
@@ -127,23 +136,17 @@ async function runAgentControlInteraction(params: {
           )
         : undefined,
     messageId,
-    sourceAnswered: consumed,
+    answerTap,
   });
   if (pluginDispatch === "handled") {
     return;
-  }
-  if (!consumed) {
-    try {
-      await interaction.acknowledge();
-    } catch (err) {
-      logError(`${label}: failed to answer the interaction: ${String(err)}`);
-    }
   }
   // The conversation's session owns the tap, as if the user had typed the value.
   await dispatchDiscordComponentEvent({
     ...authorized,
     interaction,
     eventText,
+    onRouted: answerTap,
     replyToId: messageId,
   });
 }

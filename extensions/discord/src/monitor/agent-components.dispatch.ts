@@ -19,7 +19,6 @@ import {
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { createDiscordRestClient } from "../client.js";
 import { resolveDiscordConversationIdentity } from "../conversation-identity.js";
-import { resolveAgentComponentRoute } from "./agent-components-context.js";
 import type {
   AgentComponentContext,
   AgentComponentInteraction,
@@ -37,6 +36,7 @@ import {
 } from "./dm-command-auth.js";
 import { formatDiscordUserTag } from "./format.js";
 import { buildDiscordInboundAccessContext } from "./inbound-context.js";
+import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 import { buildDirectLabel, buildGuildLabel } from "./reply-context.js";
 import { deliverDiscordReply } from "./reply-delivery.js";
 import { buildDiscordRoutePeer } from "./route-resolution.js";
@@ -73,15 +73,19 @@ export async function dispatchDiscordComponentEvent(params: {
   eventText: string;
   commandSource?: "native";
   replyToId?: string;
+  onRouted?: () => Promise<void>;
   routeOverrides?: { sessionKey?: string; agentId?: string; accountId?: string };
 }): Promise<void> {
   const { ctx, interaction, interactionCtx, channelCtx, guildInfo, eventText } = params;
   const { channelConfig, commandAuthorized, member } = params;
-  const route = resolveAgentComponentRoute({
-    ctx,
+  const { effectiveRoute: route } = await resolveDiscordPreflightRoute({
+    preflight: { cfg: ctx.cfg, accountId: ctx.accountId, data: interaction.rawData },
     ...interactionCtx,
-    parentId: channelCtx.parentId,
+    author: interactionCtx.user,
+    messageChannelId: interactionCtx.channelId,
+    earlyThreadParentId: channelCtx.parentId,
   });
+  await params.onRouted?.();
   const sessionKey = params.routeOverrides?.sessionKey ?? route.sessionKey;
   const agentId = params.routeOverrides?.agentId ?? route.agentId;
   const accountId = params.routeOverrides?.accountId ?? route.accountId;
