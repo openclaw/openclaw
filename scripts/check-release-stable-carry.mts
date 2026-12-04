@@ -14,6 +14,7 @@ export function checkPublishedStableCarry(
   currentLatest: string,
   publisherSha: string,
   historyRoot = process.cwd(),
+  publisherRoot = historyRoot,
 ) {
   if (currentLatest === tag) {
     return;
@@ -45,6 +46,7 @@ export function checkPublishedStableCarry(
   }
   const notes = loadReleaseNotesForPublication({
     rootDir: historyRoot,
+    publisherRoot,
     publisherSha,
     targetSha,
     tag,
@@ -67,7 +69,7 @@ export function checkPublishedStableCarry(
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [path, tag, sha, latest, publisherSha, historyRoot] = process.argv.slice(2);
+  const [path, tag, sha, latest, publisherSha, historyRoot, publisherRoot] = process.argv.slice(2);
   if (!path || !tag || !sha || !latest || !publisherSha) {
     throw new Error(
       "Pass the manifest, release tag, target SHA, current npm latest tag and publisher SHA.",
@@ -80,5 +82,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     latest,
     publisherSha,
     historyRoot,
+    publisherRoot,
   );
 }

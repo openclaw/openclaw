@@ -946,8 +946,9 @@ jobs:
             current_selector_sha="$(git rev-parse "${current_selector_ref}^{commit}")"
           fi
           if [[ "$PUBLISH_OPENCLAW_NPM" == true && "$RELEASE_NPM_DIST_TAG" == latest ]]; then
+            # The blob-filtered candidate checkout supplies history, not the publisher's notes blobs.
             node .release-validation-tooling/scripts/check-release-stable-carry.mts \
-              "$RUNNER_TEMP/full-release-validation-manifest/full-release-validation-manifest.json" "$RELEASE_TAG" "$EXPECTED_SHA" "$current_selector_ref" "$WORKFLOW_SHA" "$GITHUB_WORKSPACE"
+              "$RUNNER_TEMP/full-release-validation-manifest/full-release-validation-manifest.json" "$RELEASE_TAG" "$EXPECTED_SHA" "$current_selector_ref" "$WORKFLOW_SHA" "$GITHUB_WORKSPACE" .release-validation-tooling
           fi
           extended_stable_preflight=false
           expected_extended_stable_branch=""
