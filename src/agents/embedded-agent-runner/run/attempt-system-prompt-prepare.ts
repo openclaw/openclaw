@@ -36,6 +36,7 @@ import { resolveAgentRuntimePrompt } from "../../runtime-prompt.js";
 import { buildSubagentStandingInstructions } from "../../subagents/spawn/subagent-system-prompt.js";
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
+import { normalizeToolPolicyName } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
@@ -537,12 +538,16 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptText: attemptSystemPrompt.systemPrompt,
     // Current run facts belong beside their turn, not ahead of all prior history.
     get runtimeContextFragments(): RuntimeContextFragment[] {
+      const turnMessageToolAvailable = [...params.capabilityToolNames].some(
+        (toolName) => normalizeToolPolicyName(toolName) === "message",
+      );
       const fragments = [
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
+          messageToolAvailable: turnMessageToolAvailable,
         }),
         ...turnInstructions,
       ];

@@ -864,6 +864,28 @@ describe("embedded session prompt delivery", () => {
     },
   );
 
+  it("does not instruct a message_tool_only turn without the message tool to call message(action=send)", async () => {
+    // Control UI peer sessions_send target with channels: [] — no message tool callable.
+    const { prepared } = await preparePermissionPrompt({
+      attemptOverrides: { sourceReplyDeliveryMode: "message_tool_only" as const },
+    });
+    const text = prepared.runtimeContextFragments!.map((fragment) => fragment.text).join("\n");
+    expect(text).not.toContain("final text is private");
+    expect(text).not.toContain("message(action=send)");
+    expect(text).toContain("message tool is not available in this turn");
+    expect(text).toContain("Reply normally in your final text");
+  });
+
+  it("keeps message-tool delivery guidance when the tool is callable", async () => {
+    const { prepared } = await preparePermissionPrompt({
+      requireExplicitMessageTarget: true,
+      attemptOverrides: { sourceReplyDeliveryMode: "message_tool_only" as const },
+    });
+    const text = prepared.runtimeContextFragments!.map((fragment) => fragment.text).join("\n");
+    expect(text).toContain("MUST use `message(action=send)`");
+    expect(text).toContain("target required this turn");
+  });
+
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {
     const shared = {
       config: { messages: { groupChat: { visibleReplies: "message_tool" as const } } },

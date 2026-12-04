@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
 
-type TurnDeliveryFacts = {
+export type TurnDeliveryFacts = {
   config?: OpenClawConfig;
   sessionKey?: string;
   chatType?: ChatType;
@@ -17,6 +17,8 @@ type TurnDeliveryFacts = {
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;
+  /** Whether the message tool is callable this turn; false keeps guidance free of unusable tool steps. */
+  messageToolAvailable?: boolean;
 };
 
 /**
@@ -44,20 +46,25 @@ export function buildTurnDeliveryContextFragments(
 ): RuntimeContextFragment[] {
   const session = resolveSessionPromptDelivery(facts);
   const turnMode = facts.sourceReplyDeliveryMode ?? "automatic";
+  const messageToolAvailable = facts.messageToolAvailable !== false;
   const lines: string[] = [];
   if (turnMode !== session.sourceReplyDeliveryMode) {
     lines.push(
       turnMode === "message_tool_only"
-        ? "This turn's final text is private. A visible reply to the current source MUST use `message(action=send)` (or a final reaction with `message(action=react, final=true)`); without the tool the user gets nothing."
+        ? messageToolAvailable
+          ? "This turn's final text is private. A visible reply to the current source MUST use `message(action=send)` (or a final reaction with `message(action=react, final=true)`); without the tool the user gets nothing."
+          : "This turn's final text is not delivered to the current source conversation automatically, and the message tool is not available in this turn. Reply normally in your final text."
         : "This turn's final text goes to the current source automatically. Do not also send it with the message tool.",
     );
   }
   const requireExplicitTarget =
     facts.requireExplicitMessageTarget ?? session.requireExplicitMessageTarget;
-  if (requireExplicitTarget !== session.requireExplicitMessageTarget) {
+  if (messageToolAvailable && requireExplicitTarget !== session.requireExplicitMessageTarget) {
     lines.push(`Message tool: ${buildMessageToolTargetGuidance(requireExplicitTarget)}`);
   }
-  const finality = buildMessageToolFinalityGuidance(facts.messageToolFinalByDefault);
+  const finality = messageToolAvailable
+    ? buildMessageToolFinalityGuidance(facts.messageToolFinalByDefault)
+    : undefined;
   if (finality) {
     lines.push(finality);
   }
