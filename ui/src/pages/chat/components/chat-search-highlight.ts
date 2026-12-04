@@ -15,6 +15,7 @@ type PaneHighlight = {
   matcher: SearchHighlightMatcher;
   blocks: Map<HTMLElement, BlockHighlight>;
   dirty: Set<HTMLElement>;
+  autoExpanded: Set<HTMLElement>;
   queryChanged: boolean;
   geometryDirty: boolean;
   stopGeometry?: () => void;
@@ -47,6 +48,54 @@ function clearRanges(block: BlockHighlight): void {
   block.ranges.clear();
 }
 
+function revealCollapsedCodeBlock(clip: Element, autoExpanded: Set<HTMLElement>): boolean {
+  const wrapper = clip.closest<HTMLElement>(".code-block-wrapper.is-collapsible");
+  if (!wrapper || wrapper.classList.contains("is-expanded")) {
+    return false;
+  }
+  wrapper.classList.add("is-expanded");
+  wrapper
+    .querySelector<HTMLButtonElement>(".code-block-expand")
+    ?.setAttribute("aria-expanded", "true");
+  autoExpanded.add(wrapper);
+  return true;
+}
+
+function restoreAutoExpandedCodeBlocks(
+  autoExpanded: Set<HTMLElement>,
+  keep?: ReadonlySet<HTMLElement>,
+): void {
+  for (const wrapper of autoExpanded) {
+    if (keep?.has(wrapper)) {
+      continue;
+    }
+    wrapper.classList.remove("is-expanded");
+    wrapper
+      .querySelector<HTMLButtonElement>(".code-block-expand")
+      ?.setAttribute("aria-expanded", "false");
+    autoExpanded.delete(wrapper);
+  }
+}
+
+function measureClip(
+  clipElement: Element,
+  viewport: HighlightViewport,
+  clips: Map<Element, HighlightViewport>,
+): HighlightViewport {
+  let clip = clips.get(clipElement);
+  if (!clip) {
+    const rect = clipElement.getBoundingClientRect();
+    clip = {
+      left: Math.max(viewport.left, rect.left),
+      top: Math.max(viewport.top, rect.top),
+      right: Math.min(viewport.right, rect.right),
+      bottom: Math.min(viewport.bottom, rect.bottom),
+    };
+    clips.set(clipElement, clip);
+  }
+  return clip;
+}
+
 function refresh(root: HTMLElement, pane: PaneHighlight): void {
   pane.frame = null;
   if (panes.get(root) !== pane) {
@@ -54,6 +103,7 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
   }
   const viewport = root.getBoundingClientRect();
   const clips = new Map<Element, HighlightViewport>();
+  const matchedWrappers = pane.queryChanged ? new Set<HTMLElement>() : undefined;
   const changed =
     pane.queryChanged || pane.geometryDirty ? pane.blocks.keys() : pane.dirty.values();
   for (const element of changed) {
@@ -66,22 +116,26 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
       block.result = pane.matcher.matchBlock(element, block.result);
     }
     for (const entry of block.result.nodes) {
-      let visibleViewport: HighlightViewport = viewport;
+      let visibleViewport: HighlightViewport = entry.clip
+        ? measureClip(entry.clip, viewport, clips)
+        : viewport;
+      let visible = pane.matcher.visibleBounds(entry.node, pane.probe, visibleViewport);
       if (entry.clip) {
-        let clip = clips.get(entry.clip);
-        if (!clip) {
-          const rect = entry.clip.getBoundingClientRect();
-          clip = {
-            left: Math.max(viewport.left, rect.left),
-            top: Math.max(viewport.top, rect.top),
-            right: Math.min(viewport.right, rect.right),
-            bottom: Math.min(viewport.bottom, rect.bottom),
-          };
-          clips.set(entry.clip, clip);
+        const hasClippedMatch = entry.matches.some(
+          (match) => !(visible && match.to > visible[0] && match.from < visible[1]),
+        );
+        if (hasClippedMatch && revealCollapsedCodeBlock(entry.clip, pane.autoExpanded)) {
+          clips.delete(entry.clip);
+          visibleViewport = measureClip(entry.clip, viewport, clips);
+          visible = pane.matcher.visibleBounds(entry.node, pane.probe, visibleViewport);
         }
-        visibleViewport = clip;
+        if (matchedWrappers) {
+          const wrapper = entry.clip.closest<HTMLElement>(".code-block-wrapper.is-collapsible");
+          if (wrapper) {
+            matchedWrappers.add(wrapper);
+          }
+        }
       }
-      const visible = pane.matcher.visibleBounds(entry.node, pane.probe, visibleViewport);
       for (const match of entry.matches) {
         if (visible && match.to > visible[0] && match.from < visible[1]) {
           if (!match.range) {
@@ -99,6 +153,9 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
         }
       }
     }
+  }
+  if (matchedWrappers) {
+    restoreAutoExpandedCodeBlocks(pane.autoExpanded, matchedWrappers);
   }
   pane.queryChanged = false;
   pane.geometryDirty = false;
@@ -219,6 +276,7 @@ function syncChatSearchHighlight(
       matcher,
       blocks: new Map(),
       dirty: new Set(),
+      autoExpanded: new Set(),
       queryChanged: true,
       geometryDirty: true,
       observer,
@@ -286,6 +344,7 @@ function releaseChatSearchHighlight(root: HTMLElement): void {
   for (const block of pane.blocks.values()) {
     clearRanges(block);
   }
+  restoreAutoExpandedCodeBlocks(pane.autoExpanded);
   panes.delete(root);
   publish();
 }
