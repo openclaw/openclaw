@@ -75,6 +75,7 @@ export function projectSetupConfigChanges(
   base: OpenClawConfig,
   candidate: OpenClawConfig,
 ): OpenClawConfig {
+  // SAFETY: All three inputs are typed configs; projection only copies their values at the same paths.
   const next = projectRuntimeChangesOntoSource(current, base, candidate) as OpenClawConfig;
   for (const [id, provider] of Object.entries(next.models?.providers ?? {})) {
     const saved = current.models?.providers?.[id]?.models;
@@ -89,7 +90,7 @@ export function projectSetupConfigChanges(
       const source = savedById.get(row.id);
       const baseline = baseById.get(row.id);
       return source && baseline
-        ? (projectRuntimeChangesOntoSource(source, baseline, row) as ModelDefinitionConfig)
+        ? (projectRuntimeChangesOntoSource(source, baseline, row) as ModelDefinitionConfig) // SAFETY: Same model ID and field types in all three rows.
         : row;
     });
   }
