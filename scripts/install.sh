@@ -1682,7 +1682,7 @@ ensure_node() {
         if [[ "${NVM_DETECTED:-0}" == "1" ]]; then
             install_node_with_existing_nvm || return 1
         else
-            install_homebrew || return 1
+            install_homebrew || return $?
             install_node || return 1
         fi
     fi
@@ -2987,7 +2987,7 @@ install_openclaw_from_git() {
         fi
     fi
 
-    ensure_node "$repo_dir" || return 1
+    ensure_node "$repo_dir" || return $?
     ensure_pnpm "$repo_dir"
 
     local install_lockfile_flag
@@ -3881,7 +3881,7 @@ main() {
     ui_stage "Preparing environment"
 
     if [[ "$INSTALL_METHOD" == npm ]]; then
-        ensure_node || return 1
+        ensure_node || return $?
     fi
 
     ui_stage "Installing OpenClaw"
