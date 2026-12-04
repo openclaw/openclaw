@@ -437,6 +437,14 @@ NODE
 }
 
 stop_gateway() {
+  if [ "${SCENARIO:-}" = transcript-search ] && [ "${resident_install:-0}" = 1 ] && [ -n "${gateway_pid:-}" ]; then
+    # The resident owns a detached Gateway and its 15s stop timeout. Killing the
+    # launcher at the foreground helper's 10s cutoff can orphan that writer.
+    kill -TERM "$gateway_pid"
+    wait "$gateway_pid" || true
+    gateway_pid=""
+    return
+  fi
   if [ -s "$SYSTEMCTL_SHIM_PID_FILE" ]; then
     systemctl --user stop openclaw-gateway.service >/dev/null 2>&1 || true
   fi
