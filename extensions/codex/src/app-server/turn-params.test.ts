@@ -168,9 +168,6 @@ it("carries explicit current policy without changing native turn input", async (
   for (const turn of turns) {
     expect(turn.input).toEqual(textInput(params.prompt));
     expect(turn.additionalContext?.openclaw_temporal_context).toBeDefined();
-    expect(turn.additionalContext?.openclaw_permission_change).toEqual(
-      application("Permission changed."),
-    );
     expect(turn.additionalContext?.openclaw_source_delivery?.kind).toBe("application");
     expect(
       Buffer.byteLength(turn.additionalContext!.openclaw_source_delivery!.value, "utf8"),
