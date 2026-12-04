@@ -17,6 +17,7 @@ import type {
   AgentHarness,
   AgentHarnessSessionDeletionParams,
 } from "../../agents/harness/types.js";
+import { writePrivateTempFile } from "../../agents/sessions/tools/private-temp-file.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -195,6 +196,24 @@ describe("session deletion and native owner state", () => {
       url: "https://github.com/openclaw/fixture.git",
       assertCurrent: () => {},
     });
+
+  // Full tool outputs leave with their session; another chat's stay readable.
+  it("removes a deleted session's spill files after commit and keeps another session's", async () => {
+    await seed(sessionKey, null);
+    const write = (id: string) =>
+      writePrivateTempFile("openclaw-tool-result", `output of ${id}`, {
+        owner: { agentId: "main", sessionId: id },
+      });
+    const deletedFile = await write(sessionId);
+    const keptFile = await write(`kept-${sessionId}`);
+
+    await remove();
+
+    expect(read()).toBeUndefined();
+    await expect(fs.stat(path.dirname(deletedFile))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(keptFile, "utf8")).toBe(`output of kept-${sessionId}`);
+    await fs.rm(path.dirname(keptFile), { recursive: true, force: true });
+  });
 
   it("cleans repository state in the explicit environment and preserves the ambient same-key session", async () => {
     const ambientEnv = { ...process.env };
