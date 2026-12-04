@@ -543,8 +543,11 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         if (!retained) {
           let bindingReleased = false;
           try {
+            // Temporary threads have no durable binding to clear before release.
             bindingReleased =
-              !isIncognitoSessionKey(params.sessionKey) || (await clearThreadBinding(thread));
+              !isIncognitoSessionKey(params.sessionKey) ||
+              thread.lifecycle.preserveExistingBinding === true ||
+              (await clearThreadBinding(thread));
           } finally {
             if (bindingReleased || thread.liveThreadOwnership) {
               await releaseThreadSubscription();
