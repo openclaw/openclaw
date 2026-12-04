@@ -310,6 +310,7 @@ const enSettings = {
       dismissFailed: "The DM access request wasn’t dismissed",
       approveUnconfirmed: "Couldn’t confirm DM access approval",
       dismissUnconfirmed: "Couldn’t confirm dismissal of the DM access request",
+      permissionDeniedNextStep: "Ask an admin to check your permissions for this action.",
       checkRequestBeforeRetry: "Refresh the request list before trying again.",
       limits:
         "Requests expire after {minutes} minutes. Each channel account can hold up to {count} pending requests.",

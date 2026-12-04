@@ -632,10 +632,9 @@ export function ChannelsPage() {
         return;
       }
       // An unavailable reply or lost connection does not establish whether the write ran.
-      const rejected =
-        isGatewayProtocolResponseError(error) &&
-        (error.gatewayCode === ErrorCodes.INVALID_REQUEST ||
-          error.gatewayCode === ErrorCodes.FORBIDDEN);
+      const responseCode = isGatewayProtocolResponseError(error) ? error.gatewayCode : undefined;
+      const forbidden = responseCode === ErrorCodes.FORBIDDEN;
+      const rejected = forbidden || responseCode === ErrorCodes.INVALID_REQUEST;
       showToast({
         severity: "error",
         message: t(
@@ -647,7 +646,11 @@ export function ChannelsPage() {
               ? "channels.pairing.dismissFailed"
               : "channels.pairing.dismissUnconfirmed",
         ),
-        description: t("channels.pairing.checkRequestBeforeRetry"),
+        description: t(
+          forbidden
+            ? "channels.pairing.permissionDeniedNextStep"
+            : "channels.pairing.checkRequestBeforeRetry",
+        ),
         detail: error,
       });
     }

@@ -102,6 +102,9 @@ suite.define(() => {
           const toast = errorToasts.filter({ hasText: title });
           await toast.waitFor();
           expect(await errorToasts.count()).toBe(1);
+          expect(await toast.locator(".app-toast__description").textContent()).toBe(
+            "Ask an admin to check your permissions for this action.",
+          );
           expect(await dialogBody.getByRole("alert").count()).toBe(0);
           expect(await queueError.count()).toBe(0);
           expect(await toast.locator("details").getAttribute("open")).toBeNull();
@@ -141,6 +144,9 @@ suite.define(() => {
         const unconfirmed = errorToasts.filter({ hasText: "Couldn’t confirm DM access approval" });
         await unconfirmed.waitFor();
         expect(await errorToasts.count()).toBe(1);
+        expect(await unconfirmed.locator(".app-toast__description").textContent()).toBe(
+          "Refresh the request list before trying again.",
+        );
         expect(await dialogBody.getByRole("alert").count()).toBe(0);
         expect(await gateway.getRequests("channels.pairing.approve")).toHaveLength(2);
         await capture("approval-unacknowledged", dialog);
