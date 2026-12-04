@@ -86,6 +86,7 @@ export async function publishAppRelease(
       { runId, trigger: "cli", target: { kind: "package", version: VERSION } },
       { env },
     );
+    let previous: string;
     try {
       await recordUpdateRunPhaseAsync(runId, "staging", {}, { env });
       // A retry reuses the identical build it already published.
@@ -100,33 +101,28 @@ export async function publishAppRelease(
       if (!verdict.ok) {
         throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
       }
-      const { previous } = await attachLauncher({
+      ({ previous } = await attachLauncher({
         prefix,
         runningRoot: serving,
         serviceRuntime,
         env,
-      });
+      }));
       await recordUpdateRunPhaseAsync(
         runId,
         "activating",
         { after: { version: VERSION, buildId } },
         { env },
       );
-      return await createTrialPending(
-        { runId, target, previous, buildId, version: VERSION },
-        prefix,
-      );
     } catch (error) {
-      // Rename can publish the trial before its directory sync throws. Keep that run pending.
-      if ((await readTrial(prefix))?.runId !== runId) {
-        await finishUpdateRunAsync(
-          runId,
-          { status: "failed", reason: error instanceof Error ? error.message : String(error) },
-          { env },
-        );
-      }
+      await finishUpdateRunAsync(
+        runId,
+        { status: "failed", reason: error instanceof Error ? error.message : String(error) },
+        { env },
+      );
       throw error;
     }
+    // A receipt write can fail after rename. The launcher or ordinary preparation settles the row.
+    return await createTrialPending({ runId, target, previous, buildId, version: VERSION }, prefix);
   } finally {
     await lock.release();
   }

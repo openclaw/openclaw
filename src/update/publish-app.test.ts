@@ -18,6 +18,7 @@ import {
 import type * as VersionModule from "../version.js";
 import { VERSION } from "../version.js";
 import { announceReady } from "./gateway-trial.js";
+import { writeLauncher } from "./launcher.js";
 
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof VersionModule>()),
@@ -191,6 +192,44 @@ it("keeps a published trial running when directory sync fails after its rename",
     expect((await getUpdateRunAsync(trial!.runId, { env }))?.status).toBe("running");
   } finally {
     spy.mockRestore();
+  }
+  const pending = await readTrial(prefix);
+  const serving = await fs.realpath(path.join(prefix, "openclaw"));
+  await fs.mkdir(path.join(serving, "dist"), { recursive: true });
+  await fs.writeFile(
+    path.join(serving, "dist", "index.js"),
+    "process.on('message', m => { if (m.type === 'openclaw.stop') process.exit(0); }); process.send({type:'openclaw.ready',buildId:'old-build'}); console.log('OLD READY');",
+  );
+  const launcher = await writeLauncher(prefix);
+  const child = spawn(process.execPath, [launcher, "gateway", "run"], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    const ready = Promise.withResolvers<void>();
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += String(chunk);
+      if (output.includes("OLD READY")) {
+        ready.resolve();
+      }
+    });
+    child.once("error", ready.reject);
+    child.once("exit", () => ready.reject(new Error("launcher exited before rollback readiness")));
+    await ready.promise;
+    expect(await readTrial(prefix)).toMatchObject({
+      phase: "rolled-back",
+      outcome: { status: "rolled-back" },
+    });
+    expect((await getUpdateRunAsync(pending!.runId, { env }))?.status).toBe("running");
+    await announceReady(null);
+    expect(await getUpdateRunAsync(pending!.runId, { env })).toMatchObject({ status: "failed" });
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGTERM");
+      await exited;
+    }
   }
 });
 
