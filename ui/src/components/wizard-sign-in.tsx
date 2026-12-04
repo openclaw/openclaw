@@ -277,16 +277,21 @@ export function ModelSetupSignIn(props: {
           </a>
           <Show when={!code()}>
             <p class="wizard-sign-in__fallback">
-              <Show when={props.step?.externalUrl} fallback={t("modelSetup.wizard.starting")}>
+              {t("modelSetup.wizard.tabDidNotOpen")}{" "}
+              <Show
+                when={props.step?.externalUrl}
+                fallback={
+                  <button type="button" class="wizard-sign-in__link" disabled>
+                    {t("modelSetup.wizard.copySignInLink")}
+                  </button>
+                }
+              >
                 {(url) => (
-                  <>
-                    {t("modelSetup.wizard.tabDidNotOpen")}{" "}
-                    <CopyAction
-                      value={url()}
-                      label={t("modelSetup.wizard.copySignInLink")}
-                      class="wizard-sign-in__link"
-                    />
-                  </>
+                  <CopyAction
+                    value={url()}
+                    label={t("modelSetup.wizard.copySignInLink")}
+                    class="wizard-sign-in__link"
+                  />
                 )}
               </Show>
             </p>

@@ -258,6 +258,8 @@ suite.define(() => {
       const dialog = page.locator("openclaw-modal-dialog dialog");
       await dialog.getByRole("heading", { name: "Continue in your browser" }).waitFor();
       expect(await dialog.getByRole("link").count()).toBe(0);
+      const copy = dialog.getByRole("button", { name: "Copy sign-in link" });
+      expect(await copy.isDisabled()).toBe(true);
       const bounds = () => dialog.boundingBox();
       const pending = await bounds();
       if (captureUiProof) {
@@ -265,6 +267,7 @@ suite.define(() => {
       }
       await gateway.setMethodDelay("wizard.next", null);
       await dialog.getByRole("link", { name: "Reopen browser tab" }).waitFor();
+      expect(await copy.isEnabled()).toBe(true);
       await expect
         .poll(() =>
           context
