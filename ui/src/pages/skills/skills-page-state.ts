@@ -10,7 +10,7 @@ export function createSkillsData(): Omit<SkillsState, "client" | "connected" | "
     skillOperation: null,
     skillEdits: {},
     skillMessages: {},
-    clawhubSearchResults: null,
+    clawhubSearch: null,
     clawhubDetail: null,
     clawhubDetailRef: null,
     clawhubDetailError: null,

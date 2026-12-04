@@ -52,8 +52,12 @@ type SkillDiscoveryEntry = {
 type SkillCategory = NonNullable<SkillsPresentation["clawhubCategory"]>;
 const OVERVIEW_PREVIEW_SIZE = 4;
 
-/** A shelf previews this page in feed order. Its action starts a separate category browse. */
-function groupOverview(rows: SkillDiscoveryEntry[], taxonomy: SkillCategory[]) {
+/** Shelves preview the first page. Later arrivals must not move ready catalog rows. */
+function groupOverview(
+  rows: SkillDiscoveryEntry[],
+  firstPageSize: number,
+  taxonomy: SkillCategory[],
+) {
   if (!taxonomy.length || !rows.length) {
     return { shelves: [], ungrouped: rows };
   }
@@ -62,7 +66,11 @@ function groupOverview(rows: SkillDiscoveryEntry[], taxonomy: SkillCategory[]) {
     buckets.set(category.slug, { category, rows: [] });
   }
   const ungrouped: SkillDiscoveryEntry[] = [];
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
+    if (index >= firstPageSize) {
+      ungrouped.push(row);
+      continue;
+    }
     let matched = false;
     for (const slug of new Set(row.remote?.categories)) {
       const bucket = buckets.get(slug);
@@ -236,7 +244,7 @@ export function SkillDiscovery(props: SkillsProps) {
   const [scope, setScope] = createSignal<"all" | "installed">("all");
   const category = createMemo(() => props.state.clawhubCategory);
   // The retained list does not change when a detail read publishes to the page snapshot.
-  const results = createMemo(() => props.state.clawhubSearchResults);
+  const results = createMemo(() => props.state.clawhubSearch);
   const catalog = createMemo(() => {
     const skills = props.mutationSkills;
     const libraries = props.libraryEntries ?? [];
@@ -270,13 +278,19 @@ export function SkillDiscovery(props: SkillsProps) {
     }
     const remoteRows: SkillDiscoveryEntry[] = [];
     const remoteIds = new Set<string>();
-    for (const remote of results() ?? []) {
+    const search = results();
+    const firstPageSize = search?.firstPageSize ?? 0;
+    let previewSize = 0;
+    for (const [index, remote] of (search?.items ?? []).entries()) {
       const reference = remote.installRef;
       const identity = `${remote.registry}\n${reference}`;
       if (remoteIds.has(identity)) {
         continue;
       }
       remoteIds.add(identity);
+      if (index < firstPageSize) {
+        previewSize++;
+      }
       // A name match is never installation proof. Match the registry and verified publisher/source.
       const installed = items.find(
         (entry) =>
@@ -298,7 +312,7 @@ export function SkillDiscovery(props: SkillsProps) {
         });
       }
     }
-    return { installed: items, remote: remoteRows };
+    return { installed: items, remote: remoteRows, previewSize };
   });
   const installed = createMemo(() => {
     // Canonical-form comparison: a composed (NFC) query must match decomposed (NFD) copy.
@@ -344,7 +358,7 @@ export function SkillDiscovery(props: SkillsProps) {
     }
     // An unavailable directory is empty; a pending directory has not placed any rows yet.
     const directory = props.readCategories();
-    return directory && groupOverview(remoteRows(), directory.categories);
+    return directory && groupOverview(remoteRows(), catalog().previewSize, directory.categories);
   });
   const remoteTitle = () => category()?.label ?? t("skillsPage.clawHub");
   const groupingPending = () =>

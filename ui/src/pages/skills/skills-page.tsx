@@ -325,13 +325,13 @@ export function SkillsPage(props: SkillsPageProps) {
         }
       }),
     );
-    let previousResults: SkillsState["clawhubSearchResults"] | undefined;
+    let previousResults: SkillsState["clawhubSearch"] | undefined;
     let previousDetail: SkillsState["clawhubDetail"] | undefined;
     const syncIcons = () => {
       if (!active) {
         return;
       }
-      const results = data.clawhubSearchResults;
+      const results = data.clawhubSearch;
       const detail = data.clawhubDetail;
       if (results === previousResults && detail === previousDetail) {
         return;
@@ -341,7 +341,7 @@ export function SkillsPage(props: SkillsPageProps) {
       clawhubIcons.syncCatalog(
         [],
         [
-          ...(results ?? []).flatMap((result) => (result.icon ? [result.icon] : [])),
+          ...(results?.items ?? []).flatMap((result) => (result.icon ? [result.icon] : [])),
           ...(detail?.skill?.icon ? [detail.skill.icon] : []),
           ...(detail?.owner?.image ? [detail.owner.image] : []),
         ],

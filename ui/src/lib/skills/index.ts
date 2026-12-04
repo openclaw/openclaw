@@ -85,7 +85,7 @@ export type SkillsState = {
   skillOperation: SkillOperation;
   skillEdits: Record<string, string>;
   skillMessages: Record<string, SkillMessage>;
-  clawhubSearchResults: ClawHubSearchResult[] | null;
+  clawhubSearch: { items: ClawHubSearchResult[]; firstPageSize: number } | null;
   clawhubIconUrls: Record<string, string>;
   clawhubDetail: ClawHubSkillDetail | null;
   clawhubDetailRef: string | null;

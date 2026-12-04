@@ -48,13 +48,16 @@ const installed = createSkill({
   description: "Prepare a morning briefing.",
   emoji: "🗓️",
 });
-function openCatalog(page: Page) {
+function openCatalog(
+  page: Page,
+  search: { results: typeof overview; nextCursor?: string } = { results: overview },
+) {
   return installMockGateway(page, {
     featureMethods: [...defaultControlUiFeatureMethods, "skills.categories", "skills.detail"],
     methodResponses: {
       "skills.categories": { categories: taxonomy },
       "skills.status": createReport([installed]),
-      "skills.search": { results: overview },
+      "skills.search": search,
       "skills.detail": {
         skill: { ...ledger, createdAt: 1, updatedAt: 2 },
         owner: { handle: "fieldnotes" },
@@ -263,6 +266,33 @@ suite.define(() => {
         expect(fits).toBe(true);
       }));
   }
+
+  it("does not move visible skills when the next overview page adds a category", () =>
+    suite.withPage({ viewport, locale: "en-US" }, async ({ page }) => {
+      const cursor = { limit: 20, cursor: "overview-2" };
+      const gateway = await openCatalog(page, { results: overview, nextCursor: cursor.cursor });
+      await page.goto(suite.server.baseUrl + "plugins");
+      await gateway.deferNext("skills.search", cursor);
+      await page.getByRole("link", { name: "Skills", exact: true }).click();
+      await expectSearch(gateway, cursor);
+      const action = page.getByRole("button", { name: "Add Team Handoff", exact: true });
+      await action.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await frames(page);
+      const before = await action.boundingBox();
+      expect(before?.y).toBeLessThan(viewport.height);
+
+      const later = listing("Topic Guide", "Document a field technique.", "topic-0");
+      await gateway.resolveDeferred("skills.search", { results: [later] }, { match: cursor });
+      await row(page, later.displayName).waitFor();
+      await frames(page);
+      expect((await action.boundingBox())?.y, "the existing Add button must stay put").toBe(
+        before?.y,
+      );
+      expect(
+        await shelf(page, "ClawHub").getByRole("heading", { name: later.displayName }).count(),
+      ).toBe(1);
+    }));
 
   it("opens the complete category from View all and resumes its exact cursor on retry", () =>
     suite.withPage({ viewport, locale: "en-US" }, async ({ page }) => {

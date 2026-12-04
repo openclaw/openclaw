@@ -1,5 +1,6 @@
 import type { SkillStatusEntry, SkillStatusReport } from "../../api/types.ts";
 import { pathForClawHubSkill, pathForInstalledSkill } from "../../app-route-paths.ts";
+import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
 import { createSkillsData } from "./skills-page-state.ts";
 import type { SkillsProps } from "./view-types.ts";
 
@@ -56,6 +57,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     }
     return result;
   };
+  const items = value<ClawHubSearchResult[] | null>("clawhubResults", null);
   const state: SkillsProps["state"] = {
     ...data,
     client: null,
@@ -74,7 +76,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     skillMessages: value("messages", {}),
     clawhubCategory: value("clawhubCategory", null),
     clawhubSearchQuery: value("clawhubQuery", ""),
-    clawhubSearchResults: value("clawhubResults", null),
+    clawhubSearch: items && { items, firstPageSize: items.length },
     skillCardContentKeys: {},
   };
   return {

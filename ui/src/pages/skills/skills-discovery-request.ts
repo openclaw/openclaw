@@ -27,9 +27,11 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
       return { page: await searchClawHub(client, params, signal), cursor: params.cursor };
     },
     onComplete: ({ page, cursor }) => {
-      data.clawhubSearchResults = cursor
-        ? [...(data.clawhubSearchResults ?? []), ...page.results]
-        : page.results;
+      const previous = data.clawhubSearch;
+      data.clawhubSearch =
+        cursor && previous
+          ? { items: [...previous.items, ...page.results], firstPageSize: previous.firstPageSize }
+          : { items: page.results, firstPageSize: page.results.length };
       setNextPage(
         page.nextCursor && page.nextCursor !== cursor
           ? { cursor: page.nextCursor, initial: !cursor }
@@ -62,7 +64,7 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
         return;
       }
       if (!params.cursor) {
-        data.clawhubSearchResults = null;
+        data.clawhubSearch = null;
         setNextPage(null);
       }
       void searchRequest.run({ client, params, debounce });
