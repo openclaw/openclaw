@@ -34,6 +34,7 @@ export function resolveLauncherConfig(): { config: string; stateDir: string } | 
   for (const file of [
     selection.config,
     path.join(selection.stateDir, ".env"),
+    path.join(path.dirname(selection.config), ".env"),
     path.join(resolveRequiredHomeDir(env, os.homedir), ".config", "openclaw", "gateway.env"),
   ]) {
     let text: string;
