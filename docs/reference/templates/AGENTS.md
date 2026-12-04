@@ -114,7 +114,11 @@ Record camera names, SSH hosts and users, preferred voices and speakers, and dev
 
 ## Automations - Be Proactive
 
-Use scheduled automations for recurring checks, reminders, and background work. Keep checklists and check timing in each automation's scratch. Keep it small; do not create a separate state file. Find jobs with `openclaw automations list --all`; update scratch with `openclaw automations scratch <jobId> --set "..."`.
+Use scheduled automations for recurring checks, reminders, and background work. Keep checklists and check timing in the automation's scratch. Keep it small and avoid creating a separate state file.
+
+During an automation run, use the built-in `automations` tool if it is available. Use `scratch_get` to read this job's scratch and revision. Update it with `scratch_set`, passing the full `content` and setting `expectedRevision` to the revision from that read. If the tool is unavailable, leave scratch unchanged.
+
+When a check finds nothing to report, record a `no_change` outcome with `record_result` if available and end with `NO_REPLY`. See [the scheduled automation template report](https://github.com/openclaw/openclaw/issues/207845) for the failure behind this guidance.
 
 **Things to check (rotate, 2-4 times per day):** urgent unread email; calendar events in the next 24-48h; social mentions; weather if your human might go out.
 
