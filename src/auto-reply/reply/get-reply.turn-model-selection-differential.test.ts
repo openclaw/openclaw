@@ -1,6 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -36,6 +36,7 @@ let runPreparedReplyMock: typeof import("./get-reply-run.js").runPreparedReply;
 async function observeReplySelection(
   fixture: Omit<turn.TurnModelDifferentialFixture, "expected">,
   sessionKey: string,
+  options?: Parameters<typeof getReplyFromConfig>[1],
 ): Promise<turn.TurnModelSelectionVerdict> {
   const storePath = path.join(state.sessionsDir("main"), "sessions.json");
   expect(
@@ -84,7 +85,7 @@ async function observeReplySelection(
       ? {
           modelOverride: turn.turnModelRefLabel(turn.TURN_MODEL_OVERRIDE_REF),
         }
-      : undefined,
+      : options,
     cfg,
   );
   const selected = expectDefined(
@@ -199,4 +200,39 @@ it.each(fixtures)("pins observed $name behavior", async (fixture) => {
   await expect(
     observeReplySelection(fixture, "agent:main:telegram:group:selection"),
   ).resolves.toEqual(fixture.expected.reply);
+});
+
+describe("event turn with its producing run's model", () => {
+  const producingRunModel = turn.TURN_MODEL_OVERRIDE_REF;
+  const wake = {
+    internalEventExecution: { producingRunModel, onStarted: () => {}, onTerminal: () => {} },
+  };
+  const observe = (child: SessionEntry, options?: typeof wake) =>
+    observeReplySelection(
+      { name: "wake", ctx: {}, child, locked: child.modelSelectionLocked },
+      "agent:main:wake",
+      options,
+    );
+
+  it("runs on the producing run's model instead of the agent default", async () => {
+    await expect(observe(turn.createTurnModelEntry({}), wake)).resolves.toMatchObject(
+      producingRunModel,
+    );
+  });
+
+  it("keeps the agent default when no producing run is known", async () => {
+    await expect(observe(turn.createTurnModelEntry({}))).resolves.toMatchObject(
+      turn.TURN_MODEL_DEFAULT_REF,
+    );
+  });
+
+  it("keeps the session's stored selection", async () => {
+    const child = turn.createTurnModelEntry({ override: turn.TURN_MODEL_CHANNEL_REF });
+    await expect(observe(child, wake)).resolves.toMatchObject(turn.TURN_MODEL_CHANNEL_REF);
+  });
+
+  it("keeps a locked session off the producing run's model", async () => {
+    const child = turn.createTurnModelEntry({ locked: true });
+    await expect(observe(child, wake)).resolves.toMatchObject(turn.TURN_MODEL_DEFAULT_REF);
+  });
 });

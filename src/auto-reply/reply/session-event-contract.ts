@@ -10,6 +10,7 @@ import type {
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -207,6 +208,8 @@ export type ScheduledSessionAutomation = {
 export type SessionEventExecution = {
   /** Live completion originated in a scheduled run; never confers its authority. */
   scheduledOrigin?: true;
+  /** The producing run's model; replaces only the agent default for this turn. */
+  producingRunModel?: ModelRef;
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */
