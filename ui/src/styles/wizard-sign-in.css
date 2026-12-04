@@ -85,6 +85,12 @@
   line-height: 1.5;
 }
 
+/* The pending message occupies the same row as the eventual Copy sign-in link. */
+.wizard-sign-in__fallback {
+  min-height: var(--settings-touch-control-height, 0px);
+  align-content: center;
+}
+
 .wizard-sign-in__link {
   padding: 0;
   border: 0;

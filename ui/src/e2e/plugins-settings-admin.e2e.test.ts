@@ -223,6 +223,7 @@ suite.define(() => {
 
   it("hands plugin sign-in to one browser tab without flashing a generic wizard", async () => {
     await suite.withPage(createSettingsPageOptions(), async ({ page, context }) => {
+      await page.setViewportSize({ width: 400, height: 820 });
       await page.emulateMedia({ reducedMotion: "reduce" });
       const authorize = "https://example.test/workboard/authorize";
       await context.route(authorize, (route) =>
