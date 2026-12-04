@@ -14,7 +14,7 @@ import {
   buildTelegramMessageContext,
   type BuildTelegramMessageContextParams,
 } from "./bot-message-context.js";
-import * as sessionStoreRuntime from "./bot-message-context.session.runtime.js";
+import { telegramSessionStoreRuntime } from "./bot-message-context.session.runtime.js";
 import { dispatchTelegramMessage } from "./bot-message-dispatch.js";
 import {
   createTelegramSpooledReplayParticipant,
@@ -119,7 +119,10 @@ export const createTelegramMessageProcessor = (
 ): RegisterTelegramHandlerParams["processMessage"] => {
   const { runtime, buildContext, opts, ...contextOptions } = deps;
   const { bot, account } = contextOptions;
-  const sessionRuntime = { ...sessionStoreRuntime, buildChannelInboundEventContext: buildContext };
+  const sessionRuntime = {
+    ...telegramSessionStoreRuntime,
+    buildChannelInboundEventContext: buildContext,
+  };
   const resolveDirectAvatar = createTelegramDirectAvatarResolver({
     api: bot.api,
     abortSignal: opts.fetchAbortSignal,
