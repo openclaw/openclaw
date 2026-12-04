@@ -625,6 +625,25 @@ Replace model ids with names from `llmman list` or
 `openclaw models list --provider llmman`.
 
 <AccordionGroup>
+  <Accordion title="Find a model that fits this machine">
+    `llmman search` (0.1.509 and newer) searches Docker Hub and Hugging Face and shows a `FIT` for each row: the share of this machine's GPU memory, or RAM with no GPU, that the model's default download takes.
+
+    ```bash
+    llmman search qwen3 -n 2
+    ```
+
+    ```text
+    NAME                                 PULLS     LIKES    UPDATED         FIT
+    docker.io/ai/qwen3                   951.8K    224      3 months ago    16%
+    docker.io/ai/qwen3.5                 902.6K    11       2 weeks ago     70%
+    hf.co/Qwen/Qwen3-4B-Instruct-2507    17.2M     1058     1 year ago      25%
+    hf.co/Qwen/Qwen3-14B                 13.2M     551      1 year ago      90%
+    ```
+
+    Green is up to 60%, yellow up to 90%, red above, and `-` is unknown. `FIT` counts weights only, so leave room for the KV cache at your `LLMMAN_CONTEXT_LENGTH`. Names are fully qualified: paste one into `llmman pull`. `--registry docker` or `--registry hf` searches one registry.
+
+  </Accordion>
+
   <Accordion title="Local Qwen3.8 as the default agent model">
     ```bash
     llmman pull qwen3.8
