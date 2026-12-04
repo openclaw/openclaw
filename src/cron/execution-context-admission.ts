@@ -36,6 +36,7 @@ import {
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor, hasTransferredCronOwner } from "./human-owner.js";
+import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { readCronOperatorSnapshot } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -44,8 +45,14 @@ import {
   type ScheduledOccurrence,
   unadmittedScheduledOccurrence,
 } from "./scheduled-occurrence.js";
-import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
-import { resolveCronSessionTargetSessionKey } from "./session-target.js";
+import {
+  normalizeCronScheduledToolPolicy,
+  resolveCronScheduledToolPolicy,
+} from "./scheduled-tool-policy.js";
+import {
+  isDetachedCronSessionTarget,
+  resolveCronSessionTargetSessionKey,
+} from "./session-target.js";
 import type { CronParentUnavailable, CronStoredJob } from "./types.js";
 
 type OccurrenceAdmissionParams = {
@@ -281,6 +288,27 @@ export async function admitScheduledOccurrence(
     ...(params.trigger === "event" ? { ingress: ingressFor(params.ingressBoundary) } : {}),
     agentId: params.agentId,
   });
+  const policy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy);
+  const ownerKey =
+    params.trigger === "cron" && isDetachedCronSessionTarget(job.sessionTarget)
+      ? policy?.mode === "account"
+        ? policy.ownerSessionKey
+        : job.sessionTarget === "current"
+          ? job.sessionKey
+          : undefined
+      : undefined;
+  const permissionKey = ownerKey
+    ? resolveCronAgentSessionKey({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        mainKey: params.cfg.session?.mainKey,
+        sessionKey: ownerKey,
+      })
+    : undefined;
+  const memoryParentKey = keyOnlyMemoryParent(job, principal);
+  const parentKey = "parent" in principal ? principal.parent.sessionKey : memoryParentKey;
+  let parentEntry: SessionEntry | undefined;
+  let permissionCeiling: ScheduledOccurrence["permissionCeiling"];
   let parentRow: ScheduledAdmissionFacts["parentRow"];
   let requesterOwner: RequesterOwnerCheck | undefined;
   let keyOnlyMemoryOwner: boolean | undefined;
@@ -289,21 +317,28 @@ export async function admitScheduledOccurrence(
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
   try {
+    const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
+      agentId: params.agentId,
+    });
     if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
       const requester = resolveScheduledRequester(job);
       if (requester.kind !== "operator-source") {
         requesterOwner = await checkRequesterOwner(params.cfg, requester);
       }
     }
-    const memoryParentKey = keyOnlyMemoryParent(job, principal);
     if (memoryParentKey) {
-      // Take a memory-only snapshot. Missing or unreadable rows do not pause the job.
-      const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-        agentId: params.agentId,
-      });
-      parentRow = await readParentEntry(memoryParentKey, storePath).then(
-        (entry) => parentRowFactsFromEntry(entry, false),
-        () => undefined,
+      // Memory alone is best effort. If this row also supplies the permission
+      // ceiling, a failed read cannot be treated as permission to run without it.
+      await readParentEntry(memoryParentKey, storePath).then(
+        (entry) => {
+          parentEntry = entry;
+          parentRow = parentRowFactsFromEntry(entry, false);
+        },
+        (error: unknown) => {
+          if (memoryParentKey === permissionKey) {
+            throw error;
+          }
+        },
       );
       if (parentRow && typeof classifyScheduledParent(parentRow) !== "string") {
         const requester = resolveScheduledRequester(job);
@@ -317,10 +352,8 @@ export async function admitScheduledOccurrence(
       }
     }
     if (!("error" in principal) && principal.kind === "parent") {
-      const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-        agentId: params.agentId,
-      });
       const parent = await readParent(principal.parent.sessionKey, storePath);
+      parentEntry = parent.entry;
       parentRow = parent.row;
       if (!requesterOwner && principal.requester.kind !== "operator-source") {
         requesterOwner = await checkRequesterOwner(params.cfg, principal.requester);
@@ -371,6 +404,13 @@ export async function admitScheduledOccurrence(
         childParent = { ...childParent, signal: parentWatch.signal };
       }
     }
+    if (!pause && permissionKey) {
+      const permissionEntry =
+        permissionKey === parentKey ? parentEntry : await readParentEntry(permissionKey, storePath);
+      if (permissionEntry?.permissionMode === "read-only") {
+        permissionCeiling = "read-only";
+      }
+    }
   } catch (error) {
     parentWatch?.stop();
     generation?.release();
@@ -380,6 +420,7 @@ export async function admitScheduledOccurrence(
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
   return {
     ...(pause ? { pause } : {}),
+    ...(permissionCeiling ? { permissionCeiling } : {}),
     ...(childParent ? { childParent } : {}),
     mint(run) {
       let result: ScheduledExecutionContextResult;

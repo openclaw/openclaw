@@ -49,6 +49,8 @@ export type MintedScheduledExecution = Readonly<{
 export type ScheduledOccurrence = Readonly<{
   /** Set when the exact parent is removed or archived, or its bound worktree is gone. */
   pause?: CronParentUnavailable;
+  /** A detached run's creating conversation can lower, never raise, its permission mode. */
+  permissionCeiling?: "read-only";
   /** A child run's parent row, read once by the admission. */
   childParent?: Readonly<{
     /** Set when the parent row persists a workspace binding; it selects the child's workspace. */

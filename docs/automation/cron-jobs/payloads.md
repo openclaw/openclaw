@@ -65,7 +65,10 @@ The weekly Skill Workshop curator (declaration key `skill-collection-review:<age
 
 New jobs that can run tools always store an explicit tool policy. A job created without
 `--tools` (or with `*`) stores `*`: each run uses the owner session's current tool policy,
-including its group, agent, sandbox, and runtime restrictions. An agent that requests a
+including its group, agent, sandbox, and runtime restrictions. Isolated and current-session
+jobs also keep their creating conversation's read-only mode if it is set when the run is
+admitted. Such runs omit managed file mutation tools and deny exec. Changes to the creating
+conversation's mode apply to subsequent runs. An agent that requests a
 finite list is capped to the tools available to its creating turn and cannot widen the
 stored list. If a requested name, group, or pattern matches no captured tool, agent-created
 jobs and agent tool-cap edits fail with that entry in the error instead of saving a partial

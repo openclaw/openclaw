@@ -266,6 +266,9 @@ async function resolveCronRunPreparation(params: CronRunPreparationParams) {
       hookExternalContentSource,
       inferenceCaptured: Boolean(input.job.inferenceBinding?.runtime),
     });
+    if (input.occurrence.permissionCeiling) {
+      cronSession.sessionEntry.permissionMode = input.occurrence.permissionCeiling;
+    }
     const sourceEntry = sourceSessionKey ? cronSession.store[sourceSessionKey] : undefined;
     // An automation reaches its creating conversation by key: delivery follows edits, branch
     // switches and resets to the current transcript. Its stored generation is ignored.

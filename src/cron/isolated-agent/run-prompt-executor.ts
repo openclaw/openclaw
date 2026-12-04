@@ -651,6 +651,7 @@ export function createCronPromptExecutor(
         // id so message-tool policy can target the same chat as fallback delivery.
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
+          permissionMode: params.occurrence.permissionCeiling,
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,
