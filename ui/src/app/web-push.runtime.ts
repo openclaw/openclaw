@@ -34,7 +34,8 @@ export type WebPushAgentSelection = { state: "pending" | "failed"; agentIds?: st
 type PreferenceScope = "user" | "device";
 
 export type WebPushCapabilityAction =
-  | { kind: "enable" | "disable" | "test" }
+  | { kind: "enable"; origin?: "composer" }
+  | { kind: "disable" | "test" }
   | {
       kind: "set";
       scope: PreferenceScope;
@@ -366,7 +367,7 @@ export function createWebPushCapabilityRuntime(params: {
       params.publish({ read: undefined, error: null, agentSelections });
       const completion = Promise.race([next, admitted.promise]);
       void completion.catch((error: unknown) => {
-        if (!isCurrent()) {
+        if (!isCurrent() || (action.kind === "enable" && action.origin === "composer")) {
           return;
         }
         if (selection) {

@@ -216,6 +216,49 @@ describe("web push Gateway reconciliation", () => {
     }
   });
 
+  it("does not show a Settings error when automatic Web Push setup fails after a chat send", async () => {
+    const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+    vi.stubGlobal("Notification", {
+      permission: "default",
+      requestPermission: vi.fn().mockResolvedValue("granted"),
+    });
+    const registration = { pushManager: { getSubscription: async () => null } };
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        ready: Promise.resolve(registration),
+        getRegistration: async () => registration,
+      },
+    });
+    const request = vi.fn().mockRejectedValue(new Error("Synthetic Gateway failure"));
+    const harness = gatewayHarness();
+    harness.connect({ request } as unknown as GatewayBrowserClient);
+    const capability = createWebPushCapability(harness.gateway);
+    const run = vi.spyOn(capability, "run");
+    try {
+      await vi.waitFor(() => expect(capability.snapshot.subscription).toBe("missing"));
+      promptOnForegroundSend({
+        gateway: harness.gateway,
+        nativeNotifications: null,
+        webPush: capability,
+      });
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      await expect(run.mock.results[0]?.value).rejects.toThrow("Synthetic Gateway failure");
+      expect(request).toHaveBeenCalledExactlyOnceWith("push.web.vapidPublicKey", {});
+      expect(toast).not.toHaveBeenCalled();
+
+      await expect(capability.run({ kind: "enable" })).rejects.toThrow("Synthetic Gateway failure");
+      expect(toast).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message: "Couldn’t start the notification change. Try again.",
+      });
+    } finally {
+      localStorage.removeItem("openclaw.control.notificationsAutoPrompt.v1");
+      toast.mockRestore();
+      capability.dispose();
+    }
+  });
+
   it("keeps read-only preferences and local opt-out without attempting denied writes", async ({
     signal,
   }) => {
