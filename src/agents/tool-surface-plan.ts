@@ -251,7 +251,10 @@ export function applyAgentToolSurfaceCatalog({
     directToolNames.push("web_search", "web_fetch", "memory_search", "memory_get");
   }
   // Operator include/exclude selectors already decide placement; Code Mode ignores them.
-  if (codeModeControlsEnabled || (!toolSearchConfig.include && !toolSearchConfig.exclude)) {
+  if (
+    codeModeControlsEnabled ||
+    (toolSearchConfig.enabled && !toolSearchConfig.include && !toolSearchConfig.exclude)
+  ) {
     directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
   }
   return applyCatalog({
