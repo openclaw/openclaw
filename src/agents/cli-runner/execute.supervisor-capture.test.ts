@@ -857,7 +857,7 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
     requestStop: () => "settled",
     expireCleanup: () => "settled",
   });
-  onTestFinished(watchdog.close);
+  onTestFinished(() => watchdog.close());
   context.params.diagnosticOwner = createDiagnosticEmbeddedRunOwner({
     ...context.params,
     watchdogAttempt: watchdog.attachAttempt({ assertCurrent() {} }),
