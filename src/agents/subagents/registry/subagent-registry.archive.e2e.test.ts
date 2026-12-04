@@ -74,6 +74,7 @@ vi.mock("../../../infra/agent-events.js", () => ({
 vi.mock("../../../infra/agent-run-registry.js", () => ({
   getAgentRunContext: vi.fn(() => undefined),
   hasLiveAgentRunContext: vi.fn(() => false),
+  getAgentRunLifecycleGeneration: vi.fn(() => "test-lifecycle"),
 }));
 
 vi.mock("../../../config/config.js", { spy: true });
