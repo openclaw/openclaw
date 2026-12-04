@@ -208,7 +208,7 @@ if (!gatewayRun) {
     // A child that did not start this trial cannot settle it via later IPC or exit.
     function readChildTrial() {
       const current = readOwnTrial();
-      if (current?.phase === "trial" && (trial?.phase !== "trial" || current.runId !== trial.runId)) {
+      if (current?.phase === "trial" && (trial?.phase !== "trial" || current.target !== trial.target)) {
         return null;
       }
       return current;
