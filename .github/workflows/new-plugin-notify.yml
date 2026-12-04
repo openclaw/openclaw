@@ -37,9 +37,8 @@ jobs:
           if [ "${#added[@]}" -eq 0 ]; then echo "No new plugins."; exit 0; fi
           : "${TOKEN:?Set the TIDECLAW_DISCORD_BOT_TOKEN secret}" "${CHANNEL_ID:?Set the DISCORD_MAINTAINERS_CHANNEL_ID variable}"
           content=$(jq -rs --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
-            ["🧩 **New plugin alert!** Merged into main:"]
-            + map("• **\(.name // .id)** (`\(.id)`)" + (if .description then " — " + .description[:200] else "" end))
-            + ["<https://github.com/\($repo)/commit/\($sha)>"] | join("\n")' "${added[@]}")
+            ["🧩 New plugin alert! [commit](<https://github.com/\($repo)/commit/\($sha)>):"]
+            + map("* **\(.name // .id)** (`\(.id)`)" + (if .description then " — " + .description[:200] else "" end)) | join("\n")' "${added[@]}")
           jq -n --arg content "$content" --arg nonce "plugin-${GITHUB_SHA:0:18}" \
             '{content: $content, flags: 4, allowed_mentions: {parse: []}, nonce: $nonce, enforce_nonce: true}' |
             curl -fsS --retry 3 -o /dev/null -X POST --data @- \
