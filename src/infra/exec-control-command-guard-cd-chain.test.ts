@@ -482,6 +482,81 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: "cd state; (sqlite3 x.sqlite .tables)",
       expected: "live-state-sqlite",
     },
+    // Review round 3: a reachable branch is never overwritten, and the scope scanner is
+    // comment- and quoting-aware.
+    {
+      name: "branch: if/else with a then-branch that reaches the state tree",
+      command: "if true; then cd state; else cd /tmp; fi; sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "branch: if/elif with two reachable branches",
+      command: "if foo; then cd /tmp; elif bar; then cd state; fi; sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "branch: an or-link keeps both links reachable",
+      command: "cd state || cd /tmp; sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "branch: if true; then cd state; fi (no else)",
+      command: "if true; then cd state; fi; sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "scope: a ) inside a comment does not close the scope",
+      // The `# )` is a comment, so the subshell stays open and `cd /tmp` runs inside it; the
+      // outer command keeps the `cd state` reading and lands in the state tree.
+      command: "cd state; (echo hi # )\ncd /tmp); sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    // `eval` runs in the calling shell, so its payload moves the caller's workdir — unlike
+    // `sh -c`, which runs in a child process.
+    {
+      name: "eval: eval 'cd state'; relative target",
+      command: `eval 'cd state'; sqlite3 x.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "eval: eval 'cd state && relative target'",
+      command: `eval 'cd state && sqlite3 x.sqlite .tables'`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "scope: sh -c 'cd state'; relative target stays allowed",
+      command: `sh -c 'cd state'; sqlite3 x.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "quoting: cd $'/tmp' is the literal /tmp",
+      command: `cd $'/tmp' && sqlite3 x.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "raw: a separator inside a quoted report is not a command boundary",
+      command: `printf '%s' 'cd state; sqlite3 x.sqlite' "unterminated`,
+      expected: null,
+    },
+    {
+      name: "wrapped: nice cd without a database candidate stays allowed",
+      // Real shell: `nice cd /tmp` fails with exit 127 — the external `nice` cannot start the
+      // shell builtin `cd` — so this line never changes a directory, and with no database
+      // candidate it stays allowed. The cell above (`nice cd state && sqlite3 x.sqlite`) pins
+      // the conservative hit for that class: the guard cannot tell the keyword from the
+      // binary, so it treats a wrapped `cd` it does find as an opaque move. The true case is
+      // the `time` keyword (`time cd state && …`), which bash does parse.
+      command: "nice cd /tmp && pwd",
+      expected: null,
+    },
+    {
+      name: "eval: a chain payload keeps its own scope (known residual)",
+      // Known residual: a payload with shell syntax is analyzed as a line of its own, so its
+      // `cd` does not leak to later outer commands, although the real `eval` runs in the
+      // caller. A single-command payload is read in the caller's scope instead.
+      command: `eval 'cd state && true'; sqlite3 x.sqlite .tables`,
+      expected: null,
+    },
   ];
 
   it("holds the ruled verdict on every cd-chain row", async () => {

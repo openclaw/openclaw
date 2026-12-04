@@ -543,7 +543,13 @@ async function collectGuardShellLine(
   }
   if (explanation?.ok) {
     const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
-    const stepReadings = guardStepWorkdirReadings(steps, readings, explanation.operators, line);
+    const stepReadings = guardStepWorkdirReadings(
+      steps,
+      readings,
+      explanation.operators,
+      explanation.shapes,
+      line,
+    );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(step.argv, sink, shellDepth, stepReadings[index] ?? readings);
     }
@@ -589,6 +595,7 @@ export async function detectUnsafeExecControlShellCommand(
       steps,
       declaredWorkdirReadings(context),
       explanation.operators,
+      explanation.shapes,
       rawCommand,
     );
     for (const [index, step] of steps.entries()) {
