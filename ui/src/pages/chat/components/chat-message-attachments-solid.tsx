@@ -179,15 +179,19 @@ function attachmentFileSearch(
   if (
     item.type !== "attachment_error" ||
     item.attachment.code !== "file-too-large" ||
-    !item.attachment.label.trim() ||
-    !options.sessionKey ||
+    !options.sessionKey?.trim() ||
     !options.onFindWorkspaceFile
   ) {
     return undefined;
   }
+  const name = item.attachment.label.trim();
+  // The reply pipeline uses "Attachment N" when it cannot supply a filename.
+  if (!name || /^Attachment [1-9][0-9]*$/u.test(name)) {
+    return undefined;
+  }
   return () =>
     options.onFindWorkspaceFile?.({
-      name: item.attachment.label,
+      name,
       sessionKey: options.sessionKey,
       agentId: options.agentId,
     });

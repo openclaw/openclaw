@@ -12,7 +12,7 @@ import { navigateMarkdownSession } from "../../components/markdown-session-links
 import { personActivityRouting } from "../../components/person-activity-link.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -671,7 +671,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         sessionWorkspace,
         chatProps: merge(props, {
           onOpenSessionDiff: sessionWorkspace.onOpenDiff,
-          onFindWorkspaceFile: state.connected && !catalog ? onFindWorkspaceFile : undefined,
+          onFindWorkspaceFile:
+            state.connected &&
+            !catalog &&
+            !selectedSession?.deviceFolder &&
+            state.sessionWorkspaceReadDisabledReason === null &&
+            canCallGatewayMethod(gatewaySnapshot, "sessions.files.list", "operator.read")
+              ? onFindWorkspaceFile
+              : undefined,
         }),
         detailsActions: {
           ...this.captureProgressCardActions(canWriteProgressCard),
