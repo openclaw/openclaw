@@ -245,6 +245,55 @@ describe("session companion embedded invocation", () => {
     runEmbeddedAgent.mockReset().mockResolvedValue(completion("The session is reading a file."));
   });
 
+  it.each(["auto", "disabled", "no-primary", "role-denied"] as const)(
+    "answers a local-primary Side chat question with %s routing",
+    async (routing) => {
+      const cfg = config({
+        ...(routing !== "no-primary" ? { model: "ollama/qwen3:8b" } : {}),
+        ...(routing === "disabled" ? { utilityModel: "" } : {}),
+      });
+      const { resolveSimpleCompletionSelectionForAgent } = await vi.importActual<
+        typeof import("../agents/simple-completion-selection.js")
+      >("../agents/simple-completion-selection.js");
+      resolveSelection.mockImplementation((params) => {
+        const selection = resolveSimpleCompletionSelectionForAgent({
+          ...params,
+          cfg,
+          agentId: "main",
+        });
+        if (!selection) {
+          throw new Error("Expected the configured local model to resolve");
+        }
+        return selection;
+      });
+      const companion = createCompanion(cfg);
+      const pending = companion.ask({
+        ...question,
+        ...(routing === "role-denied"
+          ? { operatorAuthority: operatorFor(cfg, ["ollama/*"], ["ollama/*"]) }
+          : {}),
+      });
+      if (routing === "auto") {
+        await expectDirectAnswer(pending);
+        expectRun({ provider: "ollama", model: "qwen3:8b" });
+        expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+        expect(companion.state(question).defaultModel).toBe("ollama/qwen3:8b");
+      } else {
+        await expect(pending).rejects.toMatchObject(
+          routing === "role-denied"
+            ? { reason: "unavailable" }
+            : {
+                reason: "utility-model-unavailable",
+                message:
+                  "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
+              },
+        );
+        expect(runEmbeddedAgent).not.toHaveBeenCalled();
+        expect(executePreparedCliRun).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(["denied-primary", "embedded-cleanup", "cli-cleanup"] as const)(
     "preserves or recovers the utility answer across %s failure",
     async (runtime) => {
