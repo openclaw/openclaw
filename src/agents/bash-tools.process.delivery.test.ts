@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, assert, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { typeCheckSources } from "../../test/helpers/typescript.js";
@@ -113,7 +113,9 @@ const runProcessInCodeMode = (args: Record<string, unknown>) =>
 
 test("chat can interrupt a process poll but not a process mutation", () => {
   const { interruptible } = createLazyProcessTool();
-  assert.isFunction(interruptible);
+  if (typeof interruptible !== "function") {
+    throw new Error("Expected action-specific process interruption");
+  }
   expect(interruptible({ action: "poll" })).toBe(true);
   expect(interruptible({ action: "kill" })).toBe(false);
 });
