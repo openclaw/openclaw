@@ -5,11 +5,16 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { stripRedundantProviderPrefix } from "../shared/model-key.js";
 
 type ConfiguredProviderModelParams = {
   cfg?: OpenClawConfig;
   provider: string;
   model: string;
+};
+
+type ConfiguredModelIdLookup = ConfiguredProviderModelParams & {
+  allowShortened?: boolean;
 };
 
 /** Find the first configured provider without rediscovering its normalized key. */
@@ -33,19 +38,49 @@ export function hasExactConfiguredProviderModel(params: ConfiguredProviderModelP
   );
 }
 
-export function hasExactConfiguredProviderModelRef(
+export function hasConfiguredProviderModelRef(
   cfg: OpenClawConfig | undefined,
   modelRef: string,
+  allowShortened?: boolean,
 ): boolean {
   const slash = modelRef.indexOf("/");
   return (
     slash > 0 &&
-    hasExactConfiguredProviderModel({
+    findConfiguredModelId({
       cfg,
-      provider: modelRef.slice(0, slash),
-      model: modelRef.slice(slash + 1),
-    })
+      provider: normalizeProviderId(modelRef.slice(0, slash)),
+      model: modelRef.slice(slash + 1).trim(),
+      allowShortened,
+    }) !== undefined
   );
+}
+
+function findConfiguredModelId({ cfg, provider, model, allowShortened }: ConfiguredModelIdLookup) {
+  if (!model) {
+    return undefined;
+  }
+  let shortenedMatch: string | undefined;
+  for (const entry of findConfiguredModelProvider(cfg, provider)?.models ?? []) {
+    const id = entry.id.trim();
+    if (id === model) {
+      return id;
+    }
+    // models list may omit the outer provider when the literal ID starts with it.
+    if (
+      allowShortened &&
+      shortenedMatch === undefined &&
+      stripRedundantProviderPrefix(provider, id) === model
+    ) {
+      shortenedMatch = id;
+    }
+  }
+  return shortenedMatch;
+}
+
+/** A configured self-prefixed ID must survive both legacy prefix and provider alias normalization. */
+export function resolveConfiguredSelfPrefixedModelId(params: ConfiguredModelIdLookup) {
+  const id = findConfiguredModelId(params);
+  return id?.toLowerCase().startsWith(params.provider + "/") ? id : undefined;
 }
 
 /** Authored API routes and exact model rows own their IDs before runtime aliases. */

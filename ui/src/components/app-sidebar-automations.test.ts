@@ -110,8 +110,13 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   expect(sidebar.textContent).not.toContain("no longer presented");
 });
 
-it("keeps failures visible and links ended one-shots from History", async () => {
+it("groups failures under Needs attention and links ended one-shots from History", async () => {
   const pages = inventory.read.getMockImplementation()!;
+  const missedDelivery = {
+    lastRunStatus: "ok",
+    lastDeliveryStatus: "not-delivered",
+    lastDeliveryError: "Destination unavailable",
+  } as const;
   inventory.read.mockImplementation(async () => ({
     jobs: [
       {
@@ -121,7 +126,10 @@ it("keeps failures visible and links ended one-shots from History", async () => 
         oneShotEnded: true,
         updatedAtMs: 0,
         lastRunStatus: "ok",
+        lastDeliveryStatus: "not-delivered",
+        deliverySuppressionReason: "silent",
       },
+      { id: "missed", name: "Morning report", enabled: true, updatedAtMs: 0, ...missedDelivery },
       {
         id: "error",
         name: "Broken",
@@ -131,7 +139,16 @@ it("keeps failures visible and links ended one-shots from History", async () => 
         runningAtMs: 1,
       },
       { id: "stopped", name: "Stopped", enabled: false, updatedAtMs: 0, autoDisabled: true },
-      { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0 },
+      { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0, ...missedDelivery },
+      {
+        id: "retained",
+        name: "Sent once",
+        enabled: false,
+        updatedAtMs: 2000,
+        lastRunAtMs: 2000,
+        oneShotEnded: true,
+        ...missedDelivery,
+      },
       {
         id: "ended",
         name: "Release check",
@@ -141,7 +158,7 @@ it("keeps failures visible and links ended one-shots from History", async () => 
         lastRunStatus: "error",
       },
     ],
-    total: 5,
+    total: 7,
     offset: 0,
     hasMore: false,
     nextOffset: null,
@@ -161,37 +178,30 @@ it("keeps failures visible and links ended one-shots from History", async () => 
       );
     const groupFailureIndicator = (label: string) =>
       group(label)?.querySelector<HTMLAnchorElement>("a.sidebar-session-group-status");
-    await waitForSolid(() => expect(group("Needs attention")).toBeNull());
-    expect(groupNames("Active")).toEqual(["Broken", "Healthy"]);
-    const running = group("Active")?.querySelector(".sidebar-automations__row");
+    await waitForSolid(() =>
+      expect(groupNames("Needs attention")).toEqual(["Broken", "Morning report", "Stopped"]),
+    );
+    expect(
+      group("Needs attention")?.querySelector("a[href$='?job=missed']")?.textContent,
+    ).toContain("Not delivered");
+    expect(groupNames("Active")).toEqual(["Healthy"]);
+    const running = group("Needs attention")?.querySelector(".sidebar-automations__row");
     expect(running?.querySelector(".sidebar-automations__byline")?.textContent).toBe("Running");
     expect(running?.querySelector(".session-run-spinner")).not.toBeNull();
-    expect(groupFailureIndicator("Active")).not.toBeNull();
-    const activeToggle = sidebar.querySelector<HTMLButtonElement>(
-      "[role='group'][aria-label='Active'] button",
-    );
-    expect(activeToggle).not.toBeNull();
-    activeToggle!.click();
-    await waitForSolid(() => expect(groupNames("Active")).toEqual([]));
-    groupFailureIndicator("Active")!.click();
-    expect(onNavigate).toHaveBeenCalledWith("cron", { search: "?job=error" });
-    await waitForSolid(() => expect(groupNames("Active")).toEqual(["Broken", "Healthy"]));
-    const pausedToggle = sidebar.querySelector<HTMLButtonElement>(
-      "[role='group'][aria-label='Paused'] button",
-    );
-    expect(pausedToggle).not.toBeNull();
-    expect(pausedToggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(groupFailureIndicator("Paused")?.getAttribute("href")).toContain("?job=stopped");
-    pausedToggle!.click();
-    await waitForSolid(() => expect(groupNames("Paused")).toEqual(["Resting", "Stopped"]));
-    expect(group("Paused")?.querySelector(".sidebar-automations__failed")).not.toBeNull();
-    expect(groupFailureIndicator("History")).not.toBeNull();
-    group("History")!.querySelector("button")!.click();
+    expect(groupFailureIndicator("Active")).toBeNull();
+    group("Paused")!.querySelector("button")!.click();
+    await waitForSolid(() => expect(groupNames("Paused")).toEqual(["Resting"]));
+    expect(group("Paused")?.textContent).not.toContain("Not delivered");
+    groupFailureIndicator("History")!.click();
+    expect(onNavigate).toHaveBeenCalledWith("cron", { search: "?job=ended" });
     await waitForSolid(() =>
       expect(
         group("History")?.querySelector(".sidebar-automations__row")?.getAttribute("href"),
       ).toContain("?job=ended"),
     );
+    const retained = group("History")?.querySelector("a[href$='?job=retained']");
+    expect(retained?.textContent).toContain("Not delivered · Last run");
+    expect(retained?.querySelector("[aria-label='Failed']")).toBeNull();
   } finally {
     inventory.read.mockImplementation(pages);
   }

@@ -74,6 +74,7 @@ export type DesktopConnectionRailOptions = {
   onFullscreen: (button: HTMLButtonElement) => void;
   onOpenWindow?: () => void;
   openWindowHref?: string;
+  clipboardControl?: () => JSX.Element;
   audioControl: () => JSX.Element;
   pictureInPictureControl: () => JSX.Element;
 };
@@ -179,6 +180,7 @@ export function DesktopConnectionRail(
             id: "media",
             content: (
               <>
+                {props.options.clipboardControl?.()}
                 {props.options.audioControl()}
                 {props.options.pictureInPictureControl()}
               </>

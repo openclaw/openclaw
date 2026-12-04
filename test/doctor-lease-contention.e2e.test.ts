@@ -3,7 +3,8 @@ import { isMainThread } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { acquireGatewayLock } from "../src/infra/gateway-lock.js";
 import { runPostSessionPluginDoctorStateRepairs } from "../src/infra/state-migrations.plugin-doctor.js";
-import type { listPluginDoctorStateMigrationEntries } from "../src/plugins/doctor-contract-registry.js";
+import type { PluginDoctorStateMigrationEntry } from "../src/plugins/doctor-contract-module.js";
+import type * as DoctorContractRegistry from "../src/plugins/doctor-contract-registry.js";
 import { AGENT_DATABASE_MAINTENANCE_LEASE } from "../src/state/openclaw-agent-db-lease.js";
 import {
   openOpenClawStateDatabase,
@@ -12,13 +13,21 @@ import {
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
 const controls = vi.hoisted(() => ({
-  entries: [] as ReturnType<typeof listPluginDoctorStateMigrationEntries>,
+  entries: [] as PluginDoctorStateMigrationEntry[],
 }));
 
-vi.mock("../src/plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorStateMigrationEntries: () => controls.entries,
-}));
+vi.mock("../src/plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "stateMigrations"
+        ? controls.entries
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 afterEach(() => {
   controls.entries = [];

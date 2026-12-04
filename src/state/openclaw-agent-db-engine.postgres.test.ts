@@ -24,6 +24,7 @@ import {
   openAgentEngineStore,
 } from "./openclaw-agent-db-engine.js";
 import { withoutAgentPostgresMemberAccess } from "./openclaw-agent-member-access-schema.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -735,3 +736,59 @@ it.skipIf(!connection)(
     });
   },
 );
+
+it.skipIf(!connection).each([
+  { created: 43, floor: 43 },
+  { created: 44, floor: 44 },
+])(
+  "keeps the stored reader floor of a PostgreSQL store created at v$created through every later step",
+  ({ created, floor }) => {
+    withEngineStoreAdmission(() => {
+      const step = agentEngineSchema.postgresMigrations!.find(
+        (candidate) => candidate.version === created + 1,
+      )!;
+      const source = {
+        ...agentEngineSchema,
+        ...step.fromSchema,
+        minReader: undefined,
+        version: created,
+        postgresMigrations: [],
+      };
+      using fixture = createPostgresEngineTestFixture({
+        directory: dirs.make("pg-reader-floor-"),
+        connection: connection!,
+        schemaPrefix: `reader_floor_${created}`,
+        schema: source,
+      });
+      const old = fixture.open();
+      old.exec(`INSERT INTO schema_meta VALUES ('primary','agent',${created},'main',NULL,1,1)`);
+      expect(getPostgresPhysicalFacts(old)).toMatchObject({ version: created, minReader: created });
+      old.close();
+      fixture.invalidate();
+      // The v45 step declares floor 43; a store created at v44 already records 44.
+      const upgraded = fixture.open(agentEngineSchema);
+      expect(getPostgresPhysicalFacts(upgraded)).toMatchObject({
+        version: agentEngineSchema.version,
+        minReader: floor,
+      });
+      upgraded.close();
+    });
+  },
+);
+
+it.skipIf(!connection)("creates a fresh PostgreSQL agent store at the declared fresh floor", () => {
+  withEngineStoreAdmission(() => {
+    using fixture = createPostgresEngineTestFixture({
+      directory: dirs.make("pg-fresh-floor-"),
+      connection: connection!,
+      schemaPrefix: "reader_floor_fresh",
+      schema: agentEngineSchema,
+    });
+    const fresh = fixture.open();
+    expect(getPostgresPhysicalFacts(fresh)).toMatchObject({
+      version: agentEngineSchema.version,
+      minReader: agentReaderFloor(undefined, agentEngineSchema.version),
+    });
+    fresh.close();
+  });
+});

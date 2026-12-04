@@ -59,7 +59,6 @@
   "approvalsReviewer": "user",
   "baseInstructions": "<see Reconstructed Model-Bound Prompt Layers>",
   "config": {
-    "agents.enabled": false,
     "features.apply_patch_streaming_events": true,
     "features.code_mode": {
       "direct_only_tool_namespaces": ["openclaw_direct"],
@@ -67,8 +66,6 @@
     },
     "features.code_mode_only": false,
     "features.goals": false,
-    "features.multi_agent": false,
-    "features.multi_agent_v2": false,
     "features.reasoning_effort_override": true,
     "features.recommended_plugins": false,
     "features.shell_tool": true,
@@ -117,13 +114,10 @@
   "approvalsReviewer": "user",
   "baseInstructions": "<see Reconstructed Model-Bound Prompt Layers>",
   "config": {
-    "agents.enabled": false,
     "features.apply_patch_streaming_events": true,
     "features.code_mode": true,
     "features.code_mode_only": false,
     "features.goals": false,
-    "features.multi_agent": false,
-    "features.multi_agent_v2": false,
     "features.reasoning_effort_override": true,
     "features.recommended_plugins": false,
     "features.shell_tool": true,
@@ -253,8 +247,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 107962,
-    "roughTokens": 26991
+    "chars": 108297,
+    "roughTokens": 27075
   },
   "openClawBaseInstructions": {
     "chars": 6267,
@@ -273,8 +267,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 2950
   },
   "totalWithDynamicToolsJson": {
-    "chars": 119764,
-    "roughTokens": 29941
+    "chars": 120099,
+    "roughTokens": 30025
   },
   "userInputText": {
     "chars": 879,

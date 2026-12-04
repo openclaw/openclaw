@@ -223,6 +223,8 @@ Notes:
 - Use `--timeout-ms` for slow local vision models or cold Ollama starts.
 - For `image describe`, an explicit `--model` (must be an image-capable `<provider/model>`) runs first, then tries configured `agents.defaults.imageModel.fallbacks` if that call fails. Input-preparation errors (missing file, unsupported URL) fail before any fallback attempt, and the model must be image-capable in the model catalog or provider config.
 - For local Ollama vision models, pull the model first and set `OLLAMA_API_KEY` to any placeholder value, for example `ollama-local`. See [Ollama](/providers/ollama#vision-and-image-description).
+- Both `image describe --model` and a text-only agent’s `view_image` use the auth profiles from the entry matching the selected provider and model (`profile` and `preferredProfile`).
+- If you run Ollama vision on a separate server, `image describe --model` uses the matching media model entry’s `baseUrl` or, if unset, `tools.media.image.baseUrl`. If that endpoint differs from the provider’s chat endpoint and requires authentication, configure its own `headers`; OpenClaw does not forward the provider’s key.
 - For llmman vision models such as `llmman/gemma4:e4b`, configure the `llmman` provider with `input: ["text", "image"]` on the model entry and set `LLMMAN_API_KEY` to a placeholder such as `llmman-local`. See [llmman](/providers/llmman#vision-and-image-description).
 
 ## Audio
@@ -333,6 +335,10 @@ openclaw infer embedding providers --agent <id> --json
 `--model` takes `<provider/model>`. When you also pass `--provider`, it must match
 that prefix; model ids that contain a slash keep the provider prefix, for example
 `--model deepinfra/Qwen/Qwen3-Embedding-8B`.
+
+Without either flag, `embedding create` uses the selected agent's memory
+embedding provider and model. If memory search is disabled or keyword-only,
+`embedding create` uses the standalone default provider.
 
 Without `--json`, `embedding create` shows the provider and model, followed by
 each input, its dimension count, and a preview of the first eight vector values.

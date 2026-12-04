@@ -1,4 +1,3 @@
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   resolveNativeCommandSessionTargets,
   type CommandArgs,
@@ -20,7 +19,7 @@ export async function buildDiscordNativeInteractionContext(params: {
   cfg: OpenClawConfig;
   prompt: string;
   commandArgs: CommandArgs;
-  buildContext?: DiscordBuildInboundContext;
+  buildContext: DiscordBuildInboundContext;
   channelConfig?: DiscordChannelConfigResolved | null;
   guildInfo?: DiscordGuildEntryResolved | null;
   allowNameMatching?: boolean;
@@ -116,7 +115,7 @@ export async function buildDiscordNativeInteractionContext(params: {
       groupAllowFrom: allowFrom,
       command: { modeWhenAccessGroupsOff: "configured" },
     });
-  const ctxPayload = await (context.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = await context.buildContext({
     channel: "discord",
     channelIngress,
     accountId,

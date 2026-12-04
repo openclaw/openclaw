@@ -241,6 +241,44 @@ describe("OpenClaw model profiles", () => {
     }
   });
 
+  it("binds Qwen 3.8 Flash only to its direct embedded canonical identity", () => {
+    const profileId = "openclaw/qwen-3-8-flash";
+    const context = {
+      ...selectedContext,
+      providerId: "qwen",
+      canonicalModelId: "qwen3.8-flash",
+      wireModelId: "proxy/selected-qwen",
+    };
+    const { resolved, toolSearch } = resolveBuiltInModelProfile(context);
+    expect(resolved.profileId).toBe(profileId);
+    expect(resolved.selection.source).toBe("model");
+    expect(resolved.ancestry.map(({ profileId: ancestor }) => ancestor)).toEqual([
+      baseProfileId,
+      profileId,
+    ]);
+    expect(resolved.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level: "xhigh" });
+    expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
+      profileId,
+      packIdentity: "openclaw/built-in",
+      inherited: false,
+    });
+    expect(toolSearch.defaults.searchDefaultLimit).toBe(8);
+    expect(toolSearch.origins.searchDefaultLimit).toMatchObject({
+      profileId: baseProfileId,
+      inherited: true,
+    });
+    for (const other of [
+      { ...context, canonicalModelId: "qwen3.8-max" },
+      { ...context, canonicalModelId: "qwen3.8-flash-preview" },
+      { ...context, canonicalModelId: "QWEN3.8-FLASH" },
+      { ...context, providerId: "qwen-token-plan" },
+      { ...context, providerId: "modelstudio" },
+      { ...context, runtime: "codex" },
+    ]) {
+      expect(resolveBuiltInModelProfile(other).resolved.profileId).toBe(baseProfileId);
+    }
+  });
+
   it("keeps explicit agent precedence and inherits untouched owner defaults with base origin", () => {
     const leaf = fixtureProfile("leaf", toolSearchOwner({ searchDefaultLimit: 3 }), {
       appliesTo: { modelIds: [{ prefix: "scoped/Model-" }] },

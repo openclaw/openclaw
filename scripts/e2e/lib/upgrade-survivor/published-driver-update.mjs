@@ -25,6 +25,29 @@ export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
   return comparison < 0 ? driverVersion : candidateVersion;
 }
 
+/**
+ * @param {{booted?: boolean, serviceRunning?: boolean, coreReady?: boolean, versionMatch?: boolean, runningVersion?: string, runningBuildId?: string} | undefined} verification
+ * @param {{version: string, buildId?: string}} build
+ */
+export function assertPublishedDriverResidentVerification(verification, build) {
+  assert(
+    verification?.booted === true &&
+      verification.serviceRunning === true &&
+      verification.coreReady === true &&
+      verification.versionMatch === true,
+    "Resident update did not verify the managed Gateway",
+  );
+  assert.equal(
+    verification.runningVersion,
+    build.version,
+    "Resident update verified the wrong version",
+  );
+  assert(
+    build.buildId && verification.runningBuildId === build.buildId,
+    "Resident update did not verify the candidate serving build",
+  );
+}
+
 export function readPublishedDriverConfigBackup({ configPath, packageRoot, reportsRun }) {
   let backupPath = configPath + ".pre-update";
   if (reportsRun) {

@@ -634,3 +634,125 @@ describe("GLM 5.2 profile default", () => {
     },
   );
 });
+
+it("uses the registered Qwen owner for the selected Flash profile default", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: true, allow: ["qwen"], entries: { qwen: { enabled: true } } },
+    };
+    const loaderOptions = { config: cfg, env: state.env, workspaceDir: state.workspaceDir };
+    const metadata = loadPluginMetadataSnapshot({
+      ...loaderOptions,
+      pluginIds: ["qwen"],
+      allowCurrent: false,
+      preferPersisted: false,
+    });
+    const registry = loadPluginRegistryHandle({
+      ...loaderOptions,
+      manifestRegistry: metadata.manifestRegistry,
+      onlyPluginIds: ["qwen"],
+      cache: false,
+      throwOnLoadError: true,
+    });
+    try {
+      expect(
+        registry.providers.find(({ provider }) => provider.id === "qwen")?.provider
+          .resolveThinkingProfile,
+      ).toBeTypeOf("function");
+      const modelId = "qwen3.8-flash";
+      const cases: Array<{
+        name: string;
+        provider?: string;
+        runtime?: string;
+        row?: Partial<ModelCatalogEntry>;
+        explicit?: ThinkLevel;
+        configured?: false;
+        alternate?: "low";
+        requested: ThinkLevel;
+        effective: ThinkLevel;
+        accepted?: true;
+      }> = [
+        { name: "authored xhigh", requested: "xhigh", effective: "xhigh", accepted: true },
+        {
+          name: "alternate low",
+          alternate: "low",
+          requested: "low",
+          effective: "low",
+          accepted: true,
+        },
+        { name: "explicit off", explicit: "off", requested: "off", effective: "off" },
+        { name: "configured false", configured: false, requested: "off", effective: "off" },
+        {
+          name: "catalog reasoning false",
+          row: { reasoning: false },
+          requested: "off",
+          effective: "off",
+        },
+        {
+          name: "xhigh unavailable",
+          row: { thinkingLevelMap: { xhigh: null } },
+          requested: "xhigh",
+          effective: "medium",
+          accepted: true,
+        },
+        {
+          name: "catalog-owned default",
+          row: {
+            compat: {
+              defaultThinkingLevel: "medium",
+              thinkingLevels: ["off", "low", "medium", "xhigh"],
+            },
+          },
+          requested: "medium",
+          effective: "medium",
+        },
+        { name: "native runtime", runtime: "codex", requested: "xhigh", effective: "xhigh" },
+        { name: "Token Plan", provider: "qwen-token-plan", requested: "xhigh", effective: "xhigh" },
+      ];
+      for (const testCase of cases) {
+        const provider = testCase.provider ?? "qwen";
+        const runtime = testCase.runtime ?? "openclaw";
+        const row: ModelCatalogEntry = {
+          provider,
+          id: modelId,
+          name: modelId,
+          reasoning: true,
+          api: "openai-completions",
+          thinkingLevelMap: { minimal: "low", high: "xhigh", max: "xhigh" },
+          ...testCase.row,
+        };
+        const preparedModelProfile = testCase.alternate
+          ? prepareThinkingProfileFixture({
+              provider,
+              modelId,
+              wireModelId: row.id,
+              level: testCase.alternate,
+            })
+          : prepareCandidateModelProfile({ provider, modelId, wireModelId: row.id, runtime });
+        expect(
+          resolveThinkingSelection({
+            cfg:
+              testCase.configured === false
+                ? config({ models: modelThinking(`${provider}/${modelId}`, false) })
+                : cfg,
+            provider,
+            model: modelId,
+            catalog: [row],
+            agentRuntime: runtime,
+            providerPolicySource: registry,
+            preparedModelProfile,
+            level: testCase.explicit,
+          }),
+          testCase.name,
+        ).toEqual({
+          requestedLevel: testCase.requested,
+          level: testCase.effective,
+          supported: testCase.requested === testCase.effective,
+          ...(testCase.accepted ? { requestedProfileDefault: true } : {}),
+        });
+      }
+    } finally {
+      await disposePluginRegistryInstances(registry);
+    }
+  });
+});
