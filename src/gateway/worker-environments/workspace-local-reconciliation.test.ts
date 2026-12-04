@@ -5,7 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { requireGit } from "../../agents/worktrees/git.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
-import { emptyJournal } from "./workspace-manifest-fixtures.test-support.js";
+import { emptyJournal, workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import {
   parseWorkerWorkspaceManifest,
@@ -60,6 +60,7 @@ async function commitFixture(root: string) {
   return await requireGit(root, ["rev-parse", "HEAD"]);
 }
 async function prepareUnchangedWorkspace(options?: {
+  applied?: boolean;
   localContent?: string;
   assertCurrent?: () => void;
   beforeRemoteFence?: () => Promise<void>;
@@ -74,7 +75,13 @@ async function prepareUnchangedWorkspace(options?: {
   }
   const ref = workerWorkspaceResultRef("unchanged-result");
   const journal = {
-    load: async () => undefined,
+    load: async () =>
+      options?.applied
+        ? {
+            ...workspaceJournal(base.manifestRef, base.manifestRef),
+            appliedManifestRef: base.manifestRef,
+          }
+        : undefined,
     begin: vi.fn(async () => {}),
     commit: vi.fn(async () => {}),
     abort: vi.fn(async () => {}),
@@ -112,6 +119,16 @@ async function prepareUnchangedWorkspace(options?: {
 }
 
 describe("unchanged local workspace reconciliation", () => {
+  it("finishes an applied result without undoing the files or accepting a changed worktree", async () => {
+    const f = await prepareUnchangedWorkspace({ applied: true });
+    await verifyReconciledWorkspaceFinal(f.reconciliation, f.quiescence);
+    expect(f.journal.commit).toHaveBeenCalledWith(f.base.manifestRef);
+    expect(f.journal.abort).not.toHaveBeenCalled();
+    await expect(
+      prepareUnchangedWorkspace({ applied: true, localContent: "later edit" }),
+    ).rejects.toThrow("awaits fence acceptance");
+  });
+
   it("retains published host additions across accepted replay and a later worker deletion", async () => {
     const root = tempDirs.make("openclaw-accepted-host-recovery-");
     const worker = tempDirs.make("openclaw-accepted-host-worker-");
