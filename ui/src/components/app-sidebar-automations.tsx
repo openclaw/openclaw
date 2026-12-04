@@ -43,18 +43,18 @@ function automationByline(job: CronCompactJob, group: AutomationGroup): string {
   const nextMs = job.enabled ? job.nextRunAtMs : undefined;
   const next = !job.enabled
     ? t("cron.tabs.paused")
-    : nextMs
-      ? new Date(nextMs).toDateString() === new Date().toDateString()
-        ? t("cron.scheduleLabel.today", { time: formatTimeToday(nextMs) })
-        : formatLaterDay(nextMs)
-      : undefined;
+    : job.runningAtMs !== undefined
+      ? t("cron.runs.runStatusRunning")
+      : nextMs
+        ? new Date(nextMs).toDateString() === new Date().toDateString()
+          ? t("cron.scheduleLabel.today", { time: formatTimeToday(nextMs) })
+          : formatLaterDay(nextMs)
+        : undefined;
   return [next, cadence].filter(Boolean).join(" · ");
 }
 
-/** The Automations sidebar also serves as the list in the native embed. */
-export function SidebarAutomations(props: {
-  host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
-}): JSX.Element {
+/** Every automation of one agent, or of all agents when unset, read live from the cron inventory. */
+export function createCronInventory(agentId: () => string | null = () => null) {
   const app = useApplication();
   const gateway = projectGateway(app.gateway);
   const [revision, setRevision] = createSignal(0);
@@ -70,6 +70,7 @@ export function SidebarAutomations(props: {
   const inventory = createMemo(async (previous?: Inventory): Promise<Inventory> => {
     revision();
     gateway.revision();
+    const scope = agentId();
     const snapshot = app.gateway.snapshot;
     if (!snapshot.client || !canCallGatewayMethod(snapshot, "cron.list", "operator.read")) {
       return { jobs: [], error: null };
@@ -90,6 +91,7 @@ export function SidebarAutomations(props: {
           offset,
           sortBy: "name",
           sortDir: "asc",
+          ...(scope ? { agentId: scope } : {}),
         });
         rows.push(...page.jobs);
         if (!page.hasMore || !page.nextOffset || page.nextOffset <= offset) {
@@ -106,6 +108,15 @@ export function SidebarAutomations(props: {
       return { jobs: [], error: formatUiError(error) };
     }
   });
+  return { app, inventory, retry: () => setRevision((value) => value + 1) };
+}
+
+/** The Automations sidebar also serves as the list in the native embed. */
+export function SidebarAutomations(props: {
+  host: Pick<AppSidebarRenderHost, "basePath" | "activeRouteId" | "onNavigate">;
+}): JSX.Element {
+  const { app, inventory, retry } = createCronInventory();
+  const gateway = projectGateway(app.gateway);
   // The automations of the filter's agent. Unset follows the agent selected now; automations
   // without one run on the default agent.
   const scoped = createMemo(() => {
@@ -168,40 +179,59 @@ export function SidebarAutomations(props: {
     }
     return rows;
   });
-  const groupFailureIndicator = (jobs: CronCompactJob[]) =>
-    jobs.some(failing) ? (
-      <span
-        class="sidebar-session-group-attention sidebar-session-group-attention--danger"
-        role="img"
-        aria-label={t("common.failed")}
-      />
-    ) : undefined;
   // What the page has open, as the page records it for returning to Automations.
   const opened = () =>
     new URLSearchParams(sectionLocation(app.gateway, "automations")?.options.search ?? "");
   const openedJob = () => opened().get("job");
   const activityCurrent = () => props.host.activeRouteId === "cron" && opened().has("activity");
   const cronPath = () => pathForRoute("cron", props.host.basePath);
+  const jobSearch = (job: CronCompactJob) => `?job=${encodeURIComponent(job.id)}`;
+  const openJob = (job: CronCompactJob) =>
+    props.host.onNavigate?.("cron", { search: jobSearch(job) });
+  // The dot on a group's heading opens the group's first failed automation.
+  const groupFailureIndicator = (jobs: CronCompactJob[], open: () => void) => {
+    const job = jobs.find(failing);
+    const label = job && `${t("common.failed")} · ${job.displayName ?? job.name}`;
+    return job ? (
+      <a
+        class="sidebar-session-group-status"
+        href={`${cronPath()}${jobSearch(job)}`}
+        aria-label={label}
+        title={label}
+        onClick={(event) =>
+          handleNavigationClick(event, () => {
+            open();
+            openJob(job);
+          })
+        }
+      >
+        <span
+          class="sidebar-session-group-attention sidebar-session-group-attention--danger"
+          aria-hidden="true"
+        />
+      </a>
+    ) : undefined;
+  };
   const Row = (row: { job: CronCompactJob; group: AutomationGroup }) => {
-    const href = () => `${cronPath()}?job=${encodeURIComponent(row.job.id)}`;
     const current = () => props.host.activeRouteId === "cron" && openedJob() === row.job.id;
     return (
       <a
         class={["nav-item sidebar-automations__row", { "nav-item--active": current() }]}
-        href={href()}
+        href={`${cronPath()}${jobSearch(row.job)}`}
         aria-current={current() ? "page" : undefined}
-        onClick={(event) =>
-          handleNavigationClick(event, () =>
-            props.host.onNavigate?.("cron", { search: `?job=${encodeURIComponent(row.job.id)}` }),
-          )
-        }
+        onClick={(event) => handleNavigationClick(event, () => openJob(row.job))}
       >
         <span class="sidebar-automations__copy">
           <span class="sidebar-automations__name">{row.job.displayName ?? row.job.name}</span>
           <span class="sidebar-automations__byline">{automationByline(row.job, row.group)}</span>
         </span>
-        <Show when={failing(row.job)}>
-          <span class="sidebar-automations__failed" role="img" aria-label={t("common.failed")} />
+        <Show
+          when={row.job.runningAtMs === undefined}
+          fallback={<span class="session-run-spinner" aria-hidden="true" />}
+        >
+          <Show when={failing(row.job)}>
+            <span class="sidebar-automations__failed" role="img" aria-label={t("common.failed")} />
+          </Show>
         </Show>
       </a>
     );
@@ -213,11 +243,7 @@ export function SidebarAutomations(props: {
           <InlineAlert
             tone="danger"
             action={
-              <button
-                type="button"
-                class="btn btn--sm"
-                onClick={() => setRevision((value) => value + 1)}
-              >
+              <button type="button" class="btn btn--sm" onClick={retry}>
                 {t("common.retry")}
               </button>
             }
@@ -264,7 +290,9 @@ export function SidebarAutomations(props: {
             <Show when={groups()[group].length > 0}>
               <SidebarListGroup
                 label={t(`cron.tabs.${group}`)}
-                indicator={groupFailureIndicator(groups()[group])}
+                indicator={groupFailureIndicator(groups()[group], () =>
+                  (filtered() ? setShownOpen : setOpen)(true),
+                )}
                 open={shownOpen()}
                 onToggle={() => (filtered() ? setShownOpen : setOpen)(!shownOpen())}
               >

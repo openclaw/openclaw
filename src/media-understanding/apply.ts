@@ -231,7 +231,7 @@ export async function applyMediaUnderstanding(params: {
             skipAttachmentIndexes:
               audioAttachmentIndexes.size > 0 ? audioAttachmentIndexes : undefined,
             // Placement is the caller's fact. Absent an authoritative host-readable
-            // placement, suppress — a wrong path is worse than the plain marker (#122411).
+            // placement, suppress — a wrong path is worse than the plain marker.
             selfServePathsEnabled: params.selfServeLocalPaths === true,
             signal: params.execution?.signal,
             assertCurrent: params.execution
@@ -271,7 +271,7 @@ export async function applyMediaUnderstanding(params: {
       // absence-of-processing marker would contradict what the model sees.
       // Recorded per-attachment failures stay visible — they are authoritative
       // regardless of native delivery. Partial/failed native hydration remains
-      // unexplainable at this frozen-prompt stage (#122101).
+      // unexplainable at this frozen-prompt stage.
       if (
         capability === "image" &&
         decision.nativeVisionActive !== false &&

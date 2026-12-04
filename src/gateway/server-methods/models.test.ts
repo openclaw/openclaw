@@ -1,6 +1,7 @@
 // Models method tests cover published inventory, configured/all views,
 // validation errors, and protocol response shapes.
 
+import { CLAUDE_FABLE_5_THINKING_PROFILE } from "@openclaw/llm-core/model-contracts/anthropic";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -67,7 +68,8 @@ vi.mock("../../plugins/plugin-metadata-snapshot.js", async (importOriginal) => (
   resolvePluginMetadataSnapshot: () => modelPluginMetadataSnapshot,
 }));
 
-vi.mock("../../plugins/provider-thinking.js", () => ({
+vi.mock("../../plugins/provider-thinking.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/provider-thinking.js")>()),
   resolveEffectiveThinkingProfile: (params: { provider: string; context: { modelId: string } }) => {
     if (params.provider !== "claude-cli") {
       return undefined;
@@ -76,19 +78,7 @@ vi.mock("../../plugins/provider-thinking.js", () => ({
       return { levels: [{ id: "off" }], defaultLevel: "off" };
     }
     if (params.context.modelId === "claude-fable-5") {
-      return {
-        levels: [
-          { id: "minimal" },
-          { id: "low" },
-          { id: "medium" },
-          { id: "high" },
-          { id: "xhigh" },
-          { id: "adaptive" },
-          { id: "max" },
-        ],
-        defaultLevel: "high",
-        preserveWhenCatalogReasoningFalse: true,
-      };
+      return CLAUDE_FABLE_5_THINKING_PROFILE;
     }
     return undefined;
   },
@@ -156,8 +146,26 @@ function createDemoOAuthStore(params: { access: string; expires: number }) {
   };
 }
 
+// Provider names are asserted in models-presentation.test.ts; these tests cover availability.
+function withoutProviderPresentation(call: unknown[] | undefined) {
+  const [ok, payload, error] = call ?? [];
+  const { providerPresentations: _presentations, ...result } = payload as {
+    models: Array<Record<string, unknown>>;
+    providerPresentations?: unknown;
+  };
+  return [
+    ok,
+    { ...result, models: result.models.map(({ providerName: _name, ...model }) => model) },
+    error,
+  ];
+}
+
 function expectModels(respond: ReturnType<typeof vi.fn>, models: unknown) {
-  expect(respond).toHaveBeenCalledWith(true, { models: withStatedRuntime(models) }, undefined);
+  expect(withoutProviderPresentation(respond.mock.calls[0])).toEqual([
+    true,
+    { models: withStatedRuntime(models) },
+    undefined,
+  ]);
 }
 
 async function expectModelsList(params: Parameters<typeof requestModelsList>[0], models: unknown) {
@@ -359,8 +367,8 @@ describe("models.list", () => {
     ).toMatchObject({
       reasoning: false,
       agentRuntime: { id: "claude-cli" },
-      thinkingLevels: thinkingLevels("minimal low medium adaptive high xhigh max ultra"),
-      thinkingDefault: "high",
+      thinkingLevels: thinkingLevels("low medium high xhigh max ultra"),
+      thinkingDefault: "medium",
     });
   });
 
@@ -977,12 +985,12 @@ describe("models.list", () => {
         });
 
         expect
-          .soft(respond)
-          .toHaveBeenCalledWith(
+          .soft(withoutProviderPresentation(respond.mock.calls[0]))
+          .toEqual([
             true,
             { models: withStatedRuntime([{ ...LLAMA_SECURE, available: true }]) },
             undefined,
-          );
+          ]);
       }
     } finally {
       clearRuntimeConfigSnapshot();
@@ -1363,4 +1371,3 @@ describe("models.list", () => {
     expect(respond).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

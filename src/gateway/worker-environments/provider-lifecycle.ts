@@ -14,6 +14,7 @@ import {
 import { createWorkerReconcileTrace } from "./environment-operation.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
+import { createPreparedWorkerRefresh } from "./prepared-worker-refresh.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import { createWorkerProviderIntent } from "./provider-intent.js";
 import { createWorkerLeaseInspection, ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
@@ -714,6 +715,21 @@ export function createWorkerProviderLifecycle(
 
   return {
     inspectTurnLease: leaseInspection.inspectTurnLease,
+    refreshPreparedEnvironment: createPreparedWorkerRefresh({
+      ...options,
+      signal: options.ownerSignal,
+      confirmLease: async (record, signal) => {
+        const inspection = await dedicatedLeases.inspect(
+          record,
+          providerFor(record.providerId),
+          lifecycleLease(record, record.leaseId!),
+          signal,
+        );
+        if (inspection?.status !== "active" || inspection.sharedHost) {
+          throw new Error("Prepared worker lease is not confirmed active and dedicated");
+        }
+      },
+    }),
     readStartStatus: (record: WorkerEnvironmentPlacementFacts) => {
       const entry = startStatuses.get(record.environmentId);
       return record.state === "provisioning" && entry?.ownerEpoch === record.ownerEpoch

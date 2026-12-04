@@ -265,8 +265,8 @@ describe("web_fetch", () => {
   it("keeps cached host spill files scoped to the writer's exact session", async () => {
     failDirectFetch();
     setProvider(async () => ({ text: "host spill content ".repeat(500) }));
-    const owner = { agentId: "main", sessionKey: randomUUID() };
-    const other = { ...owner, sessionKey: randomUUID() };
+    const owner = { agentId: "main", sessionId: randomUUID() };
+    const other = { ...owner, sessionId: randomUUID() };
     const firstTool = fallbackTool({ maxChars: 800 }, owner);
     const first = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
     const cached = await fetchDetails(firstTool, "https://example.com/host-owner-cache");

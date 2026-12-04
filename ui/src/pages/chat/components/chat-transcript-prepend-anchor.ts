@@ -1,6 +1,6 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
-import { captureChatSessionScrollPosition } from "../scroll.ts";
 import { extractTranscriptRange } from "./chat-transcript-range.ts";
+import { captureChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
 import type { TranscriptProjectionSource } from "./chat-transcript-session.ts";
 
 type ChatTranscriptPrependAnchor = {
@@ -256,7 +256,7 @@ export class TranscriptPrependAnchor {
         anchor = {
           messageKey,
           rowKey: row?.dataset.virtualRowKey ?? null,
-          top: rect.top,
+          top: rect.top - viewport.top,
         };
         if (entryId) {
           break;
@@ -286,13 +286,13 @@ export class TranscriptPrependAnchor {
       const rowKey = this.#committedMessageRows.get(anchor.messageKey);
       if (rowKey) {
         target = virtualizer.elementsCache.get(rowKey);
-        top = Math.max(top, element.getBoundingClientRect().top);
+        top = Math.max(top, 0);
       }
     }
     if (!target) {
       return false;
     }
-    const delta = target.getBoundingClientRect().top - top;
+    const delta = target.getBoundingClientRect().top - element.getBoundingClientRect().top - top;
     if (Math.abs(delta) <= 1) {
       return false;
     }

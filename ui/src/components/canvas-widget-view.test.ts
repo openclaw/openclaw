@@ -43,7 +43,7 @@ import {
   setupCanvasWidgetTests,
 } from "./canvas-widget-view.test-support.ts";
 import { CanvasWidgetView, type OpenClawCanvasWidgetView } from "./canvas-widget-view.tsx";
-import { WIDGET_PROMPT_EVENT } from "./mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "./mcp-app-pane-events.ts";
 
 setupCanvasWidgetTests();
 

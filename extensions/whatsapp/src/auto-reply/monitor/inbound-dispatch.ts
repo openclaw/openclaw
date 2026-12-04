@@ -6,6 +6,7 @@ import {
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   readAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
   type ChannelInboundTurnPlan,
   toInboundMediaFactsWithMetadata,
   hasVisibleInboundReplyDispatch,
@@ -21,6 +22,12 @@ import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-histor
 import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  getMentionIdentities,
+  getPrimaryIdentityId,
+  getSelfIdentity,
+  identitiesOverlap,
+} from "../../identity.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import {
@@ -156,7 +163,20 @@ export function buildWhatsAppInboundTransportContext(
   };
 }
 
+function resolveNativeMentionFacts(msg: AdmittedWebInboundMessage, authDir?: string) {
+  const mentions = getMentionIdentities(msg, authDir);
+  if (mentions.length === 0) {
+    return {};
+  }
+  const self = getSelfIdentity(msg, authDir);
+  return {
+    explicitlyMentionedBot: mentions.some((mention) => identitiesOverlap(self, mention)),
+    mentionedUserIds: mentions.flatMap((mention) => getPrimaryIdentityId(mention) ?? []),
+  };
+}
+
 export async function prepareWhatsAppInboundContext(params: {
+  authDir?: string;
   bodyForAgent?: string;
   combinedBody: string;
   command?: BuildChannelInboundEventContextParams["command"];
@@ -220,6 +240,7 @@ export async function prepareWhatsAppInboundContext(params: {
           canDetectMention: conversationKind === "group",
           wasMentioned,
           requireMention: params.msg.groupMention?.requireMention,
+          ...resolveNativeMentionFacts(params.msg, params.authDir),
         }
       : undefined;
   const commands =
@@ -406,7 +427,7 @@ export function createWhatsAppReplyPlan(params: {
   const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(params.cfg.channels?.whatsapp);
   let didSendReply = false;
   let reactionDeferred = false;
-  let agentRunOutcome: "completed" | "failed" | undefined;
+  let agentRunOutcome: AgentRunTerminalOutcome | undefined;
   let queuedDeliveryOutcome: typeof agentRunOutcome | "neutral";
   let reactionFinished = false;
   const finalizeStatusReaction = async (outcome: typeof queuedDeliveryOutcome) => {
@@ -425,7 +446,7 @@ export function createWhatsAppReplyPlan(params: {
     }
     await statusReactionController.restoreInitial();
   };
-  const onAgentRunTerminalOutcome = (outcome: "completed" | "failed") => {
+  const onAgentRunTerminalOutcome = (outcome: AgentRunTerminalOutcome) => {
     agentRunOutcome = outcome;
     if (outcome === "failed") {
       void finalizeStatusReaction(outcome);
@@ -771,11 +792,13 @@ export function createWhatsAppReplyPlan(params: {
           ? agentRunOutcome === "failed"
             ? "failed"
             : queuedDeliveryOutcome
-          : agentRunOutcome === "failed" ||
-              readAgentRunTerminalOutcome(dispatchResult) === "failed" ||
-              !didDeliverVisibleReply
+          : agentRunOutcome === "failed" || readAgentRunTerminalOutcome(dispatchResult) === "failed"
             ? "failed"
-            : "completed",
+            : readAgentRunTerminalOutcome(dispatchResult) === "aborted"
+              ? "neutral"
+              : didDeliverVisibleReply
+                ? "completed"
+                : "failed",
       );
       if (!didQueueVisibleReply && !didDeliverVisibleReply) {
         logVerbose("Skipping auto-reply: silent token or no text/media returned from resolver");
@@ -784,5 +807,3 @@ export function createWhatsAppReplyPlan(params: {
     },
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

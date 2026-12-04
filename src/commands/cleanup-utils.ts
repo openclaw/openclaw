@@ -30,6 +30,7 @@ import {
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { IncompatibleOpenClawDatabase } from "../state/openclaw-database-preflight.types.js";
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveHomeDir, shortenHomeInString, shortenHomePath } from "../utils.js";
@@ -702,16 +703,19 @@ export async function removeAgentSessions(
 export async function removeConfigCredentialsAndSessions(
   cleanup: AgentSessionCleanup & Pick<CleanupResolvedPaths, "oauthDir">,
   runtime: RuntimeEnv,
-  { dryRun }: { dryRun: boolean },
+  { dryRun, skipped = [] }: { dryRun: boolean; skipped?: readonly IncompatibleOpenClawDatabase[] },
 ): Promise<boolean> {
   return withStateCleanupOwnership(cleanup, dryRun, async (lock) => {
     const lockPaths = lock ? await resolveStateCleanupLockPaths(lock) : [];
     let removed = true;
-    try {
-      await removeAgentSessionStores(cleanup.cfg, runtime, dryRun);
-    } catch (error) {
-      runtime.error(`Failed to reset session history: ${String(error)}`);
-      removed = false;
+    const skippedPaths = skipped.map((db) => db.path);
+    if (!skipped.some((db) => db.kind === "state")) {
+      try {
+        await removeAgentSessionStores(cleanup.cfg, runtime, dryRun, skippedPaths);
+      } catch (error) {
+        runtime.error(`Failed to reset session history: ${String(error)}`);
+        removed = false;
+      }
     }
     for (const target of [cleanup.configPath, cleanup.oauthDir]) {
       let entry = target;
@@ -719,6 +723,13 @@ export async function removeConfigCredentialsAndSessions(
         try {
           // Keep an explicitly configured path from deleting the lock itself.
           entry = (await resolveLinkedCleanupPath(target, lockPaths)) ?? target;
+          if (
+            skippedPaths.some((db) =>
+              isPathInside(entry, resolveIdentityPathViaExistingAncestorSync(db)),
+            )
+          ) {
+            throw new Error("The path contains a database selected to be kept.");
+          }
         } catch (error) {
           runtime.error(`Failed to remove ${shortenHomeInString(target)}: ${String(error)}`);
           removed = false;

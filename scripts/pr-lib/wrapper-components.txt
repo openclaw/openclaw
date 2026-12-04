@@ -88,6 +88,7 @@ packages/gateway-protocol/src/theme.ts
 packages/gateway-protocol/src/update-run-vocabulary.ts
 packages/gateway-protocol/src/validation-errors.ts
 packages/gateway-protocol/src/worker-capacity.ts
+packages/gateway-protocol/src/worktree-session-owner-limit.ts
 packages/llm-core/package.json
 packages/llm-core/src/index.ts
 packages/llm-core/src/model-contracts/anthropic.ts
@@ -235,6 +236,7 @@ scripts/lib/extension-test-plan.mts
 scripts/lib/failed-trailer.mts
 scripts/lib/format-duration.mts
 scripts/lib/gateway-server-test-plan.mts
+scripts/lib/hosted-workflow-discovery.mts
 scripts/lib/list-test-files.mts
 scripts/lib/local-check-runtime.mts
 scripts/lib/managed-child-process.mts
@@ -339,6 +341,7 @@ src/agents/mcp-startup-backoff.ts
 src/agents/model-auth-policy.ts
 src/agents/model-catalog-entry.ts
 src/agents/model-catalog-lookup.ts
+src/agents/model-catalog-manifest.ts
 src/agents/model-catalog-metadata.ts
 src/agents/model-compat-catalog.ts
 src/agents/model-cost-normalization.ts
@@ -362,6 +365,7 @@ src/agents/requester-origin.ts
 src/agents/plugin-model-catalog-repair.ts
 src/agents/plugin-model-catalog.kernel.ts
 src/agents/provider-auth-aliases.ts
+src/agents/provider-display-name.ts
 src/agents/provider-model-auth-source-plan.ts
 src/agents/provider-model-normalization.runtime.ts
 src/agents/provider-model-route-auth.ts
@@ -970,7 +974,6 @@ src/gateway/github-remote.ts
 src/gateway/github-repository-publication-snapshot.ts
 src/gateway/model-account-connect-errors.ts
 src/gateway/operator-scopes.ts
-src/gateway/openclaw-id/access-plugin.ts
 src/gateway/openclaw-id/member-role-presets.ts
 src/gateway/openclaw-id/tunnel-principal-schema.ts
 src/gateway/openclaw-id/tunnel-principal.ts
@@ -1768,6 +1771,7 @@ src/plugins/installed-plugin-index-store-path.ts
 src/plugins/installed-plugin-index-store.ts
 src/plugins/installed-plugin-index-types.ts
 src/plugins/installed-plugin-index.ts
+src/plugins/installed-plugin-npm-roots.ts
 src/plugins/installed-plugin-package-ownership.ts
 src/plugins/installed-plugin-record-match.ts
 src/plugins/jiti-factory.ts
@@ -1781,6 +1785,7 @@ src/plugins/manifest-command-aliases.ts
 src/plugins/manifest-config-groups.ts
 src/plugins/manifest-contract-eligibility.ts
 src/plugins/manifest-contract-keys.ts
+src/plugins/manifest-control-plane-policy.ts
 src/plugins/manifest-control-ui.ts
 src/plugins/manifest-install-owner.ts
 src/plugins/manifest-metadata-scan.ts
@@ -1789,6 +1794,10 @@ src/plugins/manifest-model-provider-normalizers.ts
 src/plugins/manifest-owner-policy.ts
 src/plugins/manifest-platforms.ts
 src/plugins/manifest-record.ts
+src/plugins/provider-manifest-defaults.ts
+src/plugins/provider-manifest-defaults-values.ts
+src/plugins/provider-manifest-defaults.types.ts
+src/plugins/provider-manifest-defaults.generated.ts
 src/plugins/manifest-registry-build.ts
 src/plugins/manifest-registry-installed.ts
 src/plugins/manifest-registry.ts
@@ -1924,6 +1933,7 @@ src/plugins/plugin-source-verification.ts
 src/plugins/portable-icon-paths.ts
 src/plugins/prepared-message-tool-catalog.ts
 src/plugins/provider-availability-policy.ts
+src/plugins/provider-catalog.ts
 src/plugins/provider-config-owner.ts
 src/plugins/provider-model-routes.ts
 src/plugins/provider-owner-index.ts
@@ -2050,6 +2060,7 @@ src/secrets/channel-contract-api.ts
 src/secrets/channel-env-var-names.ts
 src/secrets/channel-env-vars.ts
 src/secrets/channel-secret-basic-runtime.ts
+src/secrets/egress-proxy/environment.ts
 src/secrets/exact-hostname.ts
 src/secrets/model-provider-header-policy.ts
 src/secrets/official-external-channel-secret-contract.ts
@@ -2249,6 +2260,7 @@ src/state/openclaw-agent-outbox-sequence-migration.ts
 src/state/openclaw-agent-participants-migration.ts
 src/state/openclaw-agent-pending-input-endings-schema.ts
 src/state/openclaw-agent-pending-inputs-schema.ts
+src/state/openclaw-agent-postgres-migrations.ts
 src/state/openclaw-agent-progress-card-schema.ts
 src/state/openclaw-agent-schema-inspection-response.ts
 src/state/openclaw-agent-schema-inspection-worker.ts
@@ -2882,6 +2894,7 @@ src/config/sessions/session-actor-storage-binding.ts
 src/config/sessions/session-background-result-dependencies.ts
 src/config/sessions/session-bounded-context-selection.ts
 src/config/sessions/session-cache-ttl-prefix-values.ts
+src/config/sessions/session-entry-key-selection.ts
 src/config/sessions/session-entry-lineage.ts
 src/config/sessions/session-entry-patch-operation.ts
 src/config/sessions/session-snapshot-merge.ts
@@ -2950,6 +2963,7 @@ src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
 src/shared/markdown-code.ts
 src/shared/provider-login-command.ts
+src/shared/provider-names.generated.ts
 src/shared/provider-rejection-text.ts
 src/shared/session-list-visibility.ts
 src/shared/text/assistant-internal-scaffolding.ts

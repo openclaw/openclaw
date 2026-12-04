@@ -64,6 +64,15 @@ the limited profile because a network observer could capture and race the bearer
 bootstrap token. Configure `wss://` or Tailscale Serve, then generate a new code
 to get full access.
 
+## Gateway certificate
+
+For a direct TLS connection to a running local Gateway, `openclaw qr` checks
+that the Gateway serves the configured certificate before printing a code. If
+you replaced the certificate and key while automatic reload was off, the old
+certificate is still in use. Restart the Gateway when you're ready to use the
+replacement, then run `openclaw qr` again. When the Gateway is stopped, the CLI
+can still prepare a code using the configured certificate.
+
 ## Gateway URL resolution
 
 Mobile pairing rejects Tailscale/public `ws://` gateway URLs: use Tailscale Serve/Funnel or a `wss://` gateway URL for those. Private LAN addresses and `.local` Bonjour hosts remain supported over plain `ws://`, with limited operator access as described above.

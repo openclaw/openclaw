@@ -152,7 +152,7 @@ export async function inspectManualRunPreflight(
   if (state.stopped) {
     return { ok: true, ran: false, reason: "stopped" };
   }
-  // Normalize stale tick state before eligibility checks (#17554). Revalidate
+  // Normalize stale tick state before eligibility checks. Revalidate
   // after notifications too: synchronous owner callbacks can close the caller.
   await recomputeManualRunPreflight(state, id, mode);
   opts?.commitGuard?.();

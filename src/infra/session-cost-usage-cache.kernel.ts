@@ -282,7 +282,7 @@ function isRetiredSessionCostUsageCacheEntry(
 /** Read-only: whether `retireLegacySessionCostUsageCacheInDatabase` would delete a row. */
 export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConnection): boolean {
   const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
-  // Select the key only: v1 rows carry a multi-megabyte value (#115282).
+  // Select the key only: v1 rows carry a multi-megabyte value.
   return (
     executeSqliteQuerySync(
       db,
@@ -298,7 +298,7 @@ export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConne
 /** Doctor owns retired scopes; ordinary refreshes only prune observed stale rows. */
 export function retireLegacySessionCostUsageCacheInDatabase(db: EngineConnection): void {
   return withSqliteDatabaseWriteScope(db, [], () => {
-    // v1 duplicated a multi-megabyte pricing catalog per row (#115282).
+    // v1 duplicated a multi-megabyte pricing catalog per row.
     // Delete by scope so those values are never materialized during cleanup.
     executeSqliteQuerySync(
       db,

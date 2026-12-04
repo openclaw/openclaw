@@ -379,8 +379,10 @@ export function prepareChatSessionAbort(
         ) {
           cancelWorker();
         }
+        // Newly stopped commands name the runs that started them, so the reply is never
+        // aborted with an empty run list; a repeat Stop finds them already cancelled.
         if (commands.cancel()) {
-          result.aborted = true;
+          commands.requestRunIds.forEach(recordRun);
         }
       }
     };
