@@ -154,7 +154,7 @@ describe("exact detached compaction replay", () => {
         arguments: {},
         thoughtSignature: JSON.stringify({
           type: "reasoning.encrypted",
-          data: "synthetic-opaque-continuation",
+          data: "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ",
           id: "call1",
         }),
       },

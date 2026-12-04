@@ -130,6 +130,11 @@ function isStructurallyValidOpaqueReplayToken(value: unknown): value is string {
   );
 }
 
+/** Gemini encrypted reasoning joins opaque segments with dots; every segment must be intact. */
+function isDotJoinedOpaqueReplayToken(value: unknown): value is string {
+  return typeof value === "string" && value.split(".").every(isStructurallyValidOpaqueReplayToken);
+}
+
 function resolveTranscriptAssistantRoute(
   source: Record<string, unknown>,
 ): TranscriptAssistantRoute {
@@ -394,7 +399,7 @@ export function sanitizeOpenAICompletionsToolSignature(value: string): string | 
   if (
     !parsed ||
     parsed.type !== "reasoning.encrypted" ||
-    !isStructurallyValidOpaqueReplayToken(parsed.data) ||
+    !isDotJoinedOpaqueReplayToken(parsed.data) ||
     (parsed.id !== undefined &&
       parsed.id !== null &&
       (typeof parsed.id !== "string" || !isSafeReplayIdentifier(parsed.id))) ||

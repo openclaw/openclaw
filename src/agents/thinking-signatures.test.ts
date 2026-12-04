@@ -46,13 +46,18 @@ describe("stripThoughtSignatures", () => {
   it("keeps encrypted reasoning details only when the route replays them", () => {
     const encrypted = JSON.stringify({
       type: "reasoning.encrypted",
-      data: "synthetic-opaque-continuation",
+      data: "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ",
       id: "callsigned",
     });
     const blocks = [
       { type: "toolCall", id: "callsigned", thoughtSignature: encrypted },
       { type: "toolCall", id: "callother", thoughtSignature: JSON.stringify({ type: "other" }) },
       { type: "toolCall", id: "callbase64", thoughtSignature: "c2lnbmVk" },
+      {
+        type: "toolCall",
+        id: "callcut",
+        thoughtSignature: JSON.stringify({ type: "reasoning.encrypted", data: "c3ludGhldGlj." }),
+      },
     ];
 
     const passthrough = stripThoughtSignatures(blocks, {
@@ -65,11 +70,17 @@ describe("stripThoughtSignatures", () => {
       includeCamelCase: true,
     });
 
-    expect(passthrough).toEqual([blocks[0], { type: "toolCall", id: "callother" }, blocks[2]]);
+    expect(passthrough).toEqual([
+      blocks[0],
+      { type: "toolCall", id: "callother" },
+      blocks[2],
+      { type: "toolCall", id: "callcut" },
+    ]);
     expect(nativeGemini).toEqual([
       { type: "toolCall", id: "callsigned" },
       { type: "toolCall", id: "callother" },
       blocks[2],
+      { type: "toolCall", id: "callcut" },
     ]);
   });
 });
