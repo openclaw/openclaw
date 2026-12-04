@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import * as openClawTools from "../../agents/openclaw-tools.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -80,10 +79,7 @@ it.each([
     };
     setRuntimeConfigSnapshot(cfg);
     const tools = await liveDispatch({ message, cfg });
-    // ask_user stays listed for the session; the inbound surface decides whether it can ask.
-    const askUser = tools.find((tool) => tool.name === "ask_user");
-    expect(askUser !== undefined).toBe(!deny);
-    expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);
+    expect(tools.some((tool) => tool.name === "ask_user")).toBe(available);
   },
 );
 

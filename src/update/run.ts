@@ -16,7 +16,7 @@ import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { resolveNpmCommand } from "../infra/npm-command.js";
+import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -527,10 +527,6 @@ export async function prepareUpdate(params: {
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }
-}
-
-function npmBesideNode(node: string): string {
-  return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
 }
 
 /** The candidate checks its serving path within the time left in the overall update budget. */

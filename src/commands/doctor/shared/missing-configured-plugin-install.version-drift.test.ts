@@ -59,7 +59,7 @@ vi.mock("../../../plugins/update-capability-consent.js", () => ({
   }),
 }));
 
-const { testEnv, tempDirs } = setupPluginInstallTestState();
+const { testEnv, tempDirs } = await setupPluginInstallTestState();
 const oldVersion = "2026.9.3";
 const coreVersion = "2026.9.5";
 const packageRuntime = { extensions: ["./index.js"] };

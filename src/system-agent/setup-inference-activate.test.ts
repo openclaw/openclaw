@@ -61,6 +61,19 @@ async function writeConfig(setup: Setup, value: Setup["config"] | string) {
 afterEach(resetSetupInferenceState);
 
 describe("setup activation credentials and configuration", () => {
+  it("does not start first-model activation when its config baseline already has a primary", async () => {
+    const setup = await fixture({ primaryModel: "stable/working-model" });
+    const result = await setup.activate("saved-auth:openai%3Adefault", true, {
+      requireUnconfiguredPrimary: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: "The agent already has a default model. Open Models to choose a different one.",
+    });
+    expectCalls(setup, 0, 0);
+    expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+  });
+
   it("restores a first config write when its activation is not applied", async () => {
     // The write pipeline stamps metadata the in-memory candidate lacks.
     const setup = await fixture({ authMethod: "api_key" });
