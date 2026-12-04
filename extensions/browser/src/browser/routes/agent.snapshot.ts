@@ -24,6 +24,7 @@ import { flattenChromeMcpSnapshotToAriaResult } from "../chrome-mcp.snapshot.js"
 import { DEFAULT_BROWSER_SCREENSHOT_TIMEOUT_MS } from "../constants.js";
 import {
   assertChromeMcpNavigationAllowed,
+  assertBrowserFramesAllowed,
   assertBrowserNavigationResultAllowed,
 } from "../navigation-guard.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
@@ -616,6 +617,12 @@ export function registerBrowserAgentSnapshotRoutes(
                 ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
                 urls: plan.urls,
                 recurseIframes,
+                ...(ssrfPolicyOpts.ssrfPolicy
+                  ? {
+                      assertFramesAllowed: (urls: string[]) =>
+                        assertBrowserFramesAllowed({ urls, ...ssrfPolicyOpts }),
+                    }
+                  : {}),
                 timeoutMs: plan.timeoutMs,
                 maxChars: plan.resolvedMaxChars,
                 options: snapshotOptions,

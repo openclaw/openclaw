@@ -288,6 +288,51 @@ it("does not count ignored nodes or unnamed generic wrappers toward page depth",
   expect(full.snapshot.split("\n").at(-2)).toBe(`${"  ".repeat(9)}- generic`);
 });
 
+it("refuses the capture before reading any frame when a child frame is denied", async () => {
+  const frameRequests: unknown[] = [];
+  const server = await startMockWsServer({
+    "Page.getFrameTree": cdpResult({
+      frameTree: {
+        frame: { id: "MAIN", url: "http://localhost/" },
+        childFrames: [
+          { frame: { id: "A", url: "about:blank" } },
+          {
+            frame: { id: "B", url: "http://localhost/ad" },
+            childFrames: [{ frame: { id: "C", url: "http://127.0.0.1:9/secret" } }],
+          },
+        ],
+      },
+    }),
+    "Accessibility.getFullAXTree": (msg) => {
+      frameRequests.push(msg.params?.frameId);
+      return axTreeResult([ax("root", "RootWebArea", "", { childIds: [] })]);
+    },
+  });
+  const seen: string[][] = [];
+  const denied = new Error("denied frame");
+  await expect(
+    snapshotRoleViaCdp({
+      wsUrl: server.wsUrl,
+      assertFramesAllowed: async (urls) => {
+        seen.push(urls.toSorted());
+        throw denied;
+      },
+    }),
+  ).rejects.toBe(denied);
+  expect(seen).toEqual([["about:blank", "http://127.0.0.1:9/secret", "http://localhost/ad"]]);
+  expect(frameRequests).toEqual([]);
+
+  await expect(
+    snapshotRoleViaCdp({
+      wsUrl: server.wsUrl,
+      recurseIframes: false,
+      assertFramesAllowed: async () => {
+        throw denied;
+      },
+    }),
+  ).resolves.toMatchObject({ snapshot: "- RootWebArea" });
+});
+
 it("places child frame content after the real iframe ref, not ref-looking page text", async () => {
   const name = "Literal [ref=e2]\t\b";
   const server = await startMockWsServer({
