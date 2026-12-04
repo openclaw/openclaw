@@ -82,8 +82,8 @@ function fixture() {
     metadata,
     witness,
     capture: () => invoke("capture-legacy-operator-pending-delivery", [state, artifacts]),
-    verify: (mode = "auto-auth") =>
-      invoke("assert-legacy-operator-pending-delivery", [updateJson, updateErr], mode),
+    verify: (mode = "auto-auth", route = "") =>
+      invoke("assert-legacy-operator-pending-delivery", [updateJson, updateErr, route], mode),
     setPending(value: Record<string, unknown>) {
       using db = new DatabaseSync(database);
       db.prepare("UPDATE session_nodes SET entry_json = ?").run(
@@ -113,6 +113,15 @@ function fixture() {
     },
   };
 }
+
+it("requires the idle session to retain its exact delivery after resident activation", () => {
+  const f = fixture();
+  succeeds(f.verify("auto-auth", "resident"));
+  f.setPending({ ...pending, context: { ...pending.context, to: "another-recipient" } });
+  const lost = f.verify("auto-auth", "resident");
+  expect(lost.status).not.toBe(0);
+  expect(lost.stderr).toContain("synthetic-recipient");
+});
 
 it("keeps exact migration proof before restart recovery adopts the saved final", () => {
   const f = fixture();
