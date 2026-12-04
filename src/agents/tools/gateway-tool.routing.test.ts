@@ -17,6 +17,7 @@ vi.mock("../../gateway/call.js", () => ({ callGateway }));
 vi.mock("../../gateway/server-methods.js", () => ({ handleGatewayRequest }));
 
 const snapshot = { hash: "revision", config: { gateway: { mode: "local" } } };
+const localToken = "synthetic-local-gateway-token";
 const configReads = ["config.get", "config.schema.lookup"] as const;
 
 describe("gateway config tool routing", () => {
@@ -41,7 +42,9 @@ describe("gateway config tool routing", () => {
   ) => createGatewayTool().execute("config-read", { action, path: "gateway", ...extra }, signal);
 
   beforeEach(() => {
-    setRuntimeConfigSnapshot({ gateway: { mode: "local", port: 18789 } });
+    setRuntimeConfigSnapshot({
+      gateway: { mode: "local", port: 18789, auth: { mode: "token", token: localToken } },
+    });
     context = {
       trackExecution: (run) => run(),
       getRuntimeConfig: () => ({ gateway: { mode: "local" } }),
@@ -54,9 +57,12 @@ describe("gateway config tool routing", () => {
 
   afterEach(() => clearRuntimeConfigSnapshot());
 
-  it.each(["config.schema.lookup"] as const)(
-    "dispatches admitted %s reads locally with least privilege",
-    async (action) => {
+  it.each([
+    { action: "config.get", scopes: ["operator.read", "operator.admin"] },
+    { action: "config.schema.lookup", scopes: ["operator.read"] },
+  ] as const)(
+    "dispatches $action locally with its default projection scopes",
+    async ({ action, scopes }) => {
       const result = await runAsCaller(() => read(action));
 
       expect(result.details).toMatchObject({ ok: true });
@@ -65,7 +71,7 @@ describe("gateway config tool routing", () => {
           req: expect.objectContaining({ method: action }),
           context,
           client: expect.objectContaining({
-            connect: expect.objectContaining({ scopes: ["operator.read"] }),
+            connect: expect.objectContaining({ scopes }),
           }),
         }),
       );
@@ -73,15 +79,18 @@ describe("gateway config tool routing", () => {
     },
   );
 
-  it.each([{ gatewayUrl: "ws://127.0.0.1:18789" }])(
-    "preserves explicit transport options %j",
+  it.each([
+    { gatewayUrl: "ws://127.0.0.1:18789" },
+    { gatewayToken: "synthetic-explicit-gateway-token" },
+  ])(
+    "preserves explicit config read transport options without requesting admin scope %j",
     async (overrides) => {
       await runAsCaller(() => read("config.get", { ...overrides, timeoutMs: 2345 }));
 
       expect(callGateway).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           url: overrides.gatewayUrl,
-          token: undefined,
+          token: overrides.gatewayToken ?? localToken,
           timeoutMs: 2345,
           scopes: ["operator.read"],
         }),

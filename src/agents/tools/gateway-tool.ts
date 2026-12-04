@@ -314,12 +314,15 @@ export function createGatewayTool(options?: {
 
       if (action === "config.get") {
         const path = readToolStringParam(params, "path");
-        // Owner turns read the redacted snapshot; a non-admin operator's turn keeps its own tier.
+        const hasExplicitTransport =
+          gatewayOpts.gatewayUrl?.trim() || gatewayOpts.gatewayToken?.trim();
+        // The owner projection applies to the default connection, not a tool-selected transport.
+        // Hosted dispatch still narrows the request to the admitted operator's scopes.
         const snapshot = await callGatewayTool(
           "config.get",
           gatewayOpts,
           {},
-          { signal, scopes: [READ_SCOPE, ADMIN_SCOPE] },
+          { signal, scopes: hasExplicitTransport ? undefined : [READ_SCOPE, ADMIN_SCOPE] },
         );
         let result = snapshot;
         if (path) {
