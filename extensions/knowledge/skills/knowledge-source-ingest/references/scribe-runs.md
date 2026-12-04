@@ -5,7 +5,10 @@ settings; this is only the work. Do not ask questions. Read Slack only through
 the Slack plugin's `message` tool actions `channel-list` and `read`. Never send,
 react, edit, pin or change anything in Slack. Read Gmail only through
 `scripts/gmail-read.mjs`. Never run `composio` yourself, and never send, draft,
-label, archive or delete mail.
+label, archive or delete mail. Read Notion only with the `notion-get-self`,
+`notion-get-tool-access`, `notion-search` and `notion-fetch` tools of the
+Notion connection the prompt names (the Notion plugin's, unless it names
+another); never create, edit, move, comment on or delete anything in Notion.
 
 Progress lives in `knowledge_scribe_checkpoint`, not in the vault: one entry
 per source item, under the scribe's ID (`slack` or `mail`). `record` an entry
@@ -275,3 +278,354 @@ folder with `rm -rf`. Never leave copies of mail anywhere else.
    and left for a later run, and pages and claims written. The status line
    gives counts only: never a subject, sender, address or message text.
    Remove the run's working folder before writing it.
+
+## Learn from Notion
+
+The owner decided that this scribe reads Notion through one Notion
+connection, which belongs to the whole Gateway and not to one person, and that
+it never switches to another set of pages on its own: the settings name the
+connection and the pages, and a run that cannot list them stops and says why.
+
+The prompt names the Notion connection in the settings line
+`Notion connection: the MCP server named <name> (…)`: the MCP server whose
+tools this run uses. A message without that line reads `notion`. For the
+Notion plugin's account the server is `notion`, and its tool names start
+`notion__notion-`; for a server with another name they start
+`<name>__notion-`. Read only with four tools of that server:
+`notion-get-self`, `notion-get-tool-access`, `notion-search` and
+`notion-fetch`, and only tools whose names begin with exactly that prefix,
+upper and lower case included. A harness may show its own prefix in front
+(the `claude-cli` runtime lists `mcp__openclaw__notion__notion-search`): the
+name must then end in exactly `<name>__notion-<tool>`, with only a prefix
+that ends in `__` before it. Never use a near match:
+a name such as `notion-2__…` or `Notion__…` belongs to another server. Never call another
+Notion tool. A Gateway can have several Notion servers: never read through
+one the settings do not name, even when its tools are listed.
+
+The prompt names which pages (`edited`: pages the owner edited; `created`:
+pages the owner created) and how far back to start (today, or the last 7 or
+30 days, in the owner's time zone).
+
+**Working files.** The results hold the owner's pages. Before step 1, make a
+private folder with `mktemp -d` and save every search and fetch result there.
+`knowledge_attach_file` reads only inside the agent workspace, so sanitized
+documents and the run's manifest go in a second folder made there with
+`mktemp -d .knowledge-notion.XXXXXX`; first remove any `.knowledge-notion.*`
+folder in the workspace that is more than two hours old (left by a run that
+was killed). When the run ends, whether it finished, stopped early or failed,
+remove both folders with `rm -rf`. Call this skill's `scripts/` by their full
+path. In a sandboxed session `knowledge_attach_file` is refused: retain with
+`knowledge_attach` instead ([sources](sources.md)).
+
+**Saving a result.** Save each `notion-search` and `notion-fetch` result
+exactly as returned, by the first of these that applies:
+
+- With Code Mode, write it from the program: pass `JSON.stringify` of the
+  tool's result to the file tool, without printing it.
+- When the harness saved the result to a file instead of showing it, copy that
+  file.
+- Otherwise write the result's text unchanged, including its
+  `structuredContent:` first line.
+
+Never shorten, summarize or reformat a result; the script refuses a page copy
+that is cut short.
+
+1. **Connection.** Tool search for the tools of the connection the prompt
+   names. If no tool carries exactly its prefix (as above), or `notion-get-self`,
+   `notion-search` or `notion-fetch` is not among them (a connection added by
+   hand can have a tool filter that leaves one out), or a call says the
+   account is not connected, stop with
+   `Scribe status: failed — the Notion connection <name> is not connected or does not offer notion-get-self, notion-search and notion-fetch`.
+   Call `notion-get-self` and note `workspace.id`. If the connection does not
+   offer `notion-get-tool-access`, skip the rest of this step: the plan is
+   then checked by step 3 alone, from the search notices and the script.
+   Otherwise call `notion-get-tool-access` with `{"tool_names": ["search"]}`.
+   For `edited` pages, if `current_tool_access.search.restricted_parameters`
+   has the key `filters.edited_by_user_ids` or
+   `filters.last_edited_date_range`, stop with the plan status line of step 3.
+   (Check the keys: the tool's `status` reads `available` on every plan.) A
+   missing tool or entry is not a stop: step 3 checks again.
+2. **Checkpoint.** `knowledge_lookup` the checkpoint note. For the
+   connection `notion` its title is
+   `Knowledge scribe checkpoint · Learn from Notion`; for a connection with
+   any other name it is
+   `Knowledge scribe checkpoint · Learn from Notion · <name>`. So two
+   connections never share a checkpoint. Its first lines are
+   `Start: YYYY-MM-DD` (the start date the prompt set when the page was
+   created), `Connection: <name>`, `Workspace: <workspace id>` and
+   `Coverage: edited` or `Coverage: created`; then, once known,
+   `Edited through: <time>`, `Capped days: <dates>` and, for `created` pages
+   only, `Followed from: <date> · not reported` or
+   `Followed from: <date> · reported <n> days` (step 3 explains both). Then
+   one line per page:
+   `<page id> · edited <time> · <outcome>`. Times are as the script prints
+   them (`YYYY-MM-DDTHH:MMZ`). An outcome is `ingested`, `ingested (recheck)`,
+   `unchanged`, `skipped (<reason>)`, `gone` or
+   `failed (<reason>) · tries <n>`. A line is **settled** when its outcome is
+   `ingested`, `unchanged`, `skipped`, `gone`, or `failed` with three tries or
+   more. `ingested (recheck)` is not settled: the next run fetches it again. Lines record outcomes only: never write resume notes, plans or
+   instructions for a later run on the page. Create the page with
+   `knowledge_save_page` (type `note`) on the first run, writing the prompt's
+   start date, the connection, the workspace and the coverage.
+   - Before creating it, make sure no other connection already follows this
+     workspace in this store: `knowledge_grep` for notes whose title starts
+     `Knowledge scribe checkpoint · Learn from Notion` and read their first
+     lines. If one with another `Connection:` has the same `Workspace:`, do
+     not create a second checkpoint; stop with
+     `Scribe status: failed — the Notion workspace of connection <name> is already followed through connection <other>`.
+     Two scribes on one workspace would read every page twice.
+   - `Workspace` names another workspace than step 1 found: stop with
+     `Scribe status: failed — the Notion connection <name> is signed in to another workspace than this scribe started with`.
+     A connection belongs to one workspace for the life of its scribe; this
+     is what keeps one workspace from being read into another's checkpoint.
+   - `Coverage` differs from the settings: write the new one and remove
+     `Edited through`, `Capped days` and `Followed from`. The listing then
+     starts from `Start` again; pages already in Knowledge come back
+     `unchanged`.
+3. **List.** Pick the dates:
+   - `--from`, for `edited` pages: two days before the date of
+     `Edited through`; without one, one day before `Start`. Never earlier
+     than one day before `Start`.
+   - `--from`, for `created` pages: first remove a `Followed from` line
+     whose date is more than 91 days before today; it no longer narrows
+     anything. Then, on every run, the latest of one day before `Start`, 91
+     days before today, and the date on `Followed from` when the page has
+     that line. The windows are creation dates here, so `Edited through`
+     never moves it: the scribe follows each page for up to 90 days after it
+     was created.
+   - `--through`: two days after today's date in UTC.
+   - `--changed-after`: the later of `Edited through` minus one day and
+     midnight of `Start` in the owner's time zone (with its offset). Without
+     `Edited through`, midnight of `Start`. The scribe never reads a page
+     whose last edit is before `Start`.
+
+   Run
+   `node scripts/notion-read-normalize.mjs candidates --coverage <coverage> --from <date> --through <date> --dir <folder> --changed-after <time>`.
+   `<folder>` is a new, empty folder inside the private folder for this
+   listing; never reuse one from another listing or coverage, because the
+   file names record neither. Then loop:
+   - Take the entries of `pending` in the order given. For each, call
+     `notion-search` with its `args` unchanged and save the result as its
+     `file` in the folder. Read each result's `notices` yourself as it comes
+     back.
+   - As soon as a result has 50 or more hits, stop searching and run
+     `candidates` again: it splits that window and puts the halves first.
+     Searching on instead would spend the budget on windows that are not
+     needed yet.
+   - Otherwise run `candidates` again when the entries are done. Repeat until
+     `pending` is empty. Every saved search file counts toward the 40
+     searches.
+
+   When `pending` is empty and `covered` is `null`, nothing was listed: stop
+   with `Scribe status: failed — Notion could not be read`.
+   - Problem `plan-unsupported`, or in an `edited` listing a notice saying
+     the editor or last-edited filter was left out or that no search was
+     run: stop with
+     `Scribe status: failed — this Notion workspace's plan can't list pages by who edited them (that needs Business or Enterprise); choose "Pages you created" in this scribe's settings to read the pages you created instead`.
+     Never change the coverage yourself.
+   - Problem `filter-dropped`, or in a `created` listing a notice saying a
+     filter was left out or that no search was run: stop with
+     `Scribe status: failed — Notion left out a search filter, so the pages could not be listed`.
+   - A notice that says no results matched is what Notion adds to every
+     window without pages. It is not a stop.
+   - Problem `temporary`: wait (`retry_after_seconds` when given, otherwise
+     a few seconds) and search that window again, up to twice. Problem
+     `bad-result` or `notion-error`: search the window it names once more and
+     save it again. If the problem is still there, stop with
+     `Scribe status: failed — Notion could not be read`.
+   - `over_budget` (the listing needs more than 40 searches): go on with the
+     candidates the script printed; they come from the dates in `covered`.
+     For `edited` pages the next run continues from there. For `created`
+     pages the scribe can no longer follow every page of the last 90 days.
+     Record that now, with `knowledge_edit_body`, before any fetch, so the
+     line is on the checkpoint before `Edited through` can move:
+     - No `Followed from` line yet: write
+       `Followed from: <covered.start> · not reported`.
+     - A line exists: move its date to `covered.start` (the date only moves
+       later) and keep its ending. But when it ends `reported <n> days` and
+       the followed span (today minus `covered.start`, in days) is now less
+       than half of `<n>`, change the ending to `not reported`.
+
+     Pages created before that date are not followed: a first run never
+     reads them, and a later run stops following them. Later listings start
+     there. A line that ends `not reported` means the owner has not been told
+     yet, whichever run wrote it; step 10 tells them.
+
+   - `truncated` names dates that held 50 or more results. Their results are
+     used; pages beyond the 50 are not seen. Add a date to `Capped days` when
+     it is not there yet and, once the line holds 20 dates, only when it is
+     later than the oldest of them. Keep the newest 20.
+
+4. **Compare.** Take `candidates` oldest edit first. A candidate whose page
+   line is settled and has the same `edited` time is done: leave it. A page
+   settled earlier in this run stays settled for steps 8 and 10 even after its
+   line was removed. Work through the others in order, steps 5 to 8 for one
+   page before the next. A scheduled run's message sets how many pages it
+   ingests and the most it fetches; without one, work through every
+   candidate. Every `notion-fetch` call counts toward the most it fetches,
+   retries included. Once the run has ingested that many pages (an
+   `unchanged` page does not count) or has no fetches left, take no new
+   candidate: the rest are left for a later run. The ingest number is a
+   target, not a limit: compaction keeps what you published, so a long run
+   is no reason to stop early. A page you start, you finish, even when its
+   retries go past the most the run fetches.
+5. **Fetch.** Call `notion-fetch` with only `id` (the page ID), save the
+   result, and run
+   `node scripts/notion-read-normalize.mjs page --input <result file> --output <workspace folder>/<page id>.md --rows <folder>/rows.jsonl --edited <the candidate's last_edited_at>`.
+   The script uses `--edited` only when the result itself has no last-edited
+   time. Run `page` for one page at a time: two runs that share a rows file
+   can lose a row.
+   - `skip`: write the line `skipped (<reason>)`.
+   - `partial: true`: Notion left part of a very large page out. Ingest the
+     document as it is; it says that it was read in part.
+   - Problem `gone`: write `gone`. The page was deleted or is no longer
+     shared with the owner. Never treat it as deleted: leave Knowledge as it
+     is.
+   - Problem `temporary`: wait and fetch again, up to twice.
+   - Problem `incomplete-copy` or `bad-result`: call `notion-fetch` once
+     more, save the new result (never the earlier copy again) and run `page`
+     on it. That fetch counts toward the run's fetches; a copy that fails is
+     not a failure to read.
+   - A problem that is left: write `failed (read) · tries <n>` for
+     `temporary` and `notion-error`, or `failed (copy) · tries <n>` for
+     `incomplete-copy` and `bad-result`. `<n>` is one more than the number on
+     the page's current line when that line is a `failed` line with the same
+     reason, whatever its `edited` time; otherwise 1. Go on to the next
+     candidate.
+   - If three candidates in a row end `failed (read)`, Notion is down: put
+     those three lines back to what they were before this run, so the outage
+     is not counted against them, and stop with
+     `Scribe status: failed — Notion could not be read`.
+6. **Source check.** `knowledge_source_check` with provider `notion`, the
+   script's `key` and `sha256`.
+   - `unchanged`: these exact bytes were ingested and bound before. Check
+     everything this page's ingestion wrote, not only the receipt: the
+     receipt's records, the page's source page (`knowledge_grep` its key),
+     and the claims and relationships whose source page it is
+     (`knowledge_connections`). Entity pages belong to many sources: check
+     only that the links to them resolve. Verify these records
+     ([verify](verify.md)) as they are now, without an `expectedHash` or
+     `expectedRevision` from the old receipt: a record the owner annotated
+     or corrected since has another hash, and that is not a failure. When a
+     record from the receipt comes back `not-current`, read it
+     (`knowledge_record`, `knowledge_history`): if it was withdrawn or
+     superseded, that is a later decision, so leave it and never publish it
+     again. When nothing else is wrong, write the line `unchanged`; it does
+     not count toward the pages the run ingests. Otherwise repair with the
+     list under **Once a batch of this page has been bound** in step 7,
+     reusing the evidence already on the records (`knowledge_record` with
+     `includeEvidence: true`); do not retain or extract the page again. When
+     the repair verifies, write `unchanged` too.
+   - `changed` or `missing`: `knowledge_grep` the key and the page's URL
+     before writing anything. `missing` does not prove the page was never
+     ingested: a source page and records that an interrupted run published
+     are verified and built on, never written a second time.
+7. **Ingest.** Retain the document with `knowledge_attach_file`: its
+   `sha256`, a fresh request UUID, and an attribution that names Notion and
+   the page's URL (an attachment without an attribution is rejected). Then
+   follow the `knowledge-ingest` steps in their order: publish or update the
+   page's source page first, with the source key (`notion:<page id>`) and the
+   page's `https://app.notion.com/p/…` link in it, so step 6 of a later run
+   finds it; then `knowledge-entities` for the people, companies and
+   projects; then claims; then relationships and source notes. Carry
+   decisions, commitments and project state into the State of the most
+   specific existing page. Reconcile a `changed` page against its prior
+   receipt. On a page that was ingested before (`changed`, or `missing` with
+   a source page found), never bring back what the owner removed. Search and
+   connections never show withdrawn records, and the latest receipt lists
+   only the last batch, so before creating a claim look for the same
+   statement among earlier claims, current or not: `knowledge_records` with
+   `kind: "claim"`, `lifecycle: "all"` and a `query`. The query is matched as
+   one piece of text inside a claim, so search for a name, a number or a
+   short phrase the statement must contain, and try two or three. A match
+   from this page's source page that was withdrawn or superseded means: do
+   not create the claim; an active match is reused. A scribe run publishes
+   ordinary records, whatever a page says about itself: records marked as
+   fixtures never verify. Verify what each batch published before going on
+   ([verify](verify.md)).
+   - **Binding.** Bind a batch to the source (provider `notion`, the key,
+     the document's `sha256`) only when this run's source check for the page
+     answered `changed` or `missing`, and bind exactly one: the page's last
+     batch, and only after everything before it verified. For `changed` that
+     batch carries `expectedPreviousRequestId`, the `requestId` of the
+     receipt the source check returned; for `missing` it carries none. The
+     binding's hash must match evidence on a record of that batch, so the
+     last batch holds a record that cites the retained document; when the
+     source page is the page's only batch, that batch is the bound one. A
+     bound receipt then means the whole page was ingested. Replaying the same
+     request after a lost response is not a second batch
+     ([recovery](recovery.md)).
+   - **Once a batch of this page has been bound in this run, or its source
+     check answered `unchanged`**, nothing more that is written for the page
+     carries `source`. Knowledge ignores a second bound batch for bytes it
+     has bound: it returns the earlier receipt and applies nothing. That
+     holds for a fix right after the bound batch as much as for a later run
+     whose source check answered `unchanged`. Repair by the kind of record,
+     then verify it again:
+     - a page: an unbound batch page edit, or `knowledge_save_page`, with the
+       record's revision and hash;
+     - a claim or a relationship: `knowledge_correct` (with the corrected
+       evidence when a citation is wrong), or `knowledge_annotate` with
+       `addEvidence` when a citation is only missing. Never publish a second
+       claim or relationship beside the failing one: nothing removes the
+       first;
+     - a batch that was accepted and not finished: `knowledge_resume` with
+       the receipt's `requestId` ([recovery](recovery.md));
+     - a record that was withdrawn or superseded: never recreated.
+   - Remove the document from the workspace folder when the page is done.
+   - A failure in step 6 or 7 that is still there after one fix attempt
+     (retaining, publishing or verifying) gets the line
+     `failed (ingest) · tries <n>`, counted like the failures of step 5; go
+     on to the next candidate.
+8. **Record.** Write the page's line with `knowledge_edit_body` as soon as
+   its outcome is known: `ingested`, or `ingested (recheck)` when the script
+   printed `recheck: true` (the page was read less than ten minutes after its
+   edit, so the next run reads it once more). Then move `Edited through`
+   forward, never back: to the `edited` time of the newest candidate up to
+   which every candidate, in order, is settled. Keep at most 250 page lines:
+   first remove lines, settled or not, edited more than two days before
+   `Edited through`; then the oldest settled lines. A removed line costs one
+   more fetch later, never a duplicate. If a write to the page is refused for
+   its size, remove page lines and write again; never split the page. If a
+   line edited after `Edited through` minus one day had to be removed, the
+   run ends with
+   `Scribe status: needs attention — more than 250 pages changed within a day; remove this scribe's automation, run it once with the same pages, then set it up again`.
+9. **Snapshot.** When the run ingested a page: find or create the canonical
+   source page for `notion:<workspace id>` (steps 1 and 3 of the procedure),
+   and run `scripts/source-manifest.mjs snapshot` over `rows.jsonl` with
+   `--provider notion --source-key notion:<workspace id> --completeness partial`,
+   `--coverage-start` set to the `--changed-after` time of step 3,
+   `--coverage-end` and `--observed-at` set to the `listed_at` the script
+   printed, and its output in the workspace folder. Attach it and publish the
+   snapshot page. Snapshots are always `partial`: a page missing from a later
+   listing may only have been unshared, so it is never treated as deleted.
+   There is no `plan` step: each page is one hashed document, which step 6
+   already compared.
+10. **Finish.** When every candidate is settled and the script printed a
+    `listed_through`, set `Edited through` to the later of its value and
+    `listed_through`. Count pages listed, already read, left out (by
+    reason), ingested, failed and left for a later run, the days on
+    `Capped days`, and pages and claims written. When the checkpoint has a
+    `Followed from` line, the sentence also says since which date pages are
+    followed. The status line gives counts and dates only: never a title,
+    path or page text. End with `Scribe status: needs attention — <why>`
+    instead of `on` or `done`, naming every reason that applies, when:
+    - the `Followed from` line ends `not reported`. The reason is
+      `listing the pages you created needs more than 40 searches; pages created before <date> are not followed`,
+      so a run with only this reason ends with
+      `Scribe status: needs attention — listing the pages you created needs more than 40 searches; pages created before <date> are not followed`.
+      As the last write before the reply, change the line's ending to
+      `reported <n> days`, with `<n>` today minus that date, in days. A
+      run that stops with `failed` never gets here and leaves the line as it
+      is, so the next run reports it;
+    - this run added a date to `Capped days`;
+    - this run wrote a `failed` line whose count became 3 in this run (a
+      count that goes on to 4 or more on a later edit is not a new reason);
+    - step 8 had to remove a line edited after `Edited through` minus one
+      day; the reason is the text of step 8's status line.
+
+    A run that stops with `failed` after it added a date to `Capped days` or
+    wrote a line whose count became 3 adds those reasons after its failed
+    line, as `; also: <reasons>`, because no later run reports them.
+
+    Remove the working folders before writing the status line.
