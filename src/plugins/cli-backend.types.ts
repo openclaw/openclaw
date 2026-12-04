@@ -258,6 +258,8 @@ export type CliBackendExecuteContext = {
   cwd: string;
   env: Record<string, string>;
   prompt: string;
+  /** Prepared images for native input, in order, rather than file mentions in the prompt. */
+  images?: readonly CliBackendInputImage[];
   promptContext?: CliBackendPromptContext;
   /**
    * `host`: OpenClaw generated or forwarded this input, rather than a person

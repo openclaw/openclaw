@@ -1,3 +1,4 @@
+import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
@@ -21,6 +22,7 @@ import { SessionTranscriptStorageUnavailableError } from "../../config/sessions/
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { readSessionTranscriptWatermarkAsync } from "../../config/sessions/session-transcript-watermark.js";
 import type { CliSessionBinding } from "../../config/sessions/types.js";
+import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
@@ -36,6 +38,8 @@ import {
 } from "../admitted-run-context.js";
 import type { LiveCliForkRequester } from "../cli-fork-requester.js";
 import { projectPersistedSenderContext } from "../embedded-agent-runner/run/attempt-history.js";
+import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
+import { readPersistedMediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
 import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
@@ -67,6 +71,7 @@ const MAX_CLI_DURABLE_CONTEXT_CHARS = 2_000;
 const CLI_DURABLE_CONTEXT_OMISSION = "[Session notes truncated; earlier notes may be omitted.]";
 // Newest exchanges win; older ones stay readable through the session's own history.
 const MAX_CLI_SESSION_UNSEEN_TURNS = 8;
+const MAX_CLI_FORK_IMAGES = 8;
 
 type CliSessionHistoryParams = {
   abortSignal?: AbortSignal;
@@ -486,7 +491,10 @@ function renderCliPreservedTurns(
   const background = new Set(
     replies.filter((reply) => reply.kind === "background").map((reply) => entries[reply.index]),
   );
-  const renderTurn = (entry: SessionEntry) => {
+  const renderTurn = (
+    entry: SessionEntry,
+    requesterInput: (entry: SessionMessageEntry) => boolean,
+  ) => {
     if (
       entry.type !== "message" ||
       !eligible.has(entry) ||
@@ -510,14 +518,36 @@ function renderCliPreservedTurns(
     if (message.role === "user" && provenance?.kind === "internal_system") {
       return undefined;
     }
-    const content = annotateInterSessionPromptText(coerceHistoryText(message.content), provenance);
-    return content ? { entry, message: { role: message.role, content } } : undefined;
+    // A pasted image has a saved original even when the requester supplied no caption.
+    // Never reopen a mutable workspace path or discover attachments in history text.
+    const media =
+      params.forkImageInput && requesterInput(entry) ? readPersistedMediaFacts(message) : undefined;
+    const layout = media && readPersistedMediaImageLayout(message);
+    const images = layout?.slots.flatMap(({ factIndex }) => {
+      const fact =
+        factIndex !== undefined && !layout.suppressedFactIndexes?.includes(factIndex)
+          ? media?.[factIndex]
+          : undefined;
+      return fact &&
+        isImageMediaFact(fact) &&
+        !fact.hydrationSuppressed &&
+        fact.url?.startsWith("media://inbound/")
+        ? [{ kind: "image" as const, url: fact.url }]
+        : [];
+    });
+    const content = annotateInterSessionPromptText(
+      coerceHistoryText(message.content) || (images?.length ? "[Image attachment]" : ""),
+      provenance,
+    );
+    return content ? { entry, images, message: { role: message.role, content } } : undefined;
   };
   const opener = params.liveForkRequester
     ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
     : undefined;
   const requester =
-    opener && renderTurn(opener)?.message.role === "user" ? params.liveForkRequester : undefined;
+    opener && renderTurn(opener, () => true)?.message.role === "user"
+      ? params.liveForkRequester
+      : undefined;
   const binding = params.cliSessionBinding;
   const inherited = resolveInheritedCliForkReplay(binding, requester?.opening);
   const isRequesterInput = (entry: SessionMessageEntry) =>
@@ -533,7 +563,7 @@ function renderCliPreservedTurns(
     eligible,
     isRequesterInput,
   );
-  const turns = candidates.flatMap((entry) => renderTurn(entry) ?? []);
+  const turns = candidates.flatMap((entry) => renderTurn(entry, isRequesterInput) ?? []);
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
   }
@@ -544,6 +574,7 @@ function renderCliPreservedTurns(
     : turns.slice(-MAX_CLI_SESSION_UNSEEN_TURNS);
   return {
     entries: new Set(included.map(({ entry }) => entry)),
+    images: params.forkImageInput ? included.flatMap((turn) => turn.images ?? []) : undefined,
     forkReplay:
       binding?.forkNextResume && binding.resumeCheckpointId
         ? {
@@ -578,6 +609,7 @@ export async function loadCliSessionPromptContext(
     nativeSessionId?: string;
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
+    forkImageInput?: { workspaceDir: string; maxDimensionPx?: number };
     provider?: string;
     runId?: string;
     cliSessionBinding?: CliSessionBinding;
@@ -612,6 +644,7 @@ export async function loadCliSessionPromptContext(
         durableContext: undefined,
         sessionGapContext: undefined,
         resumeContext: undefined,
+        forkImages: undefined,
         forkReplay: undefined,
         transcriptCursor: undefined,
       };
@@ -641,8 +674,23 @@ export async function loadCliSessionPromptContext(
     params.rawTranscriptReseedReason !== "auth-epoch"
       ? renderCliPreservedTurns(entries, replies, params)
       : undefined;
+  const media = handoff?.images ?? [];
+  const loaded =
+    params.forkImageInput && handoff?.forkReplay && media.length
+      ? await detectAndLoadPromptImages({
+          ...params.forkImageInput,
+          prompt: "",
+          model: { input: ["image"] },
+          maxBytes: MAX_IMAGE_BYTES,
+          media: media.slice(0, MAX_CLI_FORK_IMAGES),
+        })
+      : undefined;
   const resume = {
-    resumeContext: handoff?.context,
+    resumeContext:
+      loaded && (loaded.failedMediaCount || media.length > MAX_CLI_FORK_IMAGES)
+        ? handoff?.context + "\n[Some requester images could not be included.]"
+        : handoff?.context,
+    forkImages: loaded?.images,
     forkReplay: handoff?.forkReplay,
     transcriptCursor,
   };

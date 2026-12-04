@@ -692,7 +692,9 @@ async function runPreparedCliAgentOwned(
       hookRunner,
       {
         prompt: promptForHooks,
-        images: promptImages ?? [],
+        images: context.forkImages?.length
+          ? [...context.forkImages, ...(promptImages ?? [])]
+          : (promptImages ?? []),
         systemPrompt: context.systemPrompt,
         messages: buildAgentHookConversationMessages({ historyMessages, currentTurnMessages: [] }),
         channelId: hookContext.channelId,
@@ -716,7 +718,8 @@ async function runPreparedCliAgentOwned(
         systemPrompt: context.systemPrompt,
         prompt: promptForHooks,
         historyMessages,
-        imagesCount: (promptImages ?? params.images)?.length ?? 0,
+        imagesCount:
+          ((promptImages ?? params.images)?.length ?? 0) + (context.forkImages?.length ?? 0),
       },
       ctx: hookContext,
       hookRunner,

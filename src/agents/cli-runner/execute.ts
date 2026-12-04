@@ -185,6 +185,10 @@ export async function executePreparedCliRun(
     prompt = request.prompt;
     promptContext = readCliPromptContext(request);
   }
+  const sentForkHandoff =
+    context.forkReplay &&
+    resumeContext &&
+    composeCliPromptContext(prompt, promptContext).includes(resumeContext);
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||
@@ -199,7 +203,7 @@ export async function executePreparedCliRun(
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
   const imagePayload = nodePlacement
-    ? { prompt, imagePaths: [] as string[] }
+    ? { prompt, imagePaths: [] as string[], images: undefined, forkImagesOmitted: undefined }
     : await prepareCliPromptImagePayload({
         backend,
         prompt,
@@ -212,9 +216,21 @@ export async function executePreparedCliRun(
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
         preparedImages: options?.promptImages,
+        forkImages: sentForkHandoff && usePluginOwnedExecution ? context.forkImages : undefined,
         ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
   prompt = imagePayload.prompt;
+  if (imagePayload.forkImagesOmitted) {
+    promptContext = {
+      ...promptContext,
+      appendContext: [
+        promptContext?.appendContext,
+        "[Some requester images exceeded the fork image budget.]",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    };
+  }
   const manualCompaction =
     params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
   const invocationBackend = manualCompaction
@@ -530,7 +546,7 @@ export async function executePreparedCliRun(
         recordCliTrajectoryEvent(context.trajectoryRecorder, "prompt.submitted", {
           prompt: sentPrompt,
           ...(systemPromptArg ? { systemPrompt: systemPromptArg } : {}),
-          imagesCount: imagePayload.imagePaths?.length ?? 0,
+          imagesCount: imagePayload.images?.length ?? imagePayload.imagePaths?.length ?? 0,
         });
       }
       runOutput = await executeCliProcess({
@@ -554,6 +570,7 @@ export async function executePreparedCliRun(
         resolveExecutionArgs,
         env,
         prompt,
+        images: imagePayload.images,
         ...(promptContext ? { promptContext } : {}),
         argsPrompt,
         stdin,
@@ -646,10 +663,7 @@ export async function executePreparedCliRun(
                 ...context.forkReplay,
                 sourceSessionId: resolvedSessionId,
                 // A request hook can remove or replace the prepared handoff.
-                userEntryIds:
-                  resumeContext && sentPrompt.includes(resumeContext)
-                    ? context.forkReplay.userEntryIds
-                    : new Set(),
+                userEntryIds: sentForkHandoff ? context.forkReplay.userEntryIds : new Set(),
               };
               openingCliForks.set(run, openingFork);
             }

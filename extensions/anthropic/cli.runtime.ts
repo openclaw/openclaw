@@ -231,7 +231,6 @@ function createUserInput(
 ) {
   return {
     type: "user",
-    // Same-turn images go to the model as native content blocks; the first prompt uses @paths.
     message: {
       role: "user",
       content: images.length
@@ -742,7 +741,9 @@ export async function* executeClaudeCli(
         },
       });
       const hostGenerated = context.promptOrigin === "host";
-      await transport.send(createUserInput(context, context.prompt, turn.inputUuid, hostGenerated));
+      await transport.send(
+        createUserInput(context, context.prompt, turn.inputUuid, hostGenerated, context.images),
+      );
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
         acceptsImages: true,

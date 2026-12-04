@@ -592,7 +592,10 @@ is present in the copied chat history and the history account boundary permits r
 the fork also receives stopped replies after it and their matching chat prompts.
 If a Claude child forks again during its opening turn, the next child receives the
 spawning task and eligible input its parent received beyond that same checkpoint,
-within the usual replay budget. Unrelated queued messages stay out.
+within the usual replay budget. On the Gateway host, the fork also receives up to eight
+saved images attached to those requester messages, even without a caption. The child’s
+own images take priority; requester images that do not fit the native input budget are omitted. It does not
+reopen workspace files mentioned in history. Unrelated queued messages stay out.
 After a manual compaction, OpenClaw uses the chat position saved with Claude's
 summary checkpoint. An older summary checkpoint without a saved position does not replay stopped turns.
 It does not receive the parent's later messages or the ordinary same-session handoff.
@@ -659,7 +662,7 @@ imageArg: "--image",
 imageMode: "repeat"
 ```
 
-OpenClaw writes base64 images to temp files. If `imageArg` is set, those paths are passed as CLI args. If not, OpenClaw appends the file paths to the prompt (path injection), which works for CLIs that auto-load local files from plain paths.
+For path-based input, OpenClaw writes base64 images to temp files. If `imageArg` is set, those paths are passed as CLI args. If not, OpenClaw appends the file paths to the prompt (path injection), which works for CLIs that auto-load local files from plain paths. When the bundled Claude backend opens a fork with saved requester images, it sends the prepared images as native image blocks instead, keeping the child task text unchanged.
 
 Images come from the current turn's attachments and explicit image references, including reply-to media supplied by the channel. Image paths in injected conversation history or runtime context do not become new attachments on later text-only turns. Starting a new session with `/new` still clears the native conversation binding.
 
