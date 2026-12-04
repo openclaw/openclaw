@@ -510,3 +510,18 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     db.close();
   }
 });
+
+it("adds rollup facts to report tables created before them", () => {
+  const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
+  try {
+    db.exec(`CREATE TABLE session_usage_sources (
+      source_id INTEGER PRIMARY KEY, rollup_key TEXT NOT NULL UNIQUE,
+      pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
+    ) STRICT`);
+    ensureSessionUsageTables(db);
+    const columns = db.prepare("SELECT name FROM pragma_table_info('session_usage_sources')").all();
+    expect(columns.map((column) => column.name)).toContain("rollup_facts");
+  } finally {
+    db.close();
+  }
+});

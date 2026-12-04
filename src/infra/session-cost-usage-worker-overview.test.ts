@@ -265,9 +265,25 @@ it("sums usage.cost from report rows exactly like the stored quarter rows", asyn
     });
     expect(fromRows.map((summary) => summary.totals.totalTokens)).toEqual([41, 28, 36]);
     expect(fromRows[0]?.totals.missingCostByModel).toEqual({ "p/b": 2, "unknown/unknown": 1 });
-    // Report rows answer without stored quarter rows; only the split edge replays a transcript.
-    expect((await probe.read()).filter(({ kind }) => kind === "partitions")).toEqual([]);
+    // Report rows answer without stored quarter rows or rollup envelopes; only the source in
+    // the split edge quarter reads its rollup for the transcript replay.
+    const reads = await probe.read();
+    expect(reads.filter(({ kind }) => kind === "partitions")).toEqual([]);
+    const envelopeKeys = new Set(
+      reads.flatMap((read) => (read.kind === "cache-row" && read.valueBytes > 0 ? [read.key] : [])),
+    );
+    expect([...envelopeKeys]).toEqual([expect.stringMatching(/edge\.jsonl$/)]);
     const { db } = openOpenClawAgentDatabase({ agentId });
+    // Rows written by a build without stored facts fall back to the rollup envelope.
+    db.exec("UPDATE session_usage_sources SET rollup_facts = NULL");
+    await probe.clear();
+    await probe.run(async () => {
+      expect(await summaries()).toEqual(fromRows);
+    });
+    expect(
+      (await probe.read()).filter((read) => read.kind === "cache-row" && read.valueBytes > 0)
+        .length,
+    ).toBeGreaterThanOrEqual(9);
     // The same store without report rows reads the stored quarter rows.
     db.exec(`DROP TABLE session_usage_tools; DROP TABLE session_usage_models;
       DROP TABLE session_usage_quarters; DROP TABLE session_usage_sources;`);

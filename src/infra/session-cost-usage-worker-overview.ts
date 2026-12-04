@@ -16,7 +16,7 @@ import {
   readSessionUsageQuarterTotalsInDatabase,
   readSessionUsageSourceMissingCostInDatabase,
   readSessionUsageSourceQuartersInDatabase,
-  readSessionUsageSourceUpdatesInDatabase,
+  readCurrentSessionUsageSourcesInDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import {
   createUsageDayKeyFormatter,
@@ -38,12 +38,13 @@ import {
 } from "./session-cost-usage-quarters.js";
 import {
   readUsageCostQuarterSnapshotInDatabase,
-  readUsageCostRollupBodiesInDatabase,
+  readUsageCostRollupRowsInDatabase,
   type UsageCostQuarterSnapshotEntry,
 } from "./session-cost-usage-quarters.worker.js";
 import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollup,
+  decodeUsageCostRollupEnvelope,
   isUsageCostRollupFresh,
 } from "./session-cost-usage-rollup-codec.js";
 import { addRollupToCostUsageSummary } from "./session-cost-usage-rollup.js";
@@ -149,15 +150,19 @@ export async function projectUsageCostQuartersInWorker(params: {
     entry: UsageCostQuarterSnapshotEntry | undefined;
   }): InstanceState {
     const { path, file, entry } = instanceParams;
-    const envelope = entry?.envelope;
-    if (path === undefined || !entry || !envelope?.projection || !file) {
+    const facts = entry?.facts;
+    if (path === undefined || !entry || !facts || !file) {
       return { state: "pending" };
     }
-    if (entry.row.bodyBytes !== envelope.body.storedBytes) {
+    // Facts stored beside report rows stand in for an envelope the reader did not read.
+    if (entry.envelope && !entry.envelope.projection) {
+      return { state: "pending" };
+    }
+    if (entry.envelope && entry.row.bodyBytes !== entry.envelope.body.storedBytes) {
       invalidRows.set(entry.row.key, entry.row);
       return { state: "pending" };
     }
-    const checkpoint = envelope.checkpoint;
+    const checkpoint = facts.checkpoint;
     let fresh: boolean;
     if (file.kind === "sqlite-mutation") {
       if (checkpoint.kind !== "sqlite" || (checkpoint.generation ?? null) !== file.generation) {
@@ -173,7 +178,7 @@ export async function projectUsageCostQuartersInWorker(params: {
       }
       fresh = isUsageCostRollupFresh({ checkpoint, file });
     }
-    if (operation.kind === "overview" && !envelope.includesTimedUsage) {
+    if (operation.kind === "overview" && !facts.includesTimedUsage) {
       fresh = false;
     }
     if (entry.missingMonths > 0) {
@@ -204,7 +209,7 @@ export async function projectUsageCostQuartersInWorker(params: {
       }
       untimestamped = decoded.rollup.untimestamped;
     }
-    return { state: "covered", blocks, untimestamped, computedAt: envelope.scannedAt, fresh };
+    return { state: "covered", blocks, untimestamped, computedAt: facts.scannedAt, fresh };
   }
 
   function cacheStatusOf(): UsageCacheStatus {
@@ -231,7 +236,7 @@ export async function projectUsageCostQuartersInWorker(params: {
   }
   const observe = (snapshot: Map<string, UsageCostQuarterSnapshotEntry>) => {
     for (const entry of snapshot.values()) {
-      counts.refreshedAt = Math.max(counts.refreshedAt, entry.envelope?.scannedAt ?? 0);
+      counts.refreshedAt = Math.max(counts.refreshedAt, entry.facts?.scannedAt ?? 0);
     }
   };
 
@@ -399,12 +404,16 @@ export async function projectUsageCostQuartersInWorker(params: {
         () => undefined,
       );
       for (const { source, entry, file, fresh } of rowSources) {
-        if (!read?.current.has(entry.row.key)) {
+        const exact = read?.exact.get(entry.row.key);
+        const envelope =
+          exact && decodeUsageCostRollupEnvelope(exact.valueJson, operation.pricingFingerprint);
+        if (!read?.current.has(entry.row.key) || (exact !== undefined && !envelope)) {
           // The rollup changed after the snapshot; the refresh owner brings its rows current.
           counts.stale += 1;
           staleSessionFiles.add(source.sessionFile);
-        } else if (read.exact.has(entry.row.key)) {
-          entry.body = read.exact.get(entry.row.key) ?? null;
+        } else if (exact && envelope) {
+          Object.assign(entry, { envelope, body: exact.blob });
+          entry.row.valueJson = exact.valueJson;
           await addExact(source, entry, file, fresh);
         } else {
           counts.cached += 1;
@@ -531,12 +540,14 @@ function readUsageRowTotalsInDatabase(
   const { range } = params;
   const observed = new Map(params.sources.map((source) => [source.key, source.updatedAt]));
   // Key probes cost more than one scan once the report covers many sources.
-  const updates = readSessionUsageSourceUpdatesInDatabase(
+  const sources = readCurrentSessionUsageSourcesInDatabase(
     db,
     observed.size > 2_000 ? undefined : [...observed.keys()],
   );
   const current = new Set(
-    [...observed].filter(([key, updatedAt]) => updates?.get(key) === updatedAt).map(([key]) => key),
+    [...observed]
+      .filter(([key, updatedAt]) => sources.get(key)?.updatedAt === updatedAt)
+      .map(([key]) => key),
   );
   const bounds = { startMs: range.startMs, endMs: range.endMs };
   let rollupIds = [...current];
@@ -549,7 +560,7 @@ function readUsageRowTotalsInDatabase(
       })
       .map((row) => row.quarter_time),
   );
-  const exact = new Map<string, Uint8Array | null>();
+  const exact = new Map<string, { valueJson: string; blob: Uint8Array | null } | null>();
   const quarters: Array<{ slot: number; values: UsageTotalsColumns }> = [];
   // Usage without provider and model has no model row; its missing count stays in the quarter.
   const unattributed = new Map<string, { slot: number; count: number }>();
@@ -583,12 +594,12 @@ function readUsageRowTotalsInDatabase(
     if (exact.size > 0) {
       rollupIds = rollupIds.filter((key) => !exact.has(key));
       grouped = readSessionUsageQuarterTotalsInDatabase(db, { rollupIds, ...bounds });
-      const bodies = readUsageCostRollupBodiesInDatabase(
+      const rollups = readUsageCostRollupRowsInDatabase(
         db,
         [...exact.keys()].map((key) => ({ key, updatedAt: observed.get(key)! })),
       );
-      for (const [key, body] of bodies) {
-        exact.set(key, body);
+      for (const [key, row] of rollups) {
+        exact.set(key, row);
       }
     }
   }

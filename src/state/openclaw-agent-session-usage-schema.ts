@@ -1,5 +1,6 @@
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
+import { ensureColumn } from "./openclaw-state-db-schema-helpers.js";
 
 /**
  * Report usage per transcript source in quarter-hour rows, written with its rollup. The usage
@@ -18,7 +19,8 @@ CREATE TABLE IF NOT EXISTS session_usage_sources (
   source_id INTEGER PRIMARY KEY,
   rollup_key TEXT NOT NULL UNIQUE,
   pricing_fingerprint TEXT NOT NULL,
-  rollup_updated_at INTEGER NOT NULL
+  rollup_updated_at INTEGER NOT NULL,
+  rollup_facts TEXT
 ) STRICT;
 
 -- quarter_time -1 holds usage without timestamps.
@@ -95,6 +97,8 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
 const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_USAGE_TABLES_SQL, {
   tables: SESSION_USAGE_TABLES,
 });
+// Stores whose tables predate `rollup_facts` gain it on their next usage write.
+const withRollupFacts = new WeakSet<object>();
 
 /**
  * Whether this store keeps report usage rows. Installs the SQLite tables in the caller's
@@ -105,5 +109,9 @@ export function ensureSessionUsageTables(db: EngineConnection): boolean {
     return false;
   }
   ensureNativeSessionUsageSchema(db);
+  if (!withRollupFacts.has(db)) {
+    ensureColumn(db, "session_usage_sources", "rollup_facts TEXT");
+    withRollupFacts.add(db);
+  }
   return true;
 }

@@ -6,7 +6,7 @@ import {
   ensureSessionUsageTables,
   SESSION_USAGE_TABLES,
 } from "../state/openclaw-agent-session-usage-schema.js";
-import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
@@ -41,6 +41,7 @@ type UsageTablesDatabase = CacheDatabase & {
     rollup_key: string;
     pricing_fingerprint: string;
     rollup_updated_at: number;
+    rollup_facts: string | null;
   };
   session_usage_quarters: Owned<SessionUsageRows["quarters"][number]>;
   session_usage_models: Owned<SessionUsageRows["models"][number]>;
@@ -66,6 +67,8 @@ export type SessionUsageRowsWrite = {
   pricingFingerprint: string;
   /** The rollup row's `updated_at`; readers count rows only while both match. */
   updatedAt: number;
+  /** `encodeUsageCostRollupFacts` of this rollup update. */
+  facts: string;
   /** Months to rewrite, or every month when `replace` is set. */
   months: ReadonlyArray<{ date: string; rows: SessionUsageRows }>;
   removedDates?: readonly string[];
@@ -95,11 +98,13 @@ export function writeSessionUsageRowsInDatabase(
           rollup_key: write.rollupId,
           pricing_fingerprint: write.pricingFingerprint,
           rollup_updated_at: write.updatedAt,
+          rollup_facts: write.facts,
         })
         .onConflict((conflict) =>
           conflict.column("rollup_key").doUpdateSet((eb) => ({
             pricing_fingerprint: eb.ref("excluded.pricing_fingerprint"),
             rollup_updated_at: eb.ref("excluded.rollup_updated_at"),
+            rollup_facts: eb.ref("excluded.rollup_facts"),
           })),
         )
         .returning("source_id"),
@@ -156,8 +161,10 @@ function hasSessionUsageTables(db: EngineConnection): boolean {
 }
 
 /**
- * Rollup update each source's report rows belong to; readers compare it with the rollup row.
- * Undefined on PostgreSQL, which keeps no report rows.
+ * Rollup update each source's report rows and rollup facts belong to; the refresh compares it
+ * with the rollup row and backfills the rest from stored partitions. Sources without facts for
+ * their update (rows written before `rollup_facts`, or re-upserted by a build without it) are
+ * absent. Undefined on PostgreSQL, which keeps no report rows.
  */
 export function readSessionUsageSourceUpdatesInDatabase(
   db: EngineConnection,
@@ -167,7 +174,7 @@ export function readSessionUsageSourceUpdatesInDatabase(
     return undefined;
   }
   const updates = new Map<string, number>();
-  if (!hasSessionUsageTables(db)) {
+  if (!hasSessionUsageTables(db) || !tableHasColumn(db, "session_usage_sources", "rollup_facts")) {
     return updates;
   }
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
@@ -175,12 +182,52 @@ export function readSessionUsageSourceUpdatesInDatabase(
     const query = kysely
       .selectFrom("session_usage_sources")
       .select(["rollup_key", "rollup_updated_at"])
+      .where((eb) =>
+        eb(
+          eb.fn<number>("json_extract", ["rollup_facts", eb.val("$.updatedAt")]),
+          "=",
+          eb.ref("rollup_updated_at"),
+        ),
+      )
       .$if(ids !== undefined, (current) => current.where("rollup_key", "in", ids!));
     for (const row of iterateSqliteQuerySync(db, query)) {
       updates.set(row.rollup_key, row.rollup_updated_at);
     }
   }
   return updates;
+}
+
+/**
+ * Sources whose report rows belong to the current rollup row, with the rollup facts stored
+ * beside them (`null` until the source's next write under this build). One snapshot read.
+ */
+export function readCurrentSessionUsageSourcesInDatabase(
+  db: EngineConnection,
+  rollupIds?: readonly string[],
+): Map<string, { updatedAt: number; facts: string | null }> {
+  const sources = new Map<string, { updatedAt: number; facts: string | null }>();
+  if (!hasSessionUsageTables(db)) {
+    return sources;
+  }
+  const withFacts = tableHasColumn(db, "session_usage_sources", "rollup_facts");
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  for (const ids of rollupIds ? chunkItems([...new Set(rollupIds)], 2_000) : [undefined]) {
+    const query = kysely
+      .selectFrom("session_usage_sources as s")
+      .innerJoin("cache_entries as r", (join) =>
+        join
+          .on("r.scope", "=", USAGE_COST_ROLLUP_SCOPE)
+          .onRef("r.key", "=", "s.rollup_key")
+          .onRef("r.updated_at", "=", "s.rollup_updated_at"),
+      )
+      .select(["s.rollup_key", "s.rollup_updated_at"])
+      .select((eb) => (withFacts ? eb.ref("s.rollup_facts") : eb.val(null)).as("rollup_facts"))
+      .$if(ids !== undefined, (current) => current.where("s.rollup_key", "in", ids!));
+    for (const row of iterateSqliteQuerySync(db, query)) {
+      sources.set(row.rollup_key, { updatedAt: row.rollup_updated_at, facts: row.rollup_facts });
+    }
+  }
+  return sources;
 }
 
 type UsageQuarterTotals = UsageTotalsColumns & { quarter_time: number };

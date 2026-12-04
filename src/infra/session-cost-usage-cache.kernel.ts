@@ -160,7 +160,7 @@ export function writeSessionCostUsageRollupsInDatabase(
     removedDates?: string[];
     replacePartitions?: boolean;
     /** Report rows for the written partitions; without them the source reads as unsummarized. */
-    usage?: { pricingFingerprint: string; untimestamped: SessionUsageRows };
+    usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
   }[],
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [ROLLUP_SCOPE], () => {
@@ -176,6 +176,7 @@ export function writeSessionCostUsageRollupsInDatabase(
               {
                 rollupId: row.rollupId,
                 pricingFingerprint: row.usage.pricingFingerprint,
+                facts: row.usage.facts,
                 updatedAt: row.updatedAt,
                 months: (row.partitions ?? []).flatMap((partition) =>
                   partition.rows ? [{ date: partition.date, rows: partition.rows }] : [],
