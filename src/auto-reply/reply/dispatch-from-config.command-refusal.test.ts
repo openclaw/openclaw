@@ -113,6 +113,7 @@ async function send(
   native = true,
   options: {
     replyOptions?: DispatchFromConfigParams["replyOptions"];
+    replyResolver?: DispatchFromConfigParams["replyResolver"];
     onDelivery?: (payload: ReplyPayload) => void;
     bindRequester?: (ctx: MsgContext) => void;
   } = {},
@@ -155,11 +156,23 @@ async function send(
         cfg,
         dispatcher,
         replyOptions: options.replyOptions,
-        replyResolver: getReplyFromConfig,
+        replyResolver: options.replyResolver ?? getReplyFromConfig,
       }),
   });
   return { result, texts };
 }
+
+it("delivers an operator refusal once without retrying the denied turn", async () => {
+  const refusal = new OperatorRefusalError("role-denies");
+  const replyResolver = vi.fn().mockRejectedValue(refusal);
+  const body = "Please answer this request";
+  const first = await send("member", body, false, { replyResolver });
+  expect(first.texts).toEqual([refusal.message]);
+  const duplicate = await send("member", body, false, { replyResolver });
+  expect(duplicate.texts).toEqual([]);
+  expect(replyResolver).toHaveBeenCalledOnce();
+  expect(runEmbeddedAgent).not.toHaveBeenCalled();
+});
 
 type RunParams = Parameters<typeof runEmbeddedAgent>[0];
 function holdAgentRun(
