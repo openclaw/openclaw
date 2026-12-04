@@ -198,127 +198,127 @@ export function readSessionUsageSourceUpdatesInDatabase(
 }
 
 /**
- * Sources whose report rows belong to the current rollup row, with the rollup facts stored
- * beside them (`null` until the source's next write under this build). One snapshot read.
+ * Every source's report-row id, rollup update and stored rollup facts (`null` until the
+ * source's next write under this build). One read per report; readers match the rollup row.
  */
-export function readCurrentSessionUsageSourcesInDatabase(
+export function readSessionUsageSourcesInDatabase(
   db: EngineConnection,
-  rollupIds?: readonly string[],
-): Map<string, { updatedAt: number; facts: string | null }> {
-  const sources = new Map<string, { updatedAt: number; facts: string | null }>();
+): Map<string, { sourceId: number; updatedAt: number; facts: string | null }> {
+  const sources = new Map<string, { sourceId: number; updatedAt: number; facts: string | null }>();
   if (!hasSessionUsageTables(db)) {
     return sources;
   }
   const withFacts = tableHasColumn(db, "session_usage_sources", "rollup_facts");
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  for (const ids of rollupIds ? chunkItems([...new Set(rollupIds)], 2_000) : [undefined]) {
-    const query = kysely
-      .selectFrom("session_usage_sources as s")
-      .innerJoin("cache_entries as r", (join) =>
-        join
-          .on("r.scope", "=", USAGE_COST_ROLLUP_SCOPE)
-          .onRef("r.key", "=", "s.rollup_key")
-          .onRef("r.updated_at", "=", "s.rollup_updated_at"),
-      )
-      .select(["s.rollup_key", "s.rollup_updated_at"])
-      .select((eb) => (withFacts ? eb.ref("s.rollup_facts") : eb.val(null)).as("rollup_facts"))
-      .$if(ids !== undefined, (current) => current.where("s.rollup_key", "in", ids!));
-    for (const row of iterateSqliteQuerySync(db, query)) {
-      sources.set(row.rollup_key, { updatedAt: row.rollup_updated_at, facts: row.rollup_facts });
-    }
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_sources")
+    .select(["source_id", "rollup_key", "rollup_updated_at"])
+    .select((eb) => (withFacts ? eb.ref("rollup_facts") : eb.val(null)).as("rollup_facts"));
+  for (const row of iterateSqliteQuerySync(db, query)) {
+    sources.set(row.rollup_key, {
+      sourceId: row.source_id,
+      updatedAt: row.rollup_updated_at,
+      facts: row.rollup_facts,
+    });
   }
   return sources;
 }
 
+/**
+ * Report rows to sum: the listed sources, or every source except the listed ones. A report
+ * over most sources names the few it leaves out, so the sums scan the range index alone.
+ */
+export type SessionUsageSourceSelection =
+  | { include: readonly number[] }
+  | { exclude: readonly number[] };
+
+/** The source filter of a selection; `undefined` when it keeps every source. */
+function selectionFilter(sources: SessionUsageSourceSelection) {
+  if ("include" in sources) {
+    return { op: "in" as const, ids: sqliteStringSet(sources.include.map(String)) };
+  }
+  return sources.exclude.length > 0
+    ? { op: "not in" as const, ids: sqliteStringSet(sources.exclude.map(String)) }
+    : undefined;
+}
+
 type UsageQuarterTotals = UsageTotalsColumns & { quarter_time: number };
 
-const quarterTotalColumns = TOTAL_COLUMNS.map((column) => `q.${column}` as const);
-
-/** Report totals of the given rollups, summed per timed quarter that overlaps the range. */
+/** Report totals of the selected sources, summed per timed quarter that overlaps the range. */
 export function readSessionUsageQuarterTotalsInDatabase(
   db: EngineConnection,
-  params: { rollupIds: readonly string[]; startMs: number; endMs: number },
+  params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
 ): UsageQuarterTotals[] {
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const query = kysely
-    .selectFrom("session_usage_quarters as q")
-    .innerJoin("session_usage_sources as s", "s.source_id", "q.source_id")
-    .select("q.quarter_time")
-    .select((eb) => TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(`q.${column}`).as(column)))
-    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
-    .where("q.quarter_time", ">=", 0)
+  const filter = selectionFilter(params.sources);
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_quarters")
+    .select("quarter_time")
+    .select((eb) => TOTAL_COLUMNS.map((column) => eb.fn.sum<number>(column).as(column)))
+    .where("quarter_time", ">=", 0)
     .$if(Number.isFinite(params.startMs), (current) =>
-      current.where("q.quarter_time", ">", params.startMs - QUARTER_MS),
+      current.where("quarter_time", ">", params.startMs - QUARTER_MS),
     )
     .$if(Number.isFinite(params.endMs), (current) =>
-      current.where("q.quarter_time", "<=", params.endMs),
+      current.where("quarter_time", "<=", params.endMs),
     )
-    .groupBy("q.quarter_time");
+    .$if(filter !== undefined, (current) => current.where("source_id", filter!.op, filter!.ids))
+    .groupBy("quarter_time");
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Each rollup's own row for the given quarters, with its activity offsets. */
+/** Every source's own row for the given quarters, with its activity offsets. */
 export function readSessionUsageSourceQuartersInDatabase(
   db: EngineConnection,
-  params: { rollupIds: readonly string[]; quarterTimes: readonly number[] },
+  quarterTimes: readonly number[],
 ): Array<
-  UsageQuarterTotals & { rollup_key: string; first_offset_ms: number; last_offset_ms: number }
+  UsageQuarterTotals & { source_id: number; first_offset_ms: number; last_offset_ms: number }
 > {
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const query = kysely
-    .selectFrom("session_usage_quarters as q")
-    .innerJoin("session_usage_sources as s", "s.source_id", "q.source_id")
-    .select(["s.rollup_key", "q.quarter_time", "q.first_offset_ms", "q.last_offset_ms"])
-    .select(quarterTotalColumns)
-    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
-    .where("q.quarter_time", "in", params.quarterTimes);
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_quarters")
+    .select(["source_id", "quarter_time", "first_offset_ms", "last_offset_ms", ...TOTAL_COLUMNS])
+    .where("quarter_time", "in", quarterTimes);
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Missing-cost entries of the given rollups per timed quarter and model, inside the range. */
+/** Missing-cost entries of the selected sources per timed quarter and model, inside the range. */
 export function readSessionUsageMissingCostInDatabase(
   db: EngineConnection,
-  params: { rollupIds: readonly string[]; startMs: number; endMs: number },
+  params: { sources: SessionUsageSourceSelection; startMs: number; endMs: number },
 ): Array<{ quarter_time: number; provider: string; model: string; missing: number }> {
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const query = kysely
-    .selectFrom("session_usage_models as m")
-    .innerJoin("session_usage_sources as s", "s.source_id", "m.source_id")
-    .select(["m.quarter_time", "m.provider", "m.model"])
-    .select((eb) => eb.fn.sum<number>("m.missing_cost_entries").as("missing"))
-    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
-    .where("m.missing_cost_entries", ">", 0)
-    .where("m.quarter_time", ">=", 0)
+  const filter = selectionFilter(params.sources);
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_models")
+    .select(["quarter_time", "provider", "model"])
+    .select((eb) => eb.fn.sum<number>("missing_cost_entries").as("missing"))
+    .where("missing_cost_entries", ">", 0)
+    .where("quarter_time", ">=", 0)
     .$if(Number.isFinite(params.startMs), (current) =>
-      current.where("m.quarter_time", ">", params.startMs - QUARTER_MS),
+      current.where("quarter_time", ">", params.startMs - QUARTER_MS),
     )
     .$if(Number.isFinite(params.endMs), (current) =>
-      current.where("m.quarter_time", "<=", params.endMs),
+      current.where("quarter_time", "<=", params.endMs),
     )
-    .groupBy(["m.quarter_time", "m.provider", "m.model"]);
+    .$if(filter !== undefined, (current) => current.where("source_id", filter!.op, filter!.ids))
+    .groupBy(["quarter_time", "provider", "model"]);
   return executeSqliteQuerySync(db, query).rows;
 }
 
-/** Each rollup's missing-cost entries per model for the given quarters. */
+/** Every source's missing-cost entries per model for the given quarters. */
 export function readSessionUsageSourceMissingCostInDatabase(
   db: EngineConnection,
-  params: { rollupIds: readonly string[]; quarterTimes: readonly number[] },
+  quarterTimes: readonly number[],
 ): Array<{
-  rollup_key: string;
+  source_id: number;
   quarter_time: number;
   provider: string;
   model: string;
   missing: number;
 }> {
-  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const query = kysely
-    .selectFrom("session_usage_models as m")
-    .innerJoin("session_usage_sources as s", "s.source_id", "m.source_id")
-    .select(["s.rollup_key", "m.quarter_time", "m.provider", "m.model"])
-    .select("m.missing_cost_entries as missing")
-    .where("s.rollup_key", "in", sqliteStringSet(params.rollupIds))
-    .where("m.missing_cost_entries", ">", 0)
-    .where("m.quarter_time", "in", params.quarterTimes);
+  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
+    .selectFrom("session_usage_models")
+    .select(["source_id", "quarter_time", "provider", "model"])
+    .select("missing_cost_entries as missing")
+    .where("missing_cost_entries", ">", 0)
+    .where("quarter_time", "in", quarterTimes);
   return executeSqliteQuerySync(db, query).rows;
 }
 
