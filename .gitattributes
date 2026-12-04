@@ -3,7 +3,6 @@ CLAUDE.md -text
 # Preserve immutable upstream source and license bytes, including whitespace.
 apps/ios/ThirdParty/ESPProvision/ESPProvision/** -whitespace
 apps/ios/Resources/Licenses/SwiftProtobuf.txt -whitespace
-packages/gateway-protocol/src/compiled/protocol.generated/** linguist-generated
 ui/src/i18n/.i18n/* linguist-generated
 apps/.i18n/** linguist-generated
 apps/android/app/src/main/res/values-*/strings.xml linguist-generated
