@@ -64,10 +64,10 @@ describe("status-all format", () => {
     );
   });
 
-  it("identifies the CLI state directory independently of a reachable Gateway", () => {
+  it("distinguishes a shared Gateway from the model in an isolated setup", () => {
     const stateDir = path.resolve("isolated-model");
-    row("CLI state directory", { env: { OPENCLAW_STATE_DIR: stateDir } }).toContain(stateDir);
-    row("CLI state directory", { env: {} }).toBeUndefined();
+    row("Gateway check", { env: { OPENCLAW_STATE_DIR: stateDir } }).toMatch(/another setup/i);
+    row("Gateway check", { env: {} }).toBeUndefined();
   });
 
   it("formats dashboard values consistently", () => {

@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import { isDefaultStateDir, resolveGatewayPort, resolveStateDir } from "../../config/paths.js";
+import { isDefaultStateDir, resolveGatewayPort } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type { GatewayServiceLoadState } from "../../daemon/service-types.js";
@@ -248,8 +247,8 @@ export function buildStatusOverviewSurfaceRows(params: {
   );
   if (params.env && !isDefaultStateDir(params.env)) {
     rows.push({
-      Item: "CLI state directory",
-      Value: terminalText`${resolveStateDir(params.env)}\nThe Gateway and local service may use a different directory. These checks do not test your model.`,
+      Item: "Gateway check",
+      Value: "This may be another setup's Gateway. Your model wasn't checked.",
     });
   }
   if (gatewayAuthWarning) {
