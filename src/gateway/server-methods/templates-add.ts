@@ -212,7 +212,7 @@ export async function planTemplateAddForRequest(
   options.onStage?.("source_resolution_and_plan");
   const plan = await planTemplateAddForGateway({
     source: params.source,
-    deviceTimeZone: resolveReportedTimeZone(client?.connect.client.timeZone),
+    deviceTimeZone: resolveReportedTimeZone(client?.connect.client?.timeZone),
     onStage: options.onStage,
     ...(params.agentId ? { agentId: params.agentId } : {}),
     config,
@@ -240,7 +240,7 @@ export async function applyTemplateAddForRequest(
     options;
   // The handler option type also carries an open record; name the union so `mode` narrows.
   const params: TemplatesAddApplyParams = options.params;
-  const deviceTimeZone = resolveReportedTimeZone(client?.connect.client.timeZone);
+  const deviceTimeZone = resolveReportedTimeZone(client?.connect.client?.timeZone);
   const configPath = resolveConfigPath();
   const configEnv = process.env;
   const assertCurrent = () => {
