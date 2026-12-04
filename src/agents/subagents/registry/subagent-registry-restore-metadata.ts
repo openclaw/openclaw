@@ -1,8 +1,12 @@
 import { getRuntimeConfig } from "../../../config/config.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
-import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
@@ -33,6 +37,42 @@ export async function restoreSubagentRunMetadata(
         requesterAgentId !== undefined;
       if (ownerChanged) {
         draft.requesterAgentId = requesterAgentId;
+      }
+      // A self-owned wake (controller and requester both name the child session) whose key
+      // carries no agent id — "global" under global scope — previously resolved its requester
+      // from config and recorded the default agent's identity and store locators. That made
+      // Stop in the waking agent miss its own wake while the default agent could select it.
+      // Keep the row's validated child owner on both locators. A requester-bound run can
+      // legitimately share one unqualified key with its child (main dispatching work under
+      // global scope records both owners on "global"), and an inline acknowledged result
+      // writes the requesterless completion flag false while preserving that requester. The
+      // recorded requester turn and completion target are the durable bound evidence: rows
+      // carrying either keep their lineage, as do pre-#211855 main-rooted rows.
+      const childSessionKey = draft.childSessionKey.trim();
+      const controllerSessionKey = draft.controllerSessionKey?.trim() || draft.requesterSessionKey;
+      const selfOwned =
+        Boolean(childSessionKey) &&
+        draft.requesterSessionKey === childSessionKey &&
+        draft.expectsCompletionMessage === false &&
+        !draft.requesterTurnRunId &&
+        !draft.completionTarget;
+      const selfOwnedAgentId =
+        selfOwned && controllerSessionKey === childSessionKey
+          ? resolveSubagentChildAgentId({
+              childSessionKey,
+              childAgentId: draft.childAgentId,
+            })
+          : undefined;
+      const ownerCorrection =
+        selfOwnedAgentId !== undefined && draft.requesterAgentId !== selfOwnedAgentId;
+      if (ownerCorrection) {
+        draft.requesterAgentId = selfOwnedAgentId;
+        const storePath = resolvePhysicalSessionStorePath(
+          { sessionKey: childSessionKey, agentId: selfOwnedAgentId },
+          cfg,
+        );
+        draft.requesterStorePath = storePath;
+        draft.controllerStorePath = storePath;
       }
       const interruptedShutdown =
         draft.expectsCompletionMessage === true &&
@@ -69,7 +109,8 @@ export async function restoreSubagentRunMetadata(
         interruptedShutdown ||
         unfinishedCollector ||
         updateSubagentArchiveAtMs(draft, cfg) ||
-        ownerChanged
+        ownerChanged ||
+        ownerCorrection
       ) {
         postimages.set(runId, draft);
       }
