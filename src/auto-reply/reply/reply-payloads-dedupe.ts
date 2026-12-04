@@ -3,7 +3,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import {
-  isMessagingToolDuplicate,
+  currentMessagingToolText,
+  getProgressPost,
   normalizeTextForComparison,
 } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
@@ -12,6 +13,7 @@ import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import {
@@ -23,6 +25,7 @@ import {
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   getReplyPayloadMetadata,
+  hasExplicitReplyTarget,
   isReplyPayloadTerminalContent,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
@@ -34,6 +37,7 @@ type MessagingToolDedupeRouteParams = {
   messageProvider?: string;
   messagingToolSentTargets?: MessagingToolSend[];
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
   replyToId?: string;
   replyToIsExplicit?: boolean;
@@ -65,11 +69,18 @@ export function filterMessagingToolMediaDuplicates(params: {
     }
     const mediaUrl = payload.mediaUrl;
     const mediaUrls = payload.mediaUrls;
-    const stripSingle = mediaUrl && sentSet.has(normalizeMediaReferenceForComparison(mediaUrl));
-
-    const filteredUrls = mediaUrls?.filter(
-      (url) => !sentSet.has(normalizeMediaReferenceForComparison(url)),
-    );
+    const sources = getReplyPayloadMetadata(payload)?.replyMediaSourceUrls;
+    const wasSent = (url: string): boolean => {
+      const reference = normalizeMediaReferenceForComparison(url);
+      return (
+        sentSet.has(reference) ||
+        sources
+          ?.get(reference)
+          ?.some((source) => sentSet.has(normalizeMediaReferenceForComparison(source))) === true
+      );
+    };
+    const stripSingle = mediaUrl && wasSent(mediaUrl);
+    const filteredUrls = mediaUrls?.filter((url) => !wasSent(url));
     const strippedUrls = filteredUrls?.length !== mediaUrls?.length;
     if (!stripSingle && !strippedUrls) {
       nextPayloads?.push(payload);
@@ -78,10 +89,22 @@ export function filterMessagingToolMediaDuplicates(params: {
 
     const nextMediaUrl = stripSingle ? undefined : mediaUrl;
     const nextMediaUrls = strippedUrls ? filteredUrls : mediaUrls;
+    const attachments = payload.attachments
+      ? collectReplyMediaEntries(payload, [
+          ...new Set([...(nextMediaUrls ?? []), ...(nextMediaUrl ? [nextMediaUrl] : [])]),
+        ]).map(({ attachment }) => attachment)
+      : undefined;
     const nextPayload = copyReplyPayloadMetadata(payload, {
       ...payload,
       mediaUrl: nextMediaUrl,
       mediaUrls: nextMediaUrls?.length ? nextMediaUrls : undefined,
+      ...(attachments
+        ? {
+            attachments: attachments.some(Boolean)
+              ? attachments.map((entry) => entry ?? {})
+              : undefined,
+          }
+        : {}),
       ...(payload.audioAsVoice === true && !nextMediaUrl && !nextMediaUrls?.length
         ? { audioAsVoice: undefined }
         : {}),
@@ -143,7 +166,7 @@ function resolveOriginThreadIdForPayload(
   return originThreadId;
 }
 
-function getMatchingMessagingToolReplyTargets(
+export function getMatchingMessagingToolReplyTargets(
   params: MessagingToolDedupeRouteParams,
 ): MessagingToolSend[] {
   const provider = normalizeProviderForComparison(params.messageProvider);
@@ -194,6 +217,16 @@ function getMatchingMessagingToolReplyTargets(
     if (channelRouteTargetsMatchExact({ left: originRoute, right: targetRoute })) {
       return true;
     }
+    const deliveryTo = normalizeTargetForDedupe(provider, params.originatingDeliveryTo);
+    if (
+      deliveryTo &&
+      channelRouteTargetsMatchExact({
+        left: { ...originRoute, to: deliveryTo },
+        right: targetRoute,
+      })
+    ) {
+      return true;
+    }
     const match = getChannelPlugin(provider)?.outbound?.targetsMatchForReplySuppression;
     if (match) {
       return match({
@@ -220,13 +253,16 @@ function getMatchingMessagingToolReplyTargets(
   });
 }
 
-export function resolveMessagingToolPayloadDedupe(params: MessagingToolDedupeRouteParams) {
+export function resolveMessagingToolPayloadDedupe(
+  params: MessagingToolDedupeRouteParams,
+  matchingTargets = getMatchingMessagingToolReplyTargets(params),
+) {
   const sentTargets = params.messagingToolSentTargets ?? [];
-  const matchingTargets = getMatchingMessagingToolReplyTargets(params);
   const matchingRoute = matchingTargets.length > 0;
-  const routeSentTexts = matchingTargets.flatMap((target) =>
-    target.text?.trim() ? [target.text] : [],
-  );
+  const routeSentTexts = matchingTargets.flatMap((target) => {
+    const text = currentMessagingToolText(target);
+    return text?.trim() ? [text] : [];
+  });
   const routeSentMediaUrls = matchingTargets.flatMap(
     (target) => target.mediaUrls?.filter((url) => url.trim()) ?? [],
   );
@@ -237,7 +273,8 @@ export function resolveMessagingToolPayloadDedupe(params: MessagingToolDedupeRou
     matchingRoute,
     routeSentTexts,
     routeSentMediaUrls,
-    useGlobalSentTextEvidenceFallback: allTargetsMatchRoute && routeSentTexts.length === 0,
+    useGlobalSentTextEvidenceFallback:
+      allTargetsMatchRoute && routeSentTexts.length === 0 && !matchingTargets.some(getProgressPost),
     useGlobalSentMediaUrlEvidenceFallback: allTargetsMatchRoute && routeSentMediaUrls.length === 0,
   };
 }
@@ -249,10 +286,7 @@ function isMessagingToolReplyDuplicate(
 ): boolean {
   if (!payload.btw?.question.trim()) {
     const text = payload.text?.trim();
-    return (
-      Boolean(matchingRoute && text && sentTexts.some((sentText) => sentText.trim() === text)) ||
-      isMessagingToolDuplicate(payload.text ?? "", sentTexts)
-    );
+    return Boolean(matchingRoute && text && sentTexts.some((sent) => sent.trim() === text));
   }
   // A repeated answer alone cannot prove that a different side question was delivered.
   const rendered = normalizeTextForComparison(formatBtwTextForExternalDelivery(payload) ?? "");
@@ -275,6 +309,7 @@ type FilterMessagingToolReplyPayloadParams = Omit<
 export function filterMessagingToolReplyPayload(
   params: FilterMessagingToolReplyPayloadParams & {
     normalizeSentMediaUrls: (sentMediaUrls: string[]) => Promise<string[]>;
+    preparePayload?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   },
 ): Promise<ReplyPayload[]>;
 export function filterMessagingToolReplyPayload(
@@ -283,19 +318,21 @@ export function filterMessagingToolReplyPayload(
 export function filterMessagingToolReplyPayload(
   params: FilterMessagingToolReplyPayloadParams & {
     normalizeSentMediaUrls?: (sentMediaUrls: string[]) => Promise<string[]>;
+    preparePayload?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   },
 ): ReplyPayload[] | Promise<ReplyPayload[]> {
   const metadata = getReplyPayloadMetadata(params.payload);
   const decision = resolveMessagingToolPayloadDedupe({
     ...params,
     replyToId: params.payload.replyToId,
-    replyToIsExplicit: Boolean(
-      metadata?.replyToIdExplicit || params.payload.replyToTag || params.payload.replyToCurrent,
-    ),
+    replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   });
   if (!decision.shouldDedupePayloads) {
+    if (params.preparePayload) {
+      return params.preparePayload(params.payload).then((payload) => [payload]);
+    }
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
   }
@@ -307,9 +344,9 @@ export function filterMessagingToolReplyPayload(
     decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
       ? decision.routeSentTexts
       : (params.sentTexts ?? []);
-  const filterPayload = (normalizedSentMediaUrls: string[]) => {
+  const filterPayload = (normalizedSentMediaUrls: string[], preparedPayload = params.payload) => {
     const payloads = filterMessagingToolMediaDuplicates({
-      payloads: [params.payload],
+      payloads: [preparedPayload],
       sentMediaUrls: normalizedSentMediaUrls,
     });
     const remaining =
@@ -334,7 +371,25 @@ export function filterMessagingToolReplyPayload(
     }
     return remaining;
   };
-  return params.normalizeSentMediaUrls
-    ? params.normalizeSentMediaUrls(sentMediaUrls).then(filterPayload)
+  const normalizeSentMediaUrls = params.normalizeSentMediaUrls;
+  if (params.preparePayload && normalizeSentMediaUrls) {
+    // Already-delivered raw files may no longer exist. Filter them before source I/O.
+    const [unstaged = params.payload] = filterMessagingToolMediaDuplicates({
+      payloads: [params.payload],
+      sentMediaUrls,
+    });
+    return params
+      .preparePayload(unstaged)
+      .then(async (payload) =>
+        filterPayload(
+          payload.mediaUrl || payload.mediaUrls?.length
+            ? await normalizeSentMediaUrls(sentMediaUrls)
+            : sentMediaUrls,
+          payload,
+        ),
+      );
+  }
+  return normalizeSentMediaUrls
+    ? normalizeSentMediaUrls(sentMediaUrls).then(filterPayload)
     : filterPayload(sentMediaUrls);
 }

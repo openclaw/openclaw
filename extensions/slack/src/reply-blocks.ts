@@ -549,7 +549,11 @@ function compileSlackReplyBlockSegments(
   if (presentation?.title) {
     appendPresentationPart(
       segments,
-      { title: presentation.title, blocks: [] },
+      {
+        title: presentation.title,
+        ...(presentation.titleUrl ? { titleUrl: presentation.titleUrl } : {}),
+        blocks: [],
+      },
       questionOptionIndices,
     );
   }
@@ -569,6 +573,8 @@ function compileSlackReplyBlockSegments(
   if (
     textIsFallback &&
     payload.text?.trim() &&
+    // A linked title only renders natively; the authored text cannot bold or link it.
+    !presentation?.titleUrl &&
     renderedPresentationBlocks.every(
       (block) =>
         ["header", "section", "context", "divider", "rich_text"].includes(block.type) &&

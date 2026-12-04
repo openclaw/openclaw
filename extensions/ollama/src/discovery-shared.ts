@@ -53,6 +53,7 @@ export const getUnlistedOllamaConfiguredModelIds: NonNullable<
         model.provider === OLLAMA_PROVIDER_ID &&
         (!model.baseUrl ||
           resolveOllamaApiBase(model.baseUrl) === resolveOllamaApiBase(catalog.baseUrl)) &&
+        !findAvailableOllamaModelName(model.modelId, catalog.modelIds) &&
         !findAvailableOllamaModelName(normalizeOllamaWireModelId(model.modelId), catalog.modelIds),
     )
     .map((model) => model.modelId);

@@ -84,9 +84,7 @@ it.for([
         ? undefined
         : revokeAt === "action"
           ? "Message send aborted"
-          : viaGateway
-            ? "agent tool caller authority is no longer active"
-            : revokedError;
+          : revokedError;
     const registry = pluginRuntime.captureActivePluginRegistrySnapshot();
     const state = await createOpenClawTestState();
     const source = new AbortController();
@@ -328,12 +326,6 @@ it.for([
       const execute = (callId: string, gatewayConnection = defaultConnection) =>
         invoke(() => tool.execute(callId, { ...args, ...gatewayConnection }, source.signal));
 
-      if (existingGatewayJob) {
-        await expect(execute("existing-job-message", sameHostConnection)).rejects.toThrow(
-          "Scheduled message actions require the active bound Gateway. Remove per-call gatewayUrl and gatewayToken fields and retry.",
-        );
-        expect(gatewayDispatch).not.toHaveBeenCalled();
-      }
       if (revokeAt === "unbound") {
         await expect(execute("configured-remote")).rejects.toThrow(
           "Scheduled message actions require an active bound Gateway",
@@ -342,7 +334,10 @@ it.for([
         return;
       }
 
-      pending = execute(existingGatewayJob ? "existing-job-message" : "accepted-before-revocation");
+      // Old scheduled prompts may still name a Gateway; the bound Gateway handles them.
+      pending = existingGatewayJob
+        ? execute("existing-job-message", sameHostConnection)
+        : execute("accepted-before-revocation");
       void pending.catch(() => undefined);
       await withinTest(
         awaitGateBeforeSettlement(

@@ -21,22 +21,85 @@ function entryText(entry: Element | undefined, part: string) {
 }
 
 describe("cron view run history", () => {
+  it("shows each recorded task outcome without borrowing the job's retained blocker", async () => {
+    const cases: Array<[NonNullable<CronRunLogEntry["result"]>, string, string]> = [
+      [{ outcome: "blocked", summary: "Source access required" }, "Blocked", "muted"],
+      [{ outcome: "needs_attention", summary: "Choose the source" }, "Needs attention", "muted"],
+      [{ outcome: "no_change" }, "No change", "muted"],
+      [{ outcome: "progress", summary: "Processed one source" }, "Progress", "ok"],
+      [{ outcome: "done", summary: "All sources processed" }, "Completed", "ok"],
+    ];
+    const container = await renderView(
+      {
+        editingJob: createCronViewJob("job-1", {
+          state: {
+            lastMeaningfulResult: { outcome: "blocked", summary: "Old blocker", atMs: 1 },
+          },
+        }),
+        runs: cases.map(([result], index) => createRun({ ts: cases.length - index, result })),
+      },
+      "job",
+    );
+    const entries = [...container.querySelectorAll(".cron-run-entry")];
+    cases.forEach(([result, label, tone], index) => {
+      const entry = entries[index]!;
+      expect(entryText(entry, "status")).toBe(label);
+      expect(entry.getAttribute("data-tone")).toBe(tone);
+      expect(entry.textContent).not.toContain("Old blocker");
+      if (result.summary) {
+        expect(entryText(entry, "summary")).toContain(result.summary);
+      }
+    });
+  });
+
+  it("keeps execution errors ahead of a recorded result and delivery failures distinct", async () => {
+    const container = await renderView(
+      {
+        runs: [
+          createRun({
+            ts: 2,
+            status: "error",
+            error: "Execution interrupted",
+            result: { outcome: "done", summary: "Premature completion" },
+          }),
+          createRun({
+            ts: 1,
+            completionStatus: "failed",
+            deliveryStatus: "not-delivered",
+            deliveryError: "Destination unavailable",
+            result: { outcome: "blocked", summary: "Source access required" },
+          }),
+        ],
+      },
+      "job",
+    );
+    const [failed, blocked] = [...container.querySelectorAll(".cron-run-entry")];
+    expect(entryText(failed, "status")).toBe("Error");
+    expect(failed?.getAttribute("data-tone")).toBe("danger");
+    expect(failed?.textContent).toContain("Execution interrupted");
+    expect(failed?.textContent).not.toContain("Premature completion");
+    expect(entryText(blocked, "status")).toBe("Blocked · Error");
+    expect(entryText(blocked, "delivery-error")).toContain("Destination unavailable");
+  });
+
   it("renders execution errors and delivery labels without overriding execution status", async () => {
     const cases: Array<[Partial<CronRunLogEntry>, string, string, string?]> = [
       [{ completionStatus: "succeeded", deliveryStatus: "delivered" }, "Completed", "Delivered"],
-      [{ deliveryStatus: "not-requested" }, "Completed", "Not requested"],
-      [{}, "Completed", "Not requested"],
+      [{ deliveryStatus: "not-requested" }, "Completed", "No delivery requested"],
+      [{}, "Completed", "No delivery requested"],
       [
         { status: "error", completionStatus: "failed", error: "Execution failed" },
         "Error",
-        "Not requested",
+        "No delivery requested",
         "Execution failed",
       ],
-      [{ status: "skipped", completionStatus: "failed" }, "Skipped", "Not requested"],
+      [{ status: "skipped", completionStatus: "failed" }, "Skipped", "No delivery requested"],
     ];
-    const runs = cases.map(([entry], ts) => createRun({ ts, summary: `Run ${ts}`, ...entry }));
+    const runs = cases.map(([entry], index) =>
+      createRun({ ts: cases.length - index, summary: `Run ${index}`, ...entry }),
+    );
     const container = await renderView({ runs }, "job");
-    const entries = [...container.querySelectorAll(".cron-run-entry")].toReversed();
+    const entries = [...container.querySelectorAll(".cron-run-entry")];
     expect(entries).toHaveLength(cases.length);
     cases.forEach(([, title, facts, error], index) => {
       const entry = entries[index]!;
@@ -153,11 +216,26 @@ describe("cron view run history", () => {
     expect(body().querySelector("script")).toBeNull();
   });
 
+  it("lists a run in progress before it has a history entry", async () => {
+    const container = await renderView(
+      { editingJob: createCronViewJob("job-1", { state: { runningAtMs: 1 } }), runsState: "ready" },
+      "job",
+    );
+    expect(entryText(container.querySelector(".cron-run-entry")!, "status")).toBe("Running");
+    expect(container.textContent).not.toContain("No activity yet.");
+  });
+
   it("shows empty guidance only for settled history and offers recovery after failure", async () => {
     for (const runsState of ["idle", "pending", "failed"] as const) {
       for (const runsQuery of ["", "fail"]) {
-        const onRefresh = vi.fn();
-        const container = await renderView({ runsState, runsQuery, onRefresh });
+        const onRetryRuns = vi.fn();
+        const container = await renderView({
+          runsState,
+          runsError:
+            runsState === "failed" ? { reason: "load", detail: "History unavailable" } : null,
+          runsQuery,
+          onRetryRuns,
+        });
         expect(container.textContent).not.toContain("No activity yet.");
         expect(container.textContent).not.toContain("No activity matches the current filters.");
         expect(container.querySelector('[data-test-id="cron-runs-loading"]') !== null).toBe(
@@ -171,18 +249,23 @@ describe("cron view run history", () => {
         );
         expect(retry !== undefined).toBe(runsState === "failed");
         retry?.click();
-        expect(onRefresh).toHaveBeenCalledTimes(runsState === "failed" ? 1 : 0);
+        expect(onRetryRuns).toHaveBeenCalledTimes(runsState === "failed" ? 1 : 0);
       }
     }
     const retained = await renderView({
       runsState: "failed",
-      error: "History unavailable",
+      runsError: { reason: "load", detail: "History unavailable" },
       runs: [createRun({ status: undefined, summary: "Previously accepted run" })],
     });
     expect(retained.querySelector(".cron-run-entry")?.textContent).toContain(
       "Previously accepted run",
     );
-    expect(retained.textContent).toContain("History unavailable");
+    expect(retained.querySelector(".cron-runs [role=alert] strong")?.textContent).toBe(
+      "Couldn’t load run history.",
+    );
+    expect(retained.querySelector(".cron-runs details:not([open]) code")?.textContent).toBe(
+      "History unavailable",
+    );
     const empty = await renderView();
     expect(empty.querySelector(".cron-empty-state")?.textContent).toContain("No activity yet.");
 

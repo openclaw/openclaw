@@ -12,11 +12,13 @@ import { withSystemPackageOwnershipRun } from "../../infra/update-system-package
 import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { withDeferredDebugProxyCapture } from "../../proxy-capture/runtime-deferral.js";
 import { defaultRuntime } from "../../runtime.js";
+import { tryRunSystemServicePackageUpdate } from "../../update/cli.js";
 import { VERSION } from "../../version.js";
 import type { createUpdateProgress } from "./progress.js";
 import { confirmUpdateDowngrade, type UpdateCommandOptions } from "./shared.js";
 import {
   reportPreMutationUpdateResult,
+  tryRunReleaseUpdateCommand,
   withUpdateAdmissionReporting,
 } from "./update-command-admission-report.js";
 import { runAdmittedUpdate } from "./update-command-admitted.js";
@@ -58,6 +60,9 @@ export async function updateCommand(
       if (await tryRunImmutableUpdateCommand(inputOpts)) {
         return;
       }
+      if (!executorOptions && (await tryRunSystemServicePackageUpdate(inputOpts))) {
+        return;
+      }
       const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
       await preparePostgresPoolForUpdate("openclaw update repair");
       const { withRetainedUpdateRuntime } = await import("../../infra/update-retained-runtime.js");
@@ -96,26 +101,6 @@ async function updateCommandWithRuntime(
       ),
     );
   }
-  // Git installs that stay on Git update through prepared releases; every refusal above still
-  // applies. A requested non-dev channel switches the checkout to a package (the package flow).
-  const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
-  if (prepared.installKind === "git" && staysGit && !inputOpts.dryRun) {
-    const [{ runReleaseUpdateCli }, { readUpdateChannelConfig }] = await Promise.all([
-      import("../../update/cli.js"),
-      import("./update-command-config.js"),
-    ]);
-    return await runReleaseUpdateCli({
-      json: Boolean(inputOpts.json),
-      restart: prepared.shouldRestart,
-      runningRoot: prepared.discoveredRoot,
-      channel: prepared.requestedChannel ?? undefined,
-      storedChannel: (await readUpdateChannelConfig(false)).storedChannel ?? undefined,
-      sha: inputOpts.sha,
-      timeoutMs: prepared.timeoutMs,
-      acceptCapabilities: Boolean(inputOpts.acceptCapabilities),
-    });
-  }
-  const reportHints: NonNullable<Parameters<typeof withUpdateAdmissionReporting>[3]> = {};
   return await withUpdateAdmissionReporting(
     inputOpts,
     async () => {
@@ -133,8 +118,9 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
-          // Late admission refusals retain the captured malformed-source report decision.
-          reportHints.writeArtifacts = !malformedConfig;
+          if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
+            return;
+          }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
             defaultRuntime.error("Warning: Debug HTTP capture is disabled during update dry runs.");
           }
@@ -196,7 +182,6 @@ async function updateCommandWithRuntime(
       );
     },
     "unknown",
-    reportHints,
   );
 }
 
@@ -541,6 +526,9 @@ async function updateCommandInternal(
       invocationCwd,
       recoveryState,
       prepareMutableUpdate,
+      get retainedRuntimeDurationMs() {
+        return retainedRuntimeStep?.durationMs;
+      },
       onActivation: () => {
         presentation.suspend();
         progress.deferLedgerWrites();

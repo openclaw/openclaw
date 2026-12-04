@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import {
   filterMessagingToolMediaDuplicates,
@@ -40,7 +42,7 @@ const emptyEvidence = {
 };
 
 // Telegram is reachable only through bundled discovery, never the active registry,
-// so these cases cover dedupe before the channel registers (#93107).
+// so these cases cover dedupe before the channel registers.
 const bundled = vi.hoisted(() => ({ telegram: undefined as unknown }));
 // mock-isolation: Bundled discovery serves only the real Telegram plugin.
 vi.mock("../../channels/plugins/bundled.js", () => ({
@@ -118,6 +120,31 @@ describe("filterMessagingToolMediaDuplicates", () => {
     },
   );
 });
+
+it.each(["raw source", "staged reference"] as const)(
+  "keeps staged attachment metadata when deduping its %s",
+  (reference) => {
+    const first = "/tmp/managed/id-one";
+    const second = "/tmp/managed/id-two";
+    const source = "/workspace/exports/first.png";
+    const surviving = { name: "second.txt", mimeType: "text/plain", trustedLocalMedia: false };
+    const payload = setReplyPayloadMetadata(
+      {
+        mediaUrls: [first, second],
+        attachments: [
+          { name: "first.png", mimeType: "image/png", trustedLocalMedia: true },
+          surviving,
+        ],
+      },
+      {
+        replyMediaSourceUrls: new Map([[normalizeMediaReferenceForComparison(first), [source]]]),
+      },
+    );
+    const [reply] = filterMedia([payload], [reference === "raw source" ? source : first]);
+    expect(reply?.mediaUrls).toEqual([second]);
+    expect(reply?.attachments).toEqual([surviving]);
+  },
+);
 
 describe("resolveMessagingToolPayloadDedupe route matching", () => {
   beforeEach(() => resetPluginRuntimeStateForTest());

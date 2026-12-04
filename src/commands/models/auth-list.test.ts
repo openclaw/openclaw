@@ -88,7 +88,7 @@ function setOAuthProfile(
 
 const block = (
   blockedUntil: number,
-  fields: NonNullable<AuthProfileStore["usageStats"]>[string] = {},
+  fields: NonNullable<AuthProfileStore["usageStats"]>[string],
 ) => ({
   blockedUntil,
   blockedReason: "subscription_limit" as const,

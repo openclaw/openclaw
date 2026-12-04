@@ -67,7 +67,9 @@ export function createCrabboxWarmImageAllocation({
   policy: CrabboxWarmImagePolicy;
   assertCurrent: (context: CheckpointContext) => void;
 }) {
-  return async (context: AllocationContext): Promise<WarmAllocationRecord["choice"]> => {
+  return async (
+    context: AllocationContext,
+  ): Promise<WarmAllocationRecord["choice"] & { warmupPolicyNotice?: string }> => {
     assertCurrent(context);
     let startStatus: WarmStartStatus = {
       mode: "cold",
@@ -150,8 +152,8 @@ export function createCrabboxWarmImageAllocation({
       context.reportStartStatus?.(startStatus);
     }
     assertCurrent(context);
-    await runProvisionWarmup(context);
-    return { kind: "cold" };
+    const warmupPolicyNotice = await runProvisionWarmup(context);
+    return { kind: "cold", warmupPolicyNotice };
   };
 }
 

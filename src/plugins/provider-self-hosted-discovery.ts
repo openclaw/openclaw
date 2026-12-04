@@ -56,6 +56,7 @@ type OpenAICompatibleModelDiscoveryResult =
       health: "ready" | "loading" | "unknown";
       rows: OpenAICompatibleModelDiscoveryRow[];
       fetchedAt: number;
+      matchedLocalListener?: true;
     }
   | { kind: "unreachable"; error: unknown }
   | { kind: "http-error"; path: string; status: number }
@@ -188,6 +189,21 @@ async function discoverOpenAICompatibleModelRows(
   const inferredServerBaseUrl = inferenceBaseUrl.replace(/\/v1$/u, "");
   const serverBaseUrl = (params.serverBaseUrl ?? inferredServerBaseUrl).replace(/\/+$/, "");
   const timeoutMs = params.timeoutMs ?? 5_000;
+  if (params.localListenerArgument) {
+    const { localListenerHasArgument } = await import("../infra/ports-inspect.js");
+    if (
+      !(await localListenerHasArgument(
+        new URL(inferenceBaseUrl),
+        params.localListenerArgument,
+        params.signal,
+      ))
+    ) {
+      return {
+        kind: "unreachable",
+        error: new Error("Local provider listener does not match the requested app"),
+      };
+    }
+  }
   const requestPolicy = await resolveDiscoveryRequestPolicy(params, inferenceBaseUrl);
   const request = {
     ...params,
@@ -302,7 +318,13 @@ async function discoverOpenAICompatibleModelRows(
     });
   }
 
-  return { kind: "success", health, rows, fetchedAt: Date.now() };
+  return {
+    kind: "success",
+    health,
+    rows,
+    fetchedAt: Date.now(),
+    ...(params.localListenerArgument ? { matchedLocalListener: true as const } : {}),
+  };
 }
 
 type OpenAICompatibleLocalModelsParams = {
@@ -319,6 +341,8 @@ type OpenAICompatibleLocalModelsParams = {
   healthPath?: string;
   modelsPathOrder?: "inference" | "server-first";
   routerModelProps?: boolean;
+  /** Only discover a loopback server whose listening process has this exact flag and value. */
+  localListenerArgument?: { flag: string; value: string };
   contextWindow?: number;
   discoverRuntimeContext?: boolean;
   maxTokens?: number;
@@ -327,6 +351,8 @@ type OpenAICompatibleLocalModelsParams = {
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   rawResult?: boolean;
+  /** Opt raw catalog results into recording the same serving evidence as normalized results. */
+  captureServingLimits?: boolean;
 };
 
 async function resolveDiscoveryRequestPolicy(
@@ -407,6 +433,21 @@ export async function discoverOpenAICompatibleLocalModels(
       params.contextWindow === undefined && params.discoverRuntimeContext !== false,
     propsTimeoutMs: params.propsTimeoutMs ?? 2_500,
   });
+  if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
+    for (const { model } of result.rows) {
+      const id = normalizeOptionalString(model.id);
+      const tokens = asPositiveSafeInteger(model.max_model_len);
+      // Only the instance's reported ceiling is evidence, never defaults or training metadata.
+      if (id && tokens !== undefined) {
+        recordLiveServingContextLimit({
+          id,
+          api: "openai-completions",
+          baseUrl: params.baseUrl,
+          tokens,
+        });
+      }
+    }
+  }
   if (params.rawResult) {
     return result;
   }
@@ -438,17 +479,7 @@ export async function discoverOpenAICompatibleLocalModels(
     if (!modelId) {
       return [];
     }
-    // max_model_len describes the serving instance, not the model training window.
-    // Do not promote defaults, generic metadata, or malformed values to live ceilings.
     const servingTokens = asPositiveSafeInteger(model.max_model_len);
-    if (servingTokens !== undefined) {
-      recordLiveServingContextLimit({
-        id: modelId,
-        api: "openai-completions",
-        baseUrl: params.baseUrl,
-        tokens: servingTokens,
-      });
-    }
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =

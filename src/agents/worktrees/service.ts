@@ -51,6 +51,7 @@ import {
   type RemoveWorktreeParams,
 } from "./removal.js";
 import {
+  resolveRegisteredRepository,
   resolveRepository,
   resolveRepositoryIdentity,
   type ResolvedRepository,
@@ -167,7 +168,7 @@ export class ManagedWorktreeService {
         { ...params, env: this.env, id: `prewarm:${request.template.cacheKey}` },
         (guard) =>
           withWorktreeSources(this.env, async (retainRepository) => {
-            const repository = await resolveRepository(request.template.repoRoot);
+            const repository = await resolveRegisteredRepository(request.template.repoRoot);
             if (repository.commonDir !== request.template.commonDir) {
               return;
             }
@@ -394,8 +395,11 @@ export class ManagedWorktreeService {
       if (collision.state === "pending" && worktreeOwnerMatches(collision.record, params)) {
         throw new WorktreePendingContentionError(collision.record.id);
       }
+      const conflict = params.gitInventory.branches.has(`refs/heads/${collision.record.branch}`)
+        ? `branch already exists: ${collision.record.branch}. `
+        : "";
       throw new Error(
-        `Interrupted worktree creation retained at ${collision.record.path}; inspect its Git registration and choose an unused name before retrying.`,
+        `${conflict}Interrupted worktree creation retained at ${collision.record.path}; inspect its Git registration and choose an unused name before retrying.`,
       );
     }
     const suppliedName = params.name === undefined ? undefined : validateName(params.name);
@@ -940,4 +944,3 @@ export type {
   ManagedWorktreeRecord,
   RemoveManagedWorktreeResult,
 } from "./types.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

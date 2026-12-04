@@ -7,6 +7,13 @@ export {
   setDiscordTranscriptsVoiceManager,
 } from "./src/voice/transcripts-source.js";
 
+// The transcript capture test loads this facade through the Gateway's plugin loader.
+export const createDiscordLoopbackRest: typeof import("./src/send.test-harness.js").createDiscordLoopbackRest =
+  async (options) => {
+    const harness = await import("./src/send.test-harness.js");
+    return harness.createDiscordLoopbackRest(options);
+  };
+
 // Voice harness mocks must remain opt-in for provider-only integration tests.
 export const loadDiscordVoiceTestHarness = () =>
   import("./src/voice/voice-test-harness.test-support.js");

@@ -128,9 +128,12 @@ Other balance failures include guidance for checking the server or its access pe
     With `temperature: 0`, OpenClaw still normalizes `top_p` to `1` for greedy
     sampling after applying overrides.
     A few keys (`format`, `keep_alive`, `truncate`, `shift`) are forwarded as
-    top-level request fields instead of nested `options`. Local native chat
-    requests default to `truncate: false` and `shift: false`, so supporting
-    servers reject overflowing input instead of silently dropping history.
+    top-level request fields instead of nested `options`. Native requests omit
+    `format` when they offer tools so the model can emit tool calls. Without
+    tools, a supported per-request response format takes precedence over
+    `params.format`. Local native chat requests default to `truncate: false` and
+    `shift: false`, so supporting servers reject overflowing input instead of
+    silently dropping history.
     OpenClaw then attempts compaction and retries. If recovery cannot make the
     request fit, a replay-safe turn can use the configured model fallback chain,
     preferring candidates with known context headroom; otherwise it reports the failure.
@@ -152,6 +155,7 @@ Other balance failures include guidance for checking the server or its access pe
             models: [
               {
                 id: "llama3.3",
+                name: "Llama 3.3",
                 contextWindow: 131072,
                 contextTokens: 32768,
                 maxTokens: 65536,
@@ -204,9 +208,13 @@ Other balance failures include guidance for checking the server or its access pe
     stays in place so local prompt caches can reuse the prefix. It is not mixed
     into visible answer text; compaction can still replace older history.
 
+    Run `openclaw agents list` and use your agent's ID in place of the example
+    `main`. The separate `thinking-demo` session leaves your normal session's
+    saved thinking level unchanged.
+
     ```bash
-    openclaw agent --model ollama/gemma4 --thinking off
-    openclaw agent --model ollama/gemma4 --thinking low
+    openclaw agent --agent main --session-key thinking-demo --model ollama/gemma4 --thinking off --message "Reply with exactly: pong"
+    openclaw agent --agent main --session-key thinking-demo --model ollama/gemma4 --thinking low --message "Reply with exactly: pong"
     ```
 
     Or set a model default:
@@ -336,8 +344,16 @@ Other balance failures include guidance for checking the server or its access pe
     Reasoning visibility and private-tag filtering still apply.
     See [Text phases and final replies](/concepts/streaming#pending-text-phases).
 
-    For native requests, `/think off`, `openclaw agent --thinking off`, and
-    plugin `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
+    To try an agent turn, run `openclaw agents list` and replace the example
+    agent ID `main` with yours. The separate `thinking-demo` session leaves
+    your normal session's saved thinking level unchanged.
+
+    ```bash
+    openclaw agent --agent main --session-key thinking-demo --model ollama/gemma4 --thinking off --message "Reply with exactly: pong"
+    ```
+
+    For native requests, this command, `/think off`, and plugin
+    `api.runtime.llm.complete({ reasoning: "off" })` calls send top-level
     `think: false` unless an explicit `params.think`/`params.thinking` is
     configured or discovery reports a model that cannot disable thinking.
     Direct completions that omit `reasoning` keep the model default.
