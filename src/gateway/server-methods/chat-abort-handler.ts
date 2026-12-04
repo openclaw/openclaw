@@ -267,7 +267,7 @@ export async function handleChatAbortRequestWithLifecycle(
     agentId: abortAgentId,
   });
   // Snapshot the no-source owner before loading session data, as for RPC owners.
-  const embeddedRun =
+  const capturedEmbeddedRun =
     capturedSources.length === 0 && !reservedCandidate
       ? resolveActiveEmbeddedRunOwnerByRunId(runId)
       : undefined;
@@ -525,7 +525,7 @@ export async function handleChatAbortRequestWithLifecycle(
     // A no-source run (for example, a restart resume or scheduled turn) owns its
     // execution through the same captured controller attachment as sessions.abort.
     const embeddedTarget = matchEmbeddedChatAbortTarget({
-      run: embeddedRun,
+      run: capturedEmbeddedRun,
       runId,
       agentId: abortAgentId,
       sessionKeys: [canonicalAbortSessionKey, rawSessionKey],

@@ -17,8 +17,10 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
-import { admittedOwnerCliClient } from "./agent.owner-policy.test-support.js";
-import { registerAgentOwnerPolicyCases } from "./agent.owner-policy.test-support.js";
+import {
+  admittedOwnerCliClient,
+  registerAgentOwnerPolicyCases,
+} from "./agent.owner-policy.test-support.js";
 import {
   createElevatedExecApprovalFixture,
   mockTelegramSessionEntry,
