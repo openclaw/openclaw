@@ -57,15 +57,14 @@ extensions/codex/src/app-server/desktop-generation-owner.ts	1
 extensions/codex/src/app-server/dynamic-tool-diagnostics.ts	4
 extensions/codex/src/app-server/inference-context.ts	3
 extensions/codex/src/app-server/mcp-app-session-preparation.ts	1
-extensions/codex/src/app-server/native-subagent-assignment-inventory.ts	6
+extensions/codex/src/app-server/native-subagent-assignment-inventory.ts	2
 extensions/codex/src/app-server/native-subagent-cancellation-selection.ts	15
 extensions/codex/src/app-server/native-subagent-close-owner.ts	6
 extensions/codex/src/app-server/native-subagent-history-owner.ts	8
 extensions/codex/src/app-server/native-subagent-history-recovery.ts	2
-extensions/codex/src/app-server/native-subagent-monitor.ts	25
+extensions/codex/src/app-server/native-subagent-monitor.ts	23
 extensions/codex/src/app-server/native-subagent-parent-owner.ts	4
 extensions/codex/src/app-server/native-subagent-pending-assignments.ts	19
-extensions/codex/src/app-server/native-subagent-submission-call.ts	4
 extensions/codex/src/app-server/native-subagent-submission-owner.ts	13
 extensions/codex/src/app-server/native-subagent-turn-observation.ts	2
 extensions/codex/src/app-server/provider-review-continuation.ts	1

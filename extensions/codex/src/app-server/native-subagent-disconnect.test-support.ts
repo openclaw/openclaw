@@ -19,10 +19,7 @@ import {
 } from "./native-subagent-monitor.test-support.js";
 import type { CodexNativeSubagentPendingAssignment as Assignment } from "./native-subagent-pending-assignments.js";
 import { readCodexNativeSubagents } from "./native-subagent-roster.js";
-import type { NativeSubagentDisconnectFixture } from "./native-subagent-submission-store.test.js";
-import type { CodexNativeSubagentSubmission as Submission } from "./native-subagent-submission.js";
-
-export function registerNativeSubagentDisconnectCases({
+import {
   binding,
   consumeSubmission,
   fixture,
@@ -30,7 +27,10 @@ export function registerNativeSubagentDisconnectCases({
   makeAssignment,
   receipt,
   recordSubmission,
-}: NativeSubagentDisconnectFixture) {
+} from "./native-subagent-submission-store.test-support.js";
+import type { CodexNativeSubagentSubmission as Submission } from "./native-subagent-submission.js";
+
+export function registerNativeSubagentDisconnectCases() {
   it.each([
     "receipt",
     "assignment",

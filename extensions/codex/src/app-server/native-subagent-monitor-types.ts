@@ -13,7 +13,6 @@ import type {
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
 import type { NativeSubagentAssignment } from "./native-subagent-assignment.js";
-import type { CodexNativeSubagentCompletionDelivery } from "./native-subagent-completion-delivery.js";
 import type { CodexNativeSubagentDeliveryReceipts } from "./native-subagent-delivery-receipts.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import type {
@@ -26,6 +25,7 @@ import type {
   CodexNativeSubagentSubmissionAcknowledgement,
   CodexNativeSubagentSubmissionStore,
 } from "./native-subagent-submission.js";
+import type { CodexThread, CodexTurn } from "./protocol.js";
 
 type DescendantCancellation = NonNullable<AgentHarness["withDescendantCancellation"]>;
 type NativeRequestCustody = NonNullable<
@@ -141,9 +141,14 @@ export type NativePendingChild = {
 };
 
 export type ParentRegistrationHandle = {
-  holdInitialWait: (
-    turnId: string,
-  ) => ReturnType<CodexNativeSubagentCompletionDelivery["holdInitialWait"]>;
+  holdInitialWait: (turnId: string) =>
+    | (Disposable & {
+        read: (
+          turn: CodexTurn,
+          readChild: (id: string, assertCurrent: () => void) => Promise<CodexThread>,
+        ) => Promise<() => void>;
+      })
+    | undefined;
   ready: Promise<void>;
   observeSubmissionAcknowledgement: (
     receipt: CodexNativeSubagentSubmissionAcknowledgement,

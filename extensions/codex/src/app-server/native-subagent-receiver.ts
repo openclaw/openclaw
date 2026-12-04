@@ -1,6 +1,7 @@
 import { releaseCompletionCustody } from "./native-subagent-admission-custody.js";
 import {
   codexNativeSubagentRunId,
+  sameNativeAssignment,
   type NativeSubagentAssignment,
 } from "./native-subagent-assignment.js";
 import type { CodexNativeSubagentDeliveryReceipts } from "./native-subagent-delivery-receipts.js";
@@ -111,7 +112,6 @@ export function createCodexNativeSubagentReceiver(deps: ReceiverDependencies) {
         state: turn.state === "active" && index < turns.length - 1 ? undefined : turn.state,
       }));
     const previous = deps.knownChildren.get(assignment.childThreadId);
-    const previousRunId = previous?.assignment.runId;
     const retainedPending = previous?.pendingTurns.filter((pending) => pending.modelSource) ?? [];
     for (const retained of retainedPending) {
       const recovered = pendingTurns.find((pending) => pending.turnId === retained.turnId);
@@ -159,7 +159,7 @@ export function createCodexNativeSubagentReceiver(deps: ReceiverDependencies) {
         deps.knownChildren.get(assignment.childThreadId)?.agentPaths ??
         new Set([assignment.childThreadId]),
     });
-    if (previousRunId !== assignment.runId) {
+    if (!previous || !sameNativeAssignment(previous.assignment, assignment)) {
       deps.refreshWaitDependency(state, assignment.childThreadId);
     }
   }

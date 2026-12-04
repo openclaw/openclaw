@@ -1,6 +1,6 @@
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { emitAgentEvent } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
+import { matchesNativeAssignment } from "./native-subagent-assignment.js";
 import {
   MAX_PENDING_CHILD_ADMISSION_EVIDENCE,
   admitNativeChildModelExecution,
@@ -161,10 +161,10 @@ export class CodexNativeSubagentAdmissionCustody {
       !nativeTurnId ||
       child.pendingCompletion?.status !== "succeeded" ||
       known?.parent !== state ||
-      (child.runId !== codexNativeSubagentRunId(childThreadId, nativeTurnId) &&
+      (!matchesNativeAssignment(child, childThreadId, nativeTurnId) &&
         !(
           known.preInputTurnId !== undefined &&
-          ((known.assignment.runId === child.runId &&
+          ((this.dependencies.childStates.get(known.assignment.runId) === child &&
             known.assignment.nativeTurnId === nativeTurnId) ||
             child.expectedSubmissionId === nativeTurnId)
         )) ||

@@ -1,16 +1,5 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
-import type {
-  ChildState,
-  ParentOwner,
-  ParentState,
-  SubmissionCustody,
-} from "./native-subagent-monitor-types.js";
 import type { CodexNativeSubagentNotification } from "./native-subagent-notification.js";
-import type {
-  NativeSubagentSubmissionCall,
-  NativeSubmissionCallDependencies,
-} from "./native-subagent-submission-call.js";
 import { isJsonObject, type CodexServerNotification } from "./protocol.js";
 
 type ReceiptParent = Readonly<{
@@ -56,60 +45,13 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
   return known.deliveryReceipts.addAlias(childThreadId, agentPath);
 }
 
-export function ownsSubmission(custody: SubmissionCustody, child: ChildState): boolean {
-  return custody.promotedChild
-    ? custody.promotedChild === child
-    : codexNativeSubagentRunId(custody.receipt.childThreadId, custody.receipt.submissionId) ===
-        child.runId;
-}
-
-export function acknowledgedWaitChild(
-  state: ParentState,
-  owner: ParentOwner,
-  id: string,
-  lookup: Pick<NativeSubmissionCallDependencies, "knownChildren" | "currentChild">,
-  pending: ReadonlyMap<string, SubmissionCustody> | undefined,
-  calls: ReadonlyMap<string, NativeSubagentSubmissionCall> | undefined,
-): ChildState | undefined {
-  const known = lookup.knownChildren.get(id);
-  const child = lookup.currentChild(id);
-  if (
-    known?.parent !== state ||
-    known.pendingTurns.length ||
-    !child?.terminal ||
-    !child.nativeTurnId ||
-    known.assignment.nativeTurnId !== child.nativeTurnId ||
-    (known.turnId && known.turnId !== child.nativeTurnId) ||
-    child.nativeParentThreadId !== state.parentThreadId ||
-    child.pendingCompletion?.status !== "succeeded"
-  ) {
-    return undefined;
-  }
-  let acknowledged = false;
-  for (const entry of pending?.values() ?? []) {
-    if (entry.receipt.childThreadId !== id) {
-      continue;
-    }
-    if (entry.phase === "captured" || entry.phase === "detached") {
-      return undefined;
-    }
-    if (
-      entry.phase === "promoting" &&
-      entry.owner === owner &&
-      entry.receipt.submissionId === child.nativeTurnId &&
-      ownsSubmission(entry, child)
-    ) {
-      acknowledged = true;
-    }
-  }
-  for (const call of calls?.values() ?? []) {
-    if (!call.closed && call.targets.some((target) => target.childThreadId === id)) {
-      return undefined;
-    }
-  }
-  return acknowledged ? child : undefined;
-}
-
+type WaitOwner = { turnId?: string };
+type WaitChild = {
+  runId: string;
+  nativeTurnId?: string;
+  pendingCompletion?: { result: string };
+  deliveryReceipts: CodexNativeSubagentDeliveryReceipts;
+};
 type Receipt = { agentPath: string; result?: string; contextual: boolean; runId?: string };
 type Outcome = {
   paths: Set<string>;
@@ -124,15 +66,15 @@ export class CodexNativeSubagentDeliveryReceipts {
   private readonly pending: Receipt[] = [];
   private readonly outcomes = new Map<string, Outcome>();
   private readonly waits = new WeakMap<
-    ParentOwner,
-    Map<string, Map<string, { child: ChildState; turnId: string }>>
+    WaitOwner,
+    Map<string, Map<string, { child: WaitChild; turnId: string }>>
   >();
 
-  observeWait(
+  observeWait<Owner extends WaitOwner>(
     notification: CodexServerNotification,
-    resolveOwner: () => ParentOwner | undefined,
-    current: (owner: ParentOwner, threadId: string) => ChildState | undefined,
-  ): Map<string, ChildState> | undefined {
+    resolveOwner: () => Owner | undefined,
+    current: (owner: Owner, threadId: string) => WaitChild | undefined,
+  ): Map<string, WaitChild> | undefined {
     if (notification.method !== "item/started" && notification.method !== "item/completed") {
       return undefined;
     }
@@ -160,7 +102,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
       // V1 subscribes after emitting the wait start. Only an already finished,
       // exactly acknowledged submission can disambiguate an identical older result.
-      const children = new Map<string, { child: ChildState; turnId: string }>();
+      const children = new Map<string, { child: WaitChild; turnId: string }>();
       for (const id of item.receiverThreadIds) {
         if (typeof id !== "string") {
           continue;
@@ -196,7 +138,7 @@ export class CodexNativeSubagentDeliveryReceipts {
     ) {
       return undefined;
     }
-    const matched = new Map<string, ChildState>();
+    const matched = new Map<string, WaitChild>();
     for (const [id, { child, turnId }] of children) {
       const state = item.agentsStates[id];
       if (
@@ -216,7 +158,7 @@ export class CodexNativeSubagentDeliveryReceipts {
   observe(
     receipts: CodexNativeSubagentNotification["receipts"],
     contextual = false,
-    waited?: ReadonlyMap<string, ChildState>,
+    waited?: ReadonlyMap<string, WaitChild>,
   ): string[] {
     for (const { id, agentPath, result } of receipts) {
       if (this.seen.has(id)) {
@@ -291,9 +233,14 @@ export class CodexNativeSubagentDeliveryReceipts {
       );
       // Raw native receipts have no child turn ID. Prefer the oldest matching
       // result; a delayed predecessor receipt must never acknowledge its successor.
+      const waited = receipt.runId && this.outcomes.get(receipt.runId);
       const exact =
         receipt.runId &&
-        matches.find(([id, outcome]) => id === receipt.runId && outcome.result === receipt.result);
+        waited &&
+        waited.paths.has(receipt.agentPath) &&
+        waited.result === receipt.result
+          ? ([receipt.runId, waited] as const)
+          : undefined;
       const match =
         exact ||
         matches.find(
@@ -331,7 +278,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   state: Parent;
   notification: CodexNativeSubagentNotification;
   knownChildren: Iterable<KnownReceiptChild<Parent>>;
-  waited?: ReadonlyMap<string, ChildState>;
+  waited?: ReadonlyMap<string, WaitChild>;
   applyReceipts: (runIds: readonly string[]) => void;
 }): void {
   const { state, notification, knownChildren, applyReceipts } = params;

@@ -10,6 +10,7 @@ import {
 } from "./native-subagent-assignment-inventory.js";
 import {
   codexNativeSubagentRunId,
+  matchesNativeAssignment,
   readCodexNativeSubagentRunId,
 } from "./native-subagent-assignment.js";
 import { assertHistoryOwnerMatchesRegistration } from "./native-subagent-history-owner.js";
@@ -145,7 +146,7 @@ export class CodexNativeSubagentCompletionDelivery {
       const pending = async () =>
         (await store.read()).some(
           (entry) =>
-            entry.runId === codexNativeSubagentRunId(receipt.childThreadId, receipt.submissionId) &&
+            matchesNativeAssignment(entry, receipt.childThreadId, receipt.submissionId) &&
             entry.nativeParentThreadId === state.parentThreadId &&
             !entry.recordedCompletion &&
             isDeepStrictEqual(entry.owner, child.historyOwner) &&
@@ -280,7 +281,7 @@ export class CodexNativeSubagentCompletionDelivery {
         nativeTurnId &&
         child.terminal &&
         pendingCompletion?.status === "succeeded" &&
-        child.runId === codexNativeSubagentRunId(child.childThreadId) &&
+        matchesNativeAssignment(child, child.childThreadId) &&
         child.parentThreadId === state.parentThreadId &&
         child.nativeParentThreadId === state.parentThreadId &&
         !child.completionDelivery?.isConsumed() &&

@@ -4,7 +4,8 @@ import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-
 import { defineCodexBuildState } from "../build-state.js";
 import {
   codexNativeSubagentRunId,
-  readCodexNativeSubagentRunId,
+  matchesNativeAssignment,
+  sameNativeAssignment,
 } from "./native-subagent-assignment.js";
 import { assertHistoryOwnerMatchesRegistration } from "./native-subagent-history-owner.js";
 import type { CodexNativeSubagentHistoryRecovery } from "./native-subagent-history-recovery.js";
@@ -372,8 +373,9 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!matchesNativeAssignmentLifecycle(assignment.owner, current)) {
           continue;
         }
-        const initial =
-          assignment.runId === codexNativeSubagentRunId(assignment.childThreadId) &&
+        const initialAssignment = matchesNativeAssignment(assignment, assignment.childThreadId);
+        const canRecoverWait =
+          initialAssignment &&
           assignment.nativeParentThreadId === state.parentThreadId &&
           assignment.owner.parentThreadId === state.parentThreadId;
         const recovery = await this.dependencies.history.read(
@@ -382,8 +384,8 @@ export class CodexNativeSubagentAssignmentInventory {
             resumeInterrupted: assignment.recordedCompletion === undefined,
             predecessorNativeTurnId: assignment.submission?.predecessorNativeTurnId,
             recordedCompletion: assignment.recordedCompletion,
-            initialAssignment: !readCodexNativeSubagentRunId(assignment.runId)?.turnId,
-            readParentTurn: initial ? readParentTurn : undefined,
+            initialAssignment,
+            readParentTurn: canRecoverWait ? readParentTurn : undefined,
           },
         );
         const pending = await store.read();
@@ -399,16 +401,17 @@ export class CodexNativeSubagentAssignmentInventory {
             entry.nativeParentThreadId === assignment.nativeParentThreadId &&
             matchesNativeAssignmentLifecycle(entry.owner, assignment.owner) &&
             ((entry.nativeTurnId === assignment.nativeTurnId &&
-              (entry.nativeTurnId !== undefined || entry.runId === assignment.runId)) ||
+              (entry.nativeTurnId !== undefined || sameNativeAssignment(entry, assignment))) ||
               (recovery.nativeTurnId !== undefined &&
                 entry.nativeTurnId === recovery.nativeTurnId &&
-                (assignment.nativeTurnId === undefined || entry.runId === assignment.runId))),
+                (assignment.nativeTurnId === undefined ||
+                  sameNativeAssignment(entry, assignment)))),
         );
         if (surviving) {
           if (
             recovery.waitReceipt &&
             (!canReadParent() ||
-              surviving.runId !== assignment.runId ||
+              !sameNativeAssignment(surviving, assignment) ||
               surviving.owner.parentThreadId !== state.parentThreadId ||
               surviving.recordedCompletion ||
               pending.some(
@@ -424,7 +427,8 @@ export class CodexNativeSubagentAssignmentInventory {
             receipt &&
             recovery.nativeTurnState === "active" &&
             recovery.nativeTurnId === receipt.submissionId &&
-            child?.runId === surviving.runId &&
+            child &&
+            sameNativeAssignment(child, surviving) &&
             isDeepStrictEqual(surviving.owner, current) &&
             canReadParent()
           ) {

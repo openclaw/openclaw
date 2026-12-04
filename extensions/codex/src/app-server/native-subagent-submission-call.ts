@@ -54,6 +54,7 @@ export type NativeSubmissionCallDependencies = {
   parentOwner: (state: ParentState, turnId: string) => ParentOwner | undefined;
   knownChildren: ReadonlyMap<string, KnownChild>;
   currentChild: (threadId: string) => ChildState | undefined;
+  registeredChild: (runId: string) => ChildState | undefined;
   acceptColdInput: (
     known: KnownChild,
     submissionId: string,
@@ -201,11 +202,7 @@ export function createNativeSubagentSubmissionCalls(
       }
       // A fresh observed child can supply its own delayed anchor; a restored
       // anchorless row cannot select a predecessor from later history.
-      return child &&
-        child.runId === known.assignment.runId &&
-        !child.terminal &&
-        !known.assignment.terminal &&
-        !known.assignment.unanchored
+      return child && !child.terminal && !known.assignment.terminal && !known.assignment.unanchored
         ? { child, known }
         : undefined;
     }
@@ -443,10 +440,10 @@ export function createNativeSubagentSubmissionCalls(
           ({ childThreadId, predecessor }) =>
             childThreadId === child.childThreadId &&
             ("receiver" in predecessor
-              ? predecessor.receiver.assignment.runId === child.runId
+              ? dependencies.registeredChild(predecessor.receiver.assignment.runId) === child
               : "observedOnly" in predecessor &&
                 predecessor.observedOnly &&
-                predecessor.runId === child.runId),
+                dependencies.registeredChild(predecessor.runId) === child),
         ),
     );
   }
@@ -498,7 +495,7 @@ export function createNativeSubagentSubmissionCalls(
       if (
         known !== predecessor.known ||
         known.parent !== state ||
-        (!anchored && known.assignment.runId !== child.runId) ||
+        (!anchored && dependencies.currentChild(threadId) !== child) ||
         (state.owners.size === 0 &&
           !dependencies.hasObservationBacking?.(state.parentThreadId, threadId))
       ) {

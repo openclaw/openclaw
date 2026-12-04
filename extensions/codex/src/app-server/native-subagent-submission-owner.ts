@@ -7,7 +7,6 @@ import {
   readThreadParentThreadId,
   type NativeSubagentAssignment,
 } from "./native-subagent-assignment.js";
-import { acknowledgedWaitChild, ownsSubmission } from "./native-subagent-delivery-receipts.js";
 import { readNativeTurnEnd } from "./native-subagent-history-recovery.js";
 import type {
   ParentOwner,
@@ -29,6 +28,7 @@ import {
   type NativeSubmissionCallDependencies,
   type NativeSubagentSubmissionCall as SubmissionCall,
 } from "./native-subagent-submission-call.js";
+import { acknowledgedWaitChild, ownsSubmission } from "./native-subagent-submission-wait.js";
 import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
 import { isJsonObject, type JsonObject, type CodexServerNotification } from "./protocol.js";
 
@@ -36,7 +36,6 @@ type SubmissionDependencies = NativeSubmissionCallDependencies & {
   isCurrent: (state: ParentState) => boolean;
   assertPersistenceCurrent: (state: ParentState) => void;
   client: NativeSubagentMonitorClient;
-  registeredChild: (runId: string) => ChildState | undefined;
   recovery: CodexNativeSubagentRecoveryCoordinator;
   restoreKnownChild: (state: ParentState, assignment: NativeSubagentAssignment) => void;
   registerChild: (
