@@ -9,7 +9,7 @@ import { handleCopyButton } from "./copy-button-state.ts";
 import { resolveProviderIconName } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
-import "../styles/wizard-sign-in.css";
+import "../styles/wizard-step-controls.css";
 import { ProviderFallbackIcon } from "./solid/provider-icon.tsx";
 
 /** After this long without a callback, the tab most likely opened in another browser or profile. */
