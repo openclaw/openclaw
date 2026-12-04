@@ -20,6 +20,7 @@ import {
   type PluginMetadataSnapshot,
 } from "../../plugins/plugin-metadata-snapshot.js";
 import { prepareProviderModelPolicySurfaces } from "../../plugins/provider-model-routes.js";
+import { isPluginInstallRecordUpdateSource } from "../../plugins/update-source.js";
 import { repairMergedGatewayOwnerProfile } from "../../state/user-profiles-owner-migration.js";
 import { migrateLegacyTailscaleProfileIdentities } from "../../state/user-profiles-tailscale-migration.js";
 import {
@@ -480,10 +481,12 @@ export async function runDoctorRepairSequence(params: {
 
 /**
  * During a package swap, model retirement and stale plugin config repair wait for plugin
- * convergence because a plugin can still be missing or about to change. With no plugin install
- * record and no install repair pending, convergence has nothing to change, and the post-convergence
- * Doctor would start from this candidate with the same plugin inventory. If those repairs would
- * then change and warn nothing, there is nothing to wait for. Any other result keeps the wait.
+ * convergence because a plugin can still be missing or about to change. Convergence updates only
+ * registry-sourced installs (npm, ClawHub, marketplace, git); it skips `path` and `archive`
+ * installs, as plugin migration availability does. With no such record and no install repair
+ * pending, convergence has nothing to change, and the post-convergence Doctor would start from
+ * this candidate with the same plugin inventory. If those repairs would then change and warn
+ * nothing, there is nothing to wait for. Any other result keeps the wait.
  */
 async function hasRepairsAwaitingPluginConvergence(params: {
   candidate: OpenClawConfig;
@@ -506,7 +509,7 @@ async function hasRepairsAwaitingPluginConvergence(params: {
     installRepair.changes.length > 0 ||
     installRepair.warnings.length > 0 ||
     (installRepair.notices?.length ?? 0) > 0 ||
-    Object.keys(installRepair.records ?? {}).length > 0
+    Object.values(installRepair.records ?? {}).some(isPluginInstallRecordUpdateSource)
   ) {
     return true;
   }

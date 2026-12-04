@@ -673,6 +673,23 @@ describe("doctor repair sequencing", () => {
     const deferrals = () =>
       vi.mocked(recordUpdateModelRetirement).mock.calls.filter(([status]) => status === "deferred");
 
+    it.each([
+      ["a linked path install", { source: "path", sourcePath: "/srv/plugins/notices" }],
+      ["an archive install", { source: "archive", sourcePath: "/srv/plugins/olap.tgz" }],
+    ] as const)("does not wait for plugin convergence on %s", async (_case, record) => {
+      // Convergence updates only registry-sourced installs and skips these.
+      mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({
+        changes: [],
+        warnings: [],
+        records: { local: { ...record, installPath: record.sourcePath } },
+      });
+
+      const result = await runRepairs(modelConfig(), { env: swapEnv });
+
+      expect(deferrals()).toStrictEqual([]);
+      expect(result.warningNotes).not.toContain(DEFERRED_UPDATE_MODEL_RETIREMENT_WARNING);
+    });
+
     it("does not wait for plugin convergence when it has nothing to change", async () => {
       mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({
         changes: [],
