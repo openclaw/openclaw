@@ -586,9 +586,10 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
-  it.each([false, true])(
-    "repairs only a different durable user leaf: %s",
-    async (differentLeaf) => {
+  it.each(["current", "orphan", "human-addressed"] as const)(
+    "rewinds only an orphaned user prompt: %s",
+    async (leaf) => {
+      const differentLeaf = leaf !== "current";
       const currentUser = {
         role: "user" as const,
         content: "current prompt",
@@ -617,6 +618,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
                 content: "old prompt",
                 idempotencyKey: "previous-run:user",
                 timestamp: 1,
+                ...(leaf === "human-addressed" ? { __openclaw: { humanAddressed: true } } : {}),
               }
             : currentUser,
         }),
@@ -644,7 +646,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         setActiveSessionSystemPrompt: vi.fn(),
       });
       expect(resetLeafAsync).not.toHaveBeenCalled();
-      if (!differentLeaf) {
+      if (leaf !== "orphan") {
         expect(boundary.orphanRepair).toBeUndefined();
         expect(branchAsync).not.toHaveBeenCalled();
         expect(setNextUserMessagePersistence).not.toHaveBeenCalled();
