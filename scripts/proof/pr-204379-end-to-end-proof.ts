@@ -270,29 +270,61 @@ report.steps.push({
 fs.rmSync(work, { recursive: true, force: true });
 fs.rmSync(proofRoot, { recursive: true, force: true });
 
+// Each step declares the fields it must positively produce. A step that
+// threw, returned no result, or omitted a required field is a failure, not
+// a silent pass: a caught error leaves the required field undefined, and
+// undefined must never satisfy a success check.
+const REQUIRED_FIELDS = {
+  1: [
+    "issuedByProductionPath",
+    "nameMatches",
+    "mimeTypeMatches",
+    "sizeBytesMatches",
+    "sha256MatchesBytes",
+    "bytesNeverInRef",
+  ],
+  2: ["spawnToolFound"],
+  3: ["resolved", "nameMatches", "mimeTypeMatches", "byteCountMatches", "digestMatches"],
+  4: ["status", "receiptFiles", "receiptCarriesBytesInline"],
+  5: ["status", "attachmentCount", "mediaTypes", "decodedByteCounts", "bytesMatchReference"],
+  6: ["resolved", "expected"],
+};
+
 const failures = report.steps.filter((s) => {
-  // Step 6 must FAIL CLOSED: the forged reference must not resolve. Check
-  // this before the generic "should have resolved" rule below.
+  const required = REQUIRED_FIELDS[s.step] ?? [];
+  // A step that produced no result at all is a failure.
+  if (!s || s.error !== undefined) return true;
+  // Every required field must be present.
+  for (const field of required) {
+    if (s[field] === undefined || s[field] === null) return true;
+  }
+  // Step 6 must FAIL CLOSED: the forged reference must not resolve.
   if (s.expected === "resolved=false") {
     return s.resolved !== false;
   }
-  if (s.issuedByProductionPath === false) return true;
-  if (s.spawnToolFound === false) return true;
-  if (s.resolved === false) return true;
-  if (s.digestMatches === false) return true;
-  if (s.sha256MatchesBytes === false) return true;
-  if (s.bytesNeverInRef === false) return true;
-  if (s.nameMatches === false) return true;
-  if (s.mimeTypeMatches === false) return true;
-  if (s.byteCountMatches === false) return true;
-  if (s.sizeBytesMatches === false) return true;
-  // Steps 4 and 5 must succeed.
+  // Boolean outcomes must be true, except the ones that must be false.
+  for (const field of required) {
+    if (typeof s[field] !== "boolean") continue;
+    if (field === "receiptCarriesBytesInline") {
+      // The receipt must carry the staged file, not inline bytes.
+      if (s[field] !== false) return true;
+      continue;
+    }
+    if (s[field] !== true) return true;
+  }
+  // Steps 4 and 5 must have succeeded.
   if (s.status !== undefined && s.status !== "ok") return true;
+  // The receipt must carry the staged file, not inline bytes.
   if (s.receiptCarriesBytesInline === true) return true;
-  if (s.bytesMatchReference === false) return true;
   return false;
 });
-report.summary = { ok: failures.length === 0, failedSteps: failures.map((s) => s.step) };
+report.summary = {
+  ok: failures.length === 0,
+  failedSteps: failures.map((s) => s?.step),
+  // A step that threw has no step number; report it explicitly so a broken
+  // proof cannot look like a clean run.
+  erroredSteps: report.steps.filter((s) => s?.error !== undefined).map((s) => s?.step),
+};
 console.log(JSON.stringify(report, null, 2));
 if (failures.length > 0) {
   process.exitCode = 1;
