@@ -24,6 +24,8 @@ Extended-stable includes Gateway, official npm plugins, and Docker—not native
 apps or ClawHub. It leaves regular stable unchanged; GitHub does not mark it
 Latest. Maintain only the trailing completed month relative to `main`'s version;
 when main advances a month, the previous line and older `.33+` lines retire.
+The newly retired line stays eligible through the 14th (UTC) of main's month so a
+delayed final patch can still validate and publish.
 Retired-line publication requires an explicit maintainer decision recorded as
 `retired_line_publication_reason` in the human-approved `npm-release` receipt,
 bound to the exact tag, source, channel, and parent attempt. Empty/historical
