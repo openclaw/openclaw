@@ -250,7 +250,7 @@ export async function createWithWorktreeAllocation(
           const limit = error.capacityLimit();
           if ((await readWorktreeSlotCount(params.env)) >= limit) {
             throw new Error(
-              `Managed worktree cap ${limit} reached; an unfinished checkout still occupies a slot.`,
+              `Managed worktree cap ${limit} reached; an unfinished checkout still occupies a slot. Wait for a slot to open and try again.`,
               { cause: error },
             );
           }

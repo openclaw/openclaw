@@ -92,7 +92,9 @@ export class WorktreePendingContentionError extends Error {
     readonly worktreeId: string,
     readonly capacityLimit?: () => number,
   ) {
-    super("The previous worktree creation did not settle; its checkout is still reserved.");
+    super(
+      "The previous checkout is still reserved. Wait and try again. If it stays reserved, ask an operator to check whether setup is still running.",
+    );
     this.name = "WorktreePendingContentionError";
   }
 }
