@@ -2,29 +2,6 @@ import { createCapturedThinkingConfigStream } from "openclaw/plugin-sdk/provider
 import { describe, expect, it } from "vitest";
 import { GOOGLE_GEMINI_PROVIDER_HOOKS } from "./provider-hooks.js";
 
-describe("GOOGLE_GEMINI_PROVIDER_HOOKS.buildReplayPolicy", () => {
-  it.each([
-    ["google-interactions", "gemini-4-carbon", true],
-    ["google-interactions", "gemini-4-neon", true],
-    ["google-interactions", "models/gemini-4-hydrogen", true],
-    ["google-interactions", "gemini-3.1-flash-lite", false],
-    ["google-interactions", "gemini-4-neon-preview", false],
-    ["google-generative-ai", "gemini-4-neon", false],
-    ["google-gemini-cli", "gemini-4-neon", false],
-  ] as const)(
-    "retains turn context for %s %s only when supported",
-    (modelApi, modelId, retained) => {
-      expect(
-        GOOGLE_GEMINI_PROVIDER_HOOKS.buildReplayPolicy({
-          provider: "google",
-          modelApi,
-          modelId,
-        })?.appendOnlyRuntimeContext,
-      ).toBe(retained);
-    },
-  );
-});
-
 describe("GOOGLE_GEMINI_PROVIDER_HOOKS.wrapStreamFn", () => {
   it.each([
     ["google", "gemma-4-26b-a4b-it", "high", { thinkingLevel: "HIGH" }],

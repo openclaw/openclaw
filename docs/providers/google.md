@@ -194,16 +194,19 @@ but keeps configured refs unchanged; choose a replacement model yourself.
 
 ## Mid-conversation instructions
 
-On the Interactions API (`v1beta`), OpenClaw sends trusted per-turn runtime
-context as a text-only `system_input` directly before its user turn on
-`gemini-4-carbon`, `gemini-4-neon`, and `gemini-4-hydrogen`. Earlier updates stay
-in the conversation and replay unchanged. New facts can supersede earlier facts
-without rewriting the initial system instruction.
+The Interactions API (`v1beta`) is a preview. On `gemini-4-carbon`,
+`gemini-4-neon`, and `gemini-4-hydrogen`, OpenClaw sends one pending runtime
+context as a text-only `system_input` directly before its user input only when
+the preceding request step is `model_output`.
 
-OpenClaw keeps full-history replay with `store: false`; it does not store or chain
-Google interaction IDs. Other models and the GenerateContent transport keep
-their existing message format. Cache reuse still depends on Google's reported
-usage. See [Google's preview rules](https://aistudio.google.com/docs/mid-conversation-instructions).
+First turns, batches, tool-result continuations, and post-compaction requests
+without that boundary keep the existing user-text form. Retry and abort
+continuations carry the same system step when their serialized input is
+identical to an eligible normal turn. No retry or abort metadata is used.
+
+OpenClaw keeps `store: false` full-history replay without chaining interaction
+IDs. Other models and GenerateContent keep their existing format. No cache
+saving is assumed. See [Google's preview rules](https://aistudio.google.com/docs/mid-conversation-instructions).
 
 ## Capabilities
 

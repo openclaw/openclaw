@@ -74,6 +74,24 @@ describe("Google Interactions provider parity", () => {
         requestModel,
         {
           messages: [
+            { role: "user", content: "Earlier question.", timestamp: 0 },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Earlier answer." }],
+              api: requestModel.api,
+              provider: requestModel.provider,
+              model: requestModel.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: "stop",
+              timestamp: 0,
+            },
             { role: "user", content: question.text, timestamp: 1 },
             {
               role: "user",
@@ -89,15 +107,19 @@ describe("Google Interactions provider parity", () => {
     expect(result.stopReason).toBe("stop");
     expect(payloads).toEqual([
       expect.objectContaining({
-        input: native
-          ? [
-              { type: "system_input", content: [fact] },
-              { type: "user_input", content: [question] },
-            ]
-          : [
-              { type: "user_input", content: [question] },
-              { type: "user_input", content: [fact] },
-            ],
+        input: [
+          { type: "user_input", content: [{ type: "text", text: "Earlier question." }] },
+          { type: "model_output", content: [{ type: "text", text: "Earlier answer." }] },
+          ...(native
+            ? [
+                { type: "system_input", content: [fact] },
+                { type: "user_input", content: [question] },
+              ]
+            : [
+                { type: "user_input", content: [question] },
+                { type: "user_input", content: [fact] },
+              ]),
+        ],
       }),
     ]);
   });

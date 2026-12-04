@@ -9,10 +9,12 @@ import {
   type ProviderStreamOptions,
 } from "../provider-types.js";
 import {
+  hasRuntimeContextMarker,
   isRuntimeContextMessage,
   runtimeContextContentToText,
   type Model,
   type ModelRequestHeaders,
+  type RuntimeContextMessage,
 } from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
@@ -119,52 +121,31 @@ function convertMessages<T extends GoogleApiType>(
   systemInput = false,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
-  let source = context.messages;
-  if (systemInput) {
-    // Resolve ownership before replay filtering can erase an intervening failed assistant.
-    let nextSourceIndex = 0;
-    for (const message of context.messages) {
-      const next = context.messages[++nextSourceIndex];
-      const afterNext = context.messages[nextSourceIndex + 1];
-      if (
-        message.role === "user" &&
-        !isRuntimeContextMessage(message) &&
-        next &&
-        isRuntimeContextMessage(next) &&
-        (afterNext?.role !== "user" || isRuntimeContextMessage(afterNext))
-      ) {
-        if (!runtimeContextContentToText(next.content).trim()) {
-          continue;
-        }
-        if (source === context.messages) {
-          source = source.slice();
-        }
-        source[nextSourceIndex - 1] = next;
-        source[nextSourceIndex] = message;
-      }
-    }
-  }
-  const transformed = transformProviderMessages(source, model);
+  const transformed = transformProviderMessages(context.messages, model);
   // Canonical transcript types omit video, as on the GenerateContent projection.
   // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
   const messages = transformed as ProviderContext["messages"];
 
-  let nextIndex = 0;
+  let pendingStart = 0;
+  let pendingContextIndex = 0;
+  let pendingContextCount = 0;
+  let pendingUserCount = 0;
+  let pendingContext: RuntimeContextMessage | undefined;
   for (const message of messages) {
-    nextIndex++;
     if (message.role === "user") {
-      const next = messages[nextIndex];
-      if (
-        systemInput &&
-        isRuntimeContextMessage(message) &&
-        next?.role === "user" &&
-        !isRuntimeContextMessage(next)
-      ) {
-        const text = sanitizeSurrogates(runtimeContextContentToText(message.content));
-        if (text.trim()) {
-          // Steering carriers already precede their owning user in durable history.
-          steps.push({ type: "system_input", content: [{ type: "text", text }] });
-          continue;
+      if (systemInput) {
+        if (steps.at(-1)?.type !== "user_input") {
+          pendingStart = steps.length;
+          pendingContextCount = 0;
+          pendingUserCount = 0;
+          pendingContext = undefined;
+        }
+        if (hasRuntimeContextMarker(message)) {
+          pendingContextCount++;
+          pendingContextIndex = steps.length;
+          pendingContext = isRuntimeContextMessage(message) ? message : undefined;
+        } else {
+          pendingUserCount++;
         }
       }
       const sourceContent = message.content;
@@ -268,6 +249,23 @@ function convertMessages<T extends GoogleApiType>(
       });
     }
     flushText();
+  }
+
+  if (
+    systemInput &&
+    pendingContextCount === 1 &&
+    pendingUserCount === 1 &&
+    pendingContext &&
+    steps.at(-1)?.type === "user_input" &&
+    steps[pendingStart - 1]?.type === "model_output"
+  ) {
+    const user = steps[pendingContextIndex === pendingStart ? pendingStart + 1 : pendingStart];
+    const text = sanitizeSurrogates(runtimeContextContentToText(pendingContext.content));
+    if (user?.type === "user_input" && text.trim()) {
+      // Main's projection is unchanged except for this eligible pending singleton.
+      steps[pendingStart] = { type: "system_input", content: [{ type: "text", text }] };
+      steps[pendingStart + 1] = user;
+    }
   }
 
   return steps;

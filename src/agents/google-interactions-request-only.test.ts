@@ -52,11 +52,11 @@ describe("Google Interactions request-only eligibility", () => {
         content: [],
         timestamp: 5000,
       };
-      const serialize = (messages: AgentMessage[]) =>
+      const serialize = (messages: AgentMessage[], supportsSystemInput = false) =>
         buildGoogleInteractionsParams(
           model,
           { systemPrompt: "Stable instructions.", messages: convertToLlm(messages) },
-          { maxTokens: 128, temperature: 0 },
+          { maxTokens: 128, temperature: 0, supportsSystemInput },
         );
       const positive = serialize([...history, currentUser, currentContext]);
       const emptySuccessful = serialize([...history, currentUser, empty, fallbackContext]);
@@ -72,6 +72,20 @@ describe("Google Interactions request-only eligibility", () => {
       expect(positive.input.slice(-3).map((step) => step.type)).toEqual([
         "model_output",
         "user_input",
+        "user_input",
+      ]);
+      const nativePositive = serialize([...history, currentUser, currentContext], true);
+      expect(
+        JSON.stringify(serialize([...history, currentUser, empty, fallbackContext], true)),
+      ).toBe(JSON.stringify(nativePositive));
+      expect(
+        JSON.stringify(
+          serialize([...history, currentUser, { ...empty, stopReason }, fallbackContext], true),
+        ),
+      ).toBe(JSON.stringify(nativePositive));
+      expect(nativePositive.input.slice(-3).map((step) => step.type)).toEqual([
+        "model_output",
+        "system_input",
         "user_input",
       ]);
     },
