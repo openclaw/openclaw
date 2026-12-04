@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { hasTerminalControl } from "../../packages/terminal-core/src/safe-text.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { expectText } from "../test-utils/text-assertions.js";
@@ -200,6 +201,45 @@ it.each([
     });
   },
 );
+
+it.each([
+  { mode: "plain", args: ["--plain", "--no-color"] },
+  { mode: "pretty", args: ["--no-color"] },
+])(
+  "renders terminal control bytes in Gateway log lines and source metadata inertly in $mode output",
+  async ({ args }) => {
+    await withTty(process.stdout, async () => {
+      const esc = "\u001b";
+      const parsed = JSON.stringify({
+        time: "2025-01-01T12:00:00.000Z",
+        _meta: { logLevelName: "INFO", name: JSON.stringify({ subsystem: `gw${esc}[2Jx` }) },
+        0: `⇄ res ✗ connect id=${esc}[2K${esc}[1A${esc}]0;owned\u0007ok`,
+      });
+      callGatewayFromCli.mockResolvedValueOnce({
+        file: `/tmp/${esc}[2Jopenclaw.log`,
+        lines: [parsed, `${esc}[2Kraw${esc}]52;c;QQ==\u0007 line\u0085`],
+      });
+      const { stdout } = await run(args);
+      expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
+      expectText(stdout, ["Log file: /tmp/openclaw.log", "ok", "raw line"], [esc]);
+      expect(stdout).not.toContain("owned\u0007");
+    });
+  },
+);
+
+it("renders terminal control bytes in journal fallback source metadata inertly", async () => {
+  const esc = "\u001b";
+  callGatewayFromCli.mockResolvedValueOnce({
+    sourceKind: "journal",
+    localFallback: true,
+    source: `journal${esc}]0;owned\u0007`,
+    service: { pid: 7, unit: `openclaw${esc}[2J.service` },
+    lines: [`${esc}[2Kline`],
+  });
+  const { stdout } = await run(["--plain", "--no-color"]);
+  expect(hasTerminalControl(stdout.replaceAll("\n", ""))).toBe(false);
+  expectText(stdout, ["Log source: journal", "Service Unit: openclaw.service", "line"]);
+});
 
 it("rejects combining --local-time with --utc", async () => {
   const flags = ["--local-time", "--utc"];
