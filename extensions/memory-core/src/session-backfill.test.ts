@@ -92,11 +92,16 @@ async function runGatewayApplyCli(workspaceDir: string, connectionSignal?: Abort
   );
   vi.mocked(runWithLocalStateOwner<unknown>).mockImplementation(async ({ method, params }) => {
     const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>();
+    const input =
+      typeof params === "function" ? await params(new AbortController().signal) : params;
     await methods.get(method)!({
+      req: { type: "req", id: "backfill", method },
       client: { connectionSignal } as GatewayRequestHandlerOptions["client"],
-      params: { ...params, expectedOwnerId: "fixture" },
+      context: { getRuntimeConfig: () => config } as GatewayRequestHandlerOptions["context"],
+      isWebchatConnect: () => false,
+      params: { ...input, expectedOwnerId: "fixture" },
       respond,
-    } as GatewayRequestHandlerOptions);
+    });
     const [ok, payload, error] = respond.mock.calls[0]!;
     if (!ok) {
       throw new Error(error?.message);
