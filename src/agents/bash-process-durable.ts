@@ -326,7 +326,7 @@ export async function startDurableExecProcess(
   const persistence = store;
   await supervisor().requireHost(input.env);
   const unitName = supervisor().unitName(session.id);
-  const logPath = path.join(ensureDurableLogDir(spillOwner), `${unitName}.log`);
+  const logPath = path.join(await ensureDurableLogDir(spillOwner), `${unitName}.log`);
   const log = await open(logPath, "wx", 0o600);
   await log.close();
   const record: DurableProcessRecord = {
@@ -391,6 +391,7 @@ function bind(
 ): ManagedRun {
   const broker = getSpawnBroker();
   const exit = createDeferredCore<RunExit>();
+  let removal: Promise<void> | undefined;
   let pending = Promise.resolve(),
     offset = 0,
     terminal = false,
@@ -536,13 +537,18 @@ function bind(
     },
     remove: () => {
       delete session.logPath;
-      void enqueue(async () => {
-        await release();
-        await persistence.remove(record.id);
-        await forgetLog(record.logPath);
-      }).catch(warn);
+      // Keep supervising a removed command until it stops; never re-save it at settlement.
+      removal ??= exit.promise.then(() =>
+        enqueue(async () => {
+          await release();
+          await persistence.remove(record.id);
+          await forgetLog(record.logPath);
+        }),
+      );
+      void removal.catch(warn);
     },
     finalize: () =>
+      removal ??
       enqueue(async () => {
         record.notificationSettled = true;
         await persistence.upsert(record);

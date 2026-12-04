@@ -639,14 +639,18 @@ export async function runExecProcess({
     }
   };
 
-  // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
-  if (!opts.sandbox && !opts.durable) {
-    session.outputFile = openPrivateTempFileStream("openclaw-exec", EXEC_OUTPUT_FILE_MAX_BYTES, {
-      owner: opts.spillOwner,
-    });
-  }
   try {
     releaseOperatorAuthority = operatorAuthority?.retain?.();
+    // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
+    if (!opts.sandbox && !opts.durable) {
+      session.outputFile = await openPrivateTempFileStream(
+        "openclaw-exec",
+        EXEC_OUTPUT_FILE_MAX_BYTES,
+        {
+          owner: opts.spillOwner,
+        },
+      );
+    }
     const spawnSpec = await prepareSpawnSpec();
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {

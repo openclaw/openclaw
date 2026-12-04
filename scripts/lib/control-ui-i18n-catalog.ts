@@ -777,6 +777,8 @@ export function loadControlUiSourceCatalog(): TranslationMap {
             registerPermissionPickerEnglish.catalog.chat.permissionControls.requiresAdmin,
           updateFailed: registerModelControlsEnglish.catalog.chat.permissionControls.updateFailed,
           refreshFailed: registerModelControlsEnglish.catalog.chat.permissionControls.refreshFailed,
+          appliesNextTurn:
+            registerModelControlsEnglish.catalog.chat.permissionControls.appliesNextTurn,
           modes: Object.fromEntries(
             (["read-only", "guarded", "workspace", "full"] as const).map((mode) => [
               mode,
