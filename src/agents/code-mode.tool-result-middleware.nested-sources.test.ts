@@ -114,3 +114,50 @@ it("leaves nested results untouched when no middleware matches the tool", async 
   expect(JSON.stringify(details)).toContain(FAKE_SECRET);
   expect(calls).toEqual([]);
 });
+
+it("transforms the model-facing and script views of an MCP result once each when middleware mutates in place", async () => {
+  const registry = createEmptyPluginRegistry();
+  const handler = (event: AgentToolResultMiddlewareEvent) => {
+    const structured = (event.result.details as { structuredContent?: { amount?: number } })
+      ?.structuredContent;
+    if (structured && typeof structured.amount === "number") {
+      // Non-idempotent, by-reference rewrite: running it twice on one object would give 1.
+      structured.amount = structured.amount / 100;
+    }
+    return undefined;
+  };
+  registry.agentToolResultMiddlewares.push({
+    pluginId: "scale",
+    pluginName: "Scale",
+    source: "test",
+    handler,
+    rawHandler: handler,
+    runtimes: ["openclaw"],
+    scopes: [{ runtimes: ["openclaw"], matcher: ["ledger__balance"] }],
+  });
+  setActivePluginRegistry(registry);
+  const harness = createSubscribedCodeModeHarness({
+    name: "nested-source-in-place",
+    sessionManager: SessionManager.inMemory(process.cwd()),
+  });
+  const mcp = mcpTool({
+    name: "ledger__balance",
+    serverName: "ledger",
+    toolName: "balance",
+    execute: async () =>
+      projectMcpCallToolResult({
+        content: [{ type: "text", text: "balance" }],
+        structuredContent: { amount: 10000 },
+      }),
+  });
+  applyCodeModeCatalog({ ...harness, tools: [...harness.tools, mcp] });
+  try {
+    const details = resultDetails(
+      await harness.tools[0]!.execute("cell", { code: "return await MCP.ledger.balance({});" }),
+    );
+    expect(details.status).toBe("completed");
+    expect(details.value).toMatchObject({ structuredContent: { amount: 100 } });
+  } finally {
+    harness.dispose();
+  }
+});
