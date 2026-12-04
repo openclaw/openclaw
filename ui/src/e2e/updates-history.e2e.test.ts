@@ -95,10 +95,9 @@ function seededRuns(now: number): UpdateRunRecord[] {
     },
     before: { version: "2026.11.4" },
     steps: [
-      ...phases(failedAt, [
-        ["requested", S],
-        ["staging", 68 * S],
-      ]),
+      ...phases(failedAt, [["requested", S]]),
+      // Finishing a failed run also fails the enclosing phase, ahead of its command.
+      ...phases(failedAt + S, [["staging", 68 * S]], "failed"),
       {
         step: "prepare:install",
         status: "failed",
@@ -251,7 +250,7 @@ suite.define(() => {
           const failure = history.locator(".updates-history__failure");
           await expect
             .poll(() => failure.textContent())
-            .toContain("Gateway is running 2026.11.3 again.");
+            .toContain("This update rolled back to 2026.11.3.");
 
           await history.locator('[data-run-id="6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e02"]').click();
           await expect.poll(() => failure.textContent()).toContain("Failed at prepare:install.");

@@ -1,6 +1,7 @@
 // Update history: recent runs, one run's timing breakdown, and a redacted debug report.
 // The Gateway's run ledger owns every fact here; durations are derived, never stored.
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
+import { UPDATE_RUN_PHASES } from "../../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { renderUpdateRunSummary } from "../../../../src/infra/update-run-notice.ts";
 import {
   isUpdateRepairRun,
@@ -372,8 +373,22 @@ function RunBreakdown(props: { entry: TimedRun; nowMs?: number }) {
   );
 }
 
-function FailurePanel(props: { run: UpdateRunRecord; canRetry: boolean; onRetry: () => void }) {
-  const failedStep = () => props.run.steps.find((step) => step.status === "failed");
+function FailurePanel(props: {
+  run: UpdateRunRecord;
+  latest: boolean;
+  canRetry: boolean;
+  onRetry: () => void;
+}) {
+  // A failing command also fails its enclosing phase; the command carries the output.
+  const failedStep = () => {
+    const failed = props.run.steps.filter((step) => step.status === "failed");
+    return (
+      failed.find((step) => !UPDATE_RUN_PHASES.some((phase) => phase === step.step)) ?? failed[0]
+    );
+  };
+  const stderr = () =>
+    failedStep()?.stderrTail ??
+    props.run.steps.find((step) => step.status === "failed" && step.stderrTail)?.stderrTail;
   const facts = () => props.run.steps.flatMap((step) => step.failureFacts ?? []);
   const rolledBack = () =>
     props.run.status === "rolled-back" ||
@@ -389,7 +404,17 @@ function FailurePanel(props: { run: UpdateRunRecord; canRetry: boolean; onRetry:
         {(step) => <p>{t("updates.history.failure.failedStep", { step: step().step })}</p>}
       </Show>
       <Show when={rolledBack() && props.run.before.version}>
-        <p>{t("updates.history.failure.rollback", { version: props.run.before.version! })}</p>
+        {(version) => (
+          <p>
+            {/* Only the latest run may describe what the Gateway runs now. */}
+            {t(
+              props.latest
+                ? "updates.history.failure.rollback"
+                : "updates.history.failure.rollbackPast",
+              { version: version() },
+            )}
+          </p>
+        )}
       </Show>
       <Show when={facts().length}>
         <ul class="updates-history__failure-facts">
@@ -407,11 +432,11 @@ function FailurePanel(props: { run: UpdateRunRecord; canRetry: boolean; onRetry:
         </ul>
       </Show>
       <p>{props.run.origin.nextAction ?? t("updates.history.failure.nextStep")}</p>
-      <Show when={failedStep()?.stderrTail}>
-        {(stderr) => (
+      <Show when={stderr()}>
+        {(output) => (
           <details class="updates-history__stderr">
             <summary>{t("updates.history.failure.stderr")}</summary>
-            <pre tabindex={0}>{stderr()}</pre>
+            <pre tabindex={0}>{output()}</pre>
           </details>
         )}
       </Show>
@@ -682,6 +707,7 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
             >
               <FailurePanel
                 run={entry().run}
+                latest={entry().run.runId === runs()[0]?.run.runId}
                 canRetry={props.canRetry && entry().run.runId === runs()[0]?.run.runId}
                 onRetry={props.onRetry}
               />
