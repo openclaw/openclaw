@@ -189,14 +189,24 @@ function addJob(tools: CreatorTransportTools, name: string, overrides: Record<st
   });
 }
 
-it("creates and edits personal automations across owned and created conversations", async () => {
+it("edits the requester’s personal automations from any conversation without borrowing its owner", async () => {
   const alice = ensureProfileForEmail("automation-alice@example.test").id;
   const bob = ensureProfileForEmail("automation-bob@example.test").id;
   const first = { sessionKey: "agent:main:dashboard:first", sessionId: "first" };
   const second = { sessionKey: "agent:main:subagent:second", sessionId: "second" };
-  const shared = { sessionKey: "agent:main:dashboard:shared", sessionId: "shared" };
-  const sessionRow = (session: typeof first, creator: string, owner: string) => {
+  config.agents = { ...config.agents, entries: { ...config.agents?.entries, garden: {} } };
+  setRuntimeConfigSnapshot(config);
+  const shared = { sessionKey: "agent:garden:dashboard:shared", sessionId: "shared" };
+  const sessionRow = (
+    session: typeof first,
+    creator: string,
+    owner: string,
+    runHistory = false,
+  ) => {
     const entry = {
+      ...(runHistory
+        ? { cronRunContinuation: { lifecycleRevision: "1", phase: "ready" as const } }
+        : {}),
       sessionId: session.sessionId,
       updatedAt: 1,
       lifecycleRevision: "1",
@@ -210,12 +220,18 @@ it("creates and edits personal automations across owned and created conversation
   const byAlice = sessionRow(first, alice, bob);
   const assignedAlice = sessionRow(second, bob, alice);
   const byBob = sessionRow(shared, bob, bob);
+  const taskByBob = sessionRow(
+    { sessionKey: "agent:garden:subagent:bob-task", sessionId: "bob-task" },
+    bob,
+    bob,
+  );
   let sequence = 0;
   const turn = async (
     profileId: string,
     session: typeof byAlice,
     work: (tools: CreatorTransportTools) => Promise<void>,
     transport: "embedded" | "cli" = "embedded",
+    incognito = false,
   ) => {
     const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
     client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
@@ -235,15 +251,25 @@ it("creates and edits personal automations across owned and created conversation
       client,
       grant: source.authority.grant,
       operatorAuthority: source.authority,
-      sessionEntry: session.entry,
       spawnedBy: session.entry.spawnedBy,
       hasExplicitOrigin: false,
-      hasRestoredCronContinuation: false,
-      isIncognito: false,
+      hasRestoredCronContinuation: session.entry.cronRunContinuation !== undefined,
+      isIncognito: incognito,
       isSystemGenerated: false,
       turnKind: "main" as const,
       isDirectExternalUser: true,
     };
+    if (options.hasRestoredCronContinuation) {
+      expect(
+        resolveGatewayChatCronCreatorAuthorityAdmission({ ...options, isSystemGenerated: true }),
+      ).toBeUndefined();
+      expect(
+        resolveGatewayChatCronCreatorAuthorityAdmission({
+          ...options,
+          isDirectExternalUser: false,
+        }),
+      ).toBeUndefined();
+    }
     const admitted = expectDefined(
       resolveGatewayChatCronCreatorAuthorityAdmission(options),
       "chat admission",
@@ -319,29 +345,38 @@ it("creates and edits personal automations across owned and created conversation
   );
   expect(original.operatorSource?.source.snapshot.profileId).toBe(alice);
   expect(updated.operatorSource?.source.snapshot.profileId).toBe(alice);
-  for (const [who, session] of [
-    [bob, byBob],
-    [alice, byBob],
-  ] as const) {
-    await turn(who, session, async (tools) => {
-      await expect(
-        tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: original.id }),
-      ).rejects.toThrow(/not found/i);
-      await expect(
-        tools.invoke(AUTOMATIONS_TOOL_NAME, {
-          action: "update",
-          jobId: original.id,
-          job: { name: "Not authorized" },
-        }),
-      ).rejects.toThrow(/not found/i);
-    });
-  }
+  await turn(bob, byBob, async (tools) => {
+    await expect(
+      tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: original.id }),
+    ).rejects.toThrow(/not found/i);
+    await expect(
+      tools.invoke(AUTOMATIONS_TOOL_NAME, {
+        action: "update",
+        jobId: original.id,
+        job: { name: "Not authorized" },
+      }),
+    ).rejects.toThrow(/not found/i);
+  });
   expect(await fixture.read()).toEqual(saved);
+  // Same exact chat and account, different verified speaker. Neither the session
+  // owner nor the original conversation supplies Alice’s automation rights.
+  await turn(alice, byBob, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: original.id,
+      job: { description: "Edited in Bob’s chat" },
+    });
+  });
+  expect((await fixture.read()).find((job) => job.id === original.id)).toMatchObject({
+    description: "Edited in Bob’s chat",
+    ownerProfileId: alice,
+    owner: original.owner,
+  });
   await ensureMcpLoopbackServer();
   try {
     await turn(
       alice,
-      assignedAlice,
+      taskByBob,
       async (tools) => {
         await tools.invoke(AUTOMATIONS_TOOL_NAME, {
           action: "update",
@@ -361,11 +396,53 @@ it("creates and edits personal automations across owned and created conversation
   const cliJobs = await fixture.read();
   expect(cliJobs.find((j) => j.id === original.id)?.description).toBe("Updated through CLI");
   expect(cliJobs.find((j) => j.name === "CLI watch")?.ownerProfileId).toBe(alice);
+  const privateChat = { ...byBob, sessionKey: "agent:main:incognito:owner-editor" };
+  await turn(
+    alice,
+    privateChat,
+    async (tools) => {
+      await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+        action: "update",
+        jobId: original.id,
+        job: { description: "Edited privately" },
+      });
+      await expect(save(tools, "Not an incognito create grant")).rejects.toThrow(/automation add/i);
+    },
+    "embedded",
+    true,
+  );
+  const privateEdit = (await fixture.read()).find((j) => j.id === original.id);
+  expect(privateEdit).toMatchObject({
+    description: "Edited privately",
+    owner: original.owner,
+    sourceConversation: original.sourceConversation,
+  });
+  expect(privateEdit?.operatorSource?.source).toEqual(
+    cliJobs.find((j) => j.id === original.id)?.operatorSource?.source,
+  );
+  const runHistory = sessionRow(
+    { sessionKey: "agent:garden:cron:watch:run:history", sessionId: "history" },
+    bob,
+    bob,
+    true,
+  );
+  await turn(alice, runHistory, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: original.id,
+      job: { description: "Edited by a human in watch history" },
+    });
+    await expect(save(tools, "Not a scheduled creation grant")).rejects.toThrow(/automation add/i);
+  });
+  expect((await fixture.read()).find((j) => j.id === original.id)).toMatchObject({
+    description: "Edited by a human in watch history",
+    owner: original.owner,
+  });
   // A pre-existing UI job has an independent human owner and may lack a conversation owner.
   const uiJob = await cronService.add(
     {
       name: "Dashboard watch",
-      enabled: false,
+      enabled: true,
       agentId: "main",
       schedule: { kind: "every", everyMs: 60000 },
       sessionTarget: "isolated",
@@ -378,19 +455,28 @@ it("creates and edits personal automations across owned and created conversation
       scheduledToolPolicy: { version: 1, mode: "trusted" },
     },
   );
-  await turn(alice, assignedAlice, async (tools) => {
-    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-      action: "update",
-      jobId: uiJob.id,
-      job: { payload: { kind: "agentTurn", message: "Edited dashboard watch", toolsAllow: [] } },
-    });
-    await expect(
-      tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: uiJob.id }),
-    ).rejects.toThrow();
-  });
+  await turn(
+    alice,
+    privateChat,
+    async (tools) => {
+      await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+        action: "update",
+        jobId: uiJob.id,
+        job: { payload: { kind: "agentTurn", message: "Edited dashboard watch", toolsAllow: [] } },
+      });
+      await expect(
+        tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: uiJob.id }),
+      ).rejects.toThrow();
+    },
+    "embedded",
+    true,
+  );
   expect((await fixture.read()).find((j) => j.id === uiJob.id)).toMatchObject({
+    enabled: true,
     ownerProfileId: alice,
-    scheduledToolPolicy: { mode: "account", ownerSessionKey: second.sessionKey },
+    owner: { agentId: "main", sessionKey: `agent:main:cron:${uiJob.id}` },
+    operatorSource: { source: { kind: "gateway", snapshot: { profileId: alice } } },
+    scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
   // A transfer does not erase the creator or lend the new owner's credentials.
@@ -430,7 +516,7 @@ it("creates and edits personal automations across owned and created conversation
   });
   expect(rescheduled.operatorSource?.source).toEqual(active.operatorSource?.source);
   expect(rescheduled.inferenceBinding).toEqual(active.inferenceBinding);
-  await turn(alice, assignedAlice, async (tools) => {
+  await turn(alice, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",
       jobId: original.id,

@@ -94,7 +94,7 @@ export function createCronCreatorAuthorityRunScope(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personalProfileId?: string,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
@@ -107,7 +107,8 @@ export function createCronCreatorAuthorityRunScope(
     grantTokens: new Set(),
     ...(managementEntitlement ? { managementEntitlement } : {}),
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
-    ...(personalProfileId ? { personalProfileId } : {}),
+    ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
+    ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
     abort: () => {
@@ -168,8 +169,11 @@ export function mintCronCreatorAuthorityGrant(
     );
   }
   if (
-    capture === "requester" &&
-    (!hasCronAuthenticatedRequester(scope) || runtimeAuthority || management)
+    (capture === "requester" || scope.personalEditsOnly) &&
+    (capture !== "requester" ||
+      !hasCronAuthenticatedRequester(scope) ||
+      runtimeAuthority ||
+      management)
   ) {
     throw new TypeError("requester-only cron authority requires authenticated creator facts");
   }
@@ -192,7 +196,7 @@ export function mintCronCreatorAuthorityGrant(
   const entry: CronCreatorAuthorityGrantEntry = {
     scope,
     capturesRuntimeAuthority: capture === "runtime",
-    creatorProfileId: creatorProfileId ?? scope.personalProfileId,
+    creatorProfileId: scope.personalProfileId ?? creatorProfileId,
     ...(isCurrent ? { isCurrent } : {}),
     operationSignal,
     ...(normalizedRuntimeAuthority ? { runtimeAuthority: normalizedRuntimeAuthority } : {}),
@@ -218,6 +222,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
       capturesRuntimeAuthority: boolean;
       callerScopedCreation?: true;
       personalProfileId?: string;
+      personalEditsOnly?: true;
       /** Host-captured causal human; never permission or model input. */
       creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
@@ -245,6 +250,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     capturesRuntimeAuthority: entry.capturesRuntimeAuthority,
     ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
     ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
+    ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
     ...(dashboardReadCreators.has(scope) ||
     scope.callerOrigin.kind === "local" ||

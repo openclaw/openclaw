@@ -46,7 +46,7 @@ export function createCronCreatorAuthorityCapability(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personalProfileId?: string,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
   return normalizedRunId
@@ -57,7 +57,7 @@ export function createCronCreatorAuthorityCapability(
         isCurrent,
         channelRequester,
         callerScopedCreation,
-        personalProfileId,
+        personal,
       )
     : undefined;
 }
@@ -77,9 +77,11 @@ function getCronManagementScope(runId: string | undefined) {
 }
 
 /** A task tool may use the personal grant already issued to this run, not the session label. */
-export function readPersonalCronGrant(runId: string | undefined): string | undefined {
+export function readPersonalCronGrant(runId: string | undefined) {
   const scope = getCronManagementScope(runId);
-  return scope?.active && !scope.signal.aborted ? scope.personalProfileId : undefined;
+  return scope?.active && !scope.signal.aborted && scope.personalProfileId
+    ? { profileId: scope.personalProfileId, editsOnly: scope.personalEditsOnly }
+    : undefined;
 }
 
 /** Retain only the live Cron scope; late CLI admission still supplies caller authority. */
@@ -142,6 +144,7 @@ export function captureActiveCronManagementAuthority(params: {
   const sessionId = context?.sessionId;
   if (
     !scope ||
+    scope.personalEditsOnly ||
     caller?.sessionKey !== params.sessionKey ||
     caller.agentId !== params.agentId ||
     context?.sessionKey !== params.sessionKey ||
@@ -353,6 +356,7 @@ export function bindActiveCronCreatorAuthorityResolver(
     resolver?.runId !== normalizedRunId ||
     authority?.active !== true ||
     authority.runId !== normalizedRunId ||
+    authority.personalEditsOnly ||
     ((authority.managementEntitlement ||
       (authority.personalProfileId && !authority.callerScopedCreation)) &&
       authority.callerOrigin.kind === "unknown")

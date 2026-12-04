@@ -106,7 +106,7 @@ Any turn admitted with `operator.admin` can ask the agent to list, inspect, upda
 
 When `tools.gatewayPolicy.automations.scope` is `"caller"`, model turns keep ordinary caller scope even for administrators and configured channel owners. `allowCommandJobs: false` additionally blocks model changes to and runs of command jobs. Direct human administration remains available. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 
-Administrators can create recurring jobs in chat, including jobs with `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, create personal automations and edit jobs you own or created from any chat you own or created. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority, or permission to capture fresh configured-MCP execution authority. An incomplete tool capture still prevents inheriting an uncaptured tool surface.
+Administrators can create recurring jobs in chat, including jobs with `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, you can create personal automations in chats you own or created. You can edit an automation you own or created from any chat, including someone else’s. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority, or permission to capture fresh configured-MCP execution authority. An incomplete tool capture still prevents inheriting an uncaptured tool surface.
 
 The Gateway grants this authority once, when the turn is admitted. Each operation uses a one-use grant that expires after 60 seconds and remains bound to that exact active run. Channel owner membership is rechecked against the current global owner list when the capability is used and immediately before a mutation commits. Channel allowlists, wildcard entries, display names, account IDs, and session routes do not establish ownership. Turns without `operator.admin` receive no management grant. If access is denied or a grant expires, retry from a fresh owner or administrator turn, or use the **Automations** page.
 
@@ -132,14 +132,13 @@ operator automation’s execution authority and attribution; it does not adopt
 the administrator’s conversation as a new owner. Ordinary caller-scoped turns
 cannot edit ownerless operator automations.
 
-Operator-created automations that name an owner conversation run with operator
-authority. That conversation can list, enable, disable, reschedule, run
-or remove them; other conversations cannot see them. Enabling, disabling and
-schedule or timing changes keep operator authority. Any other change
-from the owner conversation, such as the name, prompt, tools, trigger, delivery,
-failure alerts or session target, drops the job to that conversation's own authority. If its owner record has no account, those
-changes need a Gateway owner or an operator, or a new automation. Only a Gateway
-owner, an operator or the automation's own runs can write its scratch.
+An operator-created automation can also have an owner conversation. That chat can
+list, enable, disable, reschedule, run or remove it. Other chats do not inherit
+that access, but the automation's human owner or creator can still edit it there.
+Timing changes keep existing execution permissions. Changing what the automation
+runs from a caller-scoped chat narrows operator permissions to the job's account;
+it does not move the job to the chat used to edit it. Only a Gateway owner, an
+operator or the automation's own runs can write its scratch.
 
 ```bash
 # List enabled jobs

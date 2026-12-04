@@ -8,12 +8,16 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
-import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
+import {
+  resolveCronJobEffectiveAgentId,
+  tryResolveCronJobEffectiveAgentId,
+} from "../../cron/agent-id.js";
 import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
+import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   resolveCronOperatorExecutionRevision,
@@ -185,6 +189,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
+    let keepExecutionSource = false;
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       p.expectedConfigRevision ??
@@ -246,19 +251,29 @@ export const cronHandlers: GatewayRequestHandlers = {
     }
     const touchesToolRuntime = patch.payload !== undefined || Object.hasOwn(patch, "trigger");
     const narrowsTrustedJob = cronUpdateNarrowsTrustedJob(currentJob, patch, callerScope);
-    const adoptPersonalOwner =
+    let adoptPersonalOwner: CronUpdateOptions["adoptPersonalOwner"];
+    if (
       personalEdit &&
       callerScope?.sessionKey &&
       (narrowsTrustedJob ||
         (!currentJob.scheduledToolPolicy && patch.payload?.toolsAllow !== undefined)) &&
       (currentJob.owner?.sessionKey !== callerScope.sessionKey ||
         currentJob.owner.accountId !== callerScope.accountId)
-        ? {
-            agentId: callerScope.agentId,
-            sessionKey: callerScope.sessionKey,
-            accountId: callerScope.accountId,
-          }
-        : undefined;
+    ) {
+      const agentId = resolveCronJobEffectiveAgentId(currentJob, context.cron.getDefaultAgentId());
+      // Narrow a legacy job to its own durable route, not to the shared or private chat editing it.
+      adoptPersonalOwner = {
+        agentId,
+        accountId: callerScope.accountId,
+        sessionKey:
+          currentJob.owner?.sessionKey ??
+          currentJob.sourceConversation?.sessionKey ??
+          resolveCronRunSessionKeys({ job: currentJob, agentId, cfg }).agentSessionKey,
+      };
+    }
+    let toolOptions:
+      | Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">
+      | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
     let targetAccess: Awaited<ReturnType<typeof prepareHumanCronTargetAccess>>;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
@@ -271,6 +286,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         defaultAgentId: context.cron.getDefaultAgentId(),
         currentJob: jobToUpdate,
         patch: definitionPatch,
+        adoptPersonalOwner,
+        toolOptions,
       });
       targetAccess?.release();
       targetAccess = undefined;
@@ -320,16 +337,40 @@ export const cronHandlers: GatewayRequestHandlers = {
         : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
+      if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
+        toolOptions = {
+          scheduledToolPolicy:
+            callerScope?.manageAll && !capture
+              ? null
+              : resolveCronScheduledToolPolicyForCaller(
+                  adoptPersonalOwner && callerScope
+                    ? { ...callerScope, ...adoptPersonalOwner }
+                    : callerScope,
+                ),
+          toolsAllowExecTarget: callerScope?.toolsAllowExecTarget,
+        };
+      }
       const nextJob = await validateUpdate(currentJob);
-      if (transferredCreator) {
-        // An authorized time change keeps the active owner and credentials. A different
-        // executable definition can be saved, but not started under that person’s authority.
-        needsOwnerConsent =
+      if (transferredCreator || callerScope?.personalEditsOnly) {
+        // Editing a schedule from a guest or private chat must not replace the authority
+        // already running it. A creator changing a transferee’s executable still needs consent.
+        const changesExecution =
           accountOnly ||
           (currentJob.ownerTransferPending === true && patch.enabled === true) ||
           (nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name) ||
           resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
             resolveCronOperatorExecutionRevision(currentJob);
+        // A paused transfer without an execution source can still be edited as data.
+        // Do not attach the guest/private chat as a source just to save the new prompt.
+        const savesPendingTransfer =
+          !transferredCreator &&
+          currentJob.ownerTransferPending === true &&
+          !currentJob.operatorSource &&
+          !nextJob.enabled &&
+          !accountOnly &&
+          !(patch.payload && "model" in patch.payload);
+        keepExecutionSource = !changesExecution || savesPendingTransfer;
+        needsOwnerConsent = transferredCreator && changesExecution;
         if (needsOwnerConsent) {
           definitionPatch.enabled = false;
           nextJob.enabled = false;
@@ -358,7 +399,7 @@ export const cronHandlers: GatewayRequestHandlers = {
               patch.enabled === true ||
               sealed?.executionRevision !== operatorSourceExecutionRevision ||
               accountOnly));
-      if (captureSource && !transferredCreator) {
+      if (captureSource && !transferredCreator && !keepExecutionSource) {
         operatorCapture = await captureCronCreatorSession(
           nextJob,
           creatorScope,
@@ -367,7 +408,15 @@ export const cronHandlers: GatewayRequestHandlers = {
             context,
             signal,
             hasCurrentClientAuthority,
-            executionParent: personalEdit ? currentJob.owner : undefined,
+            executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
+            // A legacy dashboard job need not borrow the editor’s conversation to retain
+            // the verified human’s own bounded Gateway source.
+            captureIndependentOperatorSource:
+              personalEdit &&
+              !currentJob.owner?.sessionKey &&
+              client?.internal?.operatorRunAuthority?.recoverySnapshot
+                ? true
+                : undefined,
           },
           cfg,
           true,
@@ -388,7 +437,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           "This automation’s runtime owns its account; a host account cannot replace it.",
         );
       }
-      if (!runtimeAuthority && !transferredCreator) {
+      if (!runtimeAuthority && !transferredCreator && !keepExecutionSource) {
         const caller = { client, context, signal };
         inference = convertsUnboundReminder
           ? await captureCronPromptInference(nextJob, cfg, caller, {
@@ -419,23 +468,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         modelJobPolicy: { config: cfg, jobId, patch },
       },
     );
-    const operatorSource =
-      transferredCreator && !needsOwnerConsent
-        ? currentJob.operatorSource?.source
-        : operatorCapture?.operatorSource;
+    const operatorSource = keepExecutionSource
+      ? currentJob.operatorSource?.source
+      : operatorCapture?.operatorSource;
     const updateOptions: CronUpdateOptions = {
       ...(needsOwnerConsent ? { requireOwnerReauthorization: true } : {}),
       ...(adoptPersonalOwner ? { adoptPersonalOwner } : {}),
       ...(operatorSource ? { operatorSource, operatorSourceExecutionRevision } : {}),
-      ...((touchesToolRuntime && !accountOnly) || narrowsTrustedJob
-        ? {
-            scheduledToolPolicy:
-              callerScope?.manageAll && !capture
-                ? null
-                : resolveCronScheduledToolPolicyForCaller(callerScope),
-            toolsAllowExecTarget: callerScope?.toolsAllowExecTarget,
-          }
-        : {}),
+      ...toolOptions,
       ...(inference?.inferenceBinding !== undefined
         ? { inferenceBinding: inference.inferenceBinding }
         : {}),
@@ -552,7 +592,7 @@ export const cronHandlers: GatewayRequestHandlers = {
                 // admitted requester's provenance; commitGuard still checks liveness.
                 updateOptions.toolsAllowProvenance = currentJob.requiresOperatorSource
                   ? undefined
-                  : transferredCreator && !needsOwnerConsent
+                  : keepExecutionSource
                     ? currentJob.toolsAllowProvenance
                     : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
               }

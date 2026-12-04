@@ -60,6 +60,7 @@ const chatEditRequest = "Change the morning garden reminder to check the soil fi
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
 const chatEditFinished = "Finished checking the garden reminder.";
+let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
@@ -104,6 +105,7 @@ const suite = createControlUiE2eSuite({
                   job: { payload: { kind: "agentTurn", message: chatEditPrompt } },
                 });
               } else {
+                chatEditToolResult = result.output;
                 writeOpenAiResponsesText(response, {
                   text: chatEditFinished,
                   messageId: "legacy-chat-edit-message",
@@ -215,7 +217,7 @@ const suite = createControlUiE2eSuite({
                 member: {
                   scopes: ["operator.read", "operator.write"],
                   agents: "*",
-                  sessions: { others: "view" },
+                  sessions: { others: "view", maxInvitedAccess: "send" },
                 },
                 administrator: {
                   scopes: ["operator.admin"],
@@ -349,7 +351,7 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
-  it("edits an assigned automation from a chat its new owner created", async () => {
+  it("edits an assigned automation from another person’s chat with a normal send invitation", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const admin = await context.newPage();
     await admin.goto(new URL("automations?job=" + chatEditJobId, urls[0]).toString());
@@ -381,7 +383,12 @@ suite.define(() => {
     const editorKey = "agent:main:member-automation-editor";
     await member.goto(new URL("automations", urls[1]).toString());
     await waitForControlUiGatewayReady(member);
-    await rpc(member, "sessions.create", { key: editorKey, agentId: "main" });
+    await rpc(admin, "sessions.create", { key: editorKey, agentId: "main" });
+    await rpc(admin, "session.members.add", {
+      sessionKey: editorKey,
+      identityId: profiles[1],
+      access: "send",
+    });
     await member.goto(controlUiSessionUrl(urls[1]!, editorKey));
     await waitForControlUiGatewayReady(member);
     const pane = member.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
@@ -394,7 +401,10 @@ suite.define(() => {
         animations: "disabled",
       });
     }
-    expect(await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId })).toMatchObject({
+    expect(
+      await rpc<CronJob>(admin, "cron.get", { id: chatEditJobId }),
+      chatEditToolResult,
+    ).toMatchObject({
       id: chatEditJobId,
       enabled: false,
       ownerProfileId: profiles[1],
