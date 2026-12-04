@@ -170,10 +170,34 @@ export async function preparePackage(params: {
           `npm ${npmVersion} on Windows silently skips install scripts for local archives. Upgrade npm to 12.1.0 or later and retry.`,
         );
       }
-      // --prefix also moves the default global npmrc; keep the one the operator's npm loads.
-      const globalConfig = readPackageManagerProbeValue(
-        await run([...params.npm, "config", "get", "globalconfig", "--global"], prefix),
+      // Only the default global npmrc moves with --prefix. Use two synthetic paths outside
+      // staging: npm rejects release UUIDs in config-get output as possible secrets.
+      const probePrefix = path.join(
+        path.parse(path.resolve(prefix)).root,
+        "openclaw-npm-config-probe",
       );
+      const globalConfigAt = async (location: string) =>
+        readPackageManagerProbeValue(
+          await run(
+            [...params.npm, "config", "get", "globalconfig", "--global", "--prefix", location],
+            prefix,
+          ),
+        );
+      let globalConfig = await globalConfigAt(probePrefix);
+      if (
+        globalConfig === path.join(probePrefix, "etc", "npmrc") &&
+        (await globalConfigAt(path.join(probePrefix, "other"))) !== globalConfig
+      ) {
+        // A global npmrc can set prefix itself (Fedora's sets /usr/local). Ask for the
+        // prefix *before* loading that file.
+        const ownerPrefix = readPackageManagerProbeValue(
+          await run(
+            [...params.npm, "prefix", "--global", "--globalconfig", path.join(prefix, "no-npmrc")],
+            prefix,
+          ),
+        );
+        globalConfig = path.join(ownerPrefix, "etc", "npmrc");
+      }
       const spec = path.resolve(archivePath);
       await run(
         [
