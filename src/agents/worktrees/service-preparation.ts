@@ -483,9 +483,7 @@ async function requireNewWorktreeBranch(repoRoot: string, branch: string): Promi
     `refs/heads/${branch}`,
   ]);
   if (existing.code === 0) {
-    throw new Error(
-      "A Git branch already exists for a pending worktree. Ask a Gateway operator to inspect pending Git registrations and active Git processes before retrying.",
-    );
+    throw new Error(`branch already exists: ${branch}`);
   }
   if (existing.code !== 1) {
     throw commandError("git show-ref --verify", existing);
