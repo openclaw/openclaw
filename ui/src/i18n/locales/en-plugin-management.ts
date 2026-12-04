@@ -271,10 +271,10 @@ const enPluginManagement = {
       },
       unresolved:
         "This reference is currently unresolved. The configured source must provide the secret before the plugin can use it.",
-      invalidStored: "OpenClaw can’t use the saved value. Enter text or use a secret reference.",
+      invalidStored:
+        "OpenClaw can’t use the saved value. Enter a new value or use a secret reference.",
       stale: "Configuration changed. Reload this reference before editing it.",
-      saveFailed:
-        "OpenClaw couldn’t confirm the save. Your draft is still here, so you can try saving again.",
+      saveFailed: "OpenClaw couldn’t confirm the save. Your draft is still here.",
     },
     detailCapabilities: "Capabilities",
     detailExtensions: "Extensions",
