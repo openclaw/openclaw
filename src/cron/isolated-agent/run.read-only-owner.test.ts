@@ -1,0 +1,137 @@
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
+import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
+import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  SESSION,
+  SESSION_ID,
+  createCreatorTransportTools,
+  createCronFixture,
+  inRun,
+  installRequesterCronAuthorityTestHooks,
+  stateDir,
+  CREATOR,
+} from "../../gateway/server-methods/requester-cron-authority.test-support.js";
+import {
+  bindGatewayContextResolver,
+  clearGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import type { CronJobCreate } from "../types.js";
+import {
+  createAuthorityCronService,
+  prepareAuthorityConfig,
+  resetAuthorityRunHarness,
+} from "./run.authority.test-support.js";
+import { realCronSession } from "./run.session.test-support.js";
+import { loadRunCronIsolatedAgentTurn, runEmbeddedAgentMock } from "./run.test-harness.js";
+
+const sessionRunner = vi.hoisted(() => ({
+  runEmbedded: vi.fn<typeof import("../../agents/embedded-agent-runner/run.js").runEmbeddedAgent>(),
+}));
+// mock-isolation: Only model execution is synthetic; session admission and cron scheduling stay real.
+vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
+  runEmbeddedAgent: sessionRunner.runEmbedded,
+}));
+
+const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
+const realSession = await realCronSession();
+function owner() {
+  return { ...CREATOR, id: ensureProfileForEmail("read-only-owner@example.test").id };
+}
+installRequesterCronAuthorityTestHooks(owner);
+useAutoCleanupTempDirTracker(afterEach);
+
+beforeEach(() => {
+  resetAuthorityRunHarness();
+  realSession.install();
+  sessionRunner.runEmbedded
+    .mockReset()
+    .mockImplementation((params) => runEmbeddedAgentMock(params));
+});
+
+it.each([
+  { target: "isolated", mode: "read-only", expected: "read-only" },
+  { target: "current", mode: "read-only", expected: "read-only" },
+  { target: "isolated", mode: "workspace", expected: undefined },
+  { target: "isolated", mode: undefined, expected: undefined },
+] as const)(
+  "a $target automation scheduled from a $mode conversation runs with $expected",
+  async ({ target, mode, expected }) => {
+    const config = await prepareAuthorityConfig({
+      tools: { allow: [AUTOMATIONS_TOOL_NAME, "read", "write"] },
+    });
+    replaceSessionEntrySync(
+      { sessionKey: SESSION },
+      {
+        sessionId: SESSION_ID,
+        updatedAt: Date.now(),
+        sessionStartedAt: Date.now(),
+        lastInteractionAt: Date.now(),
+        lifecycleRevision: "original",
+        createdActor: owner(),
+        ...(mode ? { permissionMode: mode } : {}),
+      },
+    );
+    const fixture = createCronFixture(undefined, config);
+    const definition = {
+      name: `read-only owner ${target}`,
+      enabled: false,
+      wakeMode: "now",
+      schedule: { kind: "every", everyMs: 60_000 },
+      sessionTarget: target,
+      payload: { kind: "agentTurn", message: "touch proof" },
+      delivery: { mode: "none" },
+    } satisfies CronJobCreate;
+    // The model schedules the job itself through the automations tool, as in the report.
+    await inRun("read-only-creator", undefined, async (_identity, admitted) => {
+      bindGatewayContextResolver(admitted, () => fixture.context);
+      try {
+        const tools = await createCreatorTransportTools({
+          transport: "embedded",
+          config,
+          admitted,
+          senderIsOwner: true,
+        });
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition });
+      } finally {
+        clearGatewayContextResolver(admitted);
+      }
+    });
+    const job = expectDefined((await fixture.read())[0], "persisted job");
+    expect(job.scheduledToolPolicy).toMatchObject({ mode: "account", ownerSessionKey: SESSION });
+    let seen: RunEmbeddedAgentParams | undefined;
+    runEmbeddedAgentMock.mockImplementation(async (params: RunEmbeddedAgentParams) => {
+      seen = params;
+      await params.onExecutionStarted?.();
+      return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
+    });
+    const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
+    await execution.start();
+    try {
+      await execution.run(job.id, "force");
+      expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+    } finally {
+      execution.stop();
+    }
+    expect(seen?.permissionMode).toBe(expected);
+    if (expected === "read-only") {
+      // The tool surface the run builds from that mode has no managed mutation tools.
+      const tools = createOpenClawCodingTools({
+        config,
+        agentId: "main",
+        sessionKey: seen?.sessionKey,
+        workspaceDir: stateDir,
+        sessionPermissionPolicy: { mode: "read-only", root: stateDir },
+      });
+      const names = tools.map((tool) => tool.name);
+      expect(names).toContain("read");
+      expect(names).not.toContain("write");
+      expect(names).not.toContain("edit");
+      expect(names).not.toContain("apply_patch");
+    }
+  },
+);

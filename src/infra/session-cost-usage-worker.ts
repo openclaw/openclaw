@@ -44,6 +44,7 @@ import {
 import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
   type UsageCostRollupEnvelope,
   isUsageCostRollupFresh,
   USAGE_COST_ROLLUP_VERSION,
@@ -542,6 +543,7 @@ export async function executeUsageCostWorker(
         pendingUsageRows.push({
           rollupId: row.key,
           pricingFingerprint: loaded.entry.pricingFingerprint,
+          facts: encodeUsageCostRollupFacts(loaded.entry, row.updatedAt),
           updatedAt: row.updatedAt,
           months: partitions.map((partition) => ({ date: partition.date, rows: partition.rows })),
           replace: true,
@@ -663,7 +665,11 @@ export async function executeUsageCostWorker(
       partitions: changedPartitions,
       removedDates,
       replacePartitions,
-      usage: { pricingFingerprint: entry.pricingFingerprint, untimestamped: untimestampedRows },
+      usage: {
+        pricingFingerprint: entry.pricingFingerprint,
+        facts: encodeUsageCostRollupFacts(entry, entry.scannedAt),
+        untimestamped: untimestampedRows,
+      },
     });
     pendingRollups.push({
       row: { key: file.filePath, valueJson, updatedAt: entry.scannedAt },

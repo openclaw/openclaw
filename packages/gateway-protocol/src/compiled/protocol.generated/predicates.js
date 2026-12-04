@@ -883,7 +883,7 @@ var External = [
     /(^sessionKey$|^agentId$|^sessionId$|^inputIds$)/u,
     /(^sessionKey$|^agentId$|^sessionId$|^runId$)/u,
     /(^sessionKey$|^runId$)/u,
-    /(^sessionKey$|^agentId$|^sessionId$|^expectedSessionId$|^message$|^mentions$|^appContext$|^workContext$|^intent$|^useTalkSettings$|^thinking$|^fastMode$|^fastAutoOnSeconds$|^queueMode$|^deliver$|^originatingChannel$|^originatingTo$|^originatingAccountId$|^originatingThreadId$|^replyToId$|^attachments$|^toolBindings$|^timeoutMs$|^systemInputProvenance$|^systemProvenanceReceipt$|^suppressCommandInterpretation$|^expectedLeafEntryId$|^expectedSessionRoutingContract$|^expectedPermissionMode$|^expectedToolOverrides$|^idempotencyKey$)/u,
+    /(^sessionKey$|^agentId$|^sessionId$|^expectedSessionId$|^message$|^mentions$|^appContext$|^workContext$|^intent$|^useTalkSettings$|^thinking$|^fastMode$|^fastAutoOnSeconds$|^queueMode$|^deliver$|^originatingChannel$|^originatingTo$|^originatingAccountId$|^originatingThreadId$|^replyToId$|^attachments$|^toolBindings$|^timeoutMs$|^systemInputProvenance$|^systemProvenanceReceipt$|^suppressCommandInterpretation$|^widgetPrompt$|^expectedLeafEntryId$|^expectedSessionRoutingContract$|^expectedPermissionMode$|^expectedToolOverrides$|^idempotencyKey$)/u,
     /(^profileId$|^access$|^start$|^end$)/u,
     /(^title$|^uri$|^icon$|^description$)/u,
     /(^page$|^title$|^sessionKey$|^sessionId$|^agentId$|^workspace$|^file$|^selection$|^detail$)/u,
@@ -1417,7 +1417,7 @@ var External = [
     /(^type$|^actorType$|^source$|^id$)/u,
     /(^emoji$|^count$|^identities$)/u,
     /(^id$|^label$)/u,
-    /(^key$|^idempotencyKey$|^agentId$|^surface$|^label$|^displayName$|^titleSource$|^category$|^model$|^agentRuntime$|^contextWindow$|^thinkingLevel$|^cyberAccessProgram$|^fastMode$|^permissionMode$|^communication$|^toolOverrides$|^incognito$|^visibility$|^catalogId$|^parentSessionKey$|^spawnDepth$|^fork$|^forkFrom$|^emitCommandHooks$|^succeedsParent$|^timeoutMs$|^task$|^message$|^mentions$|^attachments$|^projectId$|^projectGitUrl$|^repository$|^deviceFolder$|^worktree$|^worktreeSource$|^worktreeBaseRef$|^worktreeName$|^execNode$|^cwd$)/u,
+    /(^key$|^idempotencyKey$|^agentId$|^surface$|^label$|^displayName$|^titleSource$|^category$|^model$|^agentRuntime$|^contextWindow$|^thinkingLevel$|^cyberAccessProgram$|^fastMode$|^permissionMode$|^communication$|^toolOverrides$|^incognito$|^visibility$|^catalogId$|^parentSessionKey$|^spawnDepth$|^fork$|^forkFrom$|^emitCommandHooks$|^succeedsParent$|^timeoutMs$|^task$|^message$|^widgetPrompt$|^mentions$|^attachments$|^projectId$|^projectGitUrl$|^repository$|^deviceFolder$|^worktree$|^worktreeSource$|^worktreeBaseRef$|^worktreeName$|^execNode$|^cwd$)/u,
     /(^send$|^receive$)/u,
     /(^mcpServers$|^mcpToolsDeny$|^skills$|^webSearch$)/u,
     /(^url$|^ref$)/u,
@@ -6435,6 +6435,9 @@ var External = [
     (value.suppressCommandInterpretation === void 0 ||
       !("suppressCommandInterpretation" in value) ||
       check_64(value.suppressCommandInterpretation)) &&
+    (value.widgetPrompt === void 0 ||
+      !("widgetPrompt" in value) ||
+      check_331(value.widgetPrompt)) &&
     (value.expectedLeafEntryId === void 0 ||
       !("expectedLeafEntryId" in value) ||
       check_19(value.expectedLeafEntryId)) &&
@@ -15886,6 +15889,9 @@ var External = [
     (value.timeoutMs === void 0 || !("timeoutMs" in value) || check_431(value.timeoutMs)) &&
     (value.task === void 0 || !("task" in value) || check_277(value.task)) &&
     (value.message === void 0 || !("message" in value) || check_277(value.message)) &&
+    (value.widgetPrompt === void 0 ||
+      !("widgetPrompt" in value) ||
+      check_331(value.widgetPrompt)) &&
     (value.mentions === void 0 || !("mentions" in value) || check_868(value.mentions)) &&
     (value.attachments === void 0 || !("attachments" in value) || check_891(value.attachments)) &&
     (value.projectId === void 0 || !("projectId" in value) || check_2389(value.projectId)) &&

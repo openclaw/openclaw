@@ -272,7 +272,7 @@ describe("Codex participant native admission", () => {
                   rawPayload: {
                     session_id: binding.threadId,
                     turn_id: "turn-1",
-                    tool_name: "Agent",
+                    tool_name: "spawn_agent",
                     tool_use_id: toolUseId,
                     tool_input: { message: "Inspect the fixture" },
                   },

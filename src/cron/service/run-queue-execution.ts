@@ -344,6 +344,8 @@ export async function launchCronRun(
         job: admittedJob,
         taskRunId,
         activeJobMarker,
+        // Capture the acknowledged edit at completion, before finalization can wait for a write.
+        onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
         runReceipt: entry.runReceipt,
         runReceiptContext: pending.context,
         startedAt: entry.runReceipt.startedAtMs,

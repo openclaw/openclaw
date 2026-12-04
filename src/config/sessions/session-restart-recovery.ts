@@ -10,6 +10,7 @@ import {
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
+  selectRestartResumeOperatorSource,
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -33,7 +34,8 @@ export async function hasSessionRestartResume(
     entry?.sessionId === target.sessionId &&
     marker !== undefined &&
     !isRestartResumeEntryOutOfScope(entry) &&
-    restartResumeMarkerMatchesRun(marker, runId)
+    restartResumeMarkerMatchesRun(marker, runId) &&
+    selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
   );
 }
 

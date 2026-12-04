@@ -188,11 +188,12 @@ export async function preflightCronModelProvider(params: {
   if (
     !baseUrl ||
     !api ||
+    providerConfig.localService ||
     !isLocalProviderBaseUrl(baseUrl) ||
     (isManagedProxyActive() && shouldUseEnvHttpProxyForUrl(baseUrl))
   ) {
-    // Inference owns remote and proxy-routed connectivity; a direct local
-    // socket cannot establish whether a managed proxy can reach its target.
+    // Inference owns on-demand service startup and remote/proxy connectivity.
+    // A stopped localService is idle, not unavailable; bypass cached failures too.
     return { status: "available" };
   }
 

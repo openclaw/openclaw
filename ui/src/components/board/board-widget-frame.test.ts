@@ -490,7 +490,7 @@ describe("board widget frame", () => {
       await awaitDialog(accepted);
       dialogButton("Send").click();
       await expect(accepted).resolves.toMatchObject({ ok: true, result: { ok: true } });
-      expect(received).toEqual([{ text: "Order the selected parts" }]);
+      expect(received).toEqual([{ text: "Order the selected parts", widgetPrompt: true }]);
       expect(request).toHaveBeenCalledWith("board.prompt.authorize", { ticket: "ticket" });
       expect(nativeConfirm).not.toHaveBeenCalled();
       expect(root.querySelector('[role="alertdialog"]')).toBeNull();
@@ -502,7 +502,7 @@ describe("board widget frame", () => {
       lifecycle.activityChanged();
       staleSend.click();
       await expect(suspended).resolves.toMatchObject({ ok: false });
-      expect(received).toEqual([{ text: "Order the selected parts" }]);
+      expect(received).toEqual([{ text: "Order the selected parts", widgetPrompt: true }]);
       expect(root.querySelector('[role="alertdialog"]')).toBeNull();
     } finally {
       lifecycle.disconnect();
