@@ -38,8 +38,7 @@ type SlackDraftMessage = {
   messageId: string;
   detachedByHuman?: boolean;
   retained?: boolean;
-  hasThreadReply?: boolean;
-  releaseReplyRoot?: () => void;
+  stopTracking?: () => void;
 };
 
 export function createSlackDraftStream(params: {
@@ -60,7 +59,6 @@ export function createSlackDraftStream(params: {
   const throttleMs = Math.max(250, params.throttleMs ?? DEFAULT_THROTTLE_MS);
 
   let streamMessage: SlackDraftMessage | undefined;
-  let untrackConversationBoundary: (() => void) | undefined;
   let lastSentKey = "";
   let preserveHumanReplies = false;
   const streamState = { stopped: false, final: false };
@@ -145,16 +143,14 @@ export function createSlackDraftStream(params: {
         },
         (sentMessage) => {
           if (!sentMessage) {
-            stopTrackingConversationBoundary();
             streamState.stopped = true;
             params.warn?.("slack stream preview stopped (missing identifiers from sendMessage)");
             return false;
           }
           const { channelId, messageId } = sentMessage;
           streamMessage = sentMessage;
-          stopTrackingConversationBoundary();
-          const sessionKey = !threadTs ? params.replyRootSessionKey : undefined;
-          const { stop } = trackSlackDraftMessage({
+          const sessionKey = params.replyRootSessionKey;
+          sentMessage.stopTracking = trackSlackDraftMessage({
             accountId: params.accountId,
             teamId: params.eventScope?.teamId,
             channelId,
@@ -167,17 +163,11 @@ export function createSlackDraftStream(params: {
             },
             onThreadReply: sessionKey
               ? () => {
-                  sentMessage.hasThreadReply = true;
+                  sentMessage.retained = true;
                   return sessionKey;
                 }
               : undefined,
-          });
-          if (sessionKey) {
-            // A rotated preview can still receive replies until cleanup removes it.
-            sentMessage.releaseReplyRoot = stop;
-          } else {
-            untrackConversationBoundary = stop;
-          }
+          }).stop;
           return true;
         },
         { defer: true },
@@ -200,12 +190,8 @@ export function createSlackDraftStream(params: {
     isValidMessageId: (value): value is SlackDraftMessage =>
       typeof value === "object" && value !== null,
     deleteMessage: async (message) => {
-      message.releaseReplyRoot?.();
-      if (
-        !message.hasThreadReply &&
-        !message.retained &&
-        !(preserveHumanReplies && message.detachedByHuman)
-      ) {
+      message.stopTracking?.();
+      if (!message.retained && !(preserveHumanReplies && message.detachedByHuman)) {
         await deleteSlackMessage(message.channelId, message.messageId, {
           token: params.token,
           accountId: params.accountId,
@@ -220,8 +206,10 @@ export function createSlackDraftStream(params: {
   const { loop, update, discardPending, seal } = lifecycle;
 
   const stopTrackingConversationBoundary = () => {
-    untrackConversationBoundary?.();
-    untrackConversationBoundary = undefined;
+    // A rotated top-level preview can still get replies until cleanup releases that message.
+    if (!params.replyRootSessionKey) {
+      streamMessage?.stopTracking?.();
+    }
   };
 
   const dropDetachedMessages = () =>
@@ -244,7 +232,7 @@ export function createSlackDraftStream(params: {
 
   const forceNewMessage = (reason: "turn" | "human" = "turn") => {
     stopTrackingConversationBoundary();
-    if (streamMessage && !streamMessage.retained) {
+    if (streamMessage && (!streamMessage.retained || params.replyRootSessionKey)) {
       // Slack decides whether human-replied context may be removed; the shared
       // lifecycle retains deletion custody until that decision is made.
       streamMessage.detachedByHuman = reason === "human";
@@ -271,7 +259,7 @@ export function createSlackDraftStream(params: {
     await editFinal();
     // An accepted final stays final even if a human replied during the edit.
     currentMessage.retained = true;
-    stopTrackingConversationBoundary();
+    currentMessage.stopTracking?.();
     return true;
   };
 

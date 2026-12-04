@@ -8,7 +8,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveSlackAccount } from "../accounts.js";
-import { noteSlackDraftThreadReply } from "../draft-message-boundaries.js";
+import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock } from "./block-text.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
@@ -83,6 +83,7 @@ export function createSlackMessageHandler(params: {
     message: SlackMessageEvent;
     opts: QueuedSlackMessageOptions;
     debounceMs: number;
+    replyRootSessionKey?: string;
     retry?: { attempt: number; runtimeContext: SlackMonitorContext };
   }>({
     cfg: ctx.cfg,
@@ -170,6 +171,7 @@ export function createSlackMessageHandler(params: {
                   const existing = surviving[existingIndex];
                   const merged = {
                     ...entry,
+                    replyRootSessionKey: entry.replyRootSessionKey ?? existing?.replyRootSessionKey,
                     opts: {
                       ...entry.opts,
                       ...(existing?.opts.source === "app_mention"
@@ -220,9 +222,12 @@ export function createSlackMessageHandler(params: {
                       .filter(Boolean)
                       .join("\n");
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
-              const syntheticMessage: SlackMessageEvent = {
+              const syntheticMessage = {
                 ...last.message,
                 text: combinedText,
+                // Entries in this batch share a sender and thread. The preview may already be gone.
+                [draftReplySession]: surviving.find((entry) => entry.replyRootSessionKey)
+                  ?.replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>
                 entry.message.ts ? [entry.message.ts] : [],
@@ -434,17 +439,7 @@ export function createSlackMessageHandler(params: {
       ...(opts.turnAdoptionLifecycle ? { turnAdoptionLifecycle: opts.turnAdoptionLifecycle } : {}),
     });
     const teamId = opts.eventScope?.teamId;
-    const replyRootSessionKey =
-      resolvedMessage.thread_ts &&
-      resolvedMessage.thread_ts !== resolvedMessage.ts &&
-      resolvedMessage.user !== ctx.botUserId
-        ? noteSlackDraftThreadReply({
-            accountId: ctx.accountId,
-            teamId,
-            channelId: resolvedMessage.channel,
-            threadTs: resolvedMessage.thread_ts,
-          })
-        : undefined;
+    const replyRootSessionKey = noteSlackDraftReply(ctx, resolvedMessage, teamId);
     const debounceKey = buildSlackDebounceKey(resolvedMessage, ctx.accountId, teamId);
     const conversationKey = buildTopLevelSlackConversationKey(
       resolvedMessage,
@@ -476,9 +471,9 @@ export function createSlackMessageHandler(params: {
     await debouncer.enqueue({
       debounceMs,
       message: resolvedMessage,
+      replyRootSessionKey,
       opts: {
         ...opts,
-        replyRootSessionKey,
         ...(dispatchCompletion
           ? {
               dispatchCompletion: {

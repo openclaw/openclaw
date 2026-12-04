@@ -90,7 +90,8 @@ export function createSlackProgressRuntime(runtimeParams: {
           isProgressMode &&
           slackProgressStyle === "compact" &&
           prepared.ctxPayload.ChatType === "channel" &&
-          prepared.replyToMode === "off"
+          prepared.replyToMode === "off" &&
+          !setup.streamThreadHint
             ? prepared.ctxPayload.SessionKey
             : undefined,
         // Impersonated Slack messages cannot be deleted. Keep the temporary

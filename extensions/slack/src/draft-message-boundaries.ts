@@ -1,3 +1,8 @@
+import type { SlackMessageEvent } from "./types.js";
+
+// Only the local inbound queue can attest to a live preview; never trust a Slack payload field.
+export const draftReplySession = Symbol("slack.draftReplySession");
+
 type SlackDraftConversation = {
   accountId?: string;
   teamId?: string;
@@ -46,11 +51,7 @@ export function trackSlackDraftMessage(
   if (conversation.deliveryThreadTs && conversation.deliveryThreadTs !== conversation.threadTs) {
     keys.push(conversationKey({ ...conversation, threadTs: conversation.deliveryThreadTs }));
   }
-  const activeDraft: ActiveSlackDraft = {
-    messageTs: conversation.messageTs,
-    onInterveningMessage: conversation.onInterveningMessage,
-    onThreadReply: conversation.onThreadReply,
-  };
+  const activeDraft: ActiveSlackDraft = conversation;
   for (const key of keys) {
     const drafts = activeDraftsByConversation.get(key) ?? new Set<ActiveSlackDraft>();
     drafts.add(activeDraft);
@@ -80,11 +81,15 @@ export function trackSlackDraftMessage(
 }
 
 /** A reply under a top-level preview belongs to the turn that posted that exact root. */
-export function noteSlackDraftThreadReply({
-  threadTs,
-  ...channel
-}: SlackDraftConversation & { threadTs: string }): string | undefined {
-  const drafts = activeDraftsByConversation.get(conversationKey(channel));
+export function noteSlackDraftReply(
+  { accountId, botUserId }: { accountId: string; botUserId: string },
+  { channel: channelId, thread_ts: threadTs, user, ts }: SlackMessageEvent,
+  teamId?: string,
+): string | undefined {
+  if (!threadTs || threadTs === ts || user === botUserId) {
+    return undefined;
+  }
+  const drafts = activeDraftsByConversation.get(conversationKey({ accountId, teamId, channelId }));
   for (const draft of drafts ?? []) {
     if (draft.messageTs === threadTs) {
       return draft.onThreadReply?.();
