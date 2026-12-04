@@ -326,7 +326,10 @@ describe("subagent registry seam flow", () => {
     mocks.getAgentRunContext.mockReturnValue(undefined);
     mocks.resolveStorePath.mockReturnValue("/tmp/test-session-store.json");
     mocks.getRuntimeConfig.mockReturnValue({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } },
+      agents: {
+        defaults: { subagents: { archiveAfterMinutes: 0 } },
+        entries: { main: {}, alt: {} },
+      },
       session: { mainKey: "main", scope: "per-sender" as const, store: mocks.resolveStorePath() },
     });
     setRuntimeConfigSnapshot(mocks.getRuntimeConfig());

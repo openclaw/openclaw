@@ -359,8 +359,13 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           (isRestartInput ||
             shouldPreserveUserFacingSessionStateForInputProvenance(attempt.inputProvenance)) &&
           (!orphanProvenance || orphanProvenance.kind === "external_user");
+        // Restart resumes from history; the registry won't deliver a committed settle input again.
+        const resumeChildResult =
+          isRestartInput &&
+          orphanProvenance?.kind === "inter_session" &&
+          orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
-        if (reconciledCurrentUser || preserveUnansweredUser || foreignOrphan) {
+        if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
           return undefined;
         }
         if (candidate?.removeLeaf) {

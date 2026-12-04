@@ -128,7 +128,7 @@ export function createWebOnMessageHandler(params: {
     groupHistoryKey: string,
     opts?: {
       groupHistory?: GroupHistoryEntry[];
-      suppressGroupHistoryClear?: boolean;
+      onGroupHistoryConsumed?: (lastRead: GroupHistoryEntry) => void;
       preflightAudioTranscript?: string | null;
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
@@ -545,6 +545,7 @@ export function createWebOnMessageHandler(params: {
       const groupHistorySnapshot = isGroupConversation
         ? [...(params.groupHistories.get(groupHistoryKey) ?? [])]
         : undefined;
+      let consumedThrough: GroupHistoryEntry | undefined;
 
       await runGroupThread({
         cfg,
@@ -587,7 +588,9 @@ export function createWebOnMessageHandler(params: {
 
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
             groupHistory: turn.round === 1 ? groupHistorySnapshot : [],
-            suppressGroupHistoryClear: true,
+            onGroupHistoryConsumed: (lastRead) => {
+              consumedThrough = lastRead;
+            },
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -597,11 +600,7 @@ export function createWebOnMessageHandler(params: {
         },
       });
 
-      clearGroupHistoryThrough(
-        params.groupHistories,
-        groupHistoryKey,
-        groupHistorySnapshot?.at(-1),
-      );
+      clearGroupHistoryThrough(params.groupHistories, groupHistoryKey, consumedThrough);
 
       return;
     }

@@ -4,7 +4,7 @@ import type { CostUsageTotals } from "./session-cost-usage.types.js";
 /** Quarter time of the row that holds usage without timestamps. */
 export const UNTIMESTAMPED_USAGE_QUARTER = -1;
 
-type UsageTotalsColumns = {
+export type UsageTotalsColumns = {
   input: number;
   output: number;
   cache_read: number;
@@ -19,7 +19,7 @@ type UsageTotalsColumns = {
   cache_unmeasured_input: number;
 };
 
-const TOTAL_COLUMNS = [
+export const TOTAL_COLUMNS = [
   "input",
   "output",
   "cache_read",
