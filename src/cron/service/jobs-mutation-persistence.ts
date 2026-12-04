@@ -12,7 +12,7 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import { findJobOrThrow, isJobEnabled } from "./jobs-scheduling.js";
+import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
 import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
 import { publishCronRunReceiptMutation } from "./run-receipts.js";
 import {
@@ -128,8 +128,8 @@ export async function persistUpdatedJob(params: {
   if (!isJobEnabled(committedJob)) {
     await discardCommittedJobNotices(state, committedJob.id);
   } else if (
-    (previousJob.schedule.kind === "at" || previousJob.schedule.kind === "cron") &&
-    previousJob.schedule.kind === committedJob.schedule.kind &&
+    isTimeScheduledJob(previousJob) &&
+    isTimeScheduledJob(committedJob) &&
     !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
     fromMs !== undefined &&
     toMs !== undefined &&
