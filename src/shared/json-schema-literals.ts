@@ -45,6 +45,32 @@ function readLiteralValidationConstraints(
   );
 }
 
+const PRIMITIVE_TYPES = new Set(["string", "number", "integer", "boolean", "null"]);
+
+function isPrimitiveLiteral(value: unknown): boolean {
+  return value === null || ["string", "number", "boolean"].includes(typeof value);
+}
+
+/**
+ * A branch is scope-safe when moving it beside the outer keywords cannot change what it checks:
+ * only const/enum, a primitive `type` and annotations, with primitive literal values.
+ * Object or array literals, `$ref`, nested unions and keywords such as `additionalProperties`,
+ * `minLength` or `pattern` would otherwise end up sharing a scope with the outer schema.
+ */
+function isScopeSafeLiteralBranch(variant: Record<string, unknown>, values: unknown[]): boolean {
+  if (!values.every(isPrimitiveLiteral)) {
+    return false;
+  }
+  const constraints = readLiteralValidationConstraints(variant);
+  return Object.entries(constraints).every(([key, value]) => {
+    if (key !== "type") {
+      return false;
+    }
+    const types = Array.isArray(value) ? value : [value];
+    return types.length > 0 && types.every((type) => PRIMITIVE_TYPES.has(type as string));
+  });
+}
+
 /**
  * Rewrites a union of literals (TypeBox `Type.Union([Type.Literal("a"), ...])` emits
  * `anyOf` of `const` variants) as one enum, so it pools like a plain literal list.
@@ -71,6 +97,7 @@ function collapseLiteralUnion(schema: Record<string, unknown>): Record<string, u
     const variantConstraints = readLiteralValidationConstraints(variant);
     if (
       variantValues === undefined ||
+      !isScopeSafeLiteralBranch(variant, variantValues) ||
       (constraints && !isDeepStrictEqual(constraints, variantConstraints))
     ) {
       return schema;
