@@ -47,13 +47,6 @@ function describeMissingHarnessRegistration(
   pluginRegistry: PluginRegistry | undefined,
   config: OpenClawConfig | undefined,
 ): string {
-  const cliBackend = pluginRegistry?.cliBackends.find(
-    ({ backend }) => normalizeProviderId(backend.id) === runtime,
-  );
-  if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
-    return `(reason=cli-backend-missing-model-provider, ownerPluginId=${cliBackend.pluginId}). OpenClaw found the "${cliBackend.pluginId}" plugin, but the plugin doesn't say which model provider it runs. Ask the plugin author to set modelProvider.`;
-  }
-
   const context = getPluginRuntimeLoadContext(pluginRegistry);
   const activationSourceConfig = context?.activationSourceConfig ?? config;
   const manifestOwnerPluginIds =
@@ -227,6 +220,14 @@ export async function ensureSelectedAgentHarnessPlugin(params: {
   }
 
   if (!params.pluginRegistry?.agentHarnesses.some((entry) => entry.harness.id === runtime)) {
+    const cliBackend = params.pluginRegistry?.cliBackends.find(
+      ({ backend }) => normalizeProviderId(backend.id) === runtime,
+    );
+    if (cliBackend && !cliBackend.backend.modelProvider?.trim()) {
+      throw new Error(
+        `The “${cliBackend.pluginId}” plugin can’t run this request because its setup is incomplete. There’s nothing you need to fix.`,
+      );
+    }
     throw new Error(
       `Agent harness runtime "${runtime}" is unavailable. ${describeMissingHarnessRegistration(runtime, params.pluginRegistry, params.config)}`,
     );
