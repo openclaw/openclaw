@@ -356,7 +356,9 @@ async function readVerifiedGatewayLockIdentity(
   return {
     pid: payload.pid,
     ...(opts.includeEmbedded ? { role: payload.role } : {}),
-    ...(payload.role === "gateway" && payload.stateDir ? { stateDir: payload.stateDir } : {}),
+    ...((payload.role ?? "gateway") === "gateway" && payload.stateDir
+      ? { stateDir: payload.stateDir }
+      : {}),
     ...(payload.ownerId ? { ownerId: payload.ownerId } : {}),
     ...(payload.cronOwnerProjection ? { cronOwnerProjection: payload.cronOwnerProjection } : {}),
     createdAt: payload.createdAt,
