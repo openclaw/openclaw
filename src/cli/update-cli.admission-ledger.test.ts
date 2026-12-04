@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
@@ -38,17 +36,16 @@ describe("update-cli", () => {
     );
   }
 
-  it("waits for deferred activation receipts before finalizing a package-to-Git switch", async ({
+  it("waits for deferred activation receipts before finalizing an in-place package-to-Git switch", async ({
     signal,
   }) => {
     const root = await f.mockPackageInstallAtCaseDir();
     f.mockOwnedGitService(root);
-    const gitRoot = update.updateCliShared.resolveGitInstallDir();
-    await fs.mkdir(path.join(gitRoot, ".git"), { recursive: true });
-    await fs.writeFile(path.join(gitRoot, "package.json"), '{"name":"openclaw","version":"1.0.0"}');
+    const target = await f.mockSelectedDevTarget("1.0.0");
     const step = "fixture-activation-receipt";
     const fixture = createGitUpdateAfterMutationFixture();
     vi.mocked(update.updateGitRelease).mockImplementationOnce(async (args) => {
+      expect(args.opts.devTarget).toEqual({ mode: "detached", ref: target.sha });
       const result = await fixture.run(args);
       await args.opts.progress?.onStepComplete?.({
         name: step,

@@ -33,7 +33,6 @@ import {
 } from "./update-cli-modules.test-support.js";
 import { writeOpenClawPackageFixture } from "./update-cli/update-cli-package.test-support.js";
 import * as channelConfig from "./update-cli/update-command-config.js";
-import * as legacyTarget from "./update-cli/update-command-target.js";
 
 await vi.hoisted(() => import("./update-cli-mocks.test-support.js"));
 
@@ -44,6 +43,7 @@ describe("update-cli", () => {
     mockNpmGlobalCommands,
     mockPackageInstallAtCaseDir,
     mockPackageInstallStatus,
+    mockSelectedDevTarget,
     setupInstalledPackageAtNodeModules,
     tempDirs,
   } = createUpdateCliFixture();
@@ -79,23 +79,25 @@ describe("update-cli", () => {
   );
 
   it.each([true, false])(
-    "keeps %s explicit dev selection at the existing Git conversion owner",
+    "routes a forward dev target to release preparation (explicit channel: %s)",
     async (explicit) => {
       await mockPackageInstallAtCaseDir();
+      const target = await mockSelectedDevTarget("9999.0.0");
       const config = await channelConfig.readUpdateChannelConfig(false);
       vi.spyOn(channelConfig, "readUpdateChannelConfig").mockResolvedValue({
         ...config,
         storedChannel: explicit ? null : "dev",
       });
-      const resolveLegacyTarget = vi
-        .spyOn(legacyTarget, "resolveUpdateCommandTarget")
-        .mockResolvedValue(undefined);
       const runRelease = vi.spyOn(release, "runReleaseUpdateCli").mockResolvedValue(undefined);
 
       await updateCommand({ yes: true, channel: explicit ? "dev" : undefined });
 
-      expect(resolveLegacyTarget).toHaveBeenCalledOnce();
-      expect(runRelease).not.toHaveBeenCalled();
+      expect(runRelease.mock.calls[0]?.[0]).toMatchObject({
+        firstDevSwitch: { target: { sha: target.sha } },
+        channel: explicit ? "dev" : undefined,
+        storedChannel: explicit ? undefined : "dev",
+      });
+      expect(updateGitRelease).not.toHaveBeenCalled();
     },
   );
 

@@ -12,8 +12,13 @@ import { gatewayHealthResponse } from "../gateway/health-response.test-support.j
 import { createStatfsFixture } from "../infra/disk-space.test-support.js";
 import { gitReleaseSlot, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { isBetaTag } from "../infra/update-channels.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
+import * as targets from "../update/target.js";
 import { VERSION } from "../version.js";
 import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import * as assert from "./update-cli-assertions.test-support.js";
@@ -262,6 +267,24 @@ export function createUpdateCliFixture(fixtureOptions: { databaseEngines?: strin
     globalNpmConfig,
     initializeExistingUpdateProfile,
     mockCurrentProcessFreshDoctor,
+    mockSelectedDevTarget: async (version: string) => {
+      const checkout = update.updateCliShared.resolveGitInstallDir();
+      await packages.writeOpenClawPackageFixture(checkout, version, { git: true });
+      const target = {
+        kind: "git" as const,
+        checkout,
+        version,
+        sha: "a".repeat(40),
+        engines: {},
+        schemaVersions: {
+          state: OPENCLAW_STATE_SCHEMA_VERSION,
+          agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+        },
+      };
+      // The CLI fixture simulates Git commands; supply their resolved revision, not the routing decision.
+      vi.spyOn(targets, "resolveTarget").mockResolvedValueOnce(target);
+      return target;
+    },
     mockGatewayHealth,
     mockGatewayInstallFailure,
     mockOwnedGitService,
