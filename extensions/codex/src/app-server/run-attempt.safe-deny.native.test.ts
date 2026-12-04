@@ -93,13 +93,15 @@ function toolNames(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
   }
-  return value.flatMap((tool) =>
-    isJsonObject(tool) && typeof tool.name === "string"
-      ? Array.isArray(tool.tools)
-        ? toolNames(tool.tools).map((child) => `${String(tool.name)}.${child}`)
-        : [tool.name]
-      : [],
-  );
+  return value.flatMap((tool) => {
+    if (!isJsonObject(tool) || typeof tool.name !== "string") {
+      return [];
+    }
+    const name = tool.name;
+    return Array.isArray(tool.tools)
+      ? toolNames(tool.tools).map((child) => `${name}.${child}`)
+      : [name];
+  });
 }
 
 function callOutput(body: JsonObject | undefined, callId: string): string {
