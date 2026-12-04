@@ -97,7 +97,9 @@ async function runGatewayApplyCli(workspaceDir: string, connectionSignal?: Abort
     await methods.get(method)!({
       req: { type: "req", id: "backfill", method },
       client: { connectionSignal } as GatewayRequestHandlerOptions["client"],
-      context: { getRuntimeConfig: () => config } as GatewayRequestHandlerOptions["context"],
+      get context(): never {
+        throw new Error("Explicit-agent CLI fixture does not provide a Gateway kernel");
+      },
       isWebchatConnect: () => false,
       params: { ...input, expectedOwnerId: "fixture" },
       respond,
