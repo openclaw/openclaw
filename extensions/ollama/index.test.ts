@@ -137,6 +137,15 @@ describe("ollama missing-model recovery", () => {
     );
   });
 
+  it.each(["Team Model", "-preview"])("does not print an ambiguous pull command for %s", (id) => {
+    const copy = registerProvider().formatUserFacingError?.({
+      ...missingModel("model not found"),
+      modelId: id,
+    });
+    expect(copy).toContain("Pull the model on the configured Ollama host.");
+    expect(copy).not.toContain("`ollama pull");
+  });
+
   it.each([missingModel("route not found"), missingModel("model 'qwen3:8b' not found", 500)])(
     "leaves unrelated errors to core: $errorMessage",
     (error) => {
