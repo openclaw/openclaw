@@ -513,10 +513,13 @@ function enqueueSessionEventAttempt(
               assertEffectCurrent();
             }
           : undefined,
+        // Only host-authored, unattributed events may borrow the session person's grant. A device
+        // event carries text its phone's third parties wrote, so it never acts as the owner.
         sessionPrincipalTurn:
           options.source !== "cron" &&
           !options.scheduledAutomation &&
           !isCronSessionKey(sessionKey) &&
+          options.source !== "device" &&
           !hasSessionEventOriginatingCaller(target),
         scheduledAutomation: options.scheduledAutomation,
         ...resolveSessionEventReplyOptions(options),
