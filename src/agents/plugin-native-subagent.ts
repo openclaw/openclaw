@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { stableStringify } from "@openclaw/normalization-core";
 import { asOptionalRecord, omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../config/io.runtime.js";
@@ -85,6 +86,22 @@ export function createRequestNativeSubagentRuntime(
       throw new Error("Native subagent Gateway binding is no longer active.");
     }
   };
+  const readSelectionRecords = async (runIds: string[]) => {
+    try {
+      for (;;) {
+        const prepared = await prepareSubagentRunsByRunIds(runIds);
+        assertCurrent();
+        const read = prepared.consume((runs) => runs);
+        if (read.ready) {
+          return read.value;
+        }
+        await yieldToEventLoop();
+      }
+    } catch {
+      // Unavailable metadata cannot revoke an acceptance or completion.
+      return new Map<string, SubagentRunRecord>();
+    }
+  };
   const readSelection = async (
     runId: string,
     childSessionKey: string,
@@ -93,13 +110,7 @@ export function createRequestNativeSubagentRuntime(
   ): Promise<NativeSubagentSelection> => {
     try {
       assertCurrent();
-      let record = records?.get(runId);
-      if (!records) {
-        const prepared = await prepareSubagentRunsByRunIds([runId]);
-        assertCurrent();
-        const read = prepared.consume((runs) => runs.get(runId));
-        record = read.ready ? read.value : undefined;
-      }
+      const record = (records ?? (await readSelectionRecords([runId]))).get(runId);
       if (
         !record?.collect ||
         record.childSessionKey !== childSessionKey ||
@@ -504,21 +515,10 @@ export function createRequestNativeSubagentRuntime(
       );
       assertCurrent();
       const collection = readNativeSubagentCollection(result.details);
-      let records: ReadonlyMap<string, SubagentRunRecord> = new Map();
-      if (collection.completed.length > 0) {
-        try {
-          const prepared = await prepareSubagentRunsByRunIds(
-            collection.completed.map((item) => item.runId),
-          );
-          assertCurrent();
-          const read = prepared.consume((runs) => new Map(runs));
-          if (read.ready) {
-            records = read.value;
-          }
-        } catch {
-          // Completion is authoritative even when optional metadata is unavailable.
-        }
+      if (!collection.completed.length) {
+        return collection;
       }
+      const records = await readSelectionRecords(collection.completed.map((item) => item.runId));
       const completed = await Promise.all(
         collection.completed.map(async (completion) => ({
           ...completion,
