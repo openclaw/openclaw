@@ -807,18 +807,20 @@ Both subagent surfaces are available by default. Choose the tools your agents ne
 
 - **Codex-only:** deny `sessions_spawn` and `subagents` in the OpenClaw tool policy.
   Codex's native `spawn_agent` stays available.
-- **OpenClaw-only:** turn off both Codex multi-agent versions in your Codex config
-  (`[features]` with `multi_agent = false` and `multi_agent_v2 = false` in
-  `config.toml`). `multi_agent_v2` is off by default, but when it is on it keeps
-  native delegation even with `multi_agent` off. Keep `sessions_spawn` and
-  `subagents` available in the OpenClaw tool policy.
+- **OpenClaw-only:** turn off Codex native multi-agent in your Codex config with
+  the same three settings OpenClaw uses for restricted turns: `agents.enabled = false`,
+  `features.multi_agent = false` and `features.multi_agent_v2 = false` in
+  `config.toml`. `features.multi_agent` alone is not enough: a model can select
+  native multi-agent by itself, and `multi_agent_v2` keeps it on when enabled.
+  Keep `sessions_spawn` and `subagents` available in the OpenClaw tool policy.
 - **Both (default):** keep both surfaces enabled. OpenClaw's `sessions_spawn` is
   needed to delegate to other providers, OpenClaw agents, or Agent Client Protocol
   (ACP) harnesses. Native Codex children cannot run OpenClaw tools.
 
 Denying a session or conversation tool does not disable native delegation.
 If you used `tools.deny: ["sessions_spawn"]` to block all delegation, also set
-`features.multi_agent=false` and `features.multi_agent_v2=false` in your Codex config.
+`agents.enabled=false`, `features.multi_agent=false` and `features.multi_agent_v2=false`
+in your Codex config.
 Hidden OpenClaw children at their configured depth cap still lose native
 delegation, regardless of these tool denies.
 
