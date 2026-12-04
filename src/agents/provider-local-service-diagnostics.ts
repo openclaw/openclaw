@@ -191,14 +191,14 @@ export function createLocalServiceError(
   const server = /\bserver$/iu.test(name) ? name : `${name} server`;
   const exit = diagnostics.exit;
   const reason = exit?.signal ?? (exit?.code != null ? `exit code ${exit.code}` : undefined);
-  const summary = `The ${server} ${detail}${reason ? ` (${reason})` : ""}.`;
-  return Object.assign(
-    new Error(stderr ? `${summary}\nServer output: ${stderr}` : summary, { cause }),
-    {
-      name: "LocalServiceError",
-      code: Symbol.for(LOCAL_SERVICE_ERROR_CODE),
-    },
-  );
+  const summary = `The ${server} ${!stderr && reason ? "stopped" : detail}${reason ? ` (${reason})` : ""}.`;
+  const nextLine = stderr
+    ? `Server output: ${stderr}`
+    : "Try starting it manually to see the error.";
+  return Object.assign(new Error(`${summary}\n${nextLine}`, { cause }), {
+    name: "LocalServiceError",
+    code: Symbol.for(LOCAL_SERVICE_ERROR_CODE),
+  });
 }
 
 function readLocalServiceStderr(
