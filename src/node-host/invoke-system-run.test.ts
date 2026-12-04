@@ -345,6 +345,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       undefined,
       undefined,
       expect.any(Function),
+      false,
     );
   }
 

@@ -493,14 +493,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         });
 
         if (host === "node") {
-          if (params.pty === true) {
-            warnings.push(
-              "Warning: Commands on paired devices run without an interactive terminal. Use a command that does not need one.",
-            );
-          }
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
+              pty: params.pty,
               workdir,
               executionContext,
               requestedNode: params.node?.trim(),

@@ -173,16 +173,18 @@ it(
         };
         const first = await startExecutor(gateway, "first");
         if (process.platform === "linux") {
-          const result = await exec.execute("terminal-settings", {
-            host: "node",
-            node: first.nodeId,
-            command: "stty -a",
-            pty: true,
-          });
-          expect(result.details).toMatchObject({ exitCode: 1, nodeId: first.nodeId });
-          const output = result.content.find((item) => item.type === "text")?.text;
-          expect(output).toContain("stty:");
-          expect(output).toMatch(/warning:.*without.*terminal/i);
+          for (const pty of [true, false]) {
+            const result = await exec.execute("terminal-settings", {
+              host: "node",
+              node: first.nodeId,
+              command: "stty -a",
+              pty,
+            });
+            expect(result.details).toMatchObject({ exitCode: pty ? 0 : 1, nodeId: first.nodeId });
+            const output = result.content.find((item) => item.type === "text")?.text;
+            expect(output).toMatch(pty ? /speed \d+ baud/ : /stty:.*standard input/);
+            expect(result.details).not.toHaveProperty("warningText");
+          }
         }
         const inventory = (await gateway.call("node.list", {})) as {
           nodes: Array<{ nodeId: string; caps: string[]; commands: string[] }>;
@@ -201,7 +203,6 @@ it(
           });
           const text = result.content.find((item) => item.type === "text")?.text;
           expect(text).toContain(`Node: ${target.nodeId}`);
-          expect(text).not.toMatch(/without an interactive terminal/i);
           expect(text).toContain(JSON.stringify({ home: target.home, marker }));
           expect(nodeInvokes().map(([, params]) => params)).toEqual([
             expect.objectContaining({ nodeId: target.nodeId, command: "system.run.prepare" }),
