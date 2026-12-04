@@ -15,7 +15,7 @@ import {
 import { buildScenarioToolCallEvents, canCallScenarioTool } from "./mock-openai-tool-routing.js";
 
 const PRIVATE_REPLY_POLICY_RE =
-  /^(?:- By default, your final response is not sent here automatically\.|Your final response (?:is not automatically sent here|will not be sent to this conversation)|Put the result and all pending answers in your final response\. It will not be sent to this conversation\.)/mu;
+  /^(?:- By default, your final response is not sent here automatically\.|Your final response is not automatically sent here|You can't post to this chat on this turn because the `message` tool is unavailable\.)/mu;
 
 function fanoutUsesPrivateReply(input: ResponsesInputItem[], body: Record<string, unknown>) {
   // Codex appends a carrier only when it changes. The latest one, not a

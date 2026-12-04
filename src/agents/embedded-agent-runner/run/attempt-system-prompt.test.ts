@@ -884,8 +884,8 @@ describe("embedded session prompt delivery", () => {
       },
     });
     const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
-    expect(guidance).toContain("Put the result and all pending answers in your final response.");
-    expect(guidance).toContain("It will not be sent to this conversation.");
+    expect(guidance).toContain("the `message` tool is unavailable");
+    expect(guidance).toContain("Return your answer to OpenClaw in your final response");
     expect(guidance).not.toMatch(
       /message\(action=|every send this turn|final=true|user gets nothing/,
     );

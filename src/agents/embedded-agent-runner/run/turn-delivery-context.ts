@@ -3,6 +3,7 @@ import { resolveSourceReplyDeliveryMode } from "../../../auto-reply/reply/source
 import {
   buildMessageToolFinalityGuidance,
   buildMessageToolTargetGuidance,
+  TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL,
 } from "../../../auto-reply/source-reply-delivery-mode.js";
 import type { ChatType } from "../../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -50,7 +51,7 @@ export function buildTurnDeliveryContextFragments(
       turnMode === "message_tool_only"
         ? facts.messageToolAvailable
           ? "Your final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here. If reactions are permitted, adding a reaction to the current message with `final=true` can also complete the reply."
-          : "Put the result and all pending answers in your final response. It will not be sent to this conversation."
+          : TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL
         : "For this turn, OpenClaw delivers your reply from your final response." +
             (facts.messageToolAvailable
               ? " You MUST NOT repeat a reply already delivered here with the message tool."

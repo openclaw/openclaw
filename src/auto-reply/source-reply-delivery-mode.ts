@@ -31,6 +31,9 @@ export function buildMessageToolFinalityGuidance(
     : undefined;
 }
 
+export const TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL =
+  "You can't post to this chat on this turn because the `message` tool is unavailable. Return your answer to OpenClaw in your final response; don't claim it was posted.";
+
 export function buildHarnessVisibleReplyGuidance(params: {
   sourceReplyDeliveryMode?: string;
   messageToolAvailable: boolean;
@@ -61,10 +64,9 @@ export function buildHarnessVisibleReplyGuidance(params: {
   const toolOnly = messageToolOwnsVisibleReply(params);
   if (!params.messageToolAvailable) {
     return [
-      finalResponseGuidance,
       toolOnly
-        ? "Your final response will not be sent to this conversation; no reply can be sent here on this turn."
-        : "OpenClaw sends your final response here automatically.",
+        ? TOOL_ONLY_REPLY_WITHOUT_MESSAGE_TOOL
+        : `${finalResponseGuidance}\n\nOpenClaw sends your final response here automatically.`,
       uiGuidance,
     ]
       .filter(Boolean)

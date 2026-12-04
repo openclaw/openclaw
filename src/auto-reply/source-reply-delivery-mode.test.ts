@@ -84,11 +84,10 @@ describe("buildHarnessVisibleReplyGuidance", () => {
         requireExplicitMessageTarget: true,
         messageToolFinalByDefault: false,
       });
-      expect(guidance).toContain("Put the result and all pending answers in your final response.");
       expect(guidance).toContain(
         mode === "automatic"
           ? "OpenClaw sends your final response here automatically."
-          : "no reply can be sent here on this turn.",
+          : "Return your answer to OpenClaw in your final response; don't claim it was posted.",
       );
       expect(guidance).not.toMatch(/message\(action=send|target|final=false|reaction|narration/i);
     },

@@ -187,7 +187,7 @@ it("carries explicit current policy without changing native turn input", async (
     { messageToolAvailable: false, requireExplicitMessageTarget: true },
   );
   expect(deliveryValue(unavailable)).toContain(
-    "Your final response will not be sent to this conversation",
+    "You can't post to this chat on this turn because the `message` tool is unavailable.",
   );
   for (const text of ["message(action=send", "target required", "final=false"]) {
     expect(deliveryValue(unavailable)).not.toContain(text);
