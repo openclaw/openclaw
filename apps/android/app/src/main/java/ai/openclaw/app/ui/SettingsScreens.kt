@@ -1063,7 +1063,16 @@ private fun NotificationSettingsScreen(
     SettingsTogglePanel(
       rows =
         listOf(
-          SettingsToggleRow(nativeString("Forward Notifications"), if (enabled) nativeString("OpenClaw can receive selected alerts.") else nativeString("Alerts stay on this phone."), Icons.Default.Notifications, enabled, ::setForwarding),
+          SettingsToggleRow(
+            nativeString("Forward Notifications"),
+            when (mode) {
+              NotificationPackageFilterMode.Blocklist -> nativeString("Send alert previews from unblocked apps to OpenClaw.")
+              NotificationPackageFilterMode.Allowlist -> nativeString("Send alert previews only from apps you choose.")
+            },
+            Icons.Default.Notifications,
+            enabled,
+            ::setForwarding,
+          ),
           SettingsToggleRow(
             nativeString("Quiet Hours"),
             nativeString("\$quietStart to \$quietEnd", quietStart, quietEnd),
