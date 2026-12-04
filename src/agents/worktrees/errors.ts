@@ -4,9 +4,7 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import type { PreservedSessionWorktree } from "../../../packages/gateway-protocol/src/schema/sessions-delete.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
-import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
-import type { GitResult } from "./git.js";
-import type { PreparedWorktreeTemplate } from "./template-cache.js";
+import { hasCommandProcessCleanupError, type SpawnResult } from "../../process/exec-result.js";
 import type { WorktreeRegistryPredicate } from "./types.js";
 
 /** Worker and child-process uncertainty both retain artifacts until native settlement. */
@@ -20,8 +18,8 @@ export function hasWorktreeUnknownOutcome(error: unknown): boolean {
 }
 
 export async function releaseCheckoutTemplateReader(
-  reader: Pick<PreparedWorktreeTemplate, "release"> | undefined,
-  outcome: { result: GitResult } | { error: unknown },
+  reader: { release: (outcome?: unknown) => Promise<void> } | undefined,
+  outcome: { result: Pick<SpawnResult, "termination" | "code" | "cleanup"> } | { error: unknown },
 ): Promise<void> {
   try {
     await reader?.release("error" in outcome ? outcome.error : undefined);
