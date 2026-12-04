@@ -33,6 +33,7 @@ import "../../components/modal-dialog.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
   type RuntimeConfigState,
@@ -40,13 +41,13 @@ import {
 import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
+import "./credential-editor.css";
+import "./custom-elements.ts";
 import {
   clearCompositionEnd,
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../lib/ime.ts";
-import "./credential-editor.css";
-import "./custom-elements.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
 import { CredentialProviderPicker } from "./credential-provider-picker.tsx";
@@ -62,8 +63,12 @@ export type PluginCredentialEditorContext = {
   configState: Readonly<RuntimeConfigState>;
   getPresentationLifetime: () => Promise<void>;
   /** Adapter stages through field.onPatch and awaits that exact config-owner write. */
-  onCommit: (path: Array<string | number>, value: unknown) => Promise<boolean>;
-  onDiscard: () => Promise<boolean>;
+  onCommit: (
+    path: Array<string | number>,
+    value: unknown,
+    reportFailure: ConfigFieldFailureReporter,
+  ) => Promise<boolean>;
+  onDiscard: (reportFailure: ConfigFieldFailureReporter) => Promise<boolean>;
 };
 type CredentialField = Pick<ConfigNodeRenderParams, "path" | "value" | "disabled"> & {
   descriptionId?: string;
@@ -307,21 +312,12 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     if (value !== undefined) {
       referenceSubmitted ||= dialogOpen();
     }
-    // Start the authoritative write before holding the presentation transaction.
-    const completed = (async () => {
-      let acknowledged: boolean;
-      try {
-        acknowledged = await (value === undefined
-          ? props.context.onDiscard()
-          : props.context.onCommit(props.field.path, value));
-      } catch {
-        // A rejected response may not prove what was persisted, and may echo submitted values.
-        acknowledged = false;
-      }
+    let failurePresented = false;
+    const reportFailure: ConfigFieldFailureReporter = (kind) => {
       if (!current()) {
-        return;
+        return false;
       }
-      if (!acknowledged) {
+      if (!failurePresented && kind === "unconfirmed") {
         showToast({
           severity: "error",
           message: t(
@@ -330,6 +326,28 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
               : "pluginsPage.credentials.saveFailed",
           ),
         });
+      }
+      failurePresented = true;
+      return true;
+    };
+    // Start the authoritative write before holding the presentation transaction.
+    const completed = (async () => {
+      let acknowledged: boolean;
+      try {
+        acknowledged = await (value === undefined
+          ? props.context.onDiscard(reportFailure)
+          : props.context.onCommit(props.field.path, value, reportFailure));
+      } catch {
+        // A rejected response may not prove what was persisted, and may echo submitted values.
+        acknowledged = false;
+      }
+      if (!current()) {
+        return;
+      }
+      if (!acknowledged) {
+        if (!failurePresented) {
+          reportFailure("unconfirmed");
+        }
         return;
       }
       referenceSubmitted = false;

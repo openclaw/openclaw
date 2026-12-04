@@ -19,6 +19,7 @@ import {
   refreshConfigAfterMutation,
   submitConfigDraft,
   type ConfigSubmissionObserver,
+  type ConfigFieldFailureReporter,
   type ConfigWriteCoordinator,
   type ConfigMethod,
   type ConfigWriteCoordinatorContext,
@@ -198,7 +199,7 @@ export function createConfigWriteCoordinator({
     inFlight = flight;
     return submit;
   };
-  const runAutoSave = () => {
+  const runAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
     if (
       isDisposed() ||
       suppressAutoSave ||
@@ -217,20 +218,26 @@ export function createConfigWriteCoordinator({
     void trackWrite(
       (onSubmitted) =>
         run(() =>
-          submitConfigDraft(state, "auto", onSubmitted, () => {
-            if (!canDispatchConfigMutation("config.set")) {
-              return false;
-            }
-            patches.clear();
-            return true;
-          }),
+          submitConfigDraft(
+            state,
+            "auto",
+            onSubmitted,
+            () => {
+              if (!canDispatchConfigMutation("config.set")) {
+                return false;
+              }
+              patches.clear();
+              return true;
+            },
+            reportFailure,
+          ),
         ),
       true,
     ).catch(() => undefined);
   };
-  const flushScheduledAutoSave = () => {
+  const flushScheduledAutoSave = (reportFailure?: ConfigFieldFailureReporter) => {
     if (autoSave.stopTimer()) {
-      runAutoSave();
+      runAutoSave(reportFailure);
     }
   };
   const scheduleAutoSave = () => {
@@ -527,9 +534,9 @@ export function createConfigWriteCoordinator({
     removeFormValue: (path) => mutateDraft(() => removeConfigFormValue(state, path), path),
     setRaw: (value) =>
       mutateDraft(() => updateConfigRawValue(state, value, hasUnacknowledgedDraftWrite())),
-    discardFormValue: (path) => {
+    discardFormValue: (path, reportFailure) => {
       draftRevision++;
-      return fieldDiscard.discard(path);
+      return fieldDiscard.discard(path, reportFailure);
     },
     discardDraft: createConfigDraftDiscard({
       state,
@@ -567,7 +574,7 @@ export function createConfigWriteCoordinator({
       }
     },
     waitForPendingWrites: () => drainPendingWrites(true),
-    flushFormChanges: async () => {
+    flushFormChanges: async (reportFailure) => {
       const client = state.client;
       const epoch = currentConfigConnectionEpoch(state);
       if (!client || !canCallConfigMethod("config.set") || state.configFormMode !== "form") {
@@ -575,6 +582,10 @@ export function createConfigWriteCoordinator({
       }
       // Field commits skip the debounce, but never rebind a retained draft as
       // manual Save does. A new revision alone cannot acknowledge this draft.
+      // Only this dispatch may borrow the field's notice, never a preceding flight.
+      if (reportFailure && !inFlight) {
+        flushScheduledAutoSave(reportFailure);
+      }
       await drainPendingWrites(true);
       return (
         !isDisposed() &&

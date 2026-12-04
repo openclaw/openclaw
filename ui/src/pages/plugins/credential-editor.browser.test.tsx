@@ -134,7 +134,9 @@ async function mount(state: PluginCredentialInspection = { kind: "literal" }, wi
       return editor.querySelector<HTMLInputElement>("input")!;
     },
     committed: (value: unknown) =>
-      vi.waitFor(() => expect(context.onCommit).toHaveBeenCalledWith(path, value)),
+      vi.waitFor(() =>
+        expect(context.onCommit).toHaveBeenCalledWith(path, value, expect.any(Function)),
+      ),
   };
 }
 function clickButton(editor: Element, label: string) {
@@ -311,7 +313,11 @@ it("retries inspection after a saved credential without retaining the command er
   await vi.waitFor(() => expect(scope.client.request).toHaveBeenCalledTimes(3));
   await vi.waitFor(() => expect(editor.querySelector('[role="alert"]')).toBeNull());
   expect(editor.querySelector("input")).toBe(input);
-  expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(path, "synthetic-saved-key");
+  expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(
+    path,
+    "synthetic-saved-key",
+    expect.any(Function),
+  );
 });
 
 it("commits when focus leaves for another credential, but not its own reveal button", async () => {
@@ -325,7 +331,11 @@ it("commits when focus leaves for another credential, but not its own reveal but
   expect(first.context.onCommit).not.toHaveBeenCalled();
   second.input.focus();
   await vi.waitFor(() => expect(first.context.onCommit).toHaveBeenCalledOnce());
-  expect(first.context.onCommit).toHaveBeenCalledWith(path, "synthetic-first-key");
+  expect(first.context.onCommit).toHaveBeenCalledWith(
+    path,
+    "synthetic-first-key",
+    expect.any(Function),
+  );
   expect(second.context.onCommit).not.toHaveBeenCalled();
 });
 
@@ -537,7 +547,7 @@ it("toasts once on a rejected literal save without exposing the draft or adding 
   );
   expect(input.value).toBe(draft);
   expect(editor.textContent).not.toContain("Retry");
-  expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(path, draft);
+  expect(context.onCommit).toHaveBeenCalledExactlyOnceWith(path, draft, expect.any(Function));
 });
 
 it("rejects stale reference edits after config changes and clears on Gateway retirement", async () => {

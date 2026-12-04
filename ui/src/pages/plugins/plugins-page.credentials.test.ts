@@ -53,9 +53,10 @@ it("settles a credential edit from its exact config write", async () => {
     disabled: false,
     onPatch: page.settings.patch,
   })!;
-  const submitted = credential.context.onCommit(path, "synthetic-draft");
+  const reportFailure = vi.fn(() => true);
+  const submitted = credential.context.onCommit(path, "synthetic-draft", reportFailure);
   expect(context.runtimeConfig.patchForm).toHaveBeenCalledExactlyOnceWith(path, "synthetic-draft");
-  expect(context.runtimeConfig.flushFormChanges).toHaveBeenCalledOnce();
+  expect(context.runtimeConfig.flushFormChanges).toHaveBeenCalledExactlyOnceWith(reportFailure);
   write.resolve(false);
   await expect(submitted).resolves.toBe(false);
 });

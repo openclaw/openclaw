@@ -119,6 +119,9 @@ export type ConfigMethod =
   | "config.openFile"
   | "config.schema";
 
+/** An editor can report its unconfirmed operation, but not shared config failures. */
+export type ConfigFieldFailureReporter = (kind: "unconfirmed" | "shared") => boolean;
+
 export type ConfigWriteCoordinator = {
   hasUnacknowledgedDraftWrite: () => boolean;
   applySnapshot: (snapshot: ConfigSnapshot, options?: LoadConfigOptions) => void;
@@ -126,10 +129,13 @@ export type ConfigWriteCoordinator = {
   removeFormValue: (path: Array<string | number>) => void;
   setRaw: (value: string) => void;
   discardDraft: (options?: { reloadOnly?: boolean }) => Promise<void>;
-  discardFormValue: (path: Array<string | number>) => Promise<boolean>;
+  discardFormValue: (
+    path: Array<string | number>,
+    reportFailure?: ConfigFieldFailureReporter,
+  ) => Promise<boolean>;
   setWritesSuspended: (suspended: boolean, refreshAdmission?: () => Promise<void>) => void;
   waitForPendingWrites: () => Promise<void>;
-  flushFormChanges: () => Promise<boolean>;
+  flushFormChanges: (reportFailure?: ConfigFieldFailureReporter) => Promise<boolean>;
   save: (options?: { canDispatch?: () => boolean }) => Promise<boolean>;
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
@@ -389,6 +395,7 @@ export async function submitConfigDraft(
   mode: "auto" | "save" | "apply",
   onSubmitted: ConfigSubmissionObserver | undefined,
   canDispatch: () => boolean,
+  reportFailure?: ConfigFieldFailureReporter,
 ): Promise<boolean> {
   const client = state.client;
   const canSubmitDraft = () =>
@@ -428,6 +435,7 @@ export async function submitConfigDraft(
     if (!baseHash) {
       state.lastError = "Config hash missing; reload and retry.";
       state.configAutoSaveStatus = "error";
+      reportFailure?.("shared");
       return false;
     }
     if (!canDispatch()) {
@@ -483,17 +491,27 @@ export async function submitConfigDraft(
         }
       }
       const outcome = configMutationFailure(state, err, submittedFormRaw);
+      const rejected = isDefinitiveConfigMutationRejection(err);
       // A response can follow persistence without completing runtime apply.
       // Only a pre-write refusal or confirmed rollback retires the receipt.
-      if (
-        submission &&
-        state.configRecoveryError === null &&
-        isDefinitiveConfigMutationRejection(err)
-      ) {
+      if (submission && state.configRecoveryError === null && rejected) {
         onSubmitted?.({ ...submission, rejected: true });
       }
-      state.lastError = outcome.message;
-      state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
+      const unconfirmed =
+        submission !== null &&
+        !rejected &&
+        !persisted &&
+        outcome.status === "error" &&
+        state.configRecoveryError === null;
+      if (unconfirmed && reportFailure?.("unconfirmed")) {
+        // Keep the reconciliation receipt, but don't feed a second notice to Settings.
+        state.lastError = null;
+        state.configAutoSaveStatus = "unconfirmed";
+      } else {
+        state.lastError = outcome.message;
+        state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
+        reportFailure?.("shared");
+      }
     }
     return false;
   } finally {

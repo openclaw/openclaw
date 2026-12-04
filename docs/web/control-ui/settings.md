@@ -57,7 +57,7 @@ Global model defaults apply to every agent. Switching the Settings agent while s
 
 In **Models**, thinking choices follow the primary model's reported reasoning levels, including provider-specific levels. Fast-mode choices follow its reported speed capabilities, with **Ultrafast** shown separately from **On**. A saved preference that is no longer supported stays visible but cannot be selected anew. A saved account-pinned model does not borrow speed capabilities from another account's catalog; unverified speed preferences remain visible but unavailable for new selections. Switching models does not rewrite a saved preference; choose another supported value or **Default** to return to model policy. **Auto** is a timed fast-mode preference, not inheritance.
 
-Configuration edits, including reverting a value while a save is pending, survive configuration refreshes and reconnects. If a save's outcome is unknown, the UI keeps your draft and pauses unrelated settings writes until a refresh confirms the saved revision or you explicitly retry the save or discard the draft. Even when a reverted draft looks unchanged, the save indicator keeps **Retry** available and prevents managed UI reloads from losing the unresolved draft. **Retry** repeats the failed Save or Apply operation. Seeing the old saved value after reconnect does not confirm that an earlier write has stopped; the UI keeps the uncertainty visible so a later commit cannot erase your revert. Changes from another writer retain the original draft and report a conflict instead of silently replacing your edits. Raw-editor drafts remain manual-save-only. Unsaved configuration edits live only in the open page: while an edit is unsaved or a save is still in flight, the browser asks for confirmation before an ordinary reload or tab close. Cancel keeps the draft; confirming discards it without saving.
+Configuration edits, including reverting a value while a save is pending, survive configuration refreshes and reconnects. If a save's outcome is unknown, the UI keeps your draft and pauses unrelated settings writes until a refresh confirms the saved revision or you explicitly retry the save or discard the draft. Even when a reverted draft looks unchanged, managed UI reloads cannot lose the unresolved draft. The save indicator normally offers **Retry**, which repeats the failed Save or Apply operation. Plugin credential fields can report an unconfirmed save directly; in that case the indicator offers **Reload** to check what was saved without resubmitting. Seeing the old saved value after reconnect does not confirm that an earlier write has stopped; the UI keeps the uncertainty visible so a later commit cannot erase your revert. Changes from another writer retain the original draft and report a conflict instead of silently replacing your edits. Raw-editor drafts remain manual-save-only. Unsaved configuration edits live only in the open page: while an edit is unsaved or a save is still in flight, the browser asks for confirmation before an ordinary reload or tab close. Cancel keeps the draft; confirming discards it without saving.
 
 An unsettled Save or Apply stays bound to its original Gateway. Switching Gateways does not transfer that pending change: reconnect to the original Gateway to retry it, or discard the retained draft before editing the new Gateway.
 
@@ -435,9 +435,12 @@ If Cancel cannot confirm the discard, the dialog keeps the draft and shows a bri
 notification; background refreshes cannot replace the pending Cancel read.
 **Save** waits for the existing Settings write to be acknowledged; the dialog
 cannot be dismissed while that write is pending. If OpenClaw cannot confirm a
-credential save, it keeps the draft and shows a brief notification. An invalid
-stored credential is explained beside its field, and stale revisions require a
-fresh read. Read-only config permits inspection but disables changes.
+credential save, it keeps the draft and shows one notification. **Reload** in the
+save indicator checks the saved configuration without resending the draft.
+**Discard changes** remains available for intentionally removing all unsaved
+configuration edits. An invalid stored credential is explained beside its field,
+and stale revisions require a fresh read. Read-only config permits inspection but
+disables changes.
 Environment fallback is inspect-only:
 change the variable at its source. Saving a reference does not rotate a secret or
 verify a provider connection. Fields without declared credential metadata retain
