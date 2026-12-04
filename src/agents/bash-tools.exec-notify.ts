@@ -205,8 +205,12 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
   };
   const check = () => {
     execStallDeadlines.delete(session);
+    // A run that can yield on this command (a cron run) is resumed by its exit in place;
+    // a separate notice turn would queue behind that run.
     if (
       execStallNoticed.has(session) ||
+      session.exitWakeAfterYield ||
+      session.resumesYieldedRun ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
