@@ -1,3 +1,5 @@
+import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStaleInstall } from "../../gateway/stale-install.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
@@ -6,8 +8,10 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run-entry.js";
+import { isFailoverError } from "../failover-error.js";
 import { isContextOverflowErrorFromTables } from "../failover/context-overflow-tables.js";
 import { getFailoverErrorCode } from "../failover/error.js";
+import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { renderFailoverCodeUserCopy } from "../failover/user-copy.js";
 import {
   AGENT_RUN_SUPERSEDED_STOP_REASON,
@@ -23,8 +27,27 @@ const formatLifecycleError = (error: unknown): string => {
   const staleInstall = classifyGatewayStaleInstall(error);
   return staleInstall
     ? staleInstall.error.message
-    : formatErrorMessageForDisplay(error, renderFailoverCodeUserCopy(getFailoverErrorCode(error)));
+    : formatErrorMessageForDisplay(
+        error,
+        renderFailoverCodeUserCopy(
+          getFailoverErrorCode(error),
+          isFailoverError(error) ? error.reason : undefined,
+        ),
+      );
 };
+
+/** chat.send's capacity copy (rate limit, overload, billing) as the session's failure notice. */
+export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawConfig) {
+  const message = formatErrorMessage(error);
+  const summary = resolveReplyFailureSummary({
+    error,
+    message,
+    facts: resolveReplyFailoverFacts(error, message, config),
+    attempts: isFailoverError(error) ? error.attempts : undefined,
+    config,
+  });
+  return summary ? { errorNotice: summary.text } : {};
+}
 
 function resolveTerminalLogLevel(
   outcome: AgentRunTerminalOutcome,
@@ -144,6 +167,15 @@ export function createAgentCommandLifecycle(params: {
   };
 
   return {
+    /** The embedded runner publishes its own start; a CLI run gets it here, stamped like its end. */
+    emitStart() {
+      emitAgentEvent({
+        runId: params.runId,
+        lifecycleGeneration: params.lifecycleGeneration(),
+        stream: "lifecycle",
+        data: { phase: "start", startedAt: params.startedAt },
+      });
+    },
     emitBasicError(error: unknown, extraData?: Record<string, unknown>) {
       emitError(error, {
         ...(params.state.lifecycleErrorObservation

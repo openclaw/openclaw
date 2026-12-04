@@ -32,7 +32,8 @@
       "acp-kilocode",
       "acp-copilot",
       "acp-grok-build",
-      "acp-qoder"
+      "acp-qoder",
+      "acp-antigravity"
     ]
   },
   "enabledByDefault": true,
@@ -161,7 +162,8 @@
           "kilocode": { "type": "boolean" },
           "copilot": { "type": "boolean" },
           "grok-build": { "type": "boolean" },
-          "qoder": { "type": "boolean" }
+          "qoder": { "type": "boolean" },
+          "antigravity": { "type": "boolean" }
         }
       },
       "agents": {

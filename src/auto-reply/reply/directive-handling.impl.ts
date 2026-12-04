@@ -8,6 +8,7 @@ import {
   formatFastModeValue,
   resolveFastModeState,
 } from "../../agents/fast-mode.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
@@ -49,7 +50,6 @@ import {
   formatElevatedEvent,
   formatElevatedUnavailableText,
   formatModelSelectionScopeAck,
-  formatReasoningEvent,
   persistSessionDirectiveSnapshot,
   resolveDirectiveTouchedSessionFields,
   withOptions,
@@ -185,13 +185,18 @@ export async function handleDirectiveOnly(
 
   const resolvedProvider = modelSelection?.provider ?? provider;
   const resolvedModel = modelSelection?.model ?? model;
+  // Thinking and fast mode are capabilities of a model; the other session settings apply without one.
+  if (!resolvedModel && (directives.hasThinkDirective || directives.hasFastDirective)) {
+    return rejectModelTransaction(NO_MODEL_CONFIGURED_MESSAGE);
+  }
   const preparedModel = modelSelection
     ? await prepareModelSelectionRuntime({
         cfg: params.cfg,
         agentId: activeAgentId,
         workspaceDir: params.workspaceDir,
-        provider: resolvedProvider,
-        model: resolvedModel,
+        provider: modelSelection.provider,
+        previousProvider: provider,
+        model: modelSelection.model,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,
         sessionEntry,
@@ -209,22 +214,26 @@ export async function handleDirectiveOnly(
     preparedModel?.validateRuntimeSelection?.();
   const prospectiveSessionEntry = { ...sessionEntry };
   applyModelRuntimeDirective(prospectiveSessionEntry, modelRuntimeResolution);
-  const selectedCatalogEntry = findSelectedCatalogEntry({
-    catalog: thinkingCatalog,
-    provider: resolvedProvider,
-    model: resolvedModel,
-  });
+  const selectedCatalogEntry = resolvedModel
+    ? findSelectedCatalogEntry({
+        catalog: thinkingCatalog,
+        provider: resolvedProvider,
+        model: resolvedModel,
+      })
+    : undefined;
   const resolveThinkingRuntime = (entry: typeof sessionEntry) =>
-    resolveEffectiveAgentRuntime({
-      cfg: params.cfg,
-      provider: resolvedProvider,
-      modelId: resolvedModel,
-      modelApi: selectedCatalogEntry?.api,
-      modelBaseUrl: selectedCatalogEntry?.baseUrl,
-      agentId: activeAgentId,
-      sessionKey: runtimePolicySessionKey,
-      sessionEntry: entry,
-    });
+    resolvedModel
+      ? resolveEffectiveAgentRuntime({
+          cfg: params.cfg,
+          provider: resolvedProvider,
+          modelId: resolvedModel,
+          modelApi: selectedCatalogEntry?.api,
+          modelBaseUrl: selectedCatalogEntry?.baseUrl,
+          agentId: activeAgentId,
+          sessionKey: runtimePolicySessionKey,
+          sessionEntry: entry,
+        })
+      : undefined;
   const thinkingRuntime = resolveThinkingRuntime(prospectiveSessionEntry);
   const thinkingPolicy = {
     provider: resolvedProvider,
@@ -388,7 +397,6 @@ export async function handleDirectiveOnly(
     );
   }
 
-  const prevReasoningLevel = currentReasoningLevel ?? sessionEntry.reasoningLevel ?? "off";
   const elevatedChanged =
     directives.hasElevatedDirective &&
     directives.elevatedLevel !== undefined &&
@@ -407,10 +415,6 @@ export async function handleDirectiveOnly(
       directives.fastMode !== undefined &&
       directives.fastMode !== currentFastMode) ||
     (directives.clearFastMode && currentFastMode !== fastModeState.mode);
-  const reasoningChanged =
-    directives.hasReasoningDirective &&
-    directives.reasoningLevel !== undefined &&
-    directives.reasoningLevel !== prevReasoningLevel;
   // Validated, authorized directives have already named every field they can mutate.
   if (touchedSessionFields.length > 0) {
     const pinnedProfile =
@@ -545,16 +549,13 @@ export async function handleDirectiveOnly(
       });
     }
   }
-  if (!params.persistenceState) {
-    const eventSessionKey = resolveSystemEventQueueKey(sessionKey, activeAgentId);
-    for (const [changed, mode, format] of [
-      [elevatedChanged, "elevated", () => formatElevatedEvent(sessionEntry.elevatedLevel)],
-      [reasoningChanged, "reasoning", () => formatReasoningEvent(sessionEntry.reasoningLevel)],
-    ] as const) {
-      if (changed) {
-        enqueueSystemEvent(format(), { sessionKey: eventSessionKey, contextKey: `mode:${mode}` });
-      }
-    }
+  // Reasoning visibility is display-only, so a /reasoning change queues no model-facing event:
+  // telling a native-thinking model to write out its reasoning gets the turn refused.
+  if (!params.persistenceState && elevatedChanged) {
+    enqueueSystemEvent(formatElevatedEvent(sessionEntry.elevatedLevel), {
+      sessionKey: resolveSystemEventQueueKey(sessionKey, activeAgentId),
+      contextKey: "mode:elevated",
+    });
   }
   if (params.persistenceState) {
     params.persistenceState.outcome = {

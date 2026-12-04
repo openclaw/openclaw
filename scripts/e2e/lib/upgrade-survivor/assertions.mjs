@@ -7,6 +7,7 @@ import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
+import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
 import {
   UPGRADE_SURVIVOR_ASSERTION_SCENARIOS,
   usesCronOwnerAtBaseline,
@@ -52,6 +53,7 @@ const PERSONA_FILES = new Map([
 const LEGACY_SESSION_MAIN_ID = "upgrade-main-session";
 const LEGACY_SESSION_DIRECT_ID = "upgrade-direct-session";
 const LEGACY_SESSION_GROUP_ID = "upgrade-group-session";
+const LEGACY_CHILD_KEY = "agent:main:subagent:upgrade-policy-child";
 const LEGACY_ACP_META = {
   backend: "acpx",
   agent: "codex",
@@ -164,6 +166,13 @@ function seedLegacySessionMetadata(stateDir) {
       lastTo: "CUPGRADE",
       ...(getScenario() === "acpx-openclaw-tools-bridge" ? { acp: LEGACY_ACP_META } : {}),
     },
+    [LEGACY_CHILD_KEY]: {
+      ...entry("upgrade-policy-child", 300),
+      spawnedBy: "agent:main:main",
+      spawnDepth: 1,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["message"],
+    },
   };
   writeJson(path.join(legacySessionsDir, "sessions.json"), sessions);
   for (const { sessionId, sessionFile } of Object.values(sessions)) {
@@ -217,15 +226,20 @@ function seedLegacyMeetingTranscripts(stateDir) {
 
 async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
   const createdAtMs = Date.parse("2026-07-01T10:00:00.000Z");
+  // These jobs prove authority migration, not execution. Keep them from coming due
+  // while the Gateways serve: startup runs missed agent jobs two minutes later, and
+  // that turn rebuilds the main session's legacy skills snapshot before the
+  // automatic-migration assertion reads it.
+  const anchorMs = Date.now();
   const base = {
     enabled: true,
     createdAtMs,
     updatedAtMs: createdAtMs,
-    schedule: { kind: "every", everyMs: 3_600_000, anchorMs: createdAtMs },
+    schedule: { kind: "every", everyMs: 86_400_000, anchorMs },
     sessionTarget: "isolated",
     wakeMode: "now",
     delivery: { mode: "none" },
-    state: { nextRunAtMs: createdAtMs + 3_600_000 },
+    state: { nextRunAtMs: anchorMs + 86_400_000 },
   };
   const jobs = [
     {
@@ -496,11 +510,16 @@ function assertConfigSurvived() {
     }
   }
 
+  if (coverage && acceptsIntent(coverage, "workspace-only-read")) {
+    assert(config.tools?.fs?.workspaceOnly === true, "Update dropped workspace-only file access");
+  }
+
   if (coverage && acceptsIntent(coverage, "skill-library-split")) {
     const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
     const mode = process.env.OPENCLAW_FROZEN_UPGRADE_SURVIVOR_SKILL_LIBRARY_MODE ?? "current";
     assert(mode === "current" || mode === "preserve", "Unknown skill library migration contract");
-    const preserve = baseline || mode === "preserve";
+    const alreadySplit = coverage.baselineSkillLibraryToolSplit === true;
+    const preserve = baseline || alreadySplit || mode === "preserve";
     assert(
       JSON.stringify(config.tools?.allow) ===
         JSON.stringify(
@@ -509,10 +528,9 @@ function assertConfigSurvived() {
       "Pre-split skill_workshop allowlist did not keep covering skill_library exactly once",
     );
     assert(
-      baseline ||
-        (mode === "preserve"
-          ? config.meta?.migrations?.skillLibraryToolSplit === undefined
-          : config.meta?.migrations?.skillLibraryToolSplit === true),
+      (baseline && coverage.baselineSkillLibraryToolSplit === undefined) ||
+        config.meta?.migrations?.skillLibraryToolSplit ===
+          (alreadySplit || (!baseline && mode === "current") ? true : undefined),
       "Skill library split migration marker was not recorded",
     );
   }
@@ -717,7 +735,7 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
 }
 
-function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
+function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
   const stateDir = requireEnv("OPENCLAW_STATE_DIR");
   const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   const fixture = readJson(path.join(artifactRoot, "legacy-operator-pending-delivery.json"));
@@ -744,7 +762,8 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     }
   });
   let row = liveRow;
-  if (process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
+  const resident = restartRoute === "resident";
+  if (!resident && process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth") {
     const witness = readJson(
       path.join(artifactRoot, "legacy-operator-pending-delivery-before-start.json"),
     );
@@ -755,17 +774,23 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
   assertStrict.equal(row.current_session_id, "legacy-pending-delivery");
   const entry = JSON.parse(row.entry_json);
   assertStrict.equal(entry.sessionId, "legacy-pending-delivery");
-  assertStrict.deepEqual(entry.pendingFinalDelivery, {
+  const expectedDelivery = {
     kind: "replayable",
     text: "Saved July reply",
     createdAt: 1710000000000,
     context: { channel: "telegram", to: "synthetic-recipient" },
     intentId: "legacy-pending-intent",
-  });
-  assertStrict.deepEqual(
-    Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
-    ["pendingFinalDelivery"],
-  );
+  };
+  // Resident activation replaces the child behind the launcher, not the service
+  // behind the shim. If startup already consumed the pending delivery, the
+  // durable recovery input below is the witness instead of the shim's receipt.
+  if (!resident || entry.pendingFinalDelivery !== undefined) {
+    assertStrict.deepEqual(entry.pendingFinalDelivery, expectedDelivery);
+    assertStrict.deepEqual(
+      Object.keys(entry).filter((key) => key.startsWith("pendingFinalDelivery")),
+      ["pendingFinalDelivery"],
+    );
+  }
   const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
   const archived = fs
     .readdirSync(runsDir)
@@ -795,7 +820,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr]) {
     [],
   );
   if (liveEntry.pendingFinalDelivery?.intentId === "legacy-pending-intent") {
-    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, entry.pendingFinalDelivery);
+    assertStrict.deepEqual(liveEntry.pendingFinalDelivery, expectedDelivery);
   } else {
     assert(
       recoveredInputs.some((message) => {
@@ -1205,6 +1230,10 @@ function assertSessionMetadataMigrated(stateDir, stage) {
   assert(main?.sessionId === LEGACY_SESSION_MAIN_ID, "main legacy session row missing");
   assert(direct?.sessionId === LEGACY_SESSION_DIRECT_ID, "direct legacy session row missing");
   assert(group?.sessionId === LEGACY_SESSION_GROUP_ID, "channel legacy session row missing");
+  const child = store[LEGACY_CHILD_KEY];
+  assertStrict.equal(child?.sessionId, "upgrade-policy-child");
+  assertStrict.deepEqual(child.inheritedToolAllow, ["message"]);
+  assertStrict.equal(child.inheritedTelegramPostingRestrictions, undefined);
   if (getScenario() === "acpx-openclaw-tools-bridge") {
     assertStrict.deepEqual(
       readSavedAcpMetadata(stateDir, group),
@@ -1865,14 +1894,29 @@ function assertExpectedMissingCodexOutcomes(result, expectedVersion) {
   return failures;
 }
 
-function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot]) {
+function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot, verifyRestart]) {
   let result;
   let outcome = "failed";
   let message;
   try {
     assert(file && expectedVersion, "assert-successful-update-json requires a path and version");
     result = readUpdateJson(file);
-    assertSuccessfulUpdateResult(result, expectedVersion);
+    const lifecycle = assertSuccessfulUpdateResult(result, expectedVersion);
+    if (lifecycle && verifyRestart === "1") {
+      assertStrict.equal(result.target?.version, expectedVersion);
+      assertStrict.equal(result.verification?.runningVersion, expectedVersion);
+      assertStrict.equal(result.verification?.runningBuildId, result.after?.buildId);
+      assert(result.after?.buildId, "serving Gateway did not report an activated build");
+      assert(
+        result.verification.booted &&
+          result.verification.serviceRunning &&
+          result.verification.coreReady &&
+          result.verification.versionMatch &&
+          result.steps.some(({ step, status }) => step === "activating" && status === "completed"),
+        "update did not verify activation of the serving Gateway",
+      );
+      process.stdout.write("resident");
+    }
     outcome = "passed";
   } catch (error) {
     message = error instanceof Error ? error.message : String(error);
@@ -1888,7 +1932,13 @@ function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot]) {
 
 function assertSuccessfulUpdateResult(result, expectedVersion) {
   const plugins = result?.postUpdate?.plugins;
-  assert(result?.status === "ok", `update did not report ok: ${String(result?.status)}`);
+  const lifecycle = assertCompletedUpdate(result);
+  if (lifecycle) {
+    assert(
+      result.steps?.every((step) => step.status === "completed" || step.status === "skipped"),
+      "successful update contained an unfinished step",
+    );
+  }
   if (["projects-doctor", "projects-startup-migration"].includes(getScenario())) {
     assertStrict.equal(
       result.before?.version,
@@ -1918,6 +1968,9 @@ function assertSuccessfulUpdateResult(result, expectedVersion) {
     result?.after?.version === expectedVersion,
     `successful update version changed: ${String(result?.after?.version)}`,
   );
+  if (lifecycle) {
+    return true;
+  }
   const rejectedStepIndex = Array.isArray(result?.steps)
     ? result.steps.findIndex(
         (step) =>
@@ -1990,6 +2043,7 @@ function assertSuccessfulUpdateResult(result, expectedVersion) {
     Array.isArray(result?.steps) && rejectedStepIndex === -1,
     `successful update contained a failed core step${rejectedStepContext}`,
   );
+  return false;
 }
 
 function assertRepairJson([file]) {

@@ -26,6 +26,28 @@ export function resolveXSenderTier(
   return id && allowed.some((entry) => normalizeXUserId(entry) === id) ? "maintainer" : "guest";
 }
 
+/** Guest mentions never reuse a maintainer's session state. */
+export function resolveXMentionSessionKey(
+  routeSessionKey: string,
+  tier: XSenderTier,
+  postId: string,
+): string {
+  return tier === "guest" ? `${routeSessionKey}:guest:${postId}` : routeSessionKey;
+}
+
+export function resolveXMentionSessionTier(
+  routeSessionKey: string,
+  sessionKey: string,
+  postId: string,
+): XSenderTier | undefined {
+  if (sessionKey === routeSessionKey) {
+    return "maintainer";
+  }
+  return sessionKey === resolveXMentionSessionKey(routeSessionKey, "guest", postId)
+    ? "guest"
+    : undefined;
+}
+
 export function resolveXGuestToolPolicy(account: ResolvedXAccount) {
   const configured = account.config.guests?.tools;
   const allow = X_GUEST_TOOLS.filter(

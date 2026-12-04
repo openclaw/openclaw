@@ -102,6 +102,32 @@ describe("promptCustomApiConfig", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    ["mistral-small-3.2-24b-instruct-2506", true, ["text", "image"]],
+    ["meta-llama/Llama-4-Scout-17B-16E-Instruct", true, ["text", "image"]],
+    ["microsoft/Phi-4-multimodal-instruct", true, ["text", "image"]],
+    ["meta-llama/Llama-3.3-70B-Instruct-Turbo", false, ["text"]],
+    ["Qwen/Qwen2.5-VL-7B-Instruct", false, ["text", "image"]],
+  ] as const)("confirms image input only when needed for %s", async (modelId, asks, input) => {
+    const prompter = createTestPrompter({
+      text: ["http://localhost:11434/v1", "fixture-key", modelId, "custom", ""],
+      confirm: [true],
+    });
+
+    const result = await runPromptCustomApi(prompter, { verification: "deferred" });
+
+    if (asks) {
+      expect(prompter.confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Does this model support image input?" }),
+      );
+    } else {
+      expect(prompter.confirm).not.toHaveBeenCalled();
+    }
+    expect(result.config.models?.providers?.custom?.models).toEqual([
+      expect.objectContaining({ id: modelId, input }),
+    ]);
+  });
+
   it("validates HTTP endpoints before asking for credentials", async () => {
     const prompter = createTestPrompter({
       text: [],
@@ -193,6 +219,18 @@ describe("promptCustomApiConfig", () => {
     expect(result.config.agents?.defaults?.model).toBeUndefined();
     expect(config).toEqual({});
   });
+
+  it.each(["OpenGVLab/InternVL3-8B", "OpenGVLab/InternVL2_5-8B", "zai-org/GLM-4.6V-Flash"])(
+    "enables image input for %s without confirmation",
+    async (modelId) => {
+      const prompter = createTestPrompter({
+        text: ["http://localhost:1234/v1", "", modelId, "custom", ""],
+      });
+      const { config } = await runPromptCustomApi(prompter, { verification: "deferred" });
+      expect(prompter.confirm).not.toHaveBeenCalled();
+      expect(config.models?.providers?.custom?.models[0]?.input).toEqual(["text", "image"]);
+    },
+  );
 
   it("selects an advertised model during deferred custom setup", async () => {
     mockDiscoveredModels(["local-small", "local-large"]);

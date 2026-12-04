@@ -28,7 +28,10 @@ import type { BackupTask, Capture, Restore } from "./database-backup.operations.
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
 export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
-export { verifyMatchedPostgresBackup } from "./database-backup.operations.js";
+export {
+  inspectPostgresUpgrade,
+  verifyMatchedPostgresBackup,
+} from "./database-backup.operations.js";
 export { readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
@@ -320,6 +323,37 @@ export function fingerprintPostgresBackup(
 ) {
   return runBackupTask<string>(
     { operation: "fingerprint", params: { sourcePath, config, pluginOwners } },
+    () => {},
+  );
+}
+
+/** Call for the complete store inventory before allocating any protected copy. */
+export function preflightPostgresUpgrade(sourcePaths: string[], config: OpenClawConfig) {
+  return runBackupTask<void>(
+    { operation: "preflight-upgrade", params: { sourcePaths, config } },
+    () => {},
+  );
+}
+
+export function clonePostgresUpgrade(
+  sourcePath: string,
+  anchorPath: string,
+  config: OpenClawConfig,
+) {
+  return runBackupTask<{ namespace: string }>(
+    { operation: "clone-upgrade", params: { sourcePath, anchorPath, config } },
+    () => {},
+  );
+}
+
+/** Keep the preserved anchor when this operation refuses or server cleanup fails. */
+export function retirePostgresUpgrade(
+  anchorPath: string,
+  config: OpenClawConfig,
+  activeAnchors: string[],
+) {
+  return runBackupTask<void>(
+    { operation: "retire-upgrade", params: { anchorPath, config, activeAnchors } },
     () => {},
   );
 }

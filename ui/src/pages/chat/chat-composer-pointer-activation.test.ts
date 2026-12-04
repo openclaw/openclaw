@@ -14,7 +14,7 @@ function pointerDown(target: HTMLElement) {
   target.dispatchEvent(event);
   return event;
 }
-function mount(overrides: Parameters<typeof createComposerProps>[0] = {}) {
+function mount(overrides: Parameters<typeof createComposerProps>[0]) {
   const container = document.body.appendChild(createComposerContainer());
   renderComposerInto(container, createComposerProps(overrides));
   const input = container.querySelector<HTMLTextAreaElement>("textarea")!;

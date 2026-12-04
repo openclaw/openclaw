@@ -13,8 +13,8 @@ import {
   type PluginManifestRegistry,
 } from "./manifest-registry.js";
 import { assertMemoryCallerCurrent, isHostMemoryAudience } from "./memory-audience.js";
+import { adaptLegacyMemoryProvider } from "./memory-backend-legacy.js";
 import { resolveMemoryBackendPolicyIds } from "./memory-backend.js";
-import { adaptLegacyMemoryProvider } from "./memory-provider-adapter.js";
 import {
   createMemoryBackendAccess,
   settleMemoryProviderOpen,
@@ -375,6 +375,7 @@ export async function getActiveMemoryProviderCore(
       params.context,
       (owner.providerRuntime ?? owner.runtime)!,
       phases,
+      { readOnly: params.purpose === "status" },
     );
   } catch (error) {
     await backendAccess?.end();

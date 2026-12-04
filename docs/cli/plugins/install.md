@@ -41,6 +41,7 @@ live activation of that batch is separate from this single-plugin command.
 openclaw plugins search "calendar"                           # search ClawHub plugins
 openclaw plugins install @openclaw/<package>                 # official package from ClawHub
 openclaw plugins install discord                             # official plugin-id shortcut
+openclaw plugins install --bundled memory-core               # use the copy included with OpenClaw
 openclaw plugins install <package>                           # ClawHub by default
 openclaw plugins install @composio/composio                  # scoped ClawHub package
 openclaw plugins install clawhub:<package>                   # explicit ClawHub source
@@ -139,6 +140,10 @@ pin becomes the exact replacement version on the same registry.
 
 ### Sources and locators
 
+If a local file or directory has the same name as a bare plugin ID, `plugins install`
+chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+the copy included with OpenClaw from any directory.
+
 ClawHub is the default for package specs, including scoped names and optional
 version or tag selectors:
 
@@ -196,7 +201,7 @@ If installation ownership ends during a backup copy, cleanup stops and preserves
 
 For recognized npm project corruption or incomplete install metadata, OpenClaw quarantines the affected `node_modules`, lockfile, and shrinkwrap files outside the staging directory and attempts one rebuild. The reported quarantine path remains available after failure; failed recovery leaves the previous project unchanged.
 
-Reinstalling preserves an authored `plugins.entries.<id>.enabled: false`. `--force` does not approve capabilities: when no valid prior acceptance can be reused, review and accept them before the install commits. Use `openclaw plugins enable <id>` to activate the plugin afterward. See [Capability consent](/plugins/manage-plugins#capability-consent).
+Installing a previously removed plugin replaces its uninstall marker and enables it by default. Reinstalling over an existing disabled installation preserves its `enabled: false`; `--no-enable` also preserves that choice. `--force` does not approve capabilities: when no valid prior acceptance can be reused, review and accept them before the install commits. Use `openclaw plugins enable <id>` to activate the plugin afterward. See [Capability consent](/plugins/manage-plugins#capability-consent).
 
 If you run `plugins install` for a plugin id that is already installed, OpenClaw stops and points you at `plugins update <id-or-npm-spec>` for a normal upgrade, or at `plugins install <package> --force` when you genuinely want to overwrite the current install from a different source. Arbitrary sources still show the interactive provenance warning; noninteractive installs must pass `--force` after review. Trusted ClawHub and OpenClaw-catalog sources do not need it. With `--link`, `--force` confirms the source but does not change the linked-path install mode.
 
@@ -243,9 +248,15 @@ for example `npm:@scope/diffs`.
 
 Use `git:<repo>` to install directly from a git repository. Supported forms: `git:github.com/owner/repo`, `git:owner/repo`, full `https://`, `ssh://`, `git://`, `file://`, and `git@host:owner/repo.git` clone URLs. Add `@<ref>` or `#<ref>` to check out a branch, tag, or commit before install.
 
+For a local checkout, run `openclaw plugins install git:./my-plugin --force` from its parent directory. Use `git:../my-plugin` from a sibling directory.
+
 Git installs clone into a temporary directory, check out the requested ref when present, then use the normal plugin directory installer, so manifest validation, operator install policy, package-manager install work, and install records behave like npm installs. Recorded git installs include the source URL/ref plus the resolved commit so `openclaw plugins update` can re-resolve the source later.
 
+A Git install with consistent recorded provenance is reported as `third-party-git`, not `provenance-invalid`. Pinning a commit identifies the selected revision; it does not grant official-plugin authority or permit hook agent turns.
+
 Reinstalling the same Git source and ref without `--force` refuses an existing managed checkout, even if the repository now declares a different plugin id. Use `openclaw plugins update <id>` for a tracked upgrade, or `openclaw plugins install git:<repo>@<ref> --force` to intentionally reinstall the same plugin id. `--force` does not migrate an existing install record to a different plugin id.
+
+After a managed host switches releases, OpenClaw refreshes Git plugin host links in the active profile and keeps each checkout and commit. Run `openclaw doctor --fix` for the affected profile from the current release, then restart its Gateway.
 
 After installing from git, use `openclaw plugins inspect <id> --runtime --json` to verify runtime registrations such as gateway methods and CLI commands. If the plugin registered a CLI root with `api.registerCli`, run that command directly through the OpenClaw root CLI, for example `openclaw demo-plugin ping`.
 
@@ -303,6 +314,11 @@ listing and operations on uniquely named plugins remain available.
 </Tabs>
 
 ### Local paths and bundle formats
+
+The `clawhub:`, `npm:`, `npm-pack:`, and `git:` prefixes select their named
+source. To install a local directory or archive whose name starts with one of
+these prefixes, use an explicit path such as `./npm:my-plugin` or
+`file:./npm:my-plugin`.
 
 For local paths and archives, OpenClaw auto-detects:
 

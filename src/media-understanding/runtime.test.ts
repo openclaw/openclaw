@@ -5,8 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MediaUnderstandingOutput } from "../../packages/media-understanding-common/src/types.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { ImageCompressionModelPolicy } from "../media/web-media.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import {
+  createAudioInputBudgetReader,
   describeVideoFile,
   describeImageFile,
   describeImageFileWithModel,
@@ -374,6 +382,37 @@ describe("media-understanding runtime", () => {
     expect(mocks.cleanup).toHaveBeenCalledOnce();
   });
 
+  it("uses the matching image model's endpoint, headers, and auth profiles for an explicit description", async () => {
+    const profiles = { profile: "ollama:vision", preferredProfile: "ollama:backup" };
+    const endpoint = { baseUrl: "http://selected.test", headers: { "X-Vision": "selected" } };
+    await describeImageFileWithModel({
+      ...IMAGE_MODEL_DEFAULTS,
+      filePath: "/tmp/photo.png",
+      cfg: {
+        tools: {
+          media: {
+            image: { baseUrl: "http://default.test", headers: { Authorization: "default" } },
+            models: [
+              { provider: "other", model: "selected", capabilities: ["image"] },
+              {
+                provider: "ollama",
+                model: "selected",
+                capabilities: ["image"],
+                ...endpoint,
+                ...profiles,
+              },
+            ],
+          },
+        },
+      },
+      provider: "ollama",
+      model: "selected",
+    });
+    expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+      expect.objectContaining({ requestEndpoint: endpoint, ...profiles }),
+    );
+  });
+
   it("caps explicit image description timeouts before fetch and provider execution", async () => {
     mocks.normalizeMediaAttachments.mockReturnValue([
       { index: 0, url: "https://example.com/photo.png", mime: "image/png" },
@@ -558,6 +597,33 @@ describe("media-understanding audio input budget", () => {
       expect(mocks.runCapability).not.toHaveBeenCalled();
     },
   );
+
+  it("refreshes inferred upload limits when the active or request-scoped provider registry changes", () => {
+    const cfg: OpenClawConfig = {
+      tools: {
+        media: { audio: { maxBytes: 4096 }, models: [{ provider: "example", maxBytes: 8192 }] },
+      },
+    };
+    const previous = captureActivePluginRegistrySnapshot();
+    try {
+      mocks.buildProviderRegistry.mockReturnValue(new Map());
+      const readBudget = createAudioInputBudgetReader(() => cfg);
+      expect(readBudget()).toEqual({ enabled: true, maxBytes: 4096 });
+      const audioProvider = new Map([["example", { capabilities: ["audio"] }]]);
+      mocks.buildProviderRegistry.mockReturnValue(audioProvider);
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      expect(readBudget()).toEqual({ enabled: true, maxBytes: 8192 });
+      mocks.buildProviderRegistry.mockReturnValue(new Map());
+      withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
+        () => expect(readBudget()).toEqual({ enabled: true, maxBytes: 4096 }),
+      );
+      mocks.buildProviderRegistry.mockReturnValue(audioProvider);
+      expect(readBudget()).toEqual({ enabled: true, maxBytes: 8192 });
+    } finally {
+      restoreActivePluginRegistrySnapshot(previous);
+    }
+  });
 
   it("does not load providers to prepare disabled audio input", async () => {
     await expect(

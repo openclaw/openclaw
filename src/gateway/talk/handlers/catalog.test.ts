@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../../config/config.js";
+import { validateConfigObject } from "../../../config/validation-core.js";
 import type { RealtimeVoiceProviderResolveConfigContext } from "../../../talk/provider-contexts.js";
 import { bindSessionRowProjection } from "../../session-row-projection-access.js";
 import { roleClient, rolePolicyConfig } from "../../session-sharing.test-utils.js";
@@ -52,11 +53,100 @@ describe("talk.catalog handler", () => {
       },
     );
   });
+  it("answers the caller's unstarted main conversation from its agent", async () => {
+    const config: OpenClawConfig = {};
+    const client = { connect: { scopes: ["operator.read", "operator.sessions.write"] } };
+    const catalog = (sessionKey: string, caller = client) =>
+      invokeTalkHandler("talk.catalog", {
+        params: { sessionKey },
+        config,
+        client: caller,
+        context: {
+          getRuntimeConfig: () => config,
+          ...bindSessionRowProjection({}, () => projection),
+        },
+      });
+    await mocks.resolveSessionKeyFromResolveParams.withImplementation(
+      () => ({ ok: true, missing: true }),
+      async () => {
+        expectRespondOk(await catalog("agent:main:main"));
+        expectRespondError(await catalog("agent:main:unknown"), {
+          code: ErrorCodes.INVALID_REQUEST,
+          message: "No session found: agent:main:unknown",
+        });
+        // A caller who cannot start the conversation gets the same answer as for a hidden one.
+        expectRespondError(await catalog("agent:main:main", readClient()), {
+          code: ErrorCodes.INVALID_REQUEST,
+          message: "No session found: agent:main:main",
+        });
+      },
+    );
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.listSpeechProviders.mockReturnValue([]);
     mocks.listRealtimeTranscriptionProviders.mockReturnValue([]);
     mocks.listRealtimeVoiceProviders.mockReturnValue([]);
+  });
+
+  it("reports an explicit media path as unavailable without a configured audio model", async () => {
+    const prepared = validateConfigObject({
+      talk: { agentId: "main", transcription: { provider: "media-understanding" } },
+    });
+    if (!prepared.ok) {
+      throw new Error("Talk fixture did not validate");
+    }
+    const respond = await invokeTalkHandler("talk.catalog", { config: prepared.config });
+    expectRespondOk(respond, {
+      transcription: {
+        source: "media-understanding",
+        ready: false,
+        providers: [],
+        streamingProviders: [],
+      },
+    });
+  });
+
+  it("keeps configured streaming choices when Talk explicitly uses media understanding", async () => {
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "catalog-streaming",
+        label: "Catalog Streaming",
+        resolveConfig: ({ rawConfig }) => rawConfig,
+        isConfigured: ({ providerConfig }) => providerConfig.apiKey === "catalog-test-key",
+        createSession: () => {
+          throw new Error("Catalog reads must not open a transcription session");
+        },
+      },
+    ]);
+    const respond = await invokeTalkHandler("talk.catalog", {
+      config: {
+        ...voiceCallConfig({
+          streaming: {
+            provider: "catalog-streaming",
+            providers: { "catalog-streaming": { apiKey: "catalog-test-key" } },
+          },
+        }),
+        talk: { transcription: { provider: "media-understanding" } },
+      },
+    });
+    expectRespondOk(respond, {
+      transcription: {
+        source: "media-understanding",
+        ready: false,
+        providers: [],
+        streamingProviders: [
+          {
+            id: "catalog-streaming",
+            label: "Catalog Streaming",
+            configured: true,
+            modes: ["transcription"],
+            transports: ["gateway-relay"],
+            brains: ["none"],
+          },
+        ],
+      },
+    });
   });
 
   it("reads independent provider sections while speech availability is pending", async () => {
@@ -331,6 +421,7 @@ describe("talk.catalog handler", () => {
   );
 
   it("emits realtime models and voices and mirrors create-time configured inputs", async () => {
+    const resolveBrowserSessionAuthRoute = vi.fn(async () => "api-key");
     const provider = {
       id: "openai",
       label: "OpenAI Realtime",
@@ -350,11 +441,15 @@ describe("talk.catalog handler", () => {
       isConfigured: vi.fn(() => false),
       createBridge: vi.fn(),
       createBrowserSession: vi.fn(),
+      [Symbol.for("openclaw.internal.realtime-voice-provider.v1")]: {
+        isBrowserSessionConfigured: vi.fn(() => true),
+        resolveBrowserSessionAuthRoute,
+      },
     };
     mocks.listRealtimeVoiceProviders.mockReturnValue([provider] as never);
     mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
       provider: { id: "openai" },
-      providerConfig: { model: "gpt-live-test-canary" },
+      providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
       capabilities: {
         transports: ["gateway-relay"],
         inputAudioFormats: [],
@@ -395,7 +490,15 @@ describe("talk.catalog handler", () => {
     const catalog = expectRespondOk(respond) as {
       realtime: { providers: Array<Record<string, unknown>> };
     };
+    expect(resolveBrowserSessionAuthRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "voice",
+        providerConfig: { model: "gpt-live-test-canary", apiKey: "synthetic-not-public" },
+      }),
+    );
+    expect(JSON.stringify(catalog)).not.toContain("synthetic-not-public");
     expect(catalog.realtime.providers[0]).toMatchObject({
+      authRoute: "api-key",
       defaultModel: "scoped-browser-default",
       models: ["gpt-realtime-2.1"],
       voices: ["alloy", "marin"],

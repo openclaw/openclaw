@@ -10,8 +10,10 @@ import {
   createAgentDatabaseAdmissionErrorShape,
   readAgentDatabaseAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import {
   cronJobMatchesCallerScope,
+  cronPatchSessionRefsMatchCaller,
   cronTrustedJobOwnedByCaller,
   readCronCallerScope,
   type CronCallerScope,
@@ -62,9 +64,7 @@ export function resolveCronScopedToolEditRefusal(params: {
     return job.owner?.sessionKey
       ? "This automation belongs to another conversation or account. Only its owner, a Gateway " +
           "owner or an operator can change its prompt or tools; you can create a new automation here instead."
-      : "This automation has no recorded owner, so only a Gateway owner or an operator can change " +
-          "its prompt or tools (for example on the Automations page). You can still enable, " +
-          "disable, reschedule or remove it, or create a new automation here.";
+      : operatorRefusalText("automation-edit-chat-unrecorded", "change this automation");
   }
   return requiresExplicitAgentRuntimeToolsAllow({ job: nextJob, callerScope }) &&
     !isLegacyCreatorPromptUpdate(job, patch)
@@ -150,6 +150,24 @@ export function respondMissingCronJobId(respond: RespondFn, method: string): voi
   respondInvalidCronParams(respond, method, "missing id");
 }
 
+/** Refuses an update that leaves the caller's scope: another agent or another conversation. */
+export function respondCronPatchOutsideCallerScope(
+  patch: CronJobPatch,
+  callerScope: CronCallerScope | undefined,
+  respond: RespondFn,
+): boolean {
+  if (callerScope && !callerScope.manageAll && "agentId" in patch) {
+    const refusal = operatorRefusalText("automation-agent-admin-only", "change this automation");
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, refusal));
+    return true;
+  }
+  if (!cronPatchSessionRefsMatchCaller(patch, callerScope)) {
+    respondInvalidCronParams(respond, "cron.update", "session target outside caller scope");
+    return true;
+  }
+  return false;
+}
+
 export function respondCronJobNotFound(
   respond: RespondFn,
   jobId: string,
@@ -172,6 +190,7 @@ export function respondCronJobNotFound(
 }
 
 type ScopedCronMethod =
+  | "cron.acknowledgeFailure"
   | "cron.get"
   | "cron.scratch.get"
   | "cron.scratch.set"
@@ -216,7 +235,10 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
       !job ||
       (isHumanCronMutation(method) && !canHumanManageCronJob(client, job)) ||
       (scope.checkVisibility &&
-        !(method === "cron.get" && isHumanCronJobOwner(client, job)) &&
+        !(
+          (method === "cron.get" || method === "cron.acknowledgeFailure") &&
+          isHumanCronJobOwner(client, job)
+        ) &&
         !cronJobIsVisible(job, visibility, context.cron.getDefaultAgentId())) ||
       !cronJobMatchesCallerScope({
         job,

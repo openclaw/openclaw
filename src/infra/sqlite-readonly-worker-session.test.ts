@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -43,7 +44,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 type Session = ReturnType<typeof createSqliteReadOnlyWorkerSession>;
 const sessions: Array<{ session: Session; child: MockChild }> = [];
-function createSession(deadlineOwnedByCaller = () => true) {
+function createSession(deadlineOwnedByCaller = () => true, ready = true) {
   const child = new MockChild();
   mock.spawn.mockReturnValueOnce(child);
   const readBudget = vi.fn<Parameters<typeof createSqliteReadOnlyWorkerSession>[0]["readBudget"]>(
@@ -65,6 +66,9 @@ function createSession(deadlineOwnedByCaller = () => true) {
     closeTimeoutMs: 60_000,
   });
   sessions.push({ session, child });
+  if (ready) {
+    child.emit("message", "ready");
+  }
   return { session, child, env, readBudget, requestArgs };
 }
 function requestId(child: MockChild): number {
@@ -110,13 +114,59 @@ afterEach(async () => {
   }
 });
 
+it("waits for the installed session handler before posting its first request", async () => {
+  const { session, child } = createSession(() => true, false);
+  const result = session.run("/fixture/source.sqlite", { mode: "staging-create" });
+  const outcome = result.catch((error: unknown) => error);
+  child.emit("spawn");
+  await nextTurn();
+  expect(child.send).not.toHaveBeenCalled();
+  child.emit("message", "ready");
+  await nextTurn();
+  expect(child.send).toHaveBeenCalledExactlyOnceWith(
+    { id: 1, args: ["staging-create", "/fixture/source.sqlite"] },
+    expect.any(Function),
+  );
+  reply(child, { ok: true, location: "/fixture/staged" });
+  await expect(outcome).resolves.toBe("/fixture/staged");
+});
+
+it("closes only after the installed handler is ready", async () => {
+  const { session, child } = createSession(() => true, false);
+  const closing = session.close();
+  await nextTurn();
+  expect(child.send).not.toHaveBeenCalled();
+  child.emit("message", "ready");
+  await nextTurn();
+  expect(child.send).toHaveBeenCalledExactlyOnceWith("close", expect.any(Function));
+  child.emit("close", 0, null);
+  await closing;
+});
+
+it("retains cancellation while waiting for the installed handler", async () => {
+  const { session, child } = createSession(() => true, false);
+  const controller = new AbortController();
+  const reason = new Error("cancelled before handler readiness");
+  const result = session.run("/fixture/source.sqlite", {
+    mode: "staging-create",
+    signal: controller.signal,
+  });
+  const outcome = result.catch((error: unknown) => error);
+  controller.abort(reason);
+  await nextTurn();
+  expect(child.send).not.toHaveBeenCalled();
+  expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+  child.emit("close", null, "SIGKILL");
+  expect(await outcome).toBe(reason);
+});
+
 it.each([
   { code: "EACCES", spawned: false },
   { code: "EPERM", spawned: true },
 ])(
   "attributes $code to startup only before the spawn event (spawned=$spawned)",
   async ({ code, spawned }) => {
-    const { session, child } = createSession();
+    const { session, child } = createSession(() => true, false);
     const failure = Object.assign(new Error("fixture process refusal"), { code });
     const result = session.run("/fixture/snapshot", { mode: "staging-create" });
     const observed = result.catch((error: unknown) => error);
@@ -152,6 +202,18 @@ it("does not mark a runnable runtime unavailable after an ordinary worker abort"
   child.emit("spawn");
   child.emit("close", null, "SIGABRT");
   await expect(result).rejects.toThrow("SQLite read-only worker exited with signal SIGABRT");
+  expect(readChildRuntimeViability().available).toBe(true);
+});
+
+it("keeps the runtime available when a ready worker fails to load a library", async () => {
+  const { session, child } = createSession();
+  const result = session.run("/fixture/snapshot", { mode: "staging-create" });
+  child.stderr.emit(
+    "data",
+    Buffer.from("worker helper: error while loading shared libraries: libfixture.so"),
+  );
+  child.emit("close", 127, null);
+  await expect(result).rejects.toThrow("SQLite read-only worker exited with code 127");
   expect(readChildRuntimeViability().available).toBe(true);
 });
 
@@ -248,6 +310,7 @@ it("keeps detached staging budget inside a caller-owned deadline", async () => {
         retainOnOperationError: true,
       });
       sessions.push({ session, child });
+      child.emit("message", "ready");
       timer.mockClear();
       const result = session.run("/fixture/staging", { mode: "staging-create" });
       await vi.waitFor(() => expect(child.send).toHaveBeenCalledOnce());
@@ -418,3 +481,55 @@ it("counts admitted SQLite children in spawn diagnostics", () => {
     clock.mockRestore();
   }
 });
+
+it.each([
+  [undefined, true],
+  ["0", false],
+] as const)(
+  "makes natively spawned readers the preferred Linux OOM victim unless opted out (%s)",
+  (optOut, adjusted) => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const previous = process.env.OPENCLAW_CHILD_OOM_SCORE_ADJ;
+    if (optOut === undefined) {
+      delete process.env.OPENCLAW_CHILD_OOM_SCORE_ADJ;
+    } else {
+      process.env.OPENCLAW_CHILD_OOM_SCORE_ADJ = optOut;
+    }
+    const write = vi.spyOn(fs.promises, "writeFile").mockResolvedValue();
+    const syncWrite = vi.spyOn(fs, "writeFileSync");
+    const child = Object.assign(new MockChild(), { pid: 4242 });
+    mock.spawn.mockReturnValueOnce(child);
+    try {
+      const session = createSqliteReadOnlyWorkerSession({
+        env: { OPENCLAW_STATE_DIR: "/fixture/state" },
+        cwd: "/fixture/launch",
+        transport: { kind: "native" },
+        argv: ["--fixture-readonly-session"],
+        retainLifetime: false,
+        retainOnOperationError: true,
+        requestArgs: (file: string, { mode }: { mode: string }) => [mode, file],
+        readBudget: async () => ({ timeoutMs: 60_000, size: "fixture" }),
+        deadlineOwnedByCaller: () => true,
+        timeoutError: () => new Error("fixture budget expired"),
+        closeTimeoutMs: 60_000,
+      });
+      sessions.push({ session, child });
+      expect(
+        write.mock.calls.filter(
+          ([file]) => typeof file === "string" && file.endsWith("/oom_score_adj"),
+        ),
+      ).toEqual(adjusted ? [["/proc/4242/oom_score_adj", "1000"]] : []);
+      // Readers spawn on request paths, so the score write stays off the event loop.
+      expect(syncWrite).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+      syncWrite.mockRestore();
+      platform.mockRestore();
+      if (previous === undefined) {
+        delete process.env.OPENCLAW_CHILD_OOM_SCORE_ADJ;
+      } else {
+        process.env.OPENCLAW_CHILD_OOM_SCORE_ADJ = previous;
+      }
+    }
+  },
+);

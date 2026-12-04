@@ -2,10 +2,12 @@ import type { Message } from "grammy/types";
 import {
   defineStableChannelIngressIdentity,
   type ChannelIngressEventInput,
+  type ResolvedChannelMessageIngress,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { DmPolicy, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAllowFrom, type NormalizedAllowFrom } from "./bot-access.js";
+import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import { isTelegramCommandsAllowFromConfigured } from "./bot/helpers.js";
 import { getTelegramRuntime } from "./runtime.js";
 
@@ -72,6 +74,41 @@ export function telegramConversation(params: {
   };
 }
 
+/**
+ * Binds a sender the Telegram gate already admitted (a button press, poll answer or continued
+ * plugin command) to the turn it starts, so the host attaches their linked profile. Conversation
+ * facts match what the message context builds for the same chat and thread.
+ */
+export function createTelegramAdmittedSenderIngress(params: {
+  accountId: string;
+  cfg: OpenClawConfig;
+  chatId: string | number;
+  isGroup: boolean;
+  senderId: string;
+  threadId?: number;
+  eventKind: Extract<ChannelIngressEventInput["kind"], "reaction" | "button" | "native-command">;
+}): TelegramChannelIngressResolver {
+  const resolver = createTelegramIngressResolver({
+    accountId: params.accountId,
+    cfg: params.cfg,
+    useDefaultPairingStore: false,
+  });
+  let admitted: Promise<ResolvedChannelMessageIngress> | undefined;
+  return (contextBinding) =>
+    (admitted ??= resolver.event({
+      subject: { stableId: params.senderId },
+      conversation: {
+        ...telegramConversation({ ...params, resolvedThreadId: params.threadId }),
+        ...(params.isGroup && params.threadId != null ? { parentId: String(params.chatId) } : {}),
+      },
+      contextBinding,
+      event: { kind: params.eventKind, authMode: "none", mayPair: false },
+      dmPolicy: "open",
+      groupPolicy: "open",
+      command: false,
+    }));
+}
+
 export async function resolveTelegramCommandIngressAuthorization(params: {
   accountId: string;
   cfg: OpenClawConfig;
@@ -111,7 +148,6 @@ export async function resolveTelegramCommandIngressAuthorization(params: {
       authorized: authorizedByConfig,
       authorizedByConfig,
       senderIsOwner: ownerAccess.senderIsOwner,
-      assertOwnerCurrent: ownerAccess.assertOwnerCurrent,
       shouldBlockControlCommand,
       reasonCode: shouldBlockControlCommand
         ? ("control_command_unauthorized" as const)
@@ -149,7 +185,6 @@ export async function resolveTelegramCommandIngressAuthorization(params: {
     ...result.commandAccess,
     authorizedByConfig,
     senderIsOwner: ownerAccess.senderIsOwner,
-    assertOwnerCurrent: ownerAccess.assertOwnerCurrent,
   };
 }
 

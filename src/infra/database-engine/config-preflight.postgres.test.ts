@@ -188,7 +188,7 @@ it.skipIf(!connection)(
   async () => {
     await withHistoricalPostgresState(
       { channels: { msteams: { enabled: true } } },
-      async ({ state, completion }) => {
+      async ({ state, source, completion }) => {
         const authored = await fs.readFile(state.configPath, "utf8");
         const prepared = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli);
         const distRoot = fileURLToPath(new URL("./", prepared));
@@ -241,8 +241,11 @@ it.skipIf(!connection)(
         expect(result, output).toMatchObject({ code: 78, signal: null });
         expect(output).toContain("openclaw doctor --fix");
         expect(output).toContain("Pinned channels.msteams.legacyWebhook");
-        expect(await fs.readFile(state.configPath, "utf8")).toBe(authored);
-        await expect(fs.stat(`${state.configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
+          ...JSON.parse(authored),
+          plugins: { ...source.plugins, allow: expect.arrayContaining(["msteams"]) },
+        });
+        expect(await fs.readFile(`${state.configPath}.bak`, "utf8")).toBe(authored);
         expect(await completion()).toBeUndefined();
       },
     );
@@ -267,7 +270,10 @@ it.skipIf(!connection)(
           expect(result.snapshot.valid).toBe(true);
         }
         expect(await completion()).toEqual({ ...prior, msteams: [] });
-        expect(await fs.readFile(state.configPath, "utf8")).toBe(authored);
+        expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
+          ...JSON.parse(authored),
+          plugins: { ...source.plugins, allow: expect.arrayContaining(["msteams"]) },
+        });
         await closeStateDatabaseForTest();
         resetDatabaseEngineSelectionForTest();
         // Enabling Teams on the next boot must not recreate a listener already decided against.
@@ -286,7 +292,7 @@ it.skipIf(!connection)(
 );
 
 it.skipIf(!connection)(
-  "reports legacy config issues under Gateway PostgreSQL admission",
+  "repairs legacy heartbeat config under Gateway PostgreSQL admission",
   async () => {
     expect(threadId).toBe(0);
     installDatabaseProcessRole("gateway");
@@ -315,10 +321,14 @@ it.skipIf(!connection)(
             });
 
             const result = await runStartupConfigPreflight({ gateway: true, observe: false });
-            expect(result.snapshot.valid).toBe(false);
-            expect(result.snapshot.legacyIssues).toContainEqual(
+            expect(result.snapshot.valid).toBe(true);
+            expect(result.snapshot.config).not.toHaveProperty("agents.defaults.heartbeat");
+            expect(result.snapshot.legacyIssues).not.toContainEqual(
               expect.objectContaining({ path: "agents.defaults.heartbeat" }),
             );
+            const persisted = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+            expect(persisted).not.toHaveProperty("agents.defaults.heartbeat");
+            expect(persisted).toMatchObject({ database, gateway: { mode: "local" } });
           });
         } finally {
           await closeStateDatabaseForTest();

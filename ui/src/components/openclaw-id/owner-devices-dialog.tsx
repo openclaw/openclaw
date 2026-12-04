@@ -1,4 +1,4 @@
-// "Your devices" from the account menu (OCF-280): the claw's active owner
+// "Signed-in devices" from the account menu (OCF-280): the claw's active owner
 // devices, who approved each one, which one is this browser, and Revoke for the
 // others. Revoking also removes the devices the revoked one approved; the dialog
 // names them first. Device keys are per claw, so a removal applies to this claw.

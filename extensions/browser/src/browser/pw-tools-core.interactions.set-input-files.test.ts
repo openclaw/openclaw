@@ -16,8 +16,8 @@ const { setFileChooserFilesViaPlaywright, setInputFilesViaPlaywright } =
 const session = harness.getPwToolsCoreSessionMocks();
 const canonical = "/private/tmp/openclaw/uploads/a.txt";
 const paths = ["/tmp/openclaw/uploads/a.txt"];
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
-const remote = { cdpUrl: "https://browser.example/cdp", ssrfPolicy: {} };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const remote = { cdpPolicy: {}, cdpUrl: "https://browser.example/cdp", ssrfPolicy: {} };
 const extension = {
   browserFilesystemLocal: false,
   uploadPathsFallbackOnPayloadLimit: true,

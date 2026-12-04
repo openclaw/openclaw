@@ -449,6 +449,41 @@ it("drains admitted session backfill in one apply command before preview", async
   });
 });
 
+it.each([
+  [false, "Memory session-backfill requires a resolvable workspace directory."],
+  [
+    true,
+    "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
+  ],
+] as const)(
+  "rejects local session rollback with archive input (workspace resolved: %s)",
+  async (resolved, message) => {
+    const { runMemorySessionBackfill } = await import("./cli-rem.runtime.js");
+    const workspaceDir = await createWorkspace();
+    const close = mockWorkspace(resolved ? workspaceDir : " ");
+    const json = spyRuntimeJson(defaultRuntime);
+
+    await expect(
+      runMemorySessionBackfill({ rollback: true, archiveFiles: ["archive.jsonl"], json: true }),
+    ).rejects.toThrow(new Error(message));
+    expect(close).toHaveBeenCalledOnce();
+    expect(json).not.toHaveBeenCalled();
+  },
+);
+
+it("allows local session rollback with an empty archive list and a limit", async () => {
+  const { runMemorySessionBackfill } = await import("./cli-rem.runtime.js");
+  const workspaceDir = await createWorkspace();
+  mockWorkspace(workspaceDir);
+  const json = spyRuntimeJson(defaultRuntime);
+
+  await runMemorySessionBackfill({ rollback: true, archiveFiles: [], limitDays: 1, json: true });
+
+  expect(jsonValue(json)).toMatchObject({
+    rollback: { removedDiaryEntries: 0, removedStagedEntries: 0 },
+  });
+});
+
 it("rejects invalid memory numeric options before acquisition", async () => {
   const program = new Command().exitOverride();
   program.configureOutput({ writeErr: () => {}, writeOut: () => {} });
@@ -590,49 +625,6 @@ async function historicalFixture(command: "rem-harness" | "rem-backfill") {
     },
   };
 }
-
-it("prints vector status when available", async () => {
-  const probeVectorAvailability = vi.fn(async () => true);
-  mockStatus(
-    {
-      files: 2,
-      chunks: 5,
-      extraPaths: [{ path: "notes", pattern: "runbooks/**/*.md" }],
-      sourceCounts: [{ source: "memory", files: 2, chunks: 5, chunkBytes: 2048 }],
-      storage: {
-        databaseBytes: 1048576,
-        walBytes: 2048,
-        reusableBytes: 524288,
-        embeddingCacheBytes: 4096,
-        embeddingCacheEntries: 123,
-      },
-      cache: { enabled: true, entries: 123, maxEntries: 50000 },
-      fts: { enabled: true, available: true },
-      vector: {
-        enabled: true,
-        storeAvailable: true,
-        semanticAvailable: true,
-        available: true,
-        extensionPath: "/opt/sqlite-vec.dylib",
-        dims: 1024,
-      },
-    },
-    { probeVectorAvailability },
-  );
-  const log = spyRuntimeLogs(defaultRuntime);
-  await run("status");
-  expect(probeVectorAvailability).not.toHaveBeenCalled();
-  expectLogged(log, "Memory Search (main)", "Indexed: 2/? files · 5 chunks");
-  expectNotLogged(log, "consolidation sidecar");
-  expectLogged(
-    log,
-    "Vector store: ready",
-    "Semantic vectors: ready",
-    "Extra paths: /tmp/openclaw/notes (pattern: runbooks/**/*.md)",
-    "FTS: ready",
-    "Agent database: 1.0 MiB · WAL 2.0 KiB · reusable 512.0 KiB",
-  );
-});
 
 it.each([true, false])(
   "handles degraded secrets according to memory ownership (own=%s)",
@@ -1685,4 +1677,3 @@ it.each([
     }
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

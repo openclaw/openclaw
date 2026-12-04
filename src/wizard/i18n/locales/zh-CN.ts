@@ -333,10 +333,11 @@ export const zh_CN = {
       quickstartDashboard: "仪表板：{url}",
       quickstartForeground: "网关正在前台运行。按 Ctrl+C 停止。",
       quickstartBackground: "如需以后让网关在后台持续运行，请运行：{command}",
-      quickstartReopen: "运行 openclaw 打开 TUI，或运行 openclaw dashboard 重新打开网页仪表板。",
+      quickstartReopen:
+        "运行 {tuiCommand} 打开 TUI，或运行 {dashboardCommand} 重新打开网页仪表板。",
       quickstartBrowserUnavailable: "浏览器交接未完成。网关仍在运行；准备好后请打开仪表板。",
       quickstartGatewayPending:
-        "网关尚不可达。请保持此终端打开，并运行 openclaw gateway status 检查启动状态。",
+        "网关尚不可达。请保持此终端打开，并运行 {statusCommand} 检查启动状态。",
       accessFullHint: "我会查找这台机器上的 AI 应用和密钥；由你选择要测试的连接。",
       accessFullLabel: "完全访问 — 自动发现一切",
       accessGuardedHint: "查找前我会先征求你的同意，你也可以手动配置。",
@@ -384,6 +385,8 @@ export const zh_CN = {
       failureTimeout: "Completion 超时。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失败。",
+      savedSignInModel: "使用已保存的 {provider} 登录验证的模型 ID（不含提供商前缀）",
+      savedSignInModelNoProfile: "只输入模型 ID。已保存的登录信息保持不变。",
       foundNothing: "未在此机器上检测到现有 AI 访问方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "推荐安装",
@@ -396,7 +399,7 @@ export const zh_CN = {
       nextSteps:
         "工作区：{workspace}\n添加频道：`openclaw channels add`\n更喜欢聊天？运行 `openclaw setup`，然后说 `connect telegram`（或 `connect slack`）。\n打开 dashboard：`openclaw dashboard`\n稍后聊天：`openclaw`",
       nextStepsWithoutAi:
-        "工作区：{workspace}\n稍后添加 AI：重新运行 `openclaw onboard`\n连接 AI 后添加频道：`openclaw channels add`\n打开 dashboard：`openclaw dashboard`",
+        "工作区：{workspace}\n稍后添加 AI：重新运行 `{onboardCommand}`\n连接 AI 后添加频道：`{channelsCommand}`\n打开 dashboard：`{dashboardCommand}`",
       nextStepsTitle: "下一步",
       noInferenceOptions:
         "尚无可用的推理选项。请先登录 Claude Code 或 Codex，或配置 API 密钥提供商，然后重新运行引导。",
@@ -432,6 +435,8 @@ export const zh_CN = {
       flowQuickstart: "QuickStart（推荐）",
       flowQuickstartHint: "推荐的本地设置。之后可用 {command} 修改细节。",
       intro: "OpenClaw 设置",
+      databaseUpgradeRequired:
+        "代理数据需要更新。请停止网关和所有正在运行的代理，运行 {command}，然后重新启动设置。",
       invalidConfigTitle: "配置无效",
       keepCurrent: "保留当前值",
       localGateway: "本机 Gateway",
@@ -558,6 +563,8 @@ export const zh_CN = {
       commandOwnerUserId: "你的个人 {label} 用户 ID（不是机器人、服务器或频道 ID）",
       commandOwnerInvalidId: "请输入一个不含空格或通配符的用户 ID。",
       commandOwnerConfirm: "这是我的账号：允许 {owner} 管理此安装？",
+      commandOwnerLinkProfile:
+        "同时将 {owner} 关联到你的个人资料（{profile}），让 OpenClaw 知道这个聊天账号是你？",
       account: "{label} 账号",
       configuredAction: "{label} 已配置。你想怎么处理？",
       configuredDeleteUnsupported: "{label} 不支持删除配置项。",

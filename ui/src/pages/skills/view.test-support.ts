@@ -1,4 +1,5 @@
 import type { SkillStatusEntry, SkillStatusReport } from "../../api/types.ts";
+import { pathForClawHubSkill, pathForInstalledSkill } from "../../app-route-paths.ts";
 import { createSkillsData } from "./skills-page-state.ts";
 import type { SkillsProps } from "./view-types.ts";
 
@@ -71,6 +72,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     skillOperation: value("operation", null),
     skillEdits: value("edits", {}),
     skillMessages: value("messages", {}),
+    clawhubCategory: value("clawhubCategory", null),
     clawhubSearchQuery: value("clawhubQuery", ""),
     clawhubSearchResults: value("clawhubResults", null),
     skillCardContentKeys: {},
@@ -83,6 +85,11 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     saving: false,
     readClawHubDetail: () => read(state.clawhubDetail, state.clawhubDetailError),
     clawhubSearchEpoch: 0,
+    readCategories: () => ({ categories: [] }),
+    onRetryCategories: () => undefined,
+    onCategoryChange: () => undefined,
+    nextPage: null,
+    onLoadMore: () => undefined,
     readClawHubSearch: () => read(true, value<string | null>("clawhubSearchError", null)),
     libraryEntries: [],
     canUpdate: true,
@@ -98,6 +105,8 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     apiKeyConfig: { snapshot: () => ({ config: {} }), error: () => null, retry: () => undefined },
     onInstall: () => undefined,
     listHref: "/skills",
+    installedHref: (key) => pathForInstalledSkill(key, overrides.surface ?? "settings"),
+    clawHubHref: pathForClawHubSkill,
     onDetailOpen: () => undefined,
     onDetailClose: () => undefined,
     onSkillCardRetry: () => undefined,

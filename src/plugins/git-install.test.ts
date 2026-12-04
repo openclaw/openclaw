@@ -48,7 +48,8 @@ vi.mock("./install-security-scan.js", async () => {
 
 vi.resetModules();
 
-const { installPluginFromGitSpec, parseGitPluginSpec } = await import("./git-install.js");
+const { installPluginFromGitSpec } = await import("./git-install.js");
+const { parseGitPluginSpec } = await import("./git-source-spec.js");
 const { onInternalDiagnosticEvent } = await import("../infra/diagnostic-events.js");
 const install = (options: Partial<Parameters<typeof installPluginFromGitSpec>[0]> = {}) =>
   installPluginFromGitSpec({ spec: demoSpec, ...options });
@@ -152,6 +153,13 @@ async function installWithSecurityEvents(options: Parameters<typeof installPlugi
 }
 
 describe("parseGitPluginSpec", () => {
+  it.each(["./my-plugin", "../my-plugin"])("resolves %s from the caller's directory", (repo) => {
+    expect(expectParsedGitSpec(`git:${repo}@v1`)).toMatchObject({
+      url: path.resolve(repo),
+      ref: "v1",
+    });
+  });
+
   it.skipIf(process.platform !== "win32").each([
     [".\\plugin fixtures\\local ü 空", "main"],
     ["..\\plugin fixtures\\local ü 空", "main"],

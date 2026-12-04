@@ -1,4 +1,3 @@
-import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
   isDefaultInstallIdentity,
   resolveConfigPath,
@@ -32,7 +31,6 @@ import {
 } from "../../infra/gateway-boot-lifecycle.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { formatPortDiagnostics } from "../../infra/ports-format.js";
 import { inspectPortConnections } from "../../infra/ports-inspect.js";
 import type { PortConnection } from "../../infra/ports-types.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
@@ -50,11 +48,7 @@ import {
 import { VERSION } from "../../version.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
-import {
-  formatGatewayServiceInstallationDrift,
-  normalizeListenerAddress,
-  type GatewayCrashHistory,
-} from "./shared.js";
+import { formatGatewayServiceInstallationDrift, type GatewayCrashHistory } from "./shared.js";
 import { readDaemonStatusConfig } from "./status.config.js";
 import { inspectDaemonPortStatuses, resolveGatewayStatusSummary } from "./status.gateway.js";
 import { projectDaemonRuntimeStatus } from "./status.projection.js";
@@ -173,8 +167,11 @@ async function gatherDaemonStatusImpl(
   const loaded = loadState.status === "loaded";
   // An explicit local port or separate process context does not select the
   // native service. Keep that service visible without borrowing its target or auth.
+  // A unit that runs as another non-root account stays visible, but its port, environment,
+  // and credentials belong to that account, not to the inspecting caller.
   const useNativeServiceTargetContext =
     !serviceState.inspectionFailed &&
+    command?.foreignServiceAccount === undefined &&
     localPortOverride === undefined &&
     serviceState.inspectionReason !== "service-manager-unavailable" &&
     isDefaultInstallIdentity(process.env) &&
@@ -197,6 +194,7 @@ async function gatherDaemonStatusImpl(
         () => undefined,
       )
     : undefined;
+  let refusedRestartRecovery: string | undefined;
   if (opts.deep && !trimToUndefined(opts.rpc.url)) {
     const {
       preflightOpenClawDatabaseSchemas,
@@ -204,10 +202,8 @@ async function gatherDaemonStatusImpl(
       getOpenClawDatabaseReadinessFailure,
     } = await import("../../state/openclaw-database-preflight.js");
     // Diagnose a refused database before config and lifecycle readers try to open it.
-    const schemas = await preflightOpenClawDatabaseSchemas({
-      env: mergeGatewayServiceEnv(process.env, targetServiceCommand),
-      scope: "state",
-    });
+    const stateEnv = mergeGatewayServiceEnv(process.env, targetServiceCommand);
+    const schemas = await preflightOpenClawDatabaseSchemas({ env: stateEnv, scope: "state" });
     if (schemas.incompatible.length > 0) {
       throw new OpenClawDatabaseSchemaPreflightError(schemas.incompatible);
     }
@@ -223,6 +219,16 @@ async function gatherDaemonStatusImpl(
       );
       throw new Error(`${problem}. ${recovery}`);
     }
+    // A stopped Gateway left on another package by a refused update restart has a verified
+    // recovery; name it instead of the generic reinstall advice.
+    refusedRestartRecovery =
+      installationDrift && runtime?.status === "stopped"
+        ? await import("../update-cli/update-refused-restart-recovery.js")
+            .then(({ readRefusedRestartRecovery }) =>
+              readRefusedRestartRecovery({ activeRoot: activePackageRoot, stateEnv }),
+            )
+            .catch(() => undefined)
+        : undefined;
   }
   const restartHandoff = opts.deep ? readGatewayRestartHandoffSync(serviceEnv) : null;
   const configAudit: ServiceConfigAudit = await import("../../daemon/service-audit.js").then(
@@ -582,7 +588,7 @@ async function gatherDaemonStatusImpl(
             installationDrift: formatGatewayServiceInstallationDrift(
               installationDrift,
               process.env,
-              { command },
+              { command, nextStep: refusedRestartRecovery },
             ),
           }
         : {}),
@@ -682,34 +688,4 @@ export async function gatherDaemonStatus(
   opts: Parameters<typeof gatherDaemonStatusImpl>[0],
 ): Promise<DaemonStatus> {
   return gatherDaemonStatusImpl(opts);
-}
-
-export function renderPortDiagnosticsForCli({ port }: DaemonStatus, rpcOk?: boolean): string[] {
-  if (!port || port.status === undefined || port.status === "free" || rpcOk === true) {
-    return [];
-  }
-  return formatPortDiagnostics({
-    port: port.port,
-    status: port.status,
-    listeners: port.listeners.map((listener) => ({
-      ...listener,
-      user: listener.user ? terminalText`${listener.user}` : listener.user,
-      command: listener.command ? terminalText`${listener.command}` : listener.command,
-      commandLine: listener.commandLine
-        ? terminalText`${listener.commandLine}`
-        : listener.commandLine,
-      address: listener.address ? terminalText`${listener.address}` : listener.address,
-    })),
-    hints: port.hints.map((hint) => terminalText`${hint}`),
-  });
-}
-
-export function resolvePortListeningAddresses(status: DaemonStatus): string[] {
-  return Array.from(
-    new Set(
-      status.port?.listeners
-        ?.map((l) => (l.address ? normalizeListenerAddress(l.address) : ""))
-        .filter((v): v is string => Boolean(v)) ?? [],
-    ),
-  );
 }

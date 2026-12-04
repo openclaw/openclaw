@@ -7,8 +7,7 @@ import { prepareModelRequestBody } from "../../packages/ai/src/transports/model-
 import { withinTest } from "../../test/helpers/promise.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { SsrFBlockedError } from "../infra/net/ssrf.js";
-import { setLoggerOverride } from "../logging/logger.js";
-import { testApi as loggerTestApi } from "../logging/logger.test-support.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
@@ -106,6 +105,27 @@ async function parseSse(response: Response) {
 
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
+
+  it.each([
+    ["arbitrary loopback proxy", "http://127.0.0.1:7799", undefined],
+    ["non-loopback capture endpoint", "http://openclaw-capture:fixture@proxy.test:7799", undefined],
+    ["managed mode", "http://openclaw-capture:fixture@127.0.0.1:7799", "1"],
+  ])("does not exempt %s from existing routing", async (_name, proxyUrl, managed) => {
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "1");
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_REQUIRE", "1");
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_URL", proxyUrl);
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", managed);
+    try {
+      await (await request()).text();
+      expect(resolveProviderRequestPolicyConfigMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { proxy: { mode: "explicit-proxy", url: new URL(proxyUrl).origin } },
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("waits for local reconciliation and releases its lease after consuming the body", async () => {
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "1");
@@ -328,7 +348,7 @@ describe("buildGuardedModelFetch", () => {
         try {
           const response = await request({ headers: { "X-Proxy-Auth": credential } });
           await expect(response.json()).resolves.toEqual(payload);
-          await loggerTestApi.flushFileLogQueueForTests();
+          await flushLogger();
           const message = await readFile(logFile, "utf8");
           expect(message).toContain("status=400");
           expect(message).toContain("Unsupported thinking field");
@@ -560,7 +580,7 @@ describe("buildGuardedModelFetch headers", () => {
         const response = await buildGuardedModelFetch(headerModel)(`${url}?key=${sentinel}`);
         await expect(response.json()).resolves.toEqual(payload);
         expect(latestGuardedFetchParams().url).toBe(`${url}?key=${encoded}`);
-        await loggerTestApi.flushFileLogQueueForTests();
+        await flushLogger();
         const message = await readFile(logFile, "utf8");
         expect(message).toContain("Upstream rejected");
         expect(message).not.toContain(credential);

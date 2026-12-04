@@ -178,7 +178,7 @@ describe("agent harness workspace readiness and boundaries", () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
-  it.each(["Bash", "apply_patch", "read_file", "grep_files", "list_dir", "write_stdin"])(
+  it.each(["Bash", "apply_patch", "read", "process"])(
     "holds native %s admission and rechecks workspace ownership after the wait",
     async (toolName) => {
       const { attempt } = await admittedAttempt("pending-native-workspace");

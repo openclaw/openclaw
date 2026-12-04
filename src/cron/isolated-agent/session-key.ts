@@ -19,7 +19,7 @@ export function resolveCronAgentSessionKey(params: {
   });
   // Canonicalize so "agent:<id>:main" → "agent:<id>:<configuredMainKey>"
   // when cfg.session.mainKey differs from "main". Without this, cron sessions
-  // are orphaned when read paths use the configured mainKey alias (#29683).
+  // are orphaned when read paths use the configured mainKey alias.
   return canonicalizeMainSessionAlias({
     cfg: params.cfg,
     agentId: params.agentId,

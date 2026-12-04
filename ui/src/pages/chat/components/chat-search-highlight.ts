@@ -1,18 +1,19 @@
+import { expandMarkdownCodeBlock } from "../../../components/markdown-code-blocks.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { phraseQueryPattern } from "../../../lib/text-match.ts";
+import type {
+  HighlightBlockMatches,
+  HighlightViewport,
+  SearchHighlightMatcher,
+} from "./chat-search-highlight-matcher.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
+import type { TranscriptSearchState } from "./chat-transcript-search-state.ts";
 
 /** CSS name shared by the independent pane owners. */
 const CHAT_SEARCH_HIGHLIGHT = "openclaw-chat-search";
 
-type BlockText = { text: string; nodes: Text[]; starts: number[] };
-type Viewport = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
-type Match = { from: number; to: number; range?: Range };
-type NodeMatches = { node: Text; matches: Match[]; clip: Element | null };
-type BlockHighlight = { content?: BlockText; ranges: Set<Range>; matches?: NodeMatches[] };
+type BlockHighlight = { ranges: Set<Range>; result?: HighlightBlockMatches };
 type PaneHighlight = {
-  query: string;
-  pattern: RegExp;
+  matcher: SearchHighlightMatcher;
   blocks: Map<HTMLElement, BlockHighlight>;
   dirty: Set<HTMLElement>;
   queryChanged: boolean;
@@ -47,178 +48,13 @@ function clearRanges(block: BlockHighlight): void {
   block.ranges.clear();
 }
 
-// Adjacent block elements need the same phrase separator as the Markdown projection.
-const BLOCK_SELECTOR =
-  "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
-const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button";
-const IMAGE_BARRIER = "￼";
-
-function readableNode(node: Node): number {
-  if (!(node instanceof Element)) {
-    return NodeFilter.FILTER_ACCEPT;
-  }
-  if (node.matches(IMAGE_SELECTOR)) {
-    return NodeFilter.FILTER_ACCEPT;
-  }
-  if (
-    node.matches(".code-block-header, button:not(.markdown-person-reference), [aria-hidden='true']")
-  ) {
-    return NodeFilter.FILTER_REJECT;
-  }
-  return node.localName === "br" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-}
-
-function readBlock(container: HTMLElement): BlockText {
-  const walker = container.ownerDocument.createTreeWalker(
-    container,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: readableNode },
-  );
-  const nodes: Text[] = [];
-  const starts: number[] = [];
-  const parts: string[] = [];
-  let length = 0;
-  let block: Element | null | undefined;
-  const append = (text: string) => {
-    parts.push(text);
-    length += text.length;
-  };
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
-    if (!(node instanceof Text)) {
-      append(node instanceof Element && node.localName === "br" ? "\n" : IMAGE_BARRIER);
-      continue;
-    }
-    const nodeBlock = node.parentElement?.closest(BLOCK_SELECTOR);
-    if (block !== undefined && nodeBlock !== block) {
-      append("\n");
-    }
-    block = nodeBlock;
-    nodes.push(node);
-    starts.push(length);
-    append(node.data);
-  }
-  return { text: parts.join(""), nodes, starts };
-}
-
-function textViewportBounds(node: Text, probe: Range, viewport: Viewport): [number, number] | null {
-  if (viewport.right <= viewport.left || viewport.bottom <= viewport.top) {
-    return null;
-  }
-  const intersects = (rect: DOMRect) =>
-    rect.width > 0 &&
-    rect.height > 0 &&
-    rect.bottom > viewport.top &&
-    rect.top < viewport.bottom &&
-    rect.right > viewport.left &&
-    rect.left < viewport.right;
-  probe.selectNodeContents(node);
-  const rect = probe.getBoundingClientRect();
-  if (!intersects(rect)) {
-    return null;
-  }
-  if (
-    rect.top >= viewport.top &&
-    rect.bottom <= viewport.bottom &&
-    rect.left >= viewport.left &&
-    rect.right <= viewport.right
-  ) {
-    return [0, node.length];
-  }
-  let lo = 1;
-  let hi = node.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    probe.setEnd(node, mid);
-    if (intersects(probe.getBoundingClientRect())) {
-      hi = mid;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  const from = lo - 1;
-  probe.setEnd(node, node.length);
-  lo = 0;
-  hi = node.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    probe.setStart(node, mid);
-    if (intersects(probe.getBoundingClientRect())) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
-  return [from, lo];
-}
-
-function matchesFor(content: BlockText, pattern: RegExp): NodeMatches[] {
-  const { text, nodes, starts } = content;
-  const normalized = text.normalize("NFC");
-  // Normalize across inline nodes, then translate only matched boundaries back
-  // to their original graphemes. Scrolling reuses the resulting node offsets.
-  const segments =
-    normalized === text
-      ? null
-      : new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)[Symbol.iterator]();
-  let segment = segments?.next().value;
-  let normalizedStart = 0;
-  let normalizedPart = segment?.segment.normalize("NFC") ?? "";
-  const sourceOffset = (position: number, end: boolean): number => {
-    if (!segments) {
-      return position;
-    }
-    while (segment && position > normalizedStart + normalizedPart.length) {
-      normalizedStart += normalizedPart.length;
-      segment = segments.next().value;
-      normalizedPart = segment?.segment.normalize("NFC") ?? "";
-    }
-    if (!segment) {
-      return text.length;
-    }
-    const offset = position - normalizedStart;
-    if (offset === 0 || normalizedPart === segment.segment) {
-      return segment.index + offset;
-    }
-    return segment.index + (offset === normalizedPart.length || end ? segment.segment.length : 0);
-  };
-  const matched = new Map<Text, NodeMatches>();
-  let first = 0;
-  for (const match of normalized.matchAll(pattern)) {
-    const start = sourceOffset(match.index, false);
-    const end = sourceOffset(match.index + match[0].length, true);
-    while (first < nodes.length && starts[first]! + nodes[first]!.length <= start) {
-      first++;
-    }
-    for (let index = first; index < nodes.length && starts[index]! < end; index++) {
-      const node = nodes[index]!;
-      const from = Math.max(start - starts[index]!, 0);
-      const to = Math.min(end - starts[index]!, node.length);
-      if (from >= to) {
-        continue;
-      }
-      let entry = matched.get(node);
-      if (!entry) {
-        entry = {
-          node,
-          matches: [],
-          clip: node.parentElement?.closest(".code-block-viewport") ?? null,
-        };
-        matched.set(node, entry);
-      }
-      entry.matches.push({ from, to });
-    }
-  }
-  return [...matched.values()];
-}
-
 function refresh(root: HTMLElement, pane: PaneHighlight): void {
   pane.frame = null;
   if (panes.get(root) !== pane) {
     return;
   }
   const viewport = root.getBoundingClientRect();
-  const clips = new Map<Element, Viewport>();
+  const clips = new Map<Element, HighlightViewport>();
   const changed =
     pane.queryChanged || pane.geometryDirty ? pane.blocks.keys() : pane.dirty.values();
   for (const element of changed) {
@@ -226,13 +62,17 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
     if (!block) {
       continue;
     }
-    if (pane.queryChanged || !block.matches) {
+    if (pane.queryChanged || !block.result) {
       clearRanges(block);
-      block.content ??= readBlock(element);
-      block.matches = matchesFor(block.content, pane.pattern);
+      block.result = pane.matcher.matchBlock(element, block.result);
+      for (const entry of block.result.nodes) {
+        if (entry.clip) {
+          expandMarkdownCodeBlock(entry.clip);
+        }
+      }
     }
-    for (const entry of block.matches) {
-      let visibleViewport: Viewport = viewport;
+    for (const entry of block.result.nodes) {
+      let visibleViewport: HighlightViewport = viewport;
       if (entry.clip) {
         let clip = clips.get(entry.clip);
         if (!clip) {
@@ -247,7 +87,7 @@ function refresh(root: HTMLElement, pane: PaneHighlight): void {
         }
         visibleViewport = clip;
       }
-      const visible = textViewportBounds(entry.node, pane.probe, visibleViewport);
+      const visible = pane.matcher.visibleBounds(entry.node, pane.probe, visibleViewport);
       for (const match of entry.matches) {
         if (visible && match.to > visible[0] && match.from < visible[1]) {
           if (!match.range) {
@@ -331,9 +171,11 @@ export function registerChatSearchTextBlock(element: HTMLElement): () => void {
 }
 
 /** Tracks only mutations to registered text blocks while this pane is searching. */
-function syncChatSearchHighlight(root: HTMLElement, query: string): void {
-  const pattern = phraseQueryPattern(query);
-  if (!pattern) {
+function syncChatSearchHighlight(
+  root: HTMLElement,
+  matcher: SearchHighlightMatcher | undefined,
+): void {
+  if (!matcher) {
     releaseChatSearchHighlight(root);
     return;
   }
@@ -357,8 +199,7 @@ function syncChatSearchHighlight(root: HTMLElement, query: string): void {
         while (parent && parent !== root) {
           const block = parent instanceof HTMLElement ? current.blocks.get(parent) : undefined;
           if (block && parent instanceof HTMLElement) {
-            block.content = undefined;
-            block.matches = undefined;
+            block.result = undefined;
             current.dirty.add(parent);
             break;
           }
@@ -381,8 +222,7 @@ function syncChatSearchHighlight(root: HTMLElement, query: string): void {
       publish();
     });
     pane = {
-      query,
-      pattern,
+      matcher,
       blocks: new Map(),
       dirty: new Set(),
       queryChanged: true,
@@ -430,11 +270,10 @@ function syncChatSearchHighlight(root: HTMLElement, query: string): void {
     for (const element of textBlocks) {
       attach(root, pane, element);
     }
-  } else if (pane.query === query) {
+  } else if (pane.matcher === matcher) {
     return;
   } else {
-    pane.query = query;
-    pane.pattern = pattern;
+    pane.matcher = matcher;
     pane.queryChanged = true;
   }
   schedule(root, pane);
@@ -457,14 +296,15 @@ function releaseChatSearchHighlight(root: HTMLElement): void {
   publish();
 }
 
-type TranscriptSearch = {
-  readonly snapshot: Readonly<{ open: boolean; query: string }>;
-  subscribe(notify: () => void): () => void;
-};
-
-export function watchChatSearchHighlight(root: HTMLElement, search: TranscriptSearch): () => void {
+export function watchChatSearchHighlight(
+  root: HTMLElement,
+  search: Pick<TranscriptSearchState, "snapshot" | "subscribe">,
+): () => void {
   const sync = () =>
-    syncChatSearchHighlight(root, search.snapshot.open ? search.snapshot.query : "");
+    syncChatSearchHighlight(
+      root,
+      search.snapshot.open ? search.snapshot.highlightMatcher : undefined,
+    );
   sync();
   const unsubscribe = search.subscribe(sync);
   return () => {

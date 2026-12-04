@@ -53,11 +53,18 @@ type PostgresSchemaDefinition = {
 export type StoreSchema = {
   id: string;
   version: number;
+  /** Reader floor a store created at this version records; absent is the version. */
+  minReader?: number;
   sqlite: string;
   postgres?: string;
   /** Consecutive destinations carry generated DDL for both sides of the migration. */
   postgresMigrations?: readonly {
     version: number;
+    /**
+     * Explicit lower floor for a step safe for every reader at or above it; absent is strict.
+     * A step never lowers the floor a store already records.
+     */
+    minReader?: number;
     sql: string;
     fromSchema: PostgresSchemaDefinition;
     schema: PostgresSchemaDefinition;

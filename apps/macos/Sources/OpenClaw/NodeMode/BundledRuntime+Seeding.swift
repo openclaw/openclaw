@@ -193,19 +193,33 @@ extension BundledRuntime {
         }
     }
 
+    /// The launcher runs every release on the stable service Bun, so it follows this build.
+    @concurrent
+    func publishServiceBun() async throws {
+        let bun = try await self.prepareServiceBun()
+        defer { bun.discard() }
+        try bun.publish()(true)
+    }
+
     /// Call only after readiness confirms the replacement Gateway is healthy.
     @concurrent
     static func garbageCollectAfterHealthy(
         profile: AppProfile = .current,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) async throws
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        serviceLibrary: String? = GatewayLaunchAgentManager.launchdConfigSnapshot()?
+            .environment["OPENCLAW_SQLITE_LIBRARY"]) async throws
     {
         let directory = profile.stateDirectoryURL(homeDirectory: homeDirectory).appendingPathComponent("runtime")
         // A recovered missing current link needs one successful update cycle to reestablish retention.
         guard let current = try self.buildLink("current", in: directory),
               let previous = try self.buildLink("previous", in: directory),
-              let liveExecutables = self.liveExecutablePaths(
+              var liveExecutables = self.liveExecutablePaths(
                   serviceBun: directory.appendingPathComponent("service/bun"))
         else { return }
+        // A launcher service keeps the SQLite library it was converted with across releases.
+        if let serviceLibrary {
+            liveExecutables.append(URL(fileURLWithPath: serviceLibrary).resolvingSymlinksInPath().path)
+        }
         let retained = Set([current, previous])
         for entry in try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])

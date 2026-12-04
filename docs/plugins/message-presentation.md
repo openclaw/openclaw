@@ -38,6 +38,8 @@ Shape:
 ```ts
 type MessagePresentation = {
   title?: string;
+  /** Link the title opens. */
+  titleUrl?: string;
   tone?: "neutral" | "info" | "success" | "warning" | "danger";
   blocks: MessagePresentationBlock[];
 };
@@ -152,6 +154,9 @@ Button semantics:
   `openclaw/plugin-sdk/interactive-runtime`: it returns that agent input for a
   marked value and `undefined` for any other value. The mark takes 2 bytes of the
   channel's value limit.
+  Official plugins published on the 2026.11.12 stable line import the same
+  helpers from the JavaScript-only `openclaw/plugin-sdk/agent-control-runtime`.
+  The runtime keeps that path available when a core update retains an older plugin.
 - `action.type: "approval"` identifies one durable operator approval, its
   explicit `exec` or `plugin` kind, and the requested decision. Channel plugins
   encode that action into a transport-private callback and resolve it through
@@ -573,6 +578,7 @@ authored text ships verbatim instead of the generic flatten below.
 Fallback text includes:
 
 - `title` as the first line
+- `titleUrl` as the last line
 - `text` blocks as normal paragraphs
 - `context` blocks as compact context lines
 - `divider` blocks as a visual separator
@@ -614,6 +620,9 @@ Examples:
 - A channel without native chart support lists the chart data as text.
 - A channel without native table support lists every table row as text.
 - A URL-only button becomes either a native link button or a fallback URL line.
+- A `titleUrl` becomes a linked title on channels whose capabilities declare
+  `titleLinks` (Slack, Telegram, Discord); elsewhere the URL follows the blocks
+  as a text block.
 - Optional pin failures do not fail the delivered message.
 
 The main exception is `delivery.pin.required: true`; if pinning is requested as

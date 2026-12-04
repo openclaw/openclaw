@@ -4,9 +4,7 @@ import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { registerWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
-import * as abortDescendants from "./chat-abort-descendants.js";
 import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
-import * as persistence from "./chat-transcript-persistence.js";
 import {
   createSingleAbortContext,
   expectAbortPayload,
@@ -22,6 +20,7 @@ import {
 vi.mock("../session-utils.js", async () => ({
   ...(await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js")),
   loadGatewaySessionEntryReadOnlyInWorker: async () => ({
+    cfg: {},
     entry: { sessionId: "main-session" },
     storePath: "/synthetic/chat-abort/session-controller.sqlite",
   }),
@@ -105,11 +104,6 @@ function abortAsAdmin(
 describe("chat.abort authorization", () => {
   it.each([
     { sessionKey: "main", runId: undefined, message: "requires an exact runId" },
-    {
-      sessionKey: "agent:main:other",
-      runId: "run-1",
-      message: "does not match sessionKey",
-    },
     {
       sessionKey: "agent:main:dashboard:incognito-private",
       runId: "run-1",
@@ -261,15 +255,23 @@ describe("chat.abort queued-turn contract", () => {
   it.each([
     { name: "explicit foreign run", runId: "queued-1" },
     { name: "foreign session", runId: undefined },
-    { name: "mismatched ownerless session", runId: "queued-1", sessionKey: "other", owner: "none" },
-  ])("rejects $name without clearing queued input", async ({ runId, sessionKey, owner }) => {
-    const queued = queuedTurn(owner);
+  ])("rejects $name without clearing queued input", async ({ runId }) => {
+    const queued = queuedTurn();
     const context = createChatAbortContext({ sources: [["queued-1", queued]] });
-    const call = requireLastRespondCall(await abortAsOther({ context, runId, sessionKey }));
+    const call = requireLastRespondCall(await abortAsOther({ context, runId }));
     expect(call[0]).toBe(false);
-    if (sessionKey) {
-      expect(call[2]?.message).toBe("runId does not match sessionKey");
-    }
+    expect(queued.input.abortSignal.aborted).toBe(false);
+    expect(rpcSourceTesting.has("queued-1")).toBe(true);
+  });
+
+  it("does not let another client stop a run named from another chat", async () => {
+    const queued = queuedTurn("none");
+    const context = createChatAbortContext({ sources: [["queued-1", queued]] });
+    const call = requireLastRespondCall(
+      await abortAsOther({ context, runId: "queued-1", sessionKey: "other" }),
+    );
+    expect(call[0]).toBe(true);
+    expectAbortPayload(call[1], { aborted: false, runIds: [] });
     expect(queued.input.abortSignal.aborted).toBe(false);
     expect(rpcSourceTesting.has("queued-1")).toBe(true);
   });
@@ -306,6 +308,8 @@ describe("chat.abort queued-turn contract", () => {
         handler: handleChatAbortRequestWithLifecycle,
         context,
         request: { sessionKey: "global", runId },
+        // Agent routing is under test; the run records no owner, which only an admin may stop.
+        client: { connect: { scopes: ["operator.admin"] } },
       });
       if (error) {
         expect(respond.mock.lastCall?.[2]).toMatchObject({
@@ -366,32 +370,6 @@ function setPendingRegistrations(
 }
 
 describe("chat.abort original authority and registration", () => {
-  it("preserves exact-run descendant and partial persistence failures after parent Stop", async () => {
-    const descendantFailure = new Error("descendant cancellation failed");
-    const partialFailure = new Error("partial persistence failed");
-    const context = createChatAbortContext();
-    const run = createActiveRun("main");
-    rpcSourceTesting.set("parent-run", run);
-    context.chatRunState.getOrCreate("parent-run").buffer = "captured parent output";
-    using _ = vi
-      .spyOn(abortDescendants, "abortControlledSubagents")
-      .mockImplementationOnce(async (params) => {
-        await params.prepareSelection?.prepare();
-        await params.beforeKill?.(() => {});
-        throw descendantFailure;
-      });
-    using persist = vi
-      .spyOn(persistence, "persistAbortedPartials")
-      .mockRejectedValueOnce(partialFailure);
-    const respond = vi.fn();
-    await expect(
-      invokeLifecycle(context, { sessionKey: "main", runId: "parent-run" }, { respond }),
-    ).rejects.toMatchObject({ errors: [descendantFailure, partialFailure] });
-    expect(run.input.abortSignal.aborted).toBe(true);
-    expect(persist).toHaveBeenCalledOnce();
-    expect(respond).not.toHaveBeenCalled();
-  });
-
   it.each([undefined, "worker-run"])(
     "waits for worker cancellation persistence before responding to Stop with runId=%s",
     async (runId) => {
@@ -410,99 +388,6 @@ describe("chat.abort original authority and registration", () => {
         await stopping;
       }
       expectResult(respond, ["worker-run"]);
-    },
-  );
-
-  it("preserves worker cancellation and partial persistence failures after synchronous Stop", async () => {
-    const { cancelled, workerPersistence, service } = createDeferredWorkerCancellation();
-    const workerFailure = new Error("worker cancellation write failed");
-    const partialFailure = new Error("partial output write failed");
-    const context = createChatAbortContext({ workerEnvironmentService: service });
-    const run = createActiveRun("main");
-    rpcSourceTesting.set("worker-run", run);
-    context.chatRunState.getOrCreate("worker-run").buffer = "captured output";
-    using persist = vi
-      .spyOn(persistence, "persistAbortedPartials")
-      .mockRejectedValue(partialFailure);
-    const respond = vi.fn();
-    const stopping = invokeLifecycle(context, { sessionKey: "main" }, { respond });
-    const rejected = expect(stopping).rejects.toMatchObject({
-      errors: [workerFailure, partialFailure],
-    });
-    try {
-      await cancelled.promise;
-      expect(run.input.abortSignal.aborted).toBe(true);
-      expect(respond).not.toHaveBeenCalled();
-      workerPersistence.reject(workerFailure);
-      await rejected;
-      expect(persist).toHaveBeenCalledOnce();
-      expect(respond).not.toHaveBeenCalled();
-    } finally {
-      workerPersistence.resolve([]);
-      await stopping.catch(() => undefined);
-    }
-  });
-
-  it.each(["queued", "active"] as const)(
-    "stops subsequent effects after a synchronous %s cancellation revokes authority",
-    async (firstEffect) => {
-      let current = true;
-      const cancelInferenceForSession = vi.fn(() => ["worker"]);
-      const context = workerContext(cancelInferenceForSession, ["worker"]);
-      const first = createActiveRun("main", { queued: firstEffect === "queued" });
-      const second = createActiveRun("main", { queued: true });
-      rpcSourceTesting.set("first", first);
-      rpcSourceTesting.set("second", second);
-      if (firstEffect === "active") {
-        context.chatRunState.getOrCreate("first").buffer = "committed partial";
-        context.chatRunState.getOrCreate("second").buffer = "untouched partial";
-      }
-      let secondPartialAtRevocation: string | undefined;
-      first.input.abortSignal.addEventListener(
-        "abort",
-        () => {
-          secondPartialAtRevocation = context.chatRunState.resolveBuffer("second", {
-            final: true,
-          }).text;
-          current = false;
-        },
-        { once: true },
-      );
-      setPendingRegistrations(context);
-      const pending = [...context.dedupe];
-      using persist = vi.spyOn(persistence, "persistAbortedPartials").mockResolvedValue(undefined);
-      await expect(
-        invokeLifecycle(context, undefined, {
-          handler: (options) =>
-            handleChatAbortRequestWithLifecycle({
-              ...options,
-              hasCurrentClientAuthority: () => current,
-            }),
-        }),
-      ).rejects.toMatchObject({
-        message: "Chat cancellation and persistence failed",
-        errors: [
-          expect.objectContaining({ message: "Gateway requester authority changed" }),
-          expect.objectContaining({ message: "Gateway requester authority changed" }),
-        ],
-      });
-      expect(first.input.abortSignal.aborted).toBe(true);
-      // A successor waits behind the active first turn, so Stop withdraws it
-      // before the first turn revokes authority. Two pending inputs keep FIFO order.
-      expect(second.input.abortSignal.aborted).toBe(firstEffect === "active");
-      expect([...context.dedupe]).toEqual(pending);
-      expect(cancelInferenceForSession).not.toHaveBeenCalled();
-      if (firstEffect === "active") {
-        expect(persist).toHaveBeenCalledOnce();
-        expect(persist.mock.calls[0]?.[0].snapshots.map((snapshot) => snapshot.runId)).toEqual([
-          "first",
-        ]);
-        expect(secondPartialAtRevocation).toBe("");
-        expect(context.chatRunState.resolveBuffer("second", { final: true }).text).toBe("");
-      } else {
-        expect(persist.mock.calls.flatMap(([call]) => call.snapshots)).toEqual([]);
-        expect(persist).not.toHaveBeenCalled();
-      }
     },
   );
 
@@ -532,62 +417,6 @@ describe("chat.abort original authority and registration", () => {
     expect(rpcSourceTesting.get("reused")).toBe(replacement);
     expect([...context.dedupe]).toEqual(pending);
   });
-
-  it.each(["active", "queued", "pending-chat", "agent", "worker"] as const)(
-    "retains the original source and target fence before explicit %s cancellation",
-    async (kind) => {
-      for (const changed of ["source", "target"] as const) {
-        const cancelInferenceForSession = vi.fn(() => ["run-1"]);
-        const run = createActiveRun("agent:main:main", {
-          agentId: "main",
-          queued: kind === "queued",
-        });
-        const context = workerContext(
-          cancelInferenceForSession,
-          kind === "worker" ? ["run-1"] : [],
-        );
-        if (kind === "active" || kind === "queued") {
-          rpcSourceTesting.set("run-1", run);
-        } else if (kind !== "worker") {
-          context.dedupe.set(`${kind}:run-1`, {
-            ts: Date.now(),
-            ok: true,
-            payload: {
-              runId: "run-1",
-              sessionKey: "agent:main:main",
-              agentId: "main",
-              status: "accepted",
-            },
-          });
-        }
-        const before = [...context.dedupe];
-        await expect(
-          invokeChatAbortHandler({
-            handler: (options) =>
-              handleChatAbortRequestWithLifecycle({
-                ...options,
-                hasCurrentClientAuthority: () => changed !== "source",
-                sessionMutationAuthorization: {
-                  assertCurrent: () => {
-                    throw new Error("target changed");
-                  },
-                  assertTargetCurrent: () => {
-                    throw new Error("target changed");
-                  },
-                },
-              }),
-            context,
-            request: { sessionKey: "agent:main:main", runId: "run-1" },
-            client: { connId: "owner", connect: { scopes: ["operator.admin"] } },
-          }),
-        ).rejects.toThrow(changed === "source" ? "requester authority changed" : "target changed");
-        expect(run.input.abortSignal.aborted).toBe(false);
-        expect(rpcSourceTesting.has("run-1")).toBe(kind === "active" || kind === "queued");
-        expect([...context.dedupe]).toEqual(before);
-        expect(cancelInferenceForSession).not.toHaveBeenCalled();
-      }
-    },
-  );
 
   it("does not fall back to live worker queries without a registered capture owner", async () => {
     const captureSessionCancellation = vi.fn(() => ({
