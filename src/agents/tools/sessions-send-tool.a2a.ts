@@ -101,7 +101,7 @@ export async function runSessionsSendA2AFlow(params: {
             : "A previous sessions_send delivery failed after it was accepted. Inspect the accepted operation before retrying, or report the failure. Preserve attributed session-tool delivery; do not replace it with an operator CLI request. Do not assume the target received the message.",
         });
       }
-      return;
+      return undefined;
     }
     const { replyText: initial, replyTruncated } =
       wait.terminalReply?.disposition === "visible" && !params.initialReplyConsumed
@@ -114,7 +114,7 @@ export async function runSessionsSendA2AFlow(params: {
         : {};
     const reply = initial?.trim() && initial.trim() !== HEARTBEAT_TOKEN ? initial : undefined;
     if (!reply && !params.replyAdmission?.execReply?.take()) {
-      return;
+      return undefined;
     }
 
     // Self-sends deliver the original output under its captured session generation.
@@ -128,11 +128,8 @@ export async function runSessionsSendA2AFlow(params: {
       normalizeAgentId(requesterAgentId) === normalizeAgentId(params.targetAgentId),
     );
     if (sameSessionSourceReply) {
-      if (!reply) {
-        return;
-      }
-      if (wait.sourceReplyDelivered) {
-        return;
+      if (!reply || wait.sourceReplyDelivered) {
+        return undefined;
       }
       const sourceOrigin = params.requesterOrigin;
       const sourceTarget =
@@ -168,13 +165,13 @@ export async function runSessionsSendA2AFlow(params: {
               runId: params.runId,
             },
           );
-          return;
+          return undefined;
         }
         // Gateway sends need the selected owner for text routing and media roots;
         // carry the admitted target instead of relying on an implicit default.
         const { text: message, mediaUrls, audioAsVoice } = splitMediaFromOutput(reply.trim());
         if (!message && !mediaUrls?.length) {
-          return;
+          return undefined;
         }
         try {
           await gatewayCall({
@@ -204,7 +201,7 @@ export async function runSessionsSendA2AFlow(params: {
           });
         }
       }
-      return;
+      return undefined;
     }
 
     const requesterKey = params.requesterSessionKey;
