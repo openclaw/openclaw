@@ -207,8 +207,16 @@ export function validateExtendedStableNpmReleaseRequest(request) {
   return { extendedStable: true, releaseVersion, extendedStableBranch };
 }
 
+// After main advances a month, the newly retired line stays eligible this long so a
+// delayed final patch can still validate and publish without a retirement decision.
+const RETIREMENT_GRACE_DAYS = 14;
+
 // Core admission, parent dispatch, and plugin mutation share one retirement policy.
-export function validateActiveExtendedStableLine(releaseVersion, mainPackageVersion) {
+export function validateActiveExtendedStableLine(
+  releaseVersion,
+  mainPackageVersion,
+  now = Date.now(),
+) {
   const releaseVersionParsed = validateNpmPublishBoundary(releaseVersion, "extended-stable");
   const mainVersion = parseReleaseVersion(mainPackageVersion);
   if (
@@ -220,8 +228,14 @@ export function validateActiveExtendedStableLine(releaseVersion, mainPackageVers
   }
   const mainCalendarMonth = mainVersion.year * 12 + mainVersion.month;
   const releaseCalendarMonth = releaseVersionParsed.year * 12 + releaseVersionParsed.month;
-  // Keep one active trailing-month line; advancing main another month retires the older line.
-  if (mainCalendarMonth - releaseCalendarMonth !== 1) {
+  // Keep one active trailing-month line; advancing main another month retires the older line
+  // after the grace window measured from the start of main's month.
+  const mainMonthStart = Date.UTC(mainVersion.year, mainVersion.month - 1, 1);
+  const inRetirementGrace =
+    mainCalendarMonth - releaseCalendarMonth === 2 &&
+    now >= mainMonthStart &&
+    now < mainMonthStart + RETIREMENT_GRACE_DAYS * 24 * 60 * 60 * 1000;
+  if (mainCalendarMonth - releaseCalendarMonth !== 1 && !inRetirementGrace) {
     const expectedYear = mainVersion.month === 1 ? mainVersion.year - 1 : mainVersion.year;
     const expectedMonth = mainVersion.month === 1 ? 12 : mainVersion.month - 1;
     throw new Error(

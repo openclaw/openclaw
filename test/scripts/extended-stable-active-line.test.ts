@@ -18,6 +18,25 @@ describe("extended-stable live publication eligibility", () => {
     );
   });
 
+  it("keeps the newly retired line eligible through the 14th of main's month", () => {
+    const at = (iso: string) => Date.parse(iso);
+    expect(() =>
+      validateActiveExtendedStableLine("2026.10.35", "2026.12.1", at("2026-12-01T00:00:00Z")),
+    ).not.toThrow();
+    expect(() =>
+      validateActiveExtendedStableLine("2026.10.35", "2026.12.1", at("2026-12-14T23:59:59Z")),
+    ).not.toThrow();
+    expect(() =>
+      validateActiveExtendedStableLine("2026.10.35", "2026.12.1", at("2026-12-15T00:00:00Z")),
+    ).toThrow("only the trailing completed month");
+    expect(() =>
+      validateActiveExtendedStableLine("2026.10.35", "2026.12.1", at("2026-11-30T23:59:59Z")),
+    ).toThrow("only the trailing completed month");
+    expect(() =>
+      validateActiveExtendedStableLine("2026.9.35", "2026.12.1", at("2026-12-02T00:00:00Z")),
+    ).toThrow("only the trailing completed month");
+  });
+
   it.skipIf(process.platform === "win32").each([
     { mainVersion: "2026.8.1", expectedStatus: 42, expectedError: "" },
     {
