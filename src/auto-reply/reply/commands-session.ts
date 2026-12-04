@@ -328,7 +328,7 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
           : typeof conversationBindings?.setMaxAgeBySessionKeyAsync === "function" ||
             typeof conversationBindings?.setMaxAgeBySessionKey === "function";
       if (!conversationBindings?.supportsCurrentConversationBinding || !supportsLifecycleUpdate) {
-        return sessionCommandReply(`You can’t use /session ${action} in this chat.`);
+        return sessionCommandReply(`This channel doesn’t support /session ${action}.`);
       }
     }
 

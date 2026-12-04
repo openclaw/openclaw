@@ -478,7 +478,7 @@ describe("/session conversation bindings", () => {
     {
       name: "channels without lifecycle support",
       createParams: commandParams,
-      message: "You can’t use /session idle in this chat.",
+      message: "This channel doesn’t support /session idle.",
     },
     {
       name: "unbound room-chat threads",
