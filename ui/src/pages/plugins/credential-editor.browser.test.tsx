@@ -444,19 +444,19 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
   );
   vi.mocked(context.onCommit)
     .mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
-      reportUnconfirmed();
+      reportUnconfirmed("unconfirmed");
       return false;
     })
     .mockResolvedValueOnce(true);
-  await open(editor);
+  const { dialog } = await open(editor);
   const id = identifierInput(editor);
   editInput(id, "CHANGED_KEY");
   flush();
   click("Save");
   await vi.waitFor(() =>
-    expect(toastHost.textContent).toContain("OpenClaw couldn’t confirm the save."),
+    expect(dialog.textContent).toContain("OpenClaw couldn’t confirm the save."),
   );
-  expect(toastHost.querySelectorAll('.app-toast[role="alert"]')).toHaveLength(1);
+  expect(dialog.querySelectorAll('.app-toast[role="alert"]')).toHaveLength(1);
   expect(
     editor.querySelector('.plugin-credential__dialog [role="alert"]:not(.app-toast)'),
   ).toBeNull();
@@ -477,28 +477,28 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
 });
 
 it("toasts an unconfirmed discard without losing the reference draft", async () => {
-  const { editor, context, toastHost } = await mount(reference());
+  const { editor, context } = await mount(reference());
   const retried = createDeferred<boolean>();
   vi.mocked(context.onCommit).mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
-    reportUnconfirmed();
+    reportUnconfirmed("unconfirmed");
     return false;
   });
   vi.mocked(context.onDiscard)
     .mockImplementationOnce(async (reportUnconfirmed) => {
-      reportUnconfirmed();
+      reportUnconfirmed("unconfirmed");
       return false;
     })
     .mockReturnValueOnce(retried.promise);
-  await open(editor);
+  const { dialog } = await open(editor);
   const id = identifierInput(editor);
   editInput(id, "CHANGED_KEY");
   await vi.waitFor(() => expect(button(editor, "Save").disabled).toBe(false));
   button(editor, "Save").click();
   await vi.waitFor(() =>
-    expect(toastHost.textContent).toContain("OpenClaw couldn’t confirm the save."),
+    expect(dialog.textContent).toContain("OpenClaw couldn’t confirm the save."),
   );
   button(editor, "Cancel").click();
-  await vi.waitFor(() => expect(toastHost.textContent).toContain("Your draft is kept."));
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Your draft is kept."));
 
   button(editor, "Cancel").click();
   await vi.waitFor(() => expect(button(editor, "Cancel").disabled).toBe(true));
@@ -552,7 +552,7 @@ it("toasts once on a reported unconfirmed literal save without exposing the draf
   const { editor, input, context, toastHost } = await mount();
   const draft = "synthetic-unconfirmed-literal";
   vi.mocked(context.onCommit).mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
-    reportUnconfirmed();
+    reportUnconfirmed("unconfirmed");
     return false;
   });
   editInput(input, draft);

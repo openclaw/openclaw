@@ -33,7 +33,7 @@ import "../../components/modal-dialog.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
-import type { ConfigFieldUnconfirmedReporter } from "../../lib/config/config-gateway-operations.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
   type RuntimeConfigState,
@@ -66,9 +66,9 @@ export type PluginCredentialEditorContext = {
   onCommit: (
     path: Array<string | number>,
     value: unknown,
-    reportUnconfirmed: ConfigFieldUnconfirmedReporter,
+    reportFailure: ConfigFieldFailureReporter,
   ) => Promise<boolean>;
-  onDiscard: (reportUnconfirmed: ConfigFieldUnconfirmedReporter) => Promise<boolean>;
+  onDiscard: (reportFailure: ConfigFieldFailureReporter) => Promise<boolean>;
 };
 type CredentialField = Pick<ConfigNodeRenderParams, "path" | "value" | "disabled"> & {
   descriptionId?: string;
@@ -105,6 +105,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   const loading = () => isPending(inspectionPending) || latest(inspectionPending);
   const [revisionError, setRevisionError] = createSignal("");
   const [dialogOpen, setDialogOpen] = createSignal(false);
+  const [dialogFailure, setDialogFailure] = createSignal<"rejected" | "discard-read-failed">();
   const [reference, setReference] = createStore<SecretRef>({
     source: "env",
     provider: "default",
@@ -174,6 +175,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       }
       if (sourceChanged || next.epoch !== previous?.epoch) {
         pending = undefined;
+        setDialogFailure(undefined);
       }
       setInspectionRequest(undefined);
       setInspection((current) =>
@@ -251,6 +253,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   function openReference(event: MouseEvent) {
     referenceTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     referenceSubmitted = false;
+    setDialogFailure(undefined);
     const value = inspection();
     setReference(() =>
       value?.kind === "reference"
@@ -309,12 +312,20 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     };
     // Admission is synchronous; Solid publishes the pending presentation after this task.
     pending = admitted;
+    setDialogFailure(undefined);
     if (value !== undefined) {
       referenceSubmitted ||= dialogOpen();
     }
-    const reportUnconfirmed: ConfigFieldUnconfirmedReporter = () => {
+    const reportFailure: ConfigFieldFailureReporter = (reason) => {
       if (!current()) {
         return false;
+      }
+      if (reason !== "unconfirmed") {
+        if (!dialogOpen()) {
+          return false;
+        }
+        setDialogFailure(reason);
+        return true;
       }
       showToast({
         severity: "error",
@@ -331,8 +342,8 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       let acknowledged: boolean;
       try {
         acknowledged = await (value === undefined
-          ? props.context.onDiscard(reportUnconfirmed)
-          : props.context.onCommit(props.field.path, value, reportUnconfirmed));
+          ? props.context.onDiscard(reportFailure)
+          : props.context.onCommit(props.field.path, value, reportFailure));
       } catch {
         // Only the config owner knows if anything was sent. Never echo adapter errors.
         return;
@@ -669,6 +680,17 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                   </>
                 )}
                 <InspectionFeedback dialog />
+                <Show when={!saving() && !cancelling() && dialogFailure()}>
+                  {(failure) => (
+                    <InlineAlert tone="danger">
+                      {t(
+                        failure() === "rejected"
+                          ? "pluginsPage.credentials.referenceSaveRejected"
+                          : "pluginsPage.credentials.referenceDiscardReadFailed",
+                      )}
+                    </InlineAlert>
+                  )}
+                </Show>
               </div>
               {environment() && (inspection() || loading()) ? null : (
                 <openclaw-modal-actions class="oc-dialog__footer">

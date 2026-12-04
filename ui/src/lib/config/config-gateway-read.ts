@@ -19,6 +19,7 @@ import {
 export type ConfigSnapshotLoadOptions = LoadConfigOptions & {
   background?: boolean;
   beforeApplySnapshot?: () => void;
+  onReadFailure?: () => boolean;
   snapshotOwner: {
     hasUnacknowledgedDraftWrite: () => boolean;
     applySnapshot: (snapshot: ConfigSnapshot, options?: LoadConfigOptions) => void;
@@ -187,12 +188,15 @@ async function readConfig(
       return failure("The configuration refresh was superseded.");
     }
     const outcome = configMutationFailure(state, error);
-    state.lastError = outcome.message;
-    if (
-      state.configAutoSaveStatus === "rejected" ||
-      options.snapshotOwner.hasUnacknowledgedDraftWrite()
-    ) {
-      state.configAutoSaveStatus = "error";
+    // A Cancel read shown in the modal does not replace the pending write's status.
+    if (!options.onReadFailure?.()) {
+      state.lastError = outcome.message;
+      if (
+        state.configAutoSaveStatus === "rejected" ||
+        options.snapshotOwner.hasUnacknowledgedDraftWrite()
+      ) {
+        state.configAutoSaveStatus = "error";
+      }
     }
     return {
       ...failure(outcome.message),

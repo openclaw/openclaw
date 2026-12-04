@@ -162,15 +162,18 @@ export function createPluginsPage(options: {
     pluginConfigEditPending = true;
     const ownDraft =
       !runtime.state.configFormDirty || runtime.state.configAutoSaveStatus === "unconfirmed";
-    const reportUnconfirmed = ownDraft ? credentialFeedback : undefined;
+    const feedback = credentialFeedback;
     if (value === undefined) {
       runtime.removeFormValue(path);
     } else {
       runtime.patchForm(path, value);
     }
     if (state.detail && state.installedDetailTab === "configuration") {
-      // A flush containing somebody else's existing draft keeps ordinary Settings feedback.
-      write = runtime.flushFormChanges(reportUnconfirmed);
+      // A mixed draft keeps uncertainty with Settings, but an actual rejection
+      // of this dispatch still needs to be visible inside the reference dialog.
+      write = runtime.flushFormChanges(
+        ownDraft || !feedback ? feedback : (reason) => reason === "rejected" && feedback(reason),
+      );
     }
     return true;
   };
@@ -195,10 +198,10 @@ export function createPluginsPage(options: {
         gateway,
         canInspect: hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
         getPresentationLifetime: () => credentialPresentation.lifetime,
-        onDiscard: (reportUnconfirmed) => runtime.discardFormValue(field.path, reportUnconfirmed),
-        onCommit: async (path, value, reportUnconfirmed) => {
+        onDiscard: (reportFailure) => runtime.discardFormValue(field.path, reportFailure),
+        onCommit: async (path, value, reportFailure) => {
           const previous = write;
-          credentialFeedback = reportUnconfirmed;
+          credentialFeedback = reportFailure;
           let accepted: ReturnType<typeof field.onPatch>;
           try {
             accepted = field.onPatch(path, value);

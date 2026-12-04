@@ -23,7 +23,11 @@ import {
   type ConfigWriteAck,
   type ConfigPatchAck,
 } from "./config-draft-model.ts";
-import { loadConfigSnapshot, refreshConfigSnapshotAfterMutation } from "./config-gateway-read.ts";
+import {
+  loadConfigSnapshot,
+  refreshConfigSnapshotAfterMutation,
+  type ConfigSnapshotLoadOptions,
+} from "./config-gateway-read.ts";
 import {
   configMutationFailure,
   isDefinitiveConfigMutationRejection,
@@ -119,8 +123,10 @@ export type ConfigMethod =
   | "config.openFile"
   | "config.schema";
 
-/** Returns whether the field editor took ownership of this unconfirmed write notice. */
-export type ConfigFieldUnconfirmedReporter = () => boolean;
+/** Returns whether the field editor presented the failure. Definitive write rejections also stay in Settings. */
+export type ConfigFieldFailureReporter = (
+  reason: "unconfirmed" | "rejected" | "discard-read-failed",
+) => boolean;
 
 export type ConfigWriteCoordinator = {
   hasUnacknowledgedDraftWrite: () => boolean;
@@ -131,11 +137,11 @@ export type ConfigWriteCoordinator = {
   discardDraft: (options?: { reloadOnly?: boolean }) => Promise<void>;
   discardFormValue: (
     path: Array<string | number>,
-    reportUnconfirmed?: ConfigFieldUnconfirmedReporter,
+    reportFailure?: ConfigFieldFailureReporter,
   ) => Promise<boolean>;
   setWritesSuspended: (suspended: boolean, refreshAdmission?: () => Promise<void>) => void;
   waitForPendingWrites: () => Promise<void>;
-  flushFormChanges: (reportUnconfirmed?: ConfigFieldUnconfirmedReporter) => Promise<boolean>;
+  flushFormChanges: (reportFailure?: ConfigFieldFailureReporter) => Promise<boolean>;
   save: (options?: { canDispatch?: () => boolean }) => Promise<boolean>;
   retry: () => Promise<boolean>;
   apply: () => Promise<boolean>;
@@ -289,9 +295,7 @@ export async function executeConfigExternalMutation<T>(
   }
 }
 
-type ConfigLoadOptions = LoadConfigOptions & {
-  background?: boolean;
-  beforeApplySnapshot?: () => void;
+type ConfigLoadOptions = Omit<ConfigSnapshotLoadOptions, "snapshotOwner"> & {
   draftWrites?: Pick<ConfigWriteCoordinator, "hasUnacknowledgedDraftWrite" | "applySnapshot">;
 };
 
@@ -395,7 +399,7 @@ export async function submitConfigDraft(
   mode: "auto" | "save" | "apply",
   onSubmitted: ConfigSubmissionObserver | undefined,
   canDispatch: () => boolean,
-  reportUnconfirmed?: ConfigFieldUnconfirmedReporter,
+  reportFailure?: ConfigFieldFailureReporter,
 ): Promise<boolean> {
   const client = state.client;
   const canSubmitDraft = () =>
@@ -495,6 +499,7 @@ export async function submitConfigDraft(
       // Only a pre-write refusal or confirmed rollback retires the receipt.
       if (submission && state.configRecoveryError === null && rejected) {
         onSubmitted?.({ ...submission, rejected: true });
+        reportFailure?.("rejected");
       }
       const unconfirmed =
         submission !== null &&
@@ -502,7 +507,7 @@ export async function submitConfigDraft(
         !persisted &&
         outcome.status === "error" &&
         state.configRecoveryError === null;
-      if (unconfirmed && reportUnconfirmed?.()) {
+      if (unconfirmed && reportFailure?.("unconfirmed")) {
         // Keep the reconciliation receipt, but don't feed a second notice to Settings.
         state.lastError = null;
         state.configAutoSaveStatus = "unconfirmed";

@@ -1,6 +1,6 @@
 import { t } from "../../i18n/index.ts";
 import { discardConfigFormValue } from "./config-draft-model.ts";
-import type { ConfigFieldUnconfirmedReporter } from "./config-gateway-operations.ts";
+import type { ConfigFieldFailureReporter } from "./config-gateway-operations.ts";
 import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
@@ -10,7 +10,7 @@ import {
 export function createConfigFieldDiscard(options: {
   state: RuntimeConfigState;
   serialize: (task: () => Promise<boolean>) => Promise<boolean>;
-  readSnapshot: () => Promise<boolean>;
+  readSnapshot: (onReadFailure?: () => boolean) => Promise<boolean>;
   hasUnacknowledgedDraftWrite: () => boolean;
   holdAutoSave: () => (resume: boolean) => void;
   isDisposed: () => boolean;
@@ -34,7 +34,7 @@ export function createConfigFieldDiscard(options: {
     },
     discard: async (
       path: Array<string | number>,
-      reportUnconfirmed?: ConfigFieldUnconfirmedReporter,
+      reportFailure?: ConfigFieldFailureReporter,
     ): Promise<boolean> => {
       const client = state.client;
       const epoch = currentConfigConnectionEpoch(state);
@@ -47,16 +47,18 @@ export function createConfigFieldDiscard(options: {
       let discarded = false;
       const current = () =>
         intent.current && !options.isDisposed() && isCurrentConfigConnection(state, client, epoch);
+      const onReadFailure =
+        reportFailure && (() => current() && reportFailure("discard-read-failed"));
       try {
         discarded = await options.serialize(async () => {
-          if (!current() || !(await options.readSnapshot()) || !current()) {
+          if (!current() || !(await options.readSnapshot(onReadFailure)) || !current()) {
             return false;
           }
           if (state.configRecoveryError !== null) {
             return false;
           }
           if (options.hasUnacknowledgedDraftWrite()) {
-            if (state.configAutoSaveStatus === "unconfirmed" && reportUnconfirmed?.()) {
+            if (state.configAutoSaveStatus === "unconfirmed" && reportFailure?.("unconfirmed")) {
               return false;
             }
             state.lastError = t("configView.discardUnconfirmed");

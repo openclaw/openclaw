@@ -192,7 +192,8 @@ suite.define(() => {
           const dialog = page.locator("openclaw-modal-dialog");
           const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
           const save = dialog.getByRole("button", { name: "Save", exact: true });
-          const alert = dialog.getByRole("alert");
+          const alert = dialog.locator('.callout[role="alert"]');
+          const toast = dialog.locator('.app-toast--error[data-active="true"]');
           expect(await dialog.getByLabel("Source", { exact: true }).inputValue()).toBe("file");
           const provider = dialog.getByRole("button", { name: /^Provider:/ });
           expect(await provider.textContent()).toContain("team");
@@ -237,7 +238,16 @@ suite.define(() => {
             code: width === 390 ? "INVALID_REQUEST" : "UNAVAILABLE",
             message: "Fixture write rejected",
           });
-          await expect.poll(() => alert.textContent()).toContain("Fixture write rejected");
+          if (width === 390) {
+            await expect.poll(() => alert.textContent()).toContain("The Gateway rejected the save");
+            expect(await toast.count()).toBe(0);
+          } else {
+            await expect.poll(() => toast.count()).toBe(1);
+            expect(await toast.textContent()).toContain("OpenClaw couldn’t confirm the save");
+            expect(await toast.getByRole("button", { name: "Show details" }).count()).toBe(0);
+            expect(await alert.count()).toBe(0);
+            await toast.getByRole("button", { name: "Dismiss", exact: true }).click();
+          }
           expect(await identifier.inputValue()).toBe("/search/failed");
           expect(await cancel.isEnabled()).toBe(true);
           if (width === 1174) {
@@ -261,13 +271,16 @@ suite.define(() => {
             });
             await expect
               .poll(() => alert.textContent())
-              .toContain("Fixture config read unavailable");
+              .toContain("OpenClaw couldn’t reload the configuration");
+            expect(await toast.count()).toBe(0);
             expect(await dialog.isVisible()).toBe(true);
             expect(await identifier.inputValue()).toBe("/search/failed");
             await cancel.click();
             await expect
-              .poll(() => alert.textContent())
+              .poll(() => toast.textContent())
               .toContain("The last save could not be confirmed");
+            expect(await toast.getByRole("button", { name: "Show details" }).count()).toBe(0);
+            expect(await alert.count()).toBe(0);
             expect(await dialog.isVisible()).toBe(true);
             expect(await identifier.inputValue()).toBe("/search/failed");
             expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);

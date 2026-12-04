@@ -25,12 +25,12 @@ describe("config form commit flush", () => {
     const report = vi.fn(() => true);
     runtimeConfig.patchForm(["count"], 2);
     await expect(runtimeConfig.flushFormChanges(report)).resolves.toBe(false);
-    expect(report).toHaveBeenCalledExactlyOnceWith();
+    expect(report).toHaveBeenCalledExactlyOnceWith("unconfirmed");
     expect(runtimeConfig.state.configAutoSaveStatus).toBe("unconfirmed");
     expect(runtimeConfig.state.lastError).toBeNull();
     report.mockClear();
     await expect(runtimeConfig.discardFormValue(["count"], report)).resolves.toBe(false);
-    expect(report).toHaveBeenCalledExactlyOnceWith();
+    expect(report).toHaveBeenCalledExactlyOnceWith("unconfirmed");
     expect(runtimeConfig.state.configForm).toEqual({ count: 2 });
     expect(request.mock.calls.filter(([method]) => method === "config.set")).toHaveLength(1);
 
