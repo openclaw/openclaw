@@ -57,7 +57,6 @@ import {
 } from "../subagents/spawn/subagent-spawn-requester-prefs.js";
 import { buildSubagentTaskMessage } from "../subagents/spawn/subagent-system-prompt.js";
 import { resolveAgentTimeoutMs } from "../timeout.js";
-import { validateName } from "../worktrees/name.js";
 import { normalizeToolModelOverride, readToolStringParam, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
@@ -75,6 +74,8 @@ import {
 import { resolveVisibleSessionOwner } from "./sessions-spawn-visible-owner.js";
 import {
   correctedVisibleSpawnCall,
+  readVisibleSpawnWorktreeName,
+  resolveVisibleSpawnCheckout,
   SessionsSpawnPlacementSchema,
   validateVisibleSpawnOptions,
 } from "./sessions-spawn-visible.schema.js";
@@ -108,21 +109,17 @@ export async function maybeSpawnVisibleSession(
   // Hidden native checkout selectors only apply when worktree is explicitly enabled.
   const checkoutParams =
     worktree || params.raw.visible === true || params.runtime === "acp" ? params.raw : {};
-  const worktreeName = readToolStringParam(checkoutParams, "worktreeName", {
-    trim: false,
-    allowEmpty: true,
-  });
-  if (worktreeName !== undefined) {
-    try {
-      validateName(worktreeName);
-    } catch (error) {
-      throw new ToolInputError(error instanceof Error ? error.message : String(error));
-    }
-  }
+  const worktreeName = readVisibleSpawnWorktreeName(checkoutParams);
   const worktreeBaseRef = readToolStringParam(checkoutParams, "worktreeBaseRef");
   const group = readToolStringParam(params.raw, "group");
   const projectId = readToolStringParam(checkoutParams, "projectId");
   const projectGitUrl = readToolStringParam(params.raw, "projectGitUrl");
+  const checkout = resolveVisibleSpawnCheckout(Boolean(placement), {
+    projectGitUrl,
+    worktree,
+    worktreeName,
+    worktreeBaseRef,
+  });
   if (params.raw.visible !== true) {
     const visibleOnlyParams = [
       ["group", group],
@@ -471,10 +468,7 @@ export async function maybeSpawnVisibleSession(
         ...(params.raw.context === "fork" ? { fork: true } : {}),
         ...(spawnedCwd ? { cwd: spawnedCwd } : {}),
         ...(projectId ? { projectId } : {}),
-        ...(projectGitUrl ? { projectGitUrl } : {}),
-        ...(worktree ? { worktree: true } : {}),
-        ...(worktreeName ? { worktreeName } : {}),
-        ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
+        ...checkout,
       };
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         // Placement fences the whole request; independent sessions fence only the commit.
