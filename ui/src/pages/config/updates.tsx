@@ -318,7 +318,6 @@ function GatewayUpdates(props: UpdatesViewProps) {
           {t("updates.adminRequired")}
         </InlineAlert>
       </Show>
-      <BuildFacts {...props} />
       <RecordedAttempt
         {...props}
         confirming={confirming()}
@@ -586,6 +585,8 @@ function GatewayUpdates(props: UpdatesViewProps) {
       >
         <Loading>{latest(confirmationOutcome) ?? null}</Loading>
       </Errored>
+      {/* Install metadata arrives independently; keep it below the update controls. */}
+      <BuildFacts {...props} />
     </>
   );
 }

@@ -40,6 +40,36 @@ async function expectRadiosDisabled(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps the release channel still when build details arrive", async () => {
+    await suite.withPage(
+      { ...pageOptions, viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          featureMethods: ["config.get", "config.set", "update.status"],
+          operatorScopes: ["operator.read", "operator.admin"],
+          heldMethods: ["update.status"],
+          methodResponses: {
+            "config.get": configResponse({ update: { channel: "stable" } }, "build-facts"),
+            "update.status": {
+              sentinel: null,
+              schedule: { channel: "stable", autoEnabled: false, install: { kind: "git" } },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/updates");
+        await gateway.waitForRequest("update.status");
+        const channel = page.getByRole("radiogroup", { name: "Release channel", exact: true });
+        await channel.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const top = () => channel.evaluate((element) => element.getBoundingClientRect().top);
+        const before = await top();
+        await gateway.resolveDeferred("update.status");
+        await page.getByText("Install type", { exact: true }).waitFor();
+        expect(await top()).toBeCloseTo(before, 0);
+      },
+    );
+  });
+
   it("keeps app-managed automatic policy read-only while release channel stays editable", async () => {
     await suite.withPage(
       { ...pageOptions, viewport: { width: 1280, height: 1000 } },
