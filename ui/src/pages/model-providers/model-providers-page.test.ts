@@ -495,7 +495,7 @@ describe("ModelProvidersPage agent scope", () => {
 
   it.each([
     ["billing", "Check the provider’s billing or quota"],
-    ["auth", "Enter a different key."],
+    ["auth", "Enter a different one."],
   ] as const)("keeps saved-key recovery specific to %s", async (status, guidance) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
@@ -513,12 +513,19 @@ describe("ModelProvidersPage agent scope", () => {
     await saveKey(page, "synthetic-replacement");
     await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("error"));
     const message = page.view.props.messages.openai?.text;
-    expect(message).toContain("API key saved");
-    expect(message).toContain("Provider diagnostic.");
     expect(message).toContain(guidance);
     expect(page.view.props.probeResults.openai?.status).toBe(status);
     if (status === "billing") {
-      expect(message).not.toContain("Enter a different key");
+      expect(message).toContain("API key saved");
+      expect(message).toContain("Provider diagnostic.");
+      expect(message).not.toContain("Enter a different one");
+    } else {
+      const row = await expandProvider(page, "openai");
+      expect(
+        row.querySelector(".model-providers__inline-form")?.nextElementSibling?.textContent,
+      ).toContain(guidance);
+      expect(row.textContent).not.toMatch(/Authentication failed|Provider diagnostic/u);
+      expect(row.querySelector(".model-providers__probe")).toBeNull();
     }
   });
 
