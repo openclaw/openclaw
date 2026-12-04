@@ -467,7 +467,12 @@ export function createCanvasWidget(
       sandboxShellHtml: view.sandboxShellHtml,
       documentKey: `${binding.docId}\0${binding.generation}`,
       loadDocument: async () => view.html,
-      onProxyReload: clearPromptPort,
+      onProxyReload: () => {
+        clearPromptPort();
+        // A recreated proxy stays empty until the replayed document presents.
+        state.rendered = false;
+        notify();
+      },
       onLoaded: () => {
         state.reconnecting = false;
         postHostState();

@@ -24,10 +24,13 @@ describe("Canvas widget sandbox reload", () => {
     await settle(view);
     expect(deliveries()).toHaveLength(1);
     const first = deliveries()[0].params;
+    const reservation = () => view.querySelector(".chat-tool-card__reservation");
     message(frame, {
       method: "ui/notifications/sandbox-resource-loaded",
       params: { renderId: first.renderId },
     });
+    await settle(view);
+    expect(reservation()).toBeNull();
 
     proxyReady(frame);
     await settle(view);
@@ -35,6 +38,14 @@ describe("Canvas widget sandbox reload", () => {
     expect(deliveries()[1].params.html).toBe(documentView.html);
     expect(deliveries()[1].params.renderId).not.toBe(first.renderId);
     expect(client.request).toHaveBeenCalledOnce();
+    // The recreated proxy is empty until the replayed document presents.
+    expect(reservation()).not.toBeNull();
+    message(frame, {
+      method: "ui/notifications/sandbox-resource-loaded",
+      params: { renderId: deliveries()[1].params.renderId },
+    });
+    await settle(view);
+    expect(reservation()).toBeNull();
   });
 
   it("retires inline inspection on reload and waits for the replacement port to be ready", async () => {
