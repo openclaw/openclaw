@@ -73,17 +73,22 @@ describe("gateway config tool routing", () => {
     },
   );
 
-  it.each([{ gatewayUrl: "ws://127.0.0.1:18789" }])(
-    "preserves explicit transport options %j",
-    async (overrides) => {
-      await runAsCaller(() => read("config.get", { ...overrides, timeoutMs: 2345 }));
+  it.each([
+    { action: "config.get", scopes: ["operator.read", "operator.admin"] },
+    { action: "config.schema.lookup", scopes: ["operator.read"] },
+  ] as const)(
+    "preserves explicit transport options and scopes for $action",
+    async ({ action, scopes }) => {
+      const gatewayUrl = "ws://127.0.0.1:18789";
+      await runAsCaller(() => read(action, { gatewayUrl, timeoutMs: 2345 }));
 
       expect(callGateway).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          url: overrides.gatewayUrl,
+          method: action,
+          url: gatewayUrl,
           token: undefined,
           timeoutMs: 2345,
-          scopes: ["operator.read"],
+          scopes,
         }),
       );
       expect(handleGatewayRequest).not.toHaveBeenCalled();
