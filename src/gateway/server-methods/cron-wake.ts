@@ -8,17 +8,13 @@ import {
   resolveAgentHarnessSessionStoreEntryError,
 } from "../../sessions/agent-harness-session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
-import {
-  acceptGatewayDeviceSourceAuthority,
-  retainGatewayDeviceRevocation,
-} from "../device-revocation.js";
-import { OperatorRefusalError } from "../operator-refusal.js";
+import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import {
   resolveOperatorRolePolicy,
   authorizeGatewaySessionCreation,
 } from "../operator-role-policy.js";
-import { captureGatewayOperatorContinuation } from "../operator-run-recovery.js";
+import { captureManualWakeRequester } from "../operator-run-recovery.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { readCronCallerScope } from "./cron-caller-scope.js";
@@ -141,43 +137,25 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
     const result = await context.cron.wake({
       mode: p.mode,
       text: p.text,
-      commitGuard: sessionMutationCommitGuard,
+      commitGuard: () => {
+        sessionMutationCommitGuard?.();
+      },
       ...(client?.connId && !client.internal?.syntheticClient && !callerScope
         ? {
-            captureImmediateTarget: async (agentId, sessionKey) => {
-              const assertSource = () => {
-                signal?.throwIfAborted();
-                if (hasCurrentClientAuthority?.() === false) {
-                  throw new OperatorRefusalError("requester-access-ended", {
-                    action: "run this system event",
-                  });
-                }
-              };
-              // The occurrence retains the invocation, including its exact credential's revocation.
-              const releaseDevice = retainGatewayDeviceRevocation(hasCurrentClientAuthority);
-              releaseRequester = releaseDevice;
-              const requester = await captureGatewayOperatorContinuation({
+            captureImmediateTarget: async (targetAgentId, targetSessionKey) => {
+              const requester = await captureManualWakeRequester({
                 client,
                 context,
-                agentId,
+                agentId: targetAgentId,
                 hasCurrentClientAuthority,
-                invocationAuthority: {
-                  signal,
-                  assertCurrent: assertSource,
-                  release: releaseDevice,
-                },
+                signal,
               });
-              if (!requester) {
-                throw new OperatorRefusalError("requester-source-unavailable", {
-                  action: "start this system event",
-                });
-              }
               releaseRequester = requester.release;
-              return captureSessionEventTargetForHost(agentId, sessionKey, {
+              return captureSessionEventTargetForHost(targetAgentId, targetSessionKey, {
                 operatorAuthority: requester.authority,
                 requiredQueuedStartScope: "operator.write",
                 assertCaptureCurrent: sessionMutationCommitGuard,
-                assertCurrent: assertSource,
+                assertCurrent: requester.assertCurrent,
               });
             },
           }

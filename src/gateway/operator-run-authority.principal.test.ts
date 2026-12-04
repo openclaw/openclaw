@@ -519,7 +519,7 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
         if (scenario === "revoked") {
           invalidateGatewayDeviceRevocation(context, "wake-writer", "operator");
         } else if (scenario === "narrowed") {
-          await setUserProfileRole(profile.id, "chatOnly");
+          setUserProfileRole(profile.id, "chatOnly");
         }
         releaseFirst.resolve();
       }
