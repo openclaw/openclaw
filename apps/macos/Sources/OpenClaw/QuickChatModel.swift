@@ -311,7 +311,7 @@ final class QuickChatModel {
                 sessions: sessions,
                 agents: agents,
                 modelSelectionPolicy: modelCatalog.modelSelectionPolicy)
-            snapshot.catalogMessage = modelCatalog.message
+            snapshot.availabilityIsSessionScoped = modelCatalog.availabilityIsSessionScoped
             snapshot.catalogRefreshFailed = modelCatalog.refreshFailed
             return snapshot
         },
@@ -1143,8 +1143,9 @@ extension QuickChatModel {
                     self.selectThinkingLevel(QuickChatModelControlLogic.validatedThinkingSelection(
                         self.selectedThinkingLevel, options: self.thinkingOptions))
                 }
-                self.modelControlStatusMessage = snapshot.catalogMessage ?? (self.isSelectedThinkingLevelSupported
-                    ? nil : String(localized: "Selected reasoning is unavailable for this target."))
+                self.modelControlStatusMessage = !snapshot.availabilityIsSessionScoped || self
+                    .isSelectedThinkingLevelSupported
+                    ? nil : String(localized: "Selected reasoning is unavailable for this target.")
             } catch is CancellationError {
                 return
             } catch {

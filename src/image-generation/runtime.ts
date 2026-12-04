@@ -2,6 +2,7 @@ import {
   buildMediaGenerationNormalizationMetadata,
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -40,6 +41,8 @@ type ImageGenerationRuntimeDeps = {
   listProviders?: typeof listImageGenerationProviders;
   getProviderEnvVars?: typeof getProviderEnvVarsCore;
   log?: Pick<typeof log, "warn">;
+  /** The requester's admitted authority for tool and Gateway callers. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 export type { GenerateImageParams, GenerateImageRuntimeResult } from "./runtime-types.js";
@@ -86,6 +89,7 @@ async function runImageGeneration(
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "image",
     getProvider: (providerId) => getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       logger.warn(
         `image-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,

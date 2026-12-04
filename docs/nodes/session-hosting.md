@@ -58,6 +58,8 @@ verified with the artifact, and cold workers complete admission before loading
 the turn runtime. Installation belongs to the session request and receives its
 cancellation signal.
 
+If the node reaches the Gateway through an HTTP or HTTPS forward proxy, native worker processes use the node’s route for their Gateway WebSocket. Proxy credentials stay on the node host. The node verifies the Gateway certificate or configured fingerprint before sending the worker upgrade. This does not proxy worker tools or change networking inside container-isolated workers.
+
 Once installed, persistent nodes retain one current worker artifact per Gateway
 namespace, even with no sessions. Prefetched archives use the same bounded retention.
 Older builds remain only while a live or recoverable placement needs them;
@@ -187,6 +189,22 @@ operations use the matching downloaded worker bundle and do not depend on the
 installed supervisor recognizing their tool names. Updated nodes continue
 advertising the Gateway tools expected by older Gateways, preserving those
 tools when the node is updated first.
+
+Hosted sessions offer `exec` and `process` when the effective exec host is
+`gateway`. Commands run on the device hosting the session. `auto` resolves to
+`gateway` without sandboxing, or `sandbox` when sandboxing is active.
+
+If the effective host is `node` or `sandbox`, hosted turns keep their allowed
+file and computer tools without `exec` or `process`. The Gateway logs one
+`Worker exec/process withheld:` warning per turn, naming the effective host,
+its configuration source, and recovery options.
+
+For sessions that don't require sandboxing, set
+`agents.entries.<id>.tools.exec.host` to `gateway`, or `auto` without sandboxing.
+You can instead send `/exec host=gateway` in the hosted session to run commands
+on its device. This session override takes precedence over agent and global
+`tools.exec.host` settings. Keep sessions that need sandboxed commands on the
+Gateway, or move the session back there to retain its configured exec host.
 
 This setting enables supervised session turns on the paired device, including
 Gateway-owned workspace transfer and result reconciliation. The Gateway prepares

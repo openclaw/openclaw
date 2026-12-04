@@ -101,11 +101,21 @@ exit 1
   executable(join(bin, "git"), "#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n");
   executable(join(bin, "uname"), "#!/bin/sh\necho x86_64\n");
   executable(join(bin, "sudo"), '#!/bin/sh\nexec "$@"\n');
+  executable(
+    join(bin, "apt-get"),
+    `#!/bin/bash
+if [[ $1 == install && " $* " == *" unzip "* ]]; then
+  ln -s /bin/true ${JSON.stringify(join(bin, "unzip"))}
+fi
+`,
+  );
   for (const algorithm of [256, 512]) {
     executable(join(bin, `sha${algorithm}sum`), `#!/bin/sh\nexec shasum -a ${algorithm} "$@"\n`);
   }
   let script = source
-    .replaceAll(/\/usr\/bin\/(curl|git|uname|sha)/gu, (_, binary: string) => join(bin, binary))
+    .replaceAll(/\/usr\/bin\/(apt-get|curl|git|sha|uname|unzip)/gu, (_, binary: string) =>
+      join(bin, binary),
+    )
     .replaceAll(/\/usr\/bin\/(mkdir|ln)/gu, "/bin/$1")
     .replaceAll("/usr/local/bin", bin)
     .replaceAll("sudo ", `${JSON.stringify(join(bin, "sudo"))} `)
@@ -204,6 +214,7 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
     expect(f.downloads()).toBe("");
     expect(f.read("install-log")).toBe("frozen\nfrozen\n");
     expect(f.read("ran")).toBe("ran\nran\n");
+    expect(f.exists("bin/unzip")).toBe(true);
   });
 
   it("prepares the approved historical pin outside the checkout before frozen installation", () => {

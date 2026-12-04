@@ -885,6 +885,10 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 
 ## Chat behavior
 
+Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
+If a match is inside a closed Markdown section, Find opens it to show the matching
+line. A match in the section heading alone leaves the section closed.
+
 Active-run progress stays in the transcript rather than repeating a **Working…**
 row inside the composer. The composer keeps its **Stop** control and
 screen-reader run announcements; subagent-wait details remain above it.
@@ -955,13 +959,13 @@ after the visible transcript is ready. Simply connecting does not fetch unopened
 conversations.
 
 Background refreshes for saved sidebar filters, groups, automation status, and the
-Inbox wait until the conversation appears. The progress card refreshes after
+Notifications panel wait until the conversation appears. The progress card refreshes after
 the transcript paints. Changing a filter or opening a
 group-targeted New session remains immediate.
 
 Panes share outbox recovery for the same conversation. Activity in another
 conversation does not restart that recovery; reconnecting checks every saved outbox.
-In **Inbox → System**, an outbox item shows the conversation title when
+In **Notifications → System**, an outbox item shows the conversation title when
 available or **Conversation** otherwise. Select **Review** to open that
 conversation without sending or discarding the message.
 Messages refused while an agent prepares after a Gateway restart stay queued and
@@ -1191,12 +1195,27 @@ The agent requests cards through `message` with a capability query:
 }
 ```
 
-`query` is required; `kind` can be `plugin` or `skill`. Omit `kind` to check plugins
+`query` is required; `kind` can be `app`, `plugin`, or `skill`. Omit `kind` to check plugins
 first, then skills if no official plugin matches. Omit `channel` and `target` to
 reply to the current Control UI conversation. ClawHub supplies the official
 designation, and the Gateway checks installation status; the agent cannot assign
 those badges. A search with no official match or an unavailable catalog returns
 an explanation in chat.
+
+For a named app, the agent sends `{"query": "Gmail", "kind": "app"}`. An
+official plugin whose title names the app comes first: **Gmail for OpenClaw**
+qualifies, but a mention of Gmail in another plugin's description does not.
+If no such title is found in the search results, ClawHub can identify a
+verified connector. The chat explains which plugin connects the app and shows
+its normal card. If the connector is already installed, the chat says so
+instead of offering to install it again. An incomplete connection lookup is
+reported separately from a search with no matches. The app lookup uses the name
+ClawHub resolves for an alias, such as **Google Calendar** for `gcal`. Its
+outcome appears alongside any message the agent sent with the search.
+
+Only `kind: "app"` selects title matching. A plugin search for a capability
+such as **email automation** still includes matches from descriptions, even if
+the request starts with “install”.
 
 When the agent already knows the exact plugin, for example one that a Template
 declares, it names the ClawHub package instead of searching:

@@ -15,6 +15,7 @@ const suite = createControlUiE2eSuite({
 });
 const key = "agent:main:field-planning";
 const sessionId = "field-notes-november";
+const previousId = "earlier-field-notes";
 const time = Date.parse("2026-11-23T12:00:00Z");
 const row = createControlUiSessionRow(key, "Field trip planning", time, { sessionId });
 const entry = (id: string, seq: number, content: string, role = "assistant") => ({
@@ -171,12 +172,30 @@ suite.define(() => {
     const title = page.getByRole("option").filter({ hasText: "Field trip planning" });
     await expect.poll(() => title.getAttribute("href")).toBe("/dashboard/main/field-planning");
   });
-  it("opens a message from before a clear without restoring it to the chat", async () => {
+  it.each([sessionId, previousId])("opens an original from %s in Review", async (transcript) => {
     const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
     const page = await context.newPage();
     const original = earlier[1]!;
-    const matched = { ...hit(original), snippet: "Travel budget approved" };
-    const current = { messages: later, sessionId, hasMore: false };
+    const matched = {
+      ...hit(original),
+      sessionId: transcript,
+      snippet: "Travel budget approved",
+    };
+    const anchor = { messageId: matched.messageId, sessionId: transcript };
+    const preview =
+      transcript === previousId
+        ? {
+            ...original,
+            content: "Travel budget approved: …",
+            __openclaw: { ...original["__openclaw"], truncated: true, reason: "display-cap" },
+          }
+        : original;
+    const current = {
+      messages:
+        transcript === sessionId ? later : [entry(matched.messageId, 1, "New budget"), ...later],
+      sessionId,
+      hasMore: false,
+    };
     await installMockGateway(page, {
       ...scenario,
       methodResponses: {
@@ -185,11 +204,14 @@ suite.define(() => {
         "chat.history": {
           cases: [
             {
-              match: { messageId: matched.messageId, sessionId },
-              response: { messages: [original], sessionId },
+              match: anchor,
+              response: { messages: [preview], sessionId: transcript, sessionInfo: row },
             },
             { response: current },
           ],
+        },
+        "chat.message.get": {
+          cases: [{ match: anchor, response: { ok: true, message: original } }],
         },
       },
     });
@@ -214,6 +236,11 @@ suite.define(() => {
       }
       if (kind === "replaced") {
         matched.sessionId = "old-transcript";
+        await gw.setMethodResponse("chat.history", {
+          sessionId: matched.sessionId,
+          messages: earlier,
+          sessionInfo: { ...row, sessionId: "replacement" },
+        });
       }
       await gw.setMethodResponse("sessions.search", { results: [matched] });
       if (kind === "denied") {

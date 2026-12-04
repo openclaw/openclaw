@@ -529,7 +529,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
       const committed: Trial = {
         ...trial,
         phase: "committed",
-        outcome: { status: "succeeded", at: Date.now() },
+        outcome: { status: "succeeded", downtimeMs: 26_000, at: Date.now() },
       };
       await writeTrial(committed);
       if (event === "acknowledgement") {
@@ -542,6 +542,8 @@ it.each(["acknowledgement", "disconnect"] as const)(
       expect(await getUpdateRunAsync(run.runId)).toMatchObject({
         phase: "finished",
         status: "succeeded",
+        // The launcher's measured restart window becomes the run's downtime.
+        downtimeMs: 26_000,
       });
       expect(await readTrial()).toMatchObject({ reported: true });
     } finally {

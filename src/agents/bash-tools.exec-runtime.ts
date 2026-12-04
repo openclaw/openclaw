@@ -54,7 +54,11 @@ import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted } from "./bash-tools.exec-diagnostics.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
-import { maybeNotifyOnExit, prepareExecExitNotification } from "./bash-tools.exec-notify.js";
+import {
+  armExecStallNotice,
+  maybeNotifyOnExit,
+  prepareExecExitNotification,
+} from "./bash-tools.exec-notify.js";
 import {
   buildExecExitOutcome,
   buildExecRuntimeErrorOutcome,
@@ -208,6 +212,7 @@ export async function runExecProcess({
   ...opts
 }: {
   command: string;
+  title?: string;
   spillOwner?: SpillOwner;
   durable?: DurableExecOptions;
   sessionId?: string;
@@ -294,6 +299,7 @@ export async function runExecProcess({
       {
         id: sessionId,
         command: opts.command,
+        title: opts.title,
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         sandboxContainerName: opts.sandbox?.containerName,
@@ -385,7 +391,7 @@ export async function runExecProcess({
       session.cursorKeyMode = sequence === "?1h" ? "application" : "normal";
     } else if (
       (usingPty || (opts.sandbox && opts.usePty)) &&
-      /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence)
+      (sequence === "\x1bc" || /^\?(?:\d+;)*2004(?:;\d+)*[hl]$/.test(sequence))
     ) {
       session.bracketedPasteEnabled = sequence.endsWith("h");
     } else if (usingPty && (sequence === "6n" || sequence === "?6n")) {
@@ -607,6 +613,7 @@ export async function runExecProcess({
             initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
           },
           opts.durable,
+          opts.spillOwner,
         );
       }
       return await withChildProcessOperation("agent.exec", () =>
@@ -632,14 +639,18 @@ export async function runExecProcess({
     }
   };
 
-  // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
-  if (!opts.sandbox && !opts.durable) {
-    session.outputFile = openPrivateTempFileStream("openclaw-exec", EXEC_OUTPUT_FILE_MAX_BYTES, {
-      owner: opts.spillOwner,
-    });
-  }
   try {
     releaseOperatorAuthority = operatorAuthority?.retain?.();
+    // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
+    if (!opts.sandbox && !opts.durable) {
+      session.outputFile = await openPrivateTempFileStream(
+        "openclaw-exec",
+        EXEC_OUTPUT_FILE_MAX_BYTES,
+        {
+          owner: opts.spillOwner,
+        },
+      );
+    }
     const spawnSpec = await prepareSpawnSpec();
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {
@@ -714,6 +725,9 @@ export async function runExecProcess({
     prepareSandboxCurrent = undefined;
   }
   session.processActivity = managedRun.activity;
+  if (session.notifySessionTarget) {
+    armExecStallNotice(session, opts.subagentSession === true);
+  }
   phase = "running";
   recordDiagnosticToolExecutionDeadline(managedRun.activity.deadlineAtMs);
   session.stdin = managedRun.stdin;

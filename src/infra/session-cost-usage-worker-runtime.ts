@@ -409,6 +409,7 @@ async function runPreparedUsageCostWorker(
                       partitions: row.partitions,
                       removedDates: row.removedDates,
                       replacePartitions: row.replacePartitions,
+                      usage: row.usage,
                     })),
                     context.signal,
                   );
