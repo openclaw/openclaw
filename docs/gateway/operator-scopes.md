@@ -897,10 +897,15 @@ or the provider default chose it. A denied model is refused with the role
 refusal before any provider session is opened; the Gateway does not substitute
 another model. The `image_generate`, `video_generate`, and `music_generate` tools
 refuse a requested model the role denies, and skip denied models in the
-configured generation chain; a chain with no permitted model is refused. A
-policy without `allow` follows the source agent's text models, which do not
-include voice, transcription, or generation models, so a role that may use them
-lists them in `allow`, for example `openai/gpt-realtime-*` or `openai/gpt-image-*`.
+configured generation chain; a chain with no permitted model is refused.
+
+A policy without `allow` follows the configured models of each kind, minus
+`deny`: the source agent's text models, and the configured Talk voice and
+transcription models, generation chains, and image and PDF models. A model the
+request names (the tool's `model` argument, or a Talk `provider` or `model`
+parameter) must be one of the source agent's text models and not denied. With
+`allow`, every model, configured or requested, must match `allow`, for example
+`openai/gpt-realtime-*` or `openai/gpt-image-*`.
 
 Progress narration uses the turn's role: execution skips utility models the role
 refuses, and a role that refuses every utility model gets no narration. Session
