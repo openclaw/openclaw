@@ -22,7 +22,7 @@ afterEach(async () => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
-function registerRedaction(matcher?: string[]) {
+function registerRedaction(matcher?: readonly [string, ...string[]]) {
   const registry = createEmptyPluginRegistry();
   const calls: string[] = [];
   const handler = (event: AgentToolResultMiddlewareEvent) => {
@@ -83,8 +83,8 @@ const CODE =
 
 it.each([
   ["match-all", undefined],
-  ["name-scoped", ["vault__lookup", "native_lookup", "client_lookup"]],
-])(
+  ["name-scoped", ["vault__lookup", "native_lookup", "client_lookup"] as const],
+] as const)(
   "applies %s result middleware to nested MCP, native and client results",
   async (_name, matcher) => {
     const calls = registerRedaction(matcher);

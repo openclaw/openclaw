@@ -3,7 +3,7 @@ import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { mcpTool, resetCodeModeTestState } from "../agents/code-mode.test-support.js";
 import { projectMcpCallToolResult } from "../agents/mcp-content.js";
 import { ToolSearchRuntime } from "../agents/tool-search-runtime.js";
-import { resolveToolSearchConfig } from "../agents/tool-search.js";
+import { resolveToolSearchConfig, type ToolSearchToolContext } from "../agents/tool-search.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -49,7 +49,7 @@ it("applies result middleware to MCP results reached by headless cron scripts", 
       context: { config, agentId: "main", sessionKey: "agent:main:cron:mcp-redaction" },
       scheduledToolPolicy: undefined,
     }),
-    runHeadless: async ({ ctx }) => {
+    runHeadless: async ({ ctx }: { ctx: ToolSearchToolContext }) => {
       const value = await new ToolSearchRuntime(ctx, resolveToolSearchConfig(config), {
         prepareInput: true,
         validateInput: true,
