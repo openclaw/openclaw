@@ -303,7 +303,7 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         ? "Cleanup status could not be read."
         : "Finalization reported an error.";
       const message = recorded
-        ? `Worktree removal was recorded. ${context} ${String(error)}\nIf you need recovery, use openclaw worktrees list --json to look for a retained snapshot.`
+        ? `Worktree removal was recorded. ${context} ${String(error)}\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.`
         : String(error);
       respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
