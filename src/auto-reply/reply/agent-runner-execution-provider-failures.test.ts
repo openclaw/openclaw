@@ -128,6 +128,64 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it.each([undefined, "auto"])(
+    "rechecks configured profile selection for actual fallback candidates (%s)",
+    async (agentProfile) => {
+      const provider = "openai";
+      const primary = "gpt-5.4";
+      const fallback = "alternate";
+      const original = profileSelection.prepareCandidateModelProfile({
+        provider,
+        modelId: primary,
+        runtime: "openclaw",
+      });
+      const followupRun: InternalFollowupRun = createFollowupRun({
+        provider,
+        model: primary,
+        agentId: "main",
+        thinkingCatalog: [primary, fallback].map((id) => ({
+          provider,
+          id,
+          input: ["text"],
+          reasoning: true,
+        })),
+        config: {
+          agents: {
+            defaults: { modelProfile: "openclaw/base" },
+            entries: { main: { modelProfile: agentProfile } },
+          },
+        },
+      });
+      followupRun.run.preparedModelProfile = original;
+      const seen: RunEmbeddedAgentInternalParams[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(async (params) => {
+        seen.push(params);
+        if (params.model === primary) {
+          throw new FailoverError("fixture overload", { reason: "overloaded" });
+        }
+        return { payloads: [{ text: "fallback answer" }], meta: {} };
+      });
+      state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+        const options = initialFallbackAttemptOptions(params);
+        await expect(params.run(provider, primary, options)).rejects.toThrow("fixture overload");
+        return {
+          result: await params.run(provider, fallback, options),
+          provider,
+          model: fallback,
+          attempts: [],
+        };
+      });
+      await executeTestTurn({ followupRun });
+      expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
+      expect(
+        seen.map(
+          ({ preparedModelProfile }) => preparedModelProfile?.modelProfile.resolved.profileId,
+        ),
+      ).toEqual([agentProfile === "auto" ? "openclaw/gpt-5" : "openclaw/base", "openclaw/base"]);
+      expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    },
+  );
+
   it.each([
     { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },

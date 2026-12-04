@@ -135,6 +135,8 @@ async function executePreparedReplyContext(
       })
     : findModelInCatalog(params.modelState.allowedModelCatalog, params.provider, params.model);
   const preparedModelProfile = prepareCandidateModelProfile({
+    config: params.cfg,
+    agentId: params.agentId,
     provider: params.provider,
     modelId: params.model,
     wireModelId: thinkingModel?.id,

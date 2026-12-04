@@ -677,6 +677,8 @@ export async function createModelSelectionState(params: {
     const row = selectedProfile ? findSelectedCatalogEntry({ ...selection, catalog }) : undefined;
     const preparedModelProfile = selectedProfile
       ? prepareCandidateModelProfile({
+          config: cfg,
+          agentId: params.agentId,
           provider: selection.provider,
           modelId: selection.model,
           wireModelId: row?.id,

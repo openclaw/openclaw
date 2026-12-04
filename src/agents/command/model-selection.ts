@@ -660,6 +660,8 @@ export async function resolveEmbeddedModelSelection(params: {
   const thinkingCatalog = catalogForThinking.length > 0 ? catalogForThinking : undefined;
   const thinkingModel = findModelInCatalog(catalogForThinking, provider, model);
   const preparedModelProfile = prepareCandidateModelProfile({
+    config: params.cfg,
+    agentId: params.sessionAgentId,
     provider,
     modelId: model,
     wireModelId: thinkingModel?.id,

@@ -306,6 +306,8 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           model,
         );
         const preparedModelProfile = prepareCandidateModelProfile({
+          config: params.runtimeConfig,
+          agentId: candidateRun.agentId,
           provider,
           modelId: model,
           wireModelId: thinkingModel?.id,

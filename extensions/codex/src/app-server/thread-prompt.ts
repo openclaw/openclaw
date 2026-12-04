@@ -43,6 +43,7 @@ export function prepareCodexThreadPrompt(
   }
   const plan = buildAgentRuntimePlan({
     config: params.config,
+    agentId: params.agentId,
     workspaceDir: params.workspaceDir,
     provider: identity.provider,
     modelId: identity.modelId,

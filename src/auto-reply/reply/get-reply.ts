@@ -883,6 +883,8 @@ async function resolveReplyFromConfig(
       runModel,
     );
     const preparedModelProfile = prepareCandidateModelProfile({
+      config: cfg,
+      agentId,
       provider: runProvider,
       modelId: runModel,
       wireModelId: thinkingModel?.id,

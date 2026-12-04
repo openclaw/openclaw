@@ -132,16 +132,19 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   // Native startup may defer its prompt profile; the original selected transport
   // still needs its own defaults before native prompt selection can change owners.
   const transportProfile =
-    params.preparedModelProfile?.modelProfile ??
-    params.modelProfile ??
-    prepareCandidateModelProfile({
-      provider: params.provider,
-      modelId: params.modelId,
-      wireModelId: params.model?.id,
-      modelParams: params.model?.params,
-      runtime: harness,
-      policy: profilePolicy,
-    }).modelProfile;
+    !params.preparedModelProfile && params.modelProfile
+      ? params.modelProfile
+      : prepareCandidateModelProfile({
+          config,
+          agentId: params.agentId,
+          provider: params.provider,
+          modelId: params.modelId,
+          wireModelId: params.model?.id,
+          modelParams: params.model?.params,
+          runtime: harness,
+          policy: profilePolicy,
+          previous: params.preparedModelProfile,
+        }).modelProfile;
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
     : transportProfile;

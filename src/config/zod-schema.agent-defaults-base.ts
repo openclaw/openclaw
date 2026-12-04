@@ -4,6 +4,7 @@ import { isValidNonNegativeByteSizeString } from "./byte-size.js";
 import {
   AgentCompactionMaxSummaryCharsSchema,
   AgentModelMapSchema,
+  AgentModelProfileSchema,
   AgentModelPolicySchema,
   WorkspaceFileModeSchema,
 } from "./zod-schema.agent-entry-base.js";
@@ -47,6 +48,7 @@ export const AgentDefaultsBaseSchema = z.strictObject({
   /** Global default provider params applied to all models before per-model and per-agent overrides. */
   params: z.record(z.string(), z.unknown()).optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   modelSelectionScope: z.enum(["session", "agent", "global"]).optional(),
   utilityModel: AgentModelSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),

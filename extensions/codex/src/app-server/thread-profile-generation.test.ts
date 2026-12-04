@@ -62,6 +62,51 @@ function configuration(overrides: Partial<CodexThreadConfigurationOptions> = {})
 }
 
 describe("Codex prepared profile generation", () => {
+  it.each(["auto", "openclaw/gpt-5"])(
+    "carries the agent's %s profile through native start and resume",
+    async (modelProfile) => {
+      const params = {
+        ...createParams("/synthetic/session.jsonl", "/synthetic/workspace", {}),
+        agentId: "worker",
+        provider: "openai",
+        modelId,
+        config: {
+          agents: {
+            defaults: { modelProfile: "openclaw/base" },
+            entries: { worker: { modelProfile } },
+          },
+        },
+      };
+      const native = prepareCodexThreadPrompt(params, { provider: "openai", modelId });
+      expect(native.modelProfile?.resolved.profileId).toBe(
+        modelProfile === "auto" ? "openclaw/openai-gpt-5" : modelProfile,
+      );
+      expect(native.modelProfile?.resolved.selection.source).toBe(
+        modelProfile === "auto" ? "class" : "agent-explicit",
+      );
+      const common = {
+        ...options({ preparedRuntimePrompt: native }),
+        cwd: params.workspaceDir,
+        dynamicTools: [],
+        modelProvider: "openai",
+      };
+      const start = await buildThreadStartParams(params, common);
+      const resume = await buildThreadResumeParams(params, {
+        ...common,
+        threadId: "native-thread",
+      });
+      for (const request of [start, resume]) {
+        expect(request.model).toBe(modelId);
+        expect(request.modelProvider).toBe("openai");
+        expect(request.config?.model_verbosity).toBe(modelProfile === "auto" ? "low" : undefined);
+        expect(request.config).not.toHaveProperty("modelProfile");
+        expect(request.baseInstructions).toContain("<persona_latch>");
+      }
+      expect(resume.threadId).toBe("native-thread");
+      expect(start.baseInstructions).toBe(resume.baseInstructions);
+    },
+  );
+
   it("lowers the actual native OpenAI profile when config/read reports unset null", () => {
     expect(prepared.modelProfile?.resolved.profileId).toBe("openclaw/openai-gpt-5");
     expect(prepared.modelProfile?.resolved.context).toMatchObject({

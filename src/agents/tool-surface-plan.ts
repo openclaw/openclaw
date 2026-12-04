@@ -8,6 +8,7 @@ import {
   resolveCodeModeConfig,
 } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
+import { resolveModelProfileSelection } from "./model-profile-selection.js";
 import { toolSearchDefaultsSchema } from "./model-profile.js";
 import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
@@ -92,13 +93,16 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   // A supplied plan owns selection, including an intentionally unresolved native profile.
   const modelProfile = params.runtimePlan
     ? params.runtimePlan.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.modelProvider,
-        canonicalModelId: params.modelId,
-        wireModelId: params.model?.id,
-        runtime: "embedded",
-        task: "chat",
-      });
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.modelProvider,
+          canonicalModelId: params.modelId,
+          wireModelId: params.model?.id,
+          runtime: "embedded",
+          task: "chat",
+        },
+        resolveModelProfileSelection(runtimeConfig, params.agentId),
+      );
   const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
   // SDK callers can supply structural profiles; validate and detach their defaults at intake.
   const toolSearchDefaults =

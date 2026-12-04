@@ -235,8 +235,9 @@ export async function prepareEmbeddedRunTransport(input: {
   };
   let profileRuntimeHandle = prepareProviderRuntimeHandle();
   const prepareModelProfile = (previous?: PreparedCandidateModelProfile) =>
-    input.refreshTransport?.preparedModelProfile ??
     prepareCandidateModelProfile({
+      config: params.config,
+      agentId: params.agentId,
       provider,
       modelId,
       wireModelId: models.effective.id,
@@ -246,7 +247,7 @@ export async function prepareEmbeddedRunTransport(input: {
         provider,
         runtimeHandle: profileRuntimeHandle,
       }),
-      previous,
+      previous: input.refreshTransport?.preparedModelProfile ?? previous,
     });
   let preparedModelProfile = prepareModelProfile(params.preparedModelProfile);
   const genericCompactionRecoveryAllowed =

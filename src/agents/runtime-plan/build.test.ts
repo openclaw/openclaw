@@ -73,6 +73,35 @@ function preparedHandle(
 }
 
 describe("AgentRuntimePlan", () => {
+  it("replaces a stale candidate selection while preserving explicit native prompt deferral", () => {
+    const original = prepareCandidateModelProfile({
+      provider: "openai",
+      modelId: "gpt-5.4",
+      wireModelId: gpt54Model.id,
+      runtime: "openclaw",
+    });
+    const plan = buildPlan({
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      preparedModelProfile: original,
+    });
+    expect(plan.modelProfile?.resolved.profileId).toBe("openclaw/base");
+    expect(plan.modelProfile?.resolved.selection.source).toBe("defaults-explicit");
+    expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+    const deferred = buildPlan({
+      config: { agents: { defaults: { modelProfile: "openclaw/base" } } },
+      preparedModelProfile: original,
+      modelProfile: undefined,
+    });
+    expect(deferred.modelProfile).toBeUndefined();
+    expect(
+      deferred.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      }),
+    ).toBeUndefined();
+  });
+
   afterEach(() => resetConfigRuntimeState());
 
   it("consumes the candidate's prepared profile without selecting another", () => {
